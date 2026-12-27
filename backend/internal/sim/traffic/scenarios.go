@@ -33,7 +33,6 @@ const (
 	threatGap   = 2 * time.Minute
 
 	newDestinationStart = time.Minute
-	newDestinationGap   = 10 * time.Minute
 
 	nxStart = 90 * time.Second
 	nxGap   = 4500 * time.Millisecond
@@ -45,9 +44,11 @@ const (
 	beaconGap    = 5 * time.Minute
 	beaconJitter = 2 * time.Second
 
-	floodStart   = time.Minute
-	floodNames   = 20_000
-	floodWorkers = 64
+	// The flood is over and worked off before the next scenario begins: what is asked meanwhile may get lost with it.
+	floodStart     = 40 * time.Second
+	floodQuestions = 400_000
+	floodNames     = 1000 // few: homeguard answers from its cache, faster than it writes its query log
+	floodWorkers   = 64   // of an Asker that waits for the answers
 
 	failuresPerLog = 100
 )
@@ -165,10 +166,17 @@ func (r *runner) threat(ctx context.Context) {
 }
 
 func (r *runner) newDestination(ctx context.Context) {
-	r.repeat(ctx, stage{
+	name := r.world.Scenarios.NewDestination
+	s := stage{
 		scenario: NewDestination, from: r.world.Sensor(), start: newDestinationStart,
+		what:   name + " once",
 		expect: "a new_destination signal, no incident",
-	}, r.world.Scenarios.NewDestination, func() time.Duration { return newDestinationGap })
+	}
+	// Never again: calls in a rhythm would be a beacon after two hours, and two kinds of signals an incident.
+	if pause(ctx, s.start) {
+		r.started(ctx, s)
+		r.ask(ctx, s.from, name, dns.TypeA, false)
+	}
 }
 
 func (r *runner) beacon(ctx context.Context) {
@@ -204,30 +212,44 @@ func (r *runner) flood(ctx context.Context) {
 	domain := r.world.Scenarios.FloodDomain
 	s := stage{
 		scenario: Flood, from: r.world.Laptop(), start: floodStart,
-		what:   fmt.Sprintf("%d names below %s as fast as it can", floodNames, domain),
+		what: fmt.Sprintf("%d questions for %d names below %s, as fast as it can",
+			floodQuestions, floodNames, domain),
 		expect: "dropped > 0 in the overview",
 	}
+	name := func(i int) string { return strconv.Itoa(i%floodNames+1) + "." + domain }
 	if !pause(ctx, s.start) {
 		return
 	}
 	r.started(ctx, s)
+	if f, ok := r.asker.(Flooder); ok {
+		if sent, err := f.Flood(ctx, s.from, floodQuestions, name); err != nil {
+			r.log(ctx, "%s: only %d of %d questions sent: %v", Flood, sent, floodQuestions, err)
+			return
+		}
+	} else {
+		r.askAll(ctx, s.from, floodQuestions, name)
+	}
+	r.done(ctx, s)
+}
+
+// askAll is the flood of an Asker that is no Flooder: as many questions at once as there are workers.
+func (r *runner) askAll(ctx context.Context, from *world.Device, n int, name func(i int) string) {
 	var (
 		wg   sync.WaitGroup
-		last atomic.Int64
+		next atomic.Int64
 	)
 	for range floodWorkers {
 		wg.Go(func() {
 			for ctx.Err() == nil {
-				n := last.Add(1)
-				if n > floodNames {
+				i := int(next.Add(1)) - 1
+				if i >= n {
 					return
 				}
-				r.ask(ctx, s.from, strconv.FormatInt(n, 10)+"."+domain, dns.TypeA, false)
+				r.ask(ctx, from, name(i), dns.TypeA, false)
 			}
 		})
 	}
 	wg.Wait()
-	r.done(ctx, s)
 }
 
 // stage is what the log says of a scenario, and when it begins.

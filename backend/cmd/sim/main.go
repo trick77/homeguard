@@ -17,7 +17,10 @@ import (
 	"net/netip"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
+	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -35,8 +38,13 @@ import (
 )
 
 const (
-	// markerName is the file that makes a directory the simulator's own, to be deleted at will. It holds the secret key.
-	markerName  = ".sim"
+	// markerName is the file of a directory that was seeded to the end. It holds the secret key.
+	markerName = ".sim"
+	// seedingName is the empty file of one that is being seeded or deleted. Either makes a directory the simulator's
+	// own, to be deleted at will.
+	seedingName = ".sim-seeding"
+	// lockSuffix is added to the directory's path for the file that is locked while a simulator uses it.
+	lockSuffix  = ".lock"
 	secretBytes = 48
 
 	// stopTimeout is how long homeguard gets to stop before it is killed.
@@ -51,11 +59,13 @@ it up: password, one ads and one threat list, a notification channel that prints
 Scenarios:
   ads              names of the ads list: blocked, no incident
   threat           a name of the threat list: an incident and a notification
-  new_destination  a sensor asks for an unknown domain: a signal
+  new_destination  a sensor asks for an unknown domain, once: a signal
   nx_burst         a laptop asks for many names that do not exist: a signal
   lookup_data      a laptop sends data in names: a signal, with nx_burst an incident
   beacon           a TV asks for one name in a rhythm: a signal after a good 2 hours
-  flood            20000 names at once: the query log drops entries
+  flood            a laptop asks 400000 questions within seconds: the query log drops entries
+
+The data directory is locked with a file next to it, <directory>.lock: a second simulator on it stops with an error.
 
 Flags:
 `
@@ -82,6 +92,7 @@ func main() {
 		return
 	}
 	if err == nil {
+		stopOnHangup()
 		ctx, stop := kitrun.Context(context.Background())
 		err = run(ctx, cfg, os.Stdout, os.Stderr)
 		stop()
@@ -89,6 +100,13 @@ func main() {
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "sim:", err)
 		os.Exit(1)
+	}
+}
+
+// stopOnHangup makes the end of the terminal a shutdown signal like Ctrl-C, unless nohup made the process ignore it.
+func stopOnHangup() {
+	if !signal.Ignored(syscall.SIGHUP) {
+		kitrun.Signals = append(kitrun.Signals, syscall.SIGHUP)
 	}
 }
 
@@ -104,7 +122,8 @@ func parseFlags(args []string, help io.Writer) (config, error) {
 	flags.IntVar(&cfg.devices, "devices", 12, "`number` of IPv4 devices, 4 to 200; one more at ::1 if the host has IPv6")
 	flags.StringVar(&cfg.data, "data", "data/sim", "data `directory`, deleted and seeded anew at every start")
 	flags.BoolVar(&cfg.keep, "keep", false,
-		"go on with the data of the last run; give the same -seed, -devices, -lists and -password")
+		"go on with the data of the last run, seeded anew if there is none or its seeding was cut short;\n"+
+			"give the same -seed, -devices, -lists and -password")
 	flags.StringVar(&cfg.homeguard, "homeguard", "../bin/homeguard", "`path` of the homeguard binary")
 	flags.StringVar(&cfg.http, "http", "127.0.0.1:8080", "`address` of homeguard's UI and API")
 	flags.StringVar(&dns, "dns", ":5354", "`:port` of homeguard's DNS, on all addresses")
@@ -185,7 +204,7 @@ func simulate(ctx context.Context, cfg config, out *printer, stderr io.Writer) e
 		w.V6 = nil
 	}
 
-	// All that can be in the way is found before the old data goes: it may be that of a simulator still running.
+	// All that can be in the way is found before the old data goes.
 	binary, err := exec.LookPath(cfg.homeguard)
 	if err != nil {
 		return fmt.Errorf("no homeguard binary, run `make build` or `make sim` in the repository: %w", err)
@@ -199,15 +218,19 @@ func simulate(ctx context.Context, cfg config, out *printer, stderr io.Writer) e
 		return fmt.Errorf("-lists: %w", err)
 	}
 	defer func() { _ = listener.Close() }() // closed already once the server ran
+	if err := checkDNSFree(ctx, ":"+cfg.dnsPort); err != nil {
+		return fmt.Errorf("-dns: %w", err)
+	}
 
 	data, err := filepath.Abs(cfg.data)
 	if err != nil {
 		return fmt.Errorf("data directory: %w", err)
 	}
-	key, err := prepareData(ctx, data, cfg.keep, w, time.Now())
+	key, unlock, err := prepareData(ctx, data, cfg.keep, w, time.Now())
 	if err != nil {
 		return err
 	}
+	defer unlock()
 
 	upstream, err := fakenet.ListenUpstream(w, "127.0.0.1:0")
 	if err != nil {
@@ -294,50 +317,144 @@ func checkFree(ctx context.Context, addr string) error {
 	return l.Close()
 }
 
-// prepareData makes dir a data directory seeded with w, or with keep leaves an earlier one as it is. It returns the
-// secret key of the directory. It deletes only what is the simulator's own.
-func prepareData(ctx context.Context, dir string, keep bool, w *world.World, now time.Time) (key string, err error) {
-	marker, database := filepath.Join(dir, markerName), filepath.Join(dir, store.FileName)
-	entries, err := os.ReadDir(dir)
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return "", fmt.Errorf("data directory: %w", err)
+// checkDNSFree fails when something has addr for UDP or TCP.
+func checkDNSFree(ctx context.Context, addr string) error {
+	var lc net.ListenConfig
+	pc, err := lc.ListenPacket(ctx, "udp", addr)
+	if err != nil {
+		return err
 	}
-	if len(entries) > 0 {
-		old, err := os.ReadFile(marker) //nolint:gosec // the owner names the directory
-		if errors.Is(err, fs.ErrNotExist) {
-			return "", fmt.Errorf("refusing to delete %s: not a simulator directory", dir)
-		}
-		if err != nil {
-			return "", fmt.Errorf("data directory: %w", err)
-		}
-		if keep {
-			_, err := os.Stat(database)
-			if err == nil {
-				return string(old), nil
-			}
-			if !errors.Is(err, fs.ErrNotExist) {
-				return "", fmt.Errorf("data directory: %w", err)
-			}
-		}
+	if err := pc.Close(); err != nil {
+		return err
 	}
+	return checkFree(ctx, addr)
+}
 
-	if err := os.RemoveAll(dir); err != nil {
+// lockData makes this simulator the only one to use dir until unlock, or fails when another one does. The lock is a
+// file next to dir, which is deleted and made anew itself, and stays behind. It goes with the process, however that
+// ends.
+func lockData(dir string) (unlock func(), err error) {
+	if err := os.MkdirAll(filepath.Dir(dir), 0o750); err != nil {
+		return nil, fmt.Errorf("data directory: %w", err)
+	}
+	f, err := os.OpenFile(dir+lockSuffix, os.O_CREATE|os.O_RDWR, 0o600) //nolint:gosec // the owner names the directory
+	if err != nil {
+		return nil, fmt.Errorf("data directory: %w", err)
+	}
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		_ = f.Close()
+		if errors.Is(err, syscall.EWOULDBLOCK) {
+			return nil, fmt.Errorf("%s is in use by a running simulator", dir)
+		}
+		return nil, fmt.Errorf("lock %s: %w", f.Name(), err)
+	}
+	return func() { _ = f.Close() }, nil
+}
+
+// prepareData makes dir a data directory seeded with w, or with keep leaves an earlier one as it is. It returns the
+// secret key of the directory, which is this simulator's alone until unlock. It deletes only what is the simulator's
+// own.
+func prepareData(
+	ctx context.Context, dir string, keep bool, w *world.World, now time.Time,
+) (key string, unlock func(), err error) {
+	unlock, err = lockData(dir)
+	if err != nil {
+		return "", nil, err
+	}
+	if keep {
+		key, err = keptKey(dir)
+	}
+	if err == nil && key == "" {
+		key, err = seedData(ctx, dir, w, now)
+	}
+	if err != nil {
+		unlock()
+		return "", nil, err
+	}
+	return key, unlock, nil
+}
+
+// keptKey returns the secret key of a directory that was seeded to the end, "" when there is none to go on with.
+func keptKey(dir string) (string, error) {
+	key, err := os.ReadFile(filepath.Join(dir, markerName)) //nolint:gosec // the owner names the directory
+	if err == nil {
+		_, err = os.Stat(filepath.Join(dir, store.FileName))
+	}
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", nil
+	}
+	if err != nil {
 		return "", fmt.Errorf("data directory: %w", err)
+	}
+	return string(key), nil
+}
+
+// seedData makes dir anew with a database seeded with w and returns its new secret key. Killed at any point, it leaves
+// a directory the next run may delete and does not take for a good one.
+func seedData(ctx context.Context, dir string, w *world.World, now time.Time) (key string, err error) {
+	if err := wipe(dir); err != nil {
+		return "", err
 	}
 	if err := os.MkdirAll(dir, 0o750); err != nil {
 		return "", fmt.Errorf("data directory: %w", err)
 	}
+	seeding, marker := filepath.Join(dir, seedingName), filepath.Join(dir, markerName)
+	if err := os.WriteFile(seeding, nil, 0o600); err != nil {
+		return "", fmt.Errorf("data directory: %w", err)
+	}
+	if err := seed.Write(ctx, filepath.Join(dir, store.FileName), w, now); err != nil {
+		return "", errors.Join(err, wipe(dir))
+	}
 	secret := make([]byte, secretBytes)
 	_, _ = rand.Read(secret) // never fails
 	key = base64.RawURLEncoding.EncodeToString(secret)
-	if err := os.WriteFile(marker, []byte(key), 0o600); err != nil {
+	// Renamed, so that there is never one without its key.
+	if err := os.WriteFile(marker+".tmp", []byte(key), 0o600); err != nil {
 		return "", fmt.Errorf("data directory: %w", err)
 	}
-	if err := seed.Write(ctx, database, w, now); err != nil {
-		// A later -keep would take a database without the history for a good one.
-		return "", errors.Join(err, os.RemoveAll(dir))
+	if err := os.Rename(marker+".tmp", marker); err != nil {
+		return "", fmt.Errorf("data directory: %w", err)
+	}
+	if err := os.Remove(seeding); err != nil {
+		return "", fmt.Errorf("data directory: %w", err)
 	}
 	return key, nil
+}
+
+// wipe deletes dir if it is the simulator's own, empty or missing.
+func wipe(dir string) error {
+	entries, err := os.ReadDir(dir)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("data directory: %w", err)
+	}
+	if len(entries) > 0 {
+		own := slices.ContainsFunc(entries, func(e fs.DirEntry) bool {
+			return e.Name() == markerName || e.Name() == seedingName
+		})
+		if !own {
+			return fmt.Errorf("refusing to delete %s: not a simulator directory", dir)
+		}
+		// What a wipe cut short leaves must be neither kept nor refused: the seeding marker comes first and goes last,
+		// the other one goes before the database.
+		if err := os.WriteFile(filepath.Join(dir, seedingName), nil, 0o600); err != nil {
+			return fmt.Errorf("data directory: %w", err)
+		}
+		if err := os.RemoveAll(filepath.Join(dir, markerName)); err != nil {
+			return fmt.Errorf("data directory: %w", err)
+		}
+		for _, e := range entries {
+			if e.Name() == seedingName {
+				continue
+			}
+			if err := os.RemoveAll(filepath.Join(dir, e.Name())); err != nil {
+				return fmt.Errorf("data directory: %w", err)
+			}
+		}
+	}
+	if err := os.RemoveAll(dir); err != nil {
+		return fmt.Errorf("data directory: %w", err)
+	}
+	return nil
 }
 
 // childEnv is homeguard's whole environment. Of ours it gets the time zone alone, which the seeded history is in: a
@@ -371,16 +488,19 @@ func startHomeguard(
 	cmd.Stdout, cmd.Stderr = lines, lines
 	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
 	cmd.WaitDelay = stopTimeout
-	// In a group of its own the terminal's Ctrl-C does not reach it: stop ends it, after the traffic.
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	if err := cmd.Start(); err != nil {
-		cancel()
-		return nil, fmt.Errorf("start homeguard: %w", err)
-	}
-	done := make(chan struct{})
+	cmd.SysProcAttr = childAttr()
+	started, done := make(chan error, 1), make(chan struct{})
 	go func() {
 		defer close(done)
-		err := cmd.Wait()
+		// The kernel takes the end of the thread that started homeguard for the end of the simulator. So this goroutine
+		// keeps its thread, never unlocks it and stays until homeguard is gone.
+		runtime.LockOSThread()
+		err := cmd.Start()
+		started <- err
+		if err != nil {
+			return
+		}
+		err = cmd.Wait()
 		lines.flush()
 		if err != nil {
 			exited(fmt.Errorf("homeguard stopped while the simulator was running: %w", err))
@@ -388,6 +508,10 @@ func startHomeguard(
 		}
 		exited(errors.New("homeguard stopped while the simulator was running"))
 	}()
+	if err := <-started; err != nil {
+		cancel()
+		return nil, fmt.Errorf("start homeguard: %w", err)
+	}
 	return func() {
 		cancel()
 		<-done

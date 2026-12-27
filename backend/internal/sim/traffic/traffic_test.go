@@ -17,6 +17,7 @@ import (
 
 	"github.com/trick77/ship/kit/waittest"
 
+	"github.com/trick77/homeguard/internal/behaviour"
 	"github.com/trick77/homeguard/internal/sim/world"
 )
 
@@ -87,7 +88,8 @@ func newWorld(t *testing.T) *world.World {
 	return w
 }
 
-// record runs o for a time on a fake clock; every question gets the answer err.
+// record runs o for a time on a fake clock. Every question goes to the recorder and gets the answer err, unless o
+// brings an asker of its own.
 func record(t *testing.T, o Options, lasts time.Duration, err error) *recorder {
 	t.Helper()
 	rec := &recorder{err: err}
@@ -95,7 +97,10 @@ func record(t *testing.T, o Options, lasts time.Duration, err error) *recorder {
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
 		rec.start = time.Now()
-		o.Asker, o.Logf = rec, rec.logf
+		o.Logf = rec.logf
+		if o.Asker == nil {
+			o.Asker = rec
+		}
 		ended := make(chan error, 1)
 		go func() { ended <- Run(ctx, o) }()
 		time.Sleep(lasts)
@@ -154,27 +159,51 @@ func TestRun_scenarios(t *testing.T) {
 		}
 	})
 	t.Run("repeated", func(t *testing.T) {
-		for _, c := range []struct {
-			name       string
-			from       *world.Device
-			first, gap time.Duration
-			count      int
-		}{
-			{s.Threat, w.Phone(), 30 * time.Second, 2 * time.Minute, 75},
-			{s.NewDestination, w.Sensor(), time.Minute, 10 * time.Minute, 15},
-		} {
-			got := rec.askedFor(c.name)
-			if len(got) != c.count {
-				t.Errorf("%s: %d questions, want %d", c.name, len(got), c.count)
-			}
-			for i, q := range got {
-				if want := c.first + time.Duration(i)*c.gap; q.at != want || q.from != c.from || q.qtype != dns.TypeA {
-					t.Errorf("%s: question %d at %s from %s, want %s", c.name, i, q.at, q.from.Name, want)
-				}
+		got := rec.askedFor(s.Threat)
+		if len(got) != 75 {
+			t.Errorf("%d questions, want 75", len(got))
+		}
+		for i, q := range got {
+			want := 30*time.Second + time.Duration(i)*2*time.Minute
+			if q.at != want || q.from != w.Phone() || q.qtype != dns.TypeA {
+				t.Errorf("question %d at %s from %s, want %s", i, q.at, q.from.Name, want)
 			}
 		}
 	})
+	t.Run("only the TV has a beacon", func(t *testing.T) {
+		type call struct {
+			from   *world.Device
+			domain string
+		}
+		calls := map[call][]time.Time{}
+		for _, q := range rec.questions {
+			// The product's detectors never see what a list blocks: the threat repeats in a rhythm too.
+			if slices.Contains(w.ThreatNames, q.name) || slices.Contains(w.AdNames, q.name) {
+				continue
+			}
+			domain, ok := behaviour.Registrable(q.name)
+			if !ok {
+				t.Fatalf("%s has no registrable domain", q.name)
+			}
+			c := call{q.from, domain}
+			calls[c] = append(calls[c], rec.start.Add(q.at))
+		}
+		domain, _ := behaviour.Registrable(s.Beacon)
+		for c, times := range calls {
+			want := c == call{w.TV(), domain}
+			if b, got := behaviour.Beacon(times, behaviour.For(behaviour.Normal)); got != want {
+				t.Errorf("%s and %s: beacon %v (%+v), want %v", c.from.Name, c.domain, got, b, want)
+			}
+		}
+		if len(calls[call{w.TV(), domain}]) == 0 {
+			t.Error("the TV never asked for its beacon")
+		}
+	})
 	t.Run("once", func(t *testing.T) {
+		got := rec.askedFor(s.NewDestination)
+		if len(got) != 1 || got[0].at != time.Minute || got[0].from != w.Sensor() || got[0].qtype != dns.TypeA {
+			t.Errorf("new destination: %+v, want one question of the sensor after a minute", got)
+		}
 		wantOnce(t, w, rec.askedFor(s.NXDomains...), s.NXDomains, 90*time.Second, 270*time.Second)
 		wantOnce(t, w, rec.askedFor(s.LookupNames...), s.LookupNames, 120*time.Second, 300*time.Second)
 	})
@@ -272,19 +301,69 @@ func TestRun_rateIsForTheBaselineOnly(t *testing.T) {
 	}
 }
 
+// flooder is an Asker that floods, without a network. It answers single questions and forgets them.
+type flooder struct {
+	err error // of Flood
+
+	from  *world.Device
+	asked int
+	names map[string]bool
+}
+
+func (*flooder) Ask(context.Context, *world.Device, string, uint16, bool) (int, error) {
+	return dns.RcodeSuccess, nil
+}
+
+func (f *flooder) Flood(_ context.Context, from *world.Device, n int, name func(int) string) (int, error) {
+	f.from, f.names = from, map[string]bool{}
+	f.asked += n
+	for i := range n {
+		f.names[name(i)] = true
+	}
+	return n, f.err
+}
+
 func TestRun_flood(t *testing.T) {
+	w := newWorld(t)
+	f := &flooder{}
+	rec := record(t, Options{World: w, Asker: f, Scenarios: []string{Flood}}, 2*time.Minute, nil)
+	if f.asked != floodQuestions || f.from != w.Laptop() {
+		t.Errorf("%d questions from %v, want %d from the laptop", f.asked, f.from, floodQuestions)
+	}
+	if len(f.names) != floodNames {
+		t.Errorf("%d names, want %d", len(f.names), floodNames)
+	}
+	for name := range f.names {
+		if !strings.HasSuffix(name, "."+w.Scenarios.FloodDomain) {
+			t.Fatalf("asked %s", name)
+		}
+	}
+	if lines := rec.logged(Flood); len(lines) != 2 || !strings.Contains(lines[1], "is done") {
+		t.Errorf("logged %q, want the start and the end", lines)
+	}
+}
+
+func TestRun_floodFails(t *testing.T) {
+	f := &flooder{err: errors.New("no route")}
+	rec := record(t, Options{World: newWorld(t), Asker: f, Scenarios: []string{Flood}}, 2*time.Minute, nil)
+	if lines := rec.logged(Flood); len(lines) != 2 || !strings.HasSuffix(lines[1], "no route") {
+		t.Errorf("logged %q, want the start and the error", lines)
+	}
+}
+
+func TestRun_floodWithoutFlooder(t *testing.T) {
 	w := newWorld(t)
 	rec := record(t, Options{World: w, Scenarios: []string{Flood}}, 2*time.Minute, nil)
 	got := rec.asked(func(q question) bool { return strings.HasSuffix(q.name, "."+w.Scenarios.FloodDomain) })
 	names := map[string]bool{}
 	for _, q := range got {
 		names[q.name] = true
-		if q.from != w.Laptop() || q.qtype != dns.TypeA || q.tcp || q.at < time.Minute {
+		if q.from != w.Laptop() || q.qtype != dns.TypeA || q.tcp || q.at < floodStart {
 			t.Fatalf("unexpected question at %s from %s: %s", q.at, q.from.Name, q.name)
 		}
 	}
-	if len(got) != 20_000 || len(names) != 20_000 {
-		t.Errorf("%d questions for %d names, want 20000 each", len(got), len(names))
+	if len(got) != floodQuestions || len(names) != floodNames {
+		t.Errorf("%d questions for %d names, want %d for %d", len(got), len(names), floodQuestions, floodNames)
 	}
 	if lines := rec.logged(Flood); len(lines) != 2 {
 		t.Errorf("logged %q, want the start and the end", lines)
@@ -437,6 +516,37 @@ func TestAsker_endsWithTheContext(t *testing.T) {
 	cancel()
 	if err := waittest.Recv(t, "end of the question", ended); !errors.Is(err, context.Canceled) {
 		t.Errorf("Ask = %v, want canceled", err)
+	}
+}
+
+func TestAsker_floods(t *testing.T) {
+	laptop := newWorld(t).Laptop()
+	if err := Probe(laptop.Addr); err != nil {
+		t.Skipf("this host has no such source address: %v", err)
+	}
+	got := make(chan string, 1)
+	// Never answers: the flood must not wait for it. What it is asked beyond the first question is dropped.
+	addr := listen(t, dns.HandlerFunc(func(rw dns.ResponseWriter, r *dns.Msg) {
+		select {
+		case got <- rw.RemoteAddr().String() + " " + r.Question[0].Name:
+		default:
+		}
+	}))
+	a := &asker{server4: addr, timeout: waittest.HangGuard}
+	name := func(int) string { return "1.a.example" }
+	const n = 3*floodBurst*floodSockets + 1
+	if sent, err := a.Flood(waittest.Context(t), laptop, n, name); err != nil || sent != n {
+		t.Errorf("Flood = %d, %v, want %d", sent, err, n)
+	}
+	q := waittest.Recv(t, "question at the server", got)
+	if !strings.HasPrefix(q, laptop.Addr.String()+":") || !strings.HasSuffix(q, " 1.a.example.") {
+		t.Errorf("the server got %s", q)
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if sent, err := a.Flood(ctx, laptop, n, name); err != nil || sent != 0 {
+		t.Errorf("Flood after the end = %d, %v, want nothing", sent, err)
 	}
 }
 

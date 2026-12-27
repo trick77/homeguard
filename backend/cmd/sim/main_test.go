@@ -1,18 +1,23 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"maps"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -21,6 +26,7 @@ import (
 	"time"
 
 	"github.com/trick77/ship/kit/httpx"
+	kitrun "github.com/trick77/ship/kit/run"
 	"github.com/trick77/ship/kit/waittest"
 
 	"github.com/trick77/homeguard/internal/sim/traffic"
@@ -28,8 +34,13 @@ import (
 	"github.com/trick77/homeguard/internal/store"
 )
 
-// childMode makes the test binary play homeguard: it ends at once or waits for SIGTERM.
-const childMode = "SIM_TEST_CHILD"
+const (
+	// childMode makes the test binary play homeguard, which ends at once or waits for SIGTERM, or a simulator, which
+	// waits for a signal or runs such a homeguard.
+	childMode = "SIM_TEST_CHILD"
+	// childStopped is the file the waiting homeguard makes when it got SIGTERM.
+	childStopped = "SIM_TEST_STOPPED"
+)
 
 func TestMain(m *testing.M) {
 	switch os.Getenv(childMode) {
@@ -43,8 +54,81 @@ func TestMain(m *testing.M) {
 		fmt.Println("ready")
 		<-ctx.Done()
 		stop()
+		if path := os.Getenv(childStopped); path != "" {
+			_ = os.WriteFile(path, nil, 0o600)
+			// The test may be over now: no coverage data into a directory it is deleting.
+			_ = syscall.Kill(os.Getpid(), syscall.SIGKILL)
+		}
 		fmt.Println("stopped")
+	case "hangup":
+		stopOnHangup()
+		ctx, stop := kitrun.Context(context.Background())
+		fmt.Println("ready")
+		<-ctx.Done()
+		stop()
+		fmt.Println("stopped")
+	case "simulator":
+		env := append(os.Environ(), childMode+"=wait") // the last one counts
+		if _, err := startHomeguard(context.Background(), os.Args[0], env, os.Stdout, func(error) {}); err != nil {
+			fmt.Println(err)
+			os.Exit(1)
+		}
+		_, _ = io.Copy(io.Discard, os.Stdin) // until it is killed, or the test is
 	}
+}
+
+// startChild runs the test binary in a mode, waits for its first line, want, and returns it with what it prints later.
+func startChild(t *testing.T, mode, want string, env ...string) (*exec.Cmd, *bufio.Reader) {
+	t.Helper()
+	cmd := exec.CommandContext(waittest.Context(t), os.Args[0])
+	cmd.Env = append(env, childMode+"="+mode, "GOCOVERDIR="+t.TempDir())
+	if _, err := cmd.StdinPipe(); err != nil {
+		t.Fatal(err)
+	}
+	pipe, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	out := bufio.NewReader(pipe)
+	if line, err := out.ReadString('\n'); line != want {
+		t.Fatalf("first line %q, %v, want %q", line, err, want)
+	}
+	return cmd, out
+}
+
+func TestStopOnHangup(t *testing.T) {
+	if signal.Ignored(syscall.SIGHUP) {
+		t.Skip("run with nohup")
+	}
+	cmd, out := startChild(t, "hangup", "ready\n")
+	if err := cmd.Process.Signal(syscall.SIGHUP); err != nil {
+		t.Fatal(err)
+	}
+	if line, err := out.ReadString('\n'); line != "stopped\n" {
+		t.Errorf("last line %q, %v", line, err)
+	}
+	if err := cmd.Wait(); err != nil {
+		t.Errorf("the child ended with %v", err)
+	}
+}
+
+func TestStartHomeguard_endsWithAKilledSimulator(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("only Linux tells a process that its parent died")
+	}
+	stopped := filepath.Join(t.TempDir(), "stopped")
+	cmd, _ := startChild(t, "simulator", "homeguard | ready\n", childStopped+"="+stopped)
+	if err := cmd.Process.Kill(); err != nil {
+		t.Fatal(err)
+	}
+	waittest.For(t, "homeguard to stop", func() bool {
+		_, err := os.Stat(stopped)
+		return err == nil
+	})
+	_ = cmd.Wait() // killed
 }
 
 func parse(t *testing.T, args ...string) config {
@@ -137,10 +221,11 @@ func newWorld(t *testing.T) *world.World {
 
 func prepare(t *testing.T, dir string, keep bool) string {
 	t.Helper()
-	key, err := prepareData(t.Context(), dir, keep, newWorld(t), time.Now())
+	key, unlock, err := prepareData(t.Context(), dir, keep, newWorld(t), time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
+	unlock()
 	return key
 }
 
@@ -229,7 +314,7 @@ func TestPrepareData_refusesOthers(t *testing.T) {
 		for _, f := range files {
 			write(t, f, "mine")
 		}
-		_, err := prepareData(t.Context(), dir, keep, newWorld(t), time.Now())
+		_, _, err := prepareData(t.Context(), dir, keep, newWorld(t), time.Now())
 		if want := "refusing to delete " + dir + ": not a simulator directory"; err == nil || err.Error() != want {
 			t.Errorf("keep %v: error %v, want %s", keep, err, want)
 		}
@@ -254,12 +339,106 @@ func TestPrepareData_keeps(t *testing.T) {
 	}
 }
 
+// What a seeding cut short leaves is neither kept nor refused.
+func TestPrepareData_seedingCutShort(t *testing.T) {
+	for _, keep := range []bool{false, true} {
+		dir := t.TempDir()
+		seeding, stray := filepath.Join(dir, seedingName), filepath.Join(dir, "stray")
+		write(t, seeding, "")
+		write(t, stray, "x")
+		write(t, filepath.Join(dir, store.FileName), "half a database")
+		checkSeeded(t, dir, prepare(t, dir, keep))
+		for _, f := range []string{seeding, stray} {
+			if _, err := os.Stat(f); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("keep %v: %s is still there: %v", keep, f, err)
+			}
+		}
+	}
+}
+
+func TestPrepareData_locked(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "sim")
+	database, marker := filepath.Join(dir, store.FileName), filepath.Join(dir, markerName)
+	key, unlock, err := prepareData(t.Context(), dir, false, newWorld(t), time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unlock()
+	before := read(t, database)
+	for _, keep := range []bool{false, true} {
+		_, _, err := prepareData(t.Context(), dir, keep, newWorld(t), time.Now())
+		if want := dir + " is in use by a running simulator"; err == nil || err.Error() != want {
+			t.Errorf("keep %v: error %v, want %s", keep, err, want)
+		}
+		if read(t, database) != before || read(t, marker) != key {
+			t.Errorf("keep %v: the data changed", keep)
+		}
+	}
+	unlock()
+	if got := prepare(t, dir, true); got != key {
+		t.Errorf("key %q after the lock, want %q", got, key)
+	}
+}
+
+func TestCheckDNSFree(t *testing.T) {
+	pc, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = pc.Close() }()
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = l.Close() }()
+	for what, addr := range map[string]net.Addr{"UDP": pc.LocalAddr(), "TCP": l.Addr()} {
+		_, port, err := net.SplitHostPort(addr.String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := checkDNSFree(t.Context(), ":"+port); !errors.Is(err, syscall.EADDRINUSE) {
+			t.Errorf("%s: error %v, want address in use", what, err)
+		}
+	}
+	if err := checkDNSFree(t.Context(), ":0"); err != nil {
+		t.Errorf("free: %v", err)
+	}
+}
+
+// Nothing is deleted when the DNS port is taken.
+func TestRun_dnsPortTaken(t *testing.T) {
+	if err := traffic.Probe(newWorld(t).Devices[0].Addr); err != nil {
+		t.Skip(err)
+	}
+	dir := filepath.Join(t.TempDir(), "sim")
+	prepare(t, dir, false)
+	before := read(t, filepath.Join(dir, store.FileName))
+	pc, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = pc.Close() }()
+	cfg := parse(t, "-homeguard", os.Args[0], "-data", dir)
+	// Port 0, which the flags refuse, is free whatever else runs here.
+	cfg.http, cfg.lists = "127.0.0.1:0", "127.0.0.1:0"
+	if _, cfg.dnsPort, err = net.SplitHostPort(pc.LocalAddr().String()); err != nil {
+		t.Fatal(err)
+	}
+	err = run(t.Context(), cfg, t.Output(), t.Output())
+	if err == nil || !strings.HasPrefix(err.Error(), "-dns: ") {
+		t.Errorf("error %v, want one about -dns", err)
+	}
+	if read(t, filepath.Join(dir, store.FileName)) != before {
+		t.Error("the database changed")
+	}
+}
+
 // A database without its history must not be there for a later -keep.
 func TestPrepareData_interrupted(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "sim")
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if _, err := prepareData(ctx, dir, false, newWorld(t), time.Now()); !errors.Is(err, context.Canceled) {
+	if _, _, err := prepareData(ctx, dir, false, newWorld(t), time.Now()); !errors.Is(err, context.Canceled) {
 		t.Errorf("error %v, want context.Canceled", err)
 	}
 	if _, err := os.Stat(dir); !errors.Is(err, os.ErrNotExist) {
