@@ -13,23 +13,21 @@ import {
 } from "./api";
 import { formatRelative } from "./format";
 import {
-  Problem,
-  Remove,
-  stamped,
-  TextField,
-  useAction,
-  useSwitch,
-} from "./Lists";
-import {
   Button,
   Empty,
   ErrorBox,
   PageHead,
   Panel,
   Pill,
+  Problem,
+  Remove,
   Section,
+  stamped,
   Switch,
+  TextField,
+  useAction,
   usePoll,
+  useSwitch,
 } from "./ui";
 
 const pollEvery = 10_000;

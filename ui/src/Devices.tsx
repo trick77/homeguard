@@ -1,8 +1,8 @@
 import { useState } from "react";
 
 import { type Device, errorMessage, getDevices, muteDevice } from "./api";
-import { counted } from "./charts";
 import {
+  counted,
   formatDateTime,
   formatInteger,
   formatPercent,

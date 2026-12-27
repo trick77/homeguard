@@ -8,6 +8,8 @@ import {
   useState,
 } from "react";
 
+import { errorMessage } from "./api";
+
 export type State = "ok" | "warn" | "bad";
 
 const classes = (...names: (string | false | undefined)[]) =>
@@ -243,4 +245,169 @@ export function usePoll<T>(
   const reload = useCallback(() => setRound((n) => n + 1), []);
   const current = last.key === key ? last : undefined;
   return { data: current?.data, error: current?.error, reload };
+}
+
+export function TextField({
+  label,
+  value,
+  onChange,
+  placeholder,
+}: {
+  label: string;
+  value: string;
+  onChange: (value: string) => void;
+  placeholder?: string;
+}) {
+  return (
+    <label className="field-label grow">
+      {label}
+      <input
+        type="text"
+        className="field"
+        autoComplete="off"
+        autoCapitalize="none"
+        spellCheck={false}
+        placeholder={placeholder}
+        value={value}
+        onChange={(event) => onChange(event.target.value)}
+      />
+    </label>
+  );
+}
+
+/** "Remove", then the question with Yes and No in its place. */
+export function Remove({
+  name,
+  question,
+  busy,
+  onRemove,
+}: {
+  name: string;
+  question: string;
+  busy: boolean;
+  /** Resolves to whether it is gone. */
+  onRemove: () => Promise<boolean>;
+}) {
+  const [step, setStep] = useState<"idle" | "asking" | "declined" | "gone">(
+    "idle",
+  );
+  if (step === "idle" || step === "declined")
+    return (
+      <Button
+        variant="plain"
+        aria-label={`Remove ${name}`}
+        // The button that had the focus is gone.
+        autoFocus={step === "declined"}
+        disabled={busy}
+        onClick={() => setStep("asking")}
+      >
+        Remove
+      </Button>
+    );
+  const disabled = busy || step === "gone";
+  return (
+    <span className="inline-flex flex-wrap items-center gap-2">
+      <span className="text-[13px] text-ink-dim">{question}</span>
+      <Button
+        variant="plain"
+        disabled={disabled}
+        onClick={async () => {
+          if (await onRemove()) setStep("gone");
+        }}
+      >
+        Yes
+      </Button>
+      <Button
+        variant="plain"
+        autoFocus
+        disabled={disabled}
+        onClick={() => setStep("declined")}
+      >
+        No
+      </Button>
+    </span>
+  );
+}
+
+export interface Action {
+  busy: boolean;
+  problem: string | undefined;
+  /** Shows a problem found before anything was sent. */
+  fail: (problem: string) => void;
+  /** Resolves to whether fn went through; if not, problem says why. */
+  run: (fn: () => Promise<unknown>) => Promise<boolean>;
+}
+
+/** One call at a time and what went wrong with the last one. */
+export function useAction(): Action {
+  const [busy, setBusy] = useState(false);
+  const [problem, setProblem] = useState<string>();
+  return {
+    busy,
+    problem,
+    fail: setProblem,
+    run: async (fn) => {
+      setBusy(true);
+      setProblem(undefined);
+      try {
+        await fn();
+        return true;
+      } catch (error) {
+        setProblem(errorMessage(error));
+        return false;
+      } finally {
+        setBusy(false);
+      }
+    },
+  };
+}
+
+/** On a line of its own, in a row as well. */
+export function Problem({ of }: { of: Action }): ReactNode {
+  return (
+    of.problem && (
+      <div className="mt-3 basis-full">
+        <ErrorBox>{of.problem}</ErrorBox>
+      </div>
+    )
+  );
+}
+
+let ticks = 0;
+
+/** The answer with the moment it was asked for, on useSwitch's clock. */
+export async function stamped<T>(
+  answer: Promise<T>,
+): Promise<{ value: T; at: number }> {
+  const at = ++ticks;
+  return { value: await answer, at };
+}
+
+/**
+ * A switch that moves at once and goes back when the call fails. An answer
+ * asked for before the call was through still holds the old state: until a
+ * later one arrives, the switch shows what was sent.
+ */
+export function useSwitch(
+  enabled: boolean,
+  /** Of the answer enabled comes from. */
+  at: number,
+  action: Action,
+  {
+    send,
+    onDone,
+  }: { send: (enabled: boolean) => Promise<void>; onDone: () => void },
+) {
+  const [sent, setSent] = useState<{ enabled: boolean; doneAt: number }>();
+  return {
+    checked: sent && at < sent.doneAt ? sent.enabled : enabled,
+    disabled: action.busy,
+    onChange: async (next: boolean) => {
+      setSent({ enabled: next, doneAt: Infinity });
+      if (await action.run(() => send(next))) {
+        setSent({ enabled: next, doneAt: ++ticks });
+        onDone();
+      } else setSent(undefined);
+    },
+  };
 }

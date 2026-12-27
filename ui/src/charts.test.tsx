@@ -1,7 +1,7 @@
 import { render, screen } from "@testing-library/react";
 
 import type { HourCounts } from "./api";
-import { counted, HoursChart } from "./charts";
+import { HoursChart } from "./charts";
 
 const hours = (change: (index: number) => Partial<HourCounts> = () => ({})) =>
   Array.from({ length: 24 }, (_, index): HourCounts => ({
@@ -17,12 +17,6 @@ const heights = (container: HTMLElement, fill: string) =>
   [...container.querySelectorAll(`rect.${fill}`)].map((rect) =>
     Number(rect.getAttribute("height")),
   );
-
-test("counted", () => {
-  expect(counted(1, "ad")).toBe("1 ad");
-  expect(counted(0, "ad")).toBe("0 ads");
-  expect(counted(1_200, "query", "queries")).toBe("1,200 queries");
-});
 
 test("draws a bar with its numbers for every hour", () => {
   const { container } = render(

@@ -1,4 +1,4 @@
-import { type FormEvent, type ReactNode, useEffect, useState } from "react";
+import { type FormEvent, useEffect, useState } from "react";
 
 import {
   addList,
@@ -27,9 +27,15 @@ import {
   PageHead,
   Panel,
   Pill,
+  Problem,
+  Remove,
   Section,
+  stamped,
   Switch,
+  TextField,
+  useAction,
   usePoll,
+  useSwitch,
 } from "./ui";
 
 const pollEvery = 10_000;
@@ -179,7 +185,7 @@ function ListRow({
         {list.error && (
           <p className="name text-[13px] text-ochre">
             Last download failed: {list.error}
-            {list.updatedAt && (
+            {toggle.checked && list.updatedAt && (
               <>
                 {/[.!?]$/.test(list.error) ? " " : ". "}
                 The copy from {formatDateTime(list.updatedAt)} stays active.
@@ -303,10 +309,11 @@ function OwnDomains() {
       <p className="text-muted">Loading …</p>
     );
 
-  // Busy until the rules are read back: the next change sends the full body
-  // and must build on this one.
-  const change = (next: Rules) =>
+  // A change sends the full body: it builds on the rules as they are now, or
+  // one written elsewhere meanwhile (an incident's "Allow name") is lost.
+  const change = (apply: (current: Rules) => Rules) =>
     action.run(async () => {
+      const next = apply(await getRules());
       await putRules(next);
       setRules(next);
       setRules(await getRules());
@@ -323,19 +330,20 @@ function OwnDomains() {
       verb={verb}
       domains={rules[list]}
       busy={action.busy}
-      onAdd={async (domain) =>
-        rules[list].includes(domain) ||
-        change({
-          ...rules,
-          [list]: [...rules[list], domain],
-          [other]: rules[other].filter((entry) => entry !== domain),
-        })
+      onAdd={(domain) =>
+        change((current) => ({
+          ...current,
+          [list]: current[list].includes(domain)
+            ? current[list]
+            : [...current[list], domain],
+          [other]: current[other].filter((entry) => entry !== domain),
+        }))
       }
       onRemove={(domain) =>
-        void change({
-          ...rules,
-          [list]: rules[list].filter((entry) => entry !== domain),
-        })
+        void change((current) => ({
+          ...current,
+          [list]: current[list].filter((entry) => entry !== domain),
+        }))
       }
     />
   );
@@ -481,171 +489,4 @@ function verdict({ domain, blocked, rule, source }: DomainLookup): string {
   return rule
     ? `${domain} is always allowed.`
     : `${domain} is not on any list.`;
-}
-
-/* Shared with Settings. */
-
-export function TextField({
-  label,
-  value,
-  onChange,
-  placeholder,
-}: {
-  label: string;
-  value: string;
-  onChange: (value: string) => void;
-  placeholder?: string;
-}) {
-  return (
-    <label className="field-label grow">
-      {label}
-      <input
-        type="text"
-        className="field"
-        autoComplete="off"
-        autoCapitalize="none"
-        spellCheck={false}
-        placeholder={placeholder}
-        value={value}
-        onChange={(event) => onChange(event.target.value)}
-      />
-    </label>
-  );
-}
-
-/** "Remove", then the question with Yes and No in its place. */
-export function Remove({
-  name,
-  question,
-  busy,
-  onRemove,
-}: {
-  name: string;
-  question: string;
-  busy: boolean;
-  /** Resolves to whether it is gone. */
-  onRemove: () => Promise<boolean>;
-}) {
-  const [step, setStep] = useState<"idle" | "asking" | "declined" | "gone">(
-    "idle",
-  );
-  if (step === "idle" || step === "declined")
-    return (
-      <Button
-        variant="plain"
-        aria-label={`Remove ${name}`}
-        // The button that had the focus is gone.
-        autoFocus={step === "declined"}
-        disabled={busy}
-        onClick={() => setStep("asking")}
-      >
-        Remove
-      </Button>
-    );
-  const disabled = busy || step === "gone";
-  return (
-    <span className="inline-flex flex-wrap items-center gap-2">
-      <span className="text-[13px] text-ink-dim">{question}</span>
-      <Button
-        variant="plain"
-        disabled={disabled}
-        onClick={async () => {
-          if (await onRemove()) setStep("gone");
-        }}
-      >
-        Yes
-      </Button>
-      <Button
-        variant="plain"
-        autoFocus
-        disabled={disabled}
-        onClick={() => setStep("declined")}
-      >
-        No
-      </Button>
-    </span>
-  );
-}
-
-export interface Action {
-  busy: boolean;
-  problem: string | undefined;
-  /** Shows a problem found before anything was sent. */
-  fail: (problem: string) => void;
-  /** Resolves to whether fn went through; if not, problem says why. */
-  run: (fn: () => Promise<unknown>) => Promise<boolean>;
-}
-
-/** One call at a time and what went wrong with the last one. */
-export function useAction(): Action {
-  const [busy, setBusy] = useState(false);
-  const [problem, setProblem] = useState<string>();
-  return {
-    busy,
-    problem,
-    fail: setProblem,
-    run: async (fn) => {
-      setBusy(true);
-      setProblem(undefined);
-      try {
-        await fn();
-        return true;
-      } catch (error) {
-        setProblem(errorMessage(error));
-        return false;
-      } finally {
-        setBusy(false);
-      }
-    },
-  };
-}
-
-/** On a line of its own, in a row as well. */
-export function Problem({ of }: { of: Action }): ReactNode {
-  return (
-    of.problem && (
-      <div className="mt-3 basis-full">
-        <ErrorBox>{of.problem}</ErrorBox>
-      </div>
-    )
-  );
-}
-
-let ticks = 0;
-
-/** The answer with the moment it was asked for, on useSwitch's clock. */
-export async function stamped<T>(
-  answer: Promise<T>,
-): Promise<{ value: T; at: number }> {
-  const at = ++ticks;
-  return { value: await answer, at };
-}
-
-/**
- * A switch that moves at once and goes back when the call fails. An answer
- * asked for before the call was through still holds the old state: until a
- * later one arrives, the switch shows what was sent.
- */
-export function useSwitch(
-  enabled: boolean,
-  /** Of the answer enabled comes from. */
-  at: number,
-  action: Action,
-  {
-    send,
-    onDone,
-  }: { send: (enabled: boolean) => Promise<void>; onDone: () => void },
-) {
-  const [sent, setSent] = useState<{ enabled: boolean; doneAt: number }>();
-  return {
-    checked: sent && at < sent.doneAt ? sent.enabled : enabled,
-    disabled: action.busy,
-    onChange: async (next: boolean) => {
-      setSent({ enabled: next, doneAt: Infinity });
-      if (await action.run(() => send(next))) {
-        setSent({ enabled: next, doneAt: ++ticks });
-        onDone();
-      } else setSent(undefined);
-    },
-  };
 }

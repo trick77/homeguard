@@ -42,7 +42,7 @@ const lookups: Record<string, Omit<DomainLookup, "domain">> = {
     blocked: true,
     rule: "own.example",
     source: "block",
-    class: "ads",
+    class: "",
   },
   "good.example": {
     blocked: false,
@@ -235,12 +235,19 @@ test("a switch goes back when the call fails", async () => {
 
 test("a failed download names the copy that stays", async () => {
   stubBackend([
-    list(1, { error: "timeout", updatedAt: "2020-03-04T12:00:00Z" }),
-    list(2, { error: "not found", updatedAt: null }),
+    list(1, {
+      enabled: true,
+      error: "timeout",
+      updatedAt: "2020-03-04T12:00:00Z",
+    }),
+    list(2, { enabled: true, error: "not found", updatedAt: null }),
+    list(3, { error: "refused", updatedAt: "2020-03-04T12:00:00Z" }),
   ]);
   render(<Lists />);
-  await title("No list is on.");
-  const [kept, never] = section("Threats");
+  await title(/^2 lists on/);
+  const [kept, never, off] = section("Threats");
+  expect(off).toHaveTextContent("Last download failed: refused");
+  expect(off).not.toHaveTextContent("stays active");
   expect(kept).toHaveTextContent(
     /Last download failed: timeout\. The copy from 4 Mar 2020 \d\d:\d\d stays active\./,
   );
@@ -345,6 +352,28 @@ test("own domains are sent in full and stand on one list only", async () => {
   ]);
 });
 
+test("a change of the own domains keeps a rule written elsewhere", async () => {
+  const backend = stubBackend([list(1)], { allow: ["a.example"], block: [] });
+  render(<Lists />);
+  await screen.findByText("a.example");
+  backend.rules = { allow: ["a.example", "elsewhere.example"], block: [] };
+  press("Remove a.example");
+  expect(await screen.findByText("elsewhere.example")).toBeInTheDocument();
+  expect(screen.queryByText("a.example")).not.toBeInTheDocument();
+
+  // Already there: not a second time.
+  const [allow] = ownDomains().getAllByLabelText("Domain");
+  await waitFor(() =>
+    expect(screen.getByRole("button", { name: "Allow domain" })).toBeEnabled(),
+  );
+  type(allow!, "elsewhere.example");
+  press("Allow domain");
+  await waitFor(() => expect(allow).toHaveValue(""));
+  expect(backend.sent("PUT rules")).toEqual(
+    Array(2).fill({ allow: ["elsewhere.example"], block: [] }),
+  );
+});
+
 test("a refused change of the own domains leaves them as they were", async () => {
   const backend = stubBackend([list(1)], { allow: ["a.example"], block: [] });
   backend.failing.add("PUT rules");
@@ -383,7 +412,7 @@ test.each([
   [
     "own.example",
     "own.example is blocked by your own domains (rule own.example)",
-    "Ads & tracking",
+    "",
   ],
   ["good.example", "good.example is always allowed.", ""],
   ["new.example", "new.example is not on any list.", ""],
@@ -392,10 +421,9 @@ test.each([
   render(<Lists />);
   type(screen.getByLabelText("Name"), name);
   press("Check");
-  expect((await screen.findByText(sentence)).parentElement).toHaveTextContent(
-    sentence + pill,
-    { normalizeWhitespace: true },
-  );
+  // Exact: without a class there is no pill.
+  const line = (await screen.findByText(sentence)).parentElement!;
+  expect(line.textContent).toBe(sentence + pill);
 });
 
 test("a check without a name or an answer says so", async () => {
