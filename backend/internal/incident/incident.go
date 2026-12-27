@@ -1,0 +1,367 @@
+// Package incident turns threat-blocked queries into incidents, one per device and name, and notifies the configured
+// channels about them. Ads never raise one.
+package incident
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/netip"
+	"net/url"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/trick77/ship/kit/logging"
+	"github.com/trick77/toolkit/notify"
+
+	"github.com/trick77/homeguard/internal/event"
+	"github.com/trick77/homeguard/internal/store"
+)
+
+const (
+	queueSize = 1024
+	// renotifyAfter keeps a device that asks every minute from sending a message every minute.
+	renotifyAfter = 6 * time.Hour
+	staleAfter    = 3 * 24 * time.Hour
+	staleInterval = time.Hour
+	// drainTimeout bounds the work on threats still queued at shutdown.
+	drainTimeout  = 5 * time.Second
+	handleTimeout = 10 * time.Second // of one threat
+
+	maxDeviceText = 64
+	maxNameText   = 253 // a whole domain name
+	timeFormat    = "2006-01-02 15:04 MST"
+)
+
+// ErrNotFound is an incident, device or channel that does not exist.
+var ErrNotFound = errors.New("not found")
+
+// Options configures a Tracker.
+type Options struct {
+	DB  *sql.DB
+	Log *slog.Logger
+	// Device returns the device of an address.
+	Device func(ctx context.Context, ip netip.Addr, at time.Time) (int64, error)
+	// Key encrypts the channel URLs, 32 bytes.
+	Key []byte
+	// Send sends m to a channel URL, nil for notify.
+	Send func(ctx context.Context, url string, m notify.Message) error
+	// RulesChanged is called after Allow wrote a rule, so that the caller reloads the filter. May be nil.
+	RulesChanged func()
+	Now          func() time.Time // nil for time.Now
+}
+
+// Tracker is an event.Recorder. Safe for concurrent use.
+type Tracker struct {
+	opt     Options
+	box     box
+	queue   chan event.Event
+	dropped atomic.Uint64
+	wake    chan struct{} // tells the delivery loop that there is something new
+	unsaved *outcome      // belongs to deliverNext
+}
+
+var _ event.Recorder = (*Tracker)(nil)
+
+// New returns a Tracker that does nothing until Run.
+func New(o Options) (*Tracker, error) {
+	b, err := newBox(o.Key)
+	if err != nil {
+		return nil, err
+	}
+	if o.Send == nil {
+		o.Send = sendNotify
+	}
+	if o.Now == nil {
+		o.Now = time.Now
+	}
+	return &Tracker{opt: o, box: b, queue: make(chan event.Event, queueSize), wake: make(chan struct{}, 1)}, nil
+}
+
+// Record queues a blocked threat for Run and ignores every other event. With a full queue the event is dropped: the
+// caller is answering a DNS query.
+func (t *Tracker) Record(e event.Event) {
+	if e.Result != event.ThreatBlocked {
+		return
+	}
+	select {
+	case t.queue <- e:
+	default:
+		t.dropped.Add(1) // logged by Run, a line per event would only add to the load
+	}
+}
+
+// Dropped is how many threats were lost to a full queue.
+func (t *Tracker) Dropped() uint64 { return t.dropped.Load() }
+
+// Run handles recorded threats, sends due notifications and looks for stale lists until ctx ends. The threats queued
+// by then are still handled, their notifications go out after the next start.
+func (t *Tracker) Run(ctx context.Context) {
+	var wg sync.WaitGroup
+	defer wg.Wait()
+	wg.Go(func() { t.deliverLoop(ctx) })
+
+	// No check at the start: after days without power every list is stale until its download, which starts now too.
+	stale := time.NewTicker(staleInterval)
+	defer stale.Stop()
+	var logged uint64
+	logDropped := func() {
+		if n := t.Dropped(); n != logged {
+			t.opt.Log.Warn("threats dropped, the queue was full", "dropped", n-logged)
+			logged = n
+		}
+	}
+	defer logDropped()
+	for {
+		select {
+		case <-ctx.Done():
+			t.drain(ctx)
+			return
+		case e := <-t.queue:
+			t.handleLogged(ctx, e)
+			if len(t.queue) == 0 {
+				logDropped()
+			}
+		case <-stale.C:
+			logDropped()
+			if err := t.checkStale(ctx, t.opt.Now()); err != nil && ctx.Err() == nil {
+				t.opt.Log.Error("looking for stale lists failed", logging.Err(err))
+			}
+		}
+	}
+}
+
+func (t *Tracker) drain(ctx context.Context) {
+	deadline := time.Now().Add(drainTimeout)
+	for time.Now().Before(deadline) {
+		select {
+		case e := <-t.queue:
+			t.handleLogged(ctx, e)
+		default:
+			return
+		}
+	}
+}
+
+func (t *Tracker) handleLogged(ctx context.Context, e event.Event) {
+	// Taken from the queue already, a shutdown in between would lose it.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), handleTimeout)
+	defer cancel()
+	if err := t.handle(ctx, e, t.opt.Now()); err != nil {
+		t.opt.Log.Error("recording a threat failed", logging.Err(err))
+	}
+}
+
+// handle counts a threat on the open incident of its device and indicator, or opens one, and queues the notification.
+func (t *Tracker) handle(ctx context.Context, e event.Event, now time.Time) error {
+	at := e.Time
+	if at.IsZero() {
+		at = now
+	}
+	deviceID, err := t.opt.Device(ctx, e.Client, at)
+	if err != nil {
+		return fmt.Errorf("find device: %w", err)
+	}
+	indicator := e.Rule
+	if indicator == "" {
+		indicator = e.Name
+	}
+	var queued int64
+	err = t.tx(ctx, "track incident", func(tx *sql.Tx) error {
+		var allowed bool
+		// Queued before Allow, handled after it: it must not open the incident again.
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM rule WHERE domain = ? AND action = ?)`,
+			indicator, store.ActionAllow).Scan(&allowed); err != nil || allowed {
+			return err
+		}
+		var id int64
+		if err := tx.QueryRowContext(ctx, `INSERT INTO incident (device_id, indicator, list_id, class, state, count, first_seen, last_seen)
+			VALUES (?1, ?2, ?3, ?4, ?5, 1, ?6, ?6)
+			ON CONFLICT (device_id, indicator) WHERE state = 'open'
+			DO UPDATE SET count = count + 1, last_seen = max(last_seen, excluded.last_seen)
+			RETURNING id`,
+			deviceID, indicator, sql.NullInt64{Int64: e.ListID, Valid: e.ListID != 0}, store.ClassThreat,
+			store.IncidentOpen, at.UnixMilli()).Scan(&id); err != nil {
+			return err
+		}
+		var (
+			name            string
+			muted, notified sql.NullInt64
+		)
+		if err := tx.QueryRowContext(ctx, `SELECT name, muted_until,
+			(SELECT max(notified_at) FROM incident WHERE device_id = device.id AND indicator = ?)
+			FROM device WHERE id = ?`, indicator, deviceID).Scan(&name, &muted, &notified); err != nil {
+			return err
+		}
+		if muted.Valid && muted.Int64 > now.UnixMilli() {
+			return nil
+		}
+		// Abs: after the clock was set back, a time far in the future must not silence the device until then.
+		if notified.Valid && now.Sub(time.UnixMilli(notified.Int64)).Abs() < renotifyAfter {
+			return nil
+		}
+		// Devices choose their names themselves, and the asked name is the attacker's.
+		device := notify.Plain(name, maxDeviceText)
+		if device == "" {
+			device = e.Client.String()
+		}
+		queued, err = queueDeliveries(ctx, tx, store.DeliveryIncident, id,
+			"Threat blocked on "+device,
+			fmt.Sprintf("%s asked for %s at %s. The name is on a threat list and was blocked.",
+				device, notify.Plain(e.Name, maxNameText), at.Local().Format(timeFormat)), now)
+		if err != nil || queued == 0 {
+			return err
+		}
+		_, err = tx.ExecContext(ctx, `UPDATE incident SET notified_at = ? WHERE id = ?`, now.UnixMilli(), id)
+		return err
+	})
+	if err == nil && queued > 0 {
+		t.wakeDelivery()
+	}
+	return err
+}
+
+// checkStale notifies once about every list in use that stopped updating. Never loaded ones are left out: the user
+// just added them and sees their error.
+func (t *Tracker) checkStale(ctx context.Context, now time.Time) error {
+	cutoff := now.Add(-staleAfter).UnixMilli()
+	var queued int64
+	err := t.tx(ctx, "check stale lists", func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, `UPDATE list SET stale_notified = 0
+			WHERE stale_notified = 1 AND updated_at >= ?`, cutoff); err != nil {
+			return err
+		}
+		stale, err := staleLists(ctx, tx, cutoff)
+		if err != nil {
+			return err
+		}
+		for _, l := range stale {
+			n, err := queueDeliveries(ctx, tx, store.DeliveryStaleList, nil,
+				"A blocklist has not updated for 3 days",
+				fmt.Sprintf("The list from %s last updated on %s. Its last copy stays in use.",
+					host(l.url), time.UnixMilli(l.updated).Format(timeFormat)), now)
+			if err != nil {
+				return err
+			}
+			queued += n
+			if _, err := tx.ExecContext(ctx, `UPDATE list SET stale_notified = 1 WHERE id = ?`, l.id); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err == nil && queued > 0 {
+		t.wakeDelivery()
+	}
+	return err
+}
+
+type staleList struct {
+	id, updated int64
+	url         string
+}
+
+func staleLists(ctx context.Context, tx *sql.Tx, cutoff int64) ([]staleList, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT id, url, updated_at FROM list
+		WHERE enabled = 1 AND stale_notified = 0 AND updated_at < ? ORDER BY id`, cutoff)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var out []staleList
+	for rows.Next() {
+		var l staleList
+		if err := rows.Scan(&l.id, &l.url, &l.updated); err != nil {
+			return nil, err
+		}
+		out = append(out, l)
+	}
+	return out, rows.Err()
+}
+
+// host is all of a list's URL that goes into a message: the rest can hold a paid list's key.
+func host(rawURL string) string {
+	u, err := url.Parse(rawURL)
+	if err != nil || u.Hostname() == "" {
+		return "an unknown host"
+	}
+	return notify.Plain(u.Hostname(), maxNameText)
+}
+
+// Resolve closes an incident; the next hit opens a new one. Resolving it again changes nothing.
+func (t *Tracker) Resolve(ctx context.Context, id int64) error {
+	err := affected(t.opt.DB.ExecContext(ctx, `UPDATE incident SET state = ?, resolved_at = coalesce(resolved_at, ?)
+		WHERE id = ?`, store.IncidentResolved, t.opt.Now().UnixMilli(), id))
+	if err != nil {
+		return fmt.Errorf("resolve incident: %w", err)
+	}
+	return nil
+}
+
+// Allow writes an allow rule for an incident's indicator and closes the open incidents about it on every device.
+func (t *Tracker) Allow(ctx context.Context, id int64) error {
+	err := t.tx(ctx, "allow incident", func(tx *sql.Tx) error {
+		var indicator string
+		err := tx.QueryRowContext(ctx, `SELECT indicator FROM incident WHERE id = ?`, id).Scan(&indicator)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		}
+		if err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO rule (domain, action) VALUES (?, ?)
+			ON CONFLICT (domain) DO UPDATE SET action = excluded.action`, indicator, store.ActionAllow); err != nil {
+			return err
+		}
+		_, err = tx.ExecContext(ctx, `UPDATE incident SET state = ?, resolved_at = ? WHERE indicator = ? AND state = ?`,
+			store.IncidentResolved, t.opt.Now().UnixMilli(), indicator, store.IncidentOpen)
+		return err
+	})
+	if err == nil && t.opt.RulesChanged != nil {
+		t.opt.RulesChanged()
+	}
+	return err
+}
+
+// Mute stops notifications about a device for d, 0 starts them again. Its incidents are counted all the same.
+func (t *Tracker) Mute(ctx context.Context, deviceID int64, d time.Duration) error {
+	until := sql.NullInt64{Int64: t.opt.Now().Add(d).UnixMilli(), Valid: d > 0}
+	if err := affected(t.opt.DB.ExecContext(ctx, `UPDATE device SET muted_until = ? WHERE id = ?`, until, deviceID)); err != nil {
+		return fmt.Errorf("mute device: %w", err)
+	}
+	return nil
+}
+
+// tx runs f in a transaction, what names it in the error.
+func (t *Tracker) tx(ctx context.Context, what string, f func(*sql.Tx) error) error {
+	tx, err := t.opt.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("%s: %w", what, err)
+	}
+	defer func() { _ = tx.Rollback() }() // no-op after the commit
+	if err := f(tx); err != nil {
+		return fmt.Errorf("%s: %w", what, err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("%s: %w", what, err)
+	}
+	return nil
+}
+
+// affected is ErrNotFound for a statement that matched no row.
+func affected(res sql.Result, err error) error {
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}

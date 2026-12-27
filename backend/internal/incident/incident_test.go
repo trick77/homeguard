@@ -1,0 +1,660 @@
+package incident
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"log/slog"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/trick77/ship/kit/waittest"
+	"github.com/trick77/toolkit/notify"
+
+	"github.com/trick77/homeguard/internal/event"
+	"github.com/trick77/homeguard/internal/store"
+)
+
+const (
+	urlA = "ntfy://alice:s3cr3tpass@ntfy.example/topic-aaaa"
+	urlB = "ntfy://ntfy.example/bbb"
+)
+
+var (
+	t0      = time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)
+	laptop4 = netip.MustParseAddr("192.0.2.1")
+	laptop6 = netip.MustParseAddr("2001:db8::1")
+	tv      = netip.MustParseAddr("192.0.2.2")
+	// laptop is device 1 under both its addresses.
+	devices = map[netip.Addr]int64{laptop4: 1, laptop6: 1, tv: 2}
+)
+
+type message struct {
+	url string
+	notify.Message
+}
+
+// fixture is a tracker on a real database with a clock that only moves by hand and channels that only remember.
+type fixture struct {
+	*Tracker
+	t   *testing.T
+	st  *store.Store
+	dir string
+	log *bytes.Buffer // read it only without Run
+
+	mu           sync.Mutex
+	now          time.Time
+	sent         []message
+	attempts     map[string]int
+	fail         map[string]error
+	onSend       func()
+	rulesChanged int
+}
+
+func newFixture(t *testing.T) *fixture {
+	t.Helper()
+	f := &fixture{t: t, dir: t.TempDir(), log: &bytes.Buffer{}, now: t0,
+		attempts: map[string]int{}, fail: map[string]error{}}
+	st, err := store.Open(t.Context(), filepath.Join(f.dir, store.FileName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	f.st = st
+	f.exec(`INSERT INTO device (id, name, first_seen, last_seen) VALUES (1, 'laptop', 1, 1), (2, '', 1, 1)`)
+	f.Tracker = f.tracker(bytes.Repeat([]byte{7}, 32))
+	return f
+}
+
+func (f *fixture) tracker(key []byte) *Tracker {
+	f.t.Helper()
+	tr, err := New(Options{
+		DB:  f.st.DB,
+		Log: slog.New(slog.NewTextHandler(f.log, nil)),
+		Device: func(_ context.Context, ip netip.Addr, _ time.Time) (int64, error) {
+			id, ok := devices[ip]
+			if !ok {
+				return 0, errors.New("unknown address")
+			}
+			return id, nil
+		},
+		Key: key,
+		Send: func(_ context.Context, url string, m notify.Message) error {
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			f.attempts[url]++
+			if f.onSend != nil {
+				f.onSend()
+			}
+			if err := f.fail[url]; err != nil {
+				return err
+			}
+			f.sent = append(f.sent, message{url, m})
+			return nil
+		},
+		RulesChanged: func() { f.rulesChanged++ },
+		Now: func() time.Time {
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			return f.now
+		},
+	})
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	return tr
+}
+
+func (f *fixture) exec(query string, args ...any) {
+	f.t.Helper()
+	if _, err := f.st.DB.ExecContext(f.t.Context(), query, args...); err != nil {
+		f.t.Fatalf("%s: %v", query, err)
+	}
+}
+
+func (f *fixture) count(want int, query string, args ...any) {
+	f.t.Helper()
+	var got int
+	if err := f.st.DB.QueryRowContext(f.t.Context(), query, args...).Scan(&got); err != nil || got != want {
+		f.t.Errorf("%s %v = %d, %v, want %d", query, args, got, err, want)
+	}
+}
+
+func (f *fixture) ok(err error) {
+	f.t.Helper()
+	if err != nil {
+		f.t.Fatal(err)
+	}
+}
+
+func (f *fixture) channel(name, url string) Channel {
+	f.t.Helper()
+	c, err := f.AddChannel(f.t.Context(), name, url)
+	f.ok(err)
+	return c
+}
+
+// process does what Run does with the events recorded so far.
+func (f *fixture) process() {
+	f.t.Helper()
+	for len(f.queue) > 0 {
+		f.ok(f.handle(f.t.Context(), <-f.queue, f.now))
+	}
+}
+
+// deliver sends all that is due.
+func (f *fixture) deliver() {
+	f.t.Helper()
+	for {
+		more, err := f.deliverNext(f.t.Context(), f.now)
+		f.ok(err)
+		if !more {
+			return
+		}
+	}
+}
+
+func (f *fixture) hit(client netip.Addr, rule string) {
+	f.t.Helper()
+	f.Record(threat(client, rule, f.now))
+	f.process()
+	f.deliver()
+}
+
+func threat(client netip.Addr, rule string, at time.Time) event.Event {
+	return event.Event{Time: at, Client: client, Name: "www." + rule, Rule: rule, ListID: 3, Result: event.ThreatBlocked}
+}
+
+func (f *fixture) sentTo(url string) int {
+	n := 0
+	for _, m := range f.sent {
+		if m.url == url {
+			n++
+		}
+	}
+	return n
+}
+
+func (f *fixture) wantSent(a, b int) {
+	f.t.Helper()
+	if gotA, gotB := f.sentTo(urlA), f.sentTo(urlB); gotA != a || gotB != b {
+		f.t.Errorf("sent %d and %d messages, want %d and %d", gotA, gotB, a, b)
+	}
+}
+
+func TestNewRefusesKey(t *testing.T) {
+	for _, n := range []int{0, 16, 31, 33} {
+		if _, err := New(Options{Key: make([]byte, n)}); err == nil {
+			t.Errorf("took a key of %d bytes", n)
+		}
+	}
+}
+
+func TestThreatNotifiesEveryChannelOnce(t *testing.T) {
+	f := newFixture(t)
+	f.channel("a", urlA)
+	f.channel("b", urlB)
+	off := f.channel("off", "ntfy://ntfy.example/switched-off")
+	f.ok(f.SetChannelEnabled(t.Context(), off.ID, false))
+	f.hit(laptop4, "bad.example")
+	f.deliver()
+	f.wantSent(1, 1)
+	if len(f.sent) != 2 {
+		t.Fatalf("sent %d messages, want 2", len(f.sent))
+	}
+	m := f.sent[0]
+	if m.Title != "Threat blocked on laptop" || m.Severity != notify.High ||
+		!strings.Contains(m.Body, "laptop") || !strings.Contains(m.Body, notify.Plain("www.bad.example", 100)) {
+		t.Errorf("message = %+v", m)
+	}
+	f.count(1, `SELECT count(*) FROM incident WHERE device_id = 1 AND indicator = 'bad.example' AND list_id = 3
+		AND class = 'threat' AND state = 'open' AND count = 1 AND notified_at = ?`, t0.UnixMilli())
+	f.count(2, `SELECT count(*) FROM delivery WHERE state = 'sent' AND sent_at = ?`, t0.UnixMilli())
+
+	// A device without a name goes by its address, an event without a rule by the asked name.
+	f.Record(event.Event{Client: tv, Name: "worse.example", Result: event.ThreatBlocked})
+	f.process()
+	f.deliver()
+	if m := f.sent[len(f.sent)-1]; m.Title != "Threat blocked on 192.0.2.2" {
+		t.Errorf("title = %q", m.Title)
+	}
+	f.count(1, `SELECT count(*) FROM incident WHERE indicator = 'worse.example' AND list_id IS NULL AND first_seen = ?`,
+		t0.UnixMilli())
+}
+
+func TestAdsAreIgnored(t *testing.T) {
+	f := newFixture(t)
+	f.channel("a", urlA)
+	ad := threat(laptop4, "ads.example", t0)
+	ad.Result = event.AdBlocked
+	f.Record(ad)
+	ad.Result = event.Allowed
+	f.Record(ad)
+	f.hit(laptop4, "bad.example") // queued behind them: once it is through, they would be too
+	f.count(1, `SELECT count(*) FROM incident`)
+	f.count(1, `SELECT count(*) FROM incident WHERE indicator = 'bad.example'`)
+	f.wantSent(1, 0)
+}
+
+func TestRepeatsAndRenotify(t *testing.T) {
+	f := newFixture(t)
+	f.channel("a", urlA)
+	f.hit(laptop4, "bad.example")
+	f.now = t0.Add(renotifyAfter - time.Minute)
+	f.hit(laptop6, "bad.example") // the same device under another address
+	f.count(1, `SELECT count(*) FROM incident`)
+	f.count(1, `SELECT count(*) FROM incident WHERE count = 2 AND first_seen = ? AND last_seen = ?`,
+		t0.UnixMilli(), f.now.UnixMilli())
+	f.wantSent(1, 0)
+	f.now = t0.Add(renotifyAfter)
+	f.hit(laptop4, "bad.example")
+	f.count(1, `SELECT count(*) FROM incident WHERE count = 3 AND notified_at = ?`, f.now.UnixMilli())
+	f.wantSent(2, 0)
+}
+
+func TestFailingChannelIsRetriedAlone(t *testing.T) {
+	f := newFixture(t)
+	f.channel("a", urlA)
+	b := f.channel("b", urlB)
+	f.fail[urlB] = errors.New("POST " + urlB + "\nserver said bbb is gone")
+	f.hit(laptop4, "bad.example")
+	f.wantSent(1, 0)
+	if strings.Contains(f.log.String(), "bbb") {
+		t.Errorf("the log quotes the URL: %s", f.log)
+	}
+	f.count(0, `SELECT count(*) FROM delivery WHERE error LIKE '%bbb%'`)
+	f.count(1, `SELECT count(*) FROM channel WHERE id = ? AND last_result = 'failed' AND last_error LIKE '%is gone'
+		AND last_error NOT LIKE '%bbb%'`, b.ID)
+
+	f.deliver() // not due yet
+	if f.attempts[urlB] != 1 {
+		t.Errorf("%d attempts before the backoff, want 1", f.attempts[urlB])
+	}
+	f.now = t0.Add(time.Minute)
+	delete(f.fail, urlB)
+	f.deliver()
+	f.wantSent(1, 1)
+	f.count(1, `SELECT count(*) FROM channel WHERE id = ? AND last_result = 'ok' AND last_error = '' AND last_at = ?`,
+		b.ID, f.now.UnixMilli())
+	f.now = t0.Add(48 * time.Hour)
+	f.deliver()
+	f.wantSent(1, 1)
+}
+
+func TestBackoffAndGivingUp(t *testing.T) {
+	f := newFixture(t)
+	f.channel("a", urlA)
+	f.fail[urlA] = errors.New("down")
+	f.hit(laptop4, "bad.example")
+	var waits []time.Duration
+	for range 100 {
+		wait, err := f.untilNext(t.Context(), f.now)
+		f.ok(err)
+		if wait > pollInterval {
+			t.Fatalf("wait %s is over %s", wait, pollInterval)
+		}
+		var next int64
+		if f.st.DB.QueryRowContext(t.Context(), `SELECT next_at FROM delivery WHERE state = 'pending'`).Scan(&next) != nil {
+			break
+		}
+		waits = append(waits, time.UnixMilli(next).Sub(f.now))
+		f.now = time.UnixMilli(next)
+		f.deliver()
+	}
+	want := []time.Duration{1, 2, 4, 8, 16, 32, 60, 60}
+	for i := range want {
+		want[i] *= time.Minute
+	}
+	if len(waits) < len(want) || !slices.Equal(waits[:len(want)], want) {
+		t.Errorf("waits = %v, want them to start with %v", waits, want)
+	}
+	f.count(1, `SELECT count(*) FROM delivery WHERE state = 'failed' AND error = 'down'`)
+	if age := f.now.Sub(t0); age < giveUpAfter || age > giveUpAfter+maxBackoff {
+		t.Errorf("gave up after %s", age)
+	}
+	n := f.attempts[urlA]
+	f.now = f.now.Add(48 * time.Hour)
+	f.deliver()
+	if f.attempts[urlA] != n {
+		t.Error("tried again after giving up")
+	}
+}
+
+// A sent message whose outcome could not be written is noted later, not sent again.
+func TestUnsavedOutcomeIsNotResent(t *testing.T) {
+	f := newFixture(t)
+	f.channel("a", urlA)
+	f.exec(`CREATE TRIGGER broken BEFORE UPDATE ON delivery BEGIN SELECT RAISE(ABORT, 'disk full'); END`)
+	f.Record(threat(laptop4, "bad.example", t0))
+	f.process()
+	for range 2 {
+		if _, err := f.deliverNext(t.Context(), f.now); err == nil {
+			t.Fatal("the failed write went unnoticed")
+		}
+	}
+	f.exec(`DROP TRIGGER broken`)
+	f.deliver()
+	f.wantSent(1, 0)
+	f.count(1, `SELECT count(*) FROM delivery WHERE state = 'sent'`)
+}
+
+func TestShutdownDuringSend(t *testing.T) {
+	f := newFixture(t)
+	f.channel("a", urlA)
+	f.Record(threat(laptop4, "bad.example", t0))
+	f.process()
+	ctx, cancel := context.WithCancel(t.Context())
+	f.onSend = cancel
+	f.fail[urlA] = context.Canceled
+	if _, err := f.deliverNext(ctx, f.now); !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v", err)
+	}
+	f.count(1, `SELECT count(*) FROM delivery WHERE state = 'pending' AND attempts = 0`)
+	// The other way round: it went out just as the shutdown began.
+	ctx, cancel = context.WithCancel(t.Context())
+	defer cancel()
+	f.onSend = cancel
+	delete(f.fail, urlA)
+	if _, err := f.deliverNext(ctx, f.now); err != nil {
+		t.Fatal(err)
+	}
+	f.count(1, `SELECT count(*) FROM delivery WHERE state = 'sent'`)
+}
+
+func TestMute(t *testing.T) {
+	f := newFixture(t)
+	f.channel("a", urlA)
+	f.ok(f.Mute(t.Context(), 1, time.Hour))
+	f.hit(laptop4, "bad.example")
+	f.hit(tv, "bad.example")
+	f.count(1, `SELECT count(*) FROM incident WHERE device_id = 1 AND count = 1 AND notified_at IS NULL`)
+	f.wantSent(1, 0) // the other device's
+	f.ok(f.Mute(t.Context(), 1, 0))
+	f.hit(laptop4, "bad.example")
+	f.wantSent(2, 0)
+	if err := f.Mute(t.Context(), 99, time.Hour); !errors.Is(err, ErrNotFound) {
+		t.Errorf("unknown device: %v", err)
+	}
+}
+
+func TestMuteExpires(t *testing.T) {
+	f := newFixture(t)
+	f.channel("a", urlA)
+	f.ok(f.Mute(t.Context(), 1, time.Hour))
+	f.hit(laptop4, "bad.example")
+	f.wantSent(0, 0)
+	f.now = t0.Add(time.Hour)
+	f.hit(laptop4, "bad.example")
+	f.wantSent(1, 0)
+}
+
+func TestNoChannel(t *testing.T) {
+	f := newFixture(t)
+	f.hit(laptop4, "bad.example")
+	f.count(1, `SELECT count(*) FROM incident WHERE notified_at IS NULL`)
+	f.count(0, `SELECT count(*) FROM delivery`)
+	f.channel("a", urlA)
+	f.deliver()
+	f.wantSent(0, 0)
+}
+
+func TestAllow(t *testing.T) {
+	f := newFixture(t)
+	f.hit(laptop4, "bad.example")
+	f.hit(tv, "bad.example")
+	f.hit(tv, "worse.example")
+	f.exec(`INSERT INTO rule (domain, action) VALUES ('bad.example', 'block')`)
+	f.ok(f.Allow(t.Context(), 1))
+	f.count(1, `SELECT count(*) FROM rule WHERE domain = 'bad.example' AND action = 'allow'`)
+	f.count(2, `SELECT count(*) FROM incident WHERE indicator = 'bad.example' AND state = 'resolved' AND resolved_at = ?`,
+		t0.UnixMilli())
+	f.count(1, `SELECT count(*) FROM incident WHERE state = 'open'`)
+	if f.rulesChanged != 1 {
+		t.Errorf("RulesChanged called %d times, want 1", f.rulesChanged)
+	}
+	f.hit(tv, "bad.example") // was still queued when the rule came
+	f.count(1, `SELECT count(*) FROM incident WHERE state = 'open'`)
+	if err := f.Allow(t.Context(), 99); !errors.Is(err, ErrNotFound) || f.rulesChanged != 1 {
+		t.Errorf("unknown incident: %v, RulesChanged called %d times", err, f.rulesChanged)
+	}
+}
+
+func TestResolve(t *testing.T) {
+	f := newFixture(t)
+	f.channel("a", urlA)
+	f.hit(laptop4, "bad.example")
+	f.ok(f.Resolve(t.Context(), 1))
+	f.now = t0.Add(time.Hour)
+	f.ok(f.Resolve(t.Context(), 1))
+	f.count(1, `SELECT count(*) FROM incident WHERE state = 'resolved' AND resolved_at = ?`, t0.UnixMilli())
+	f.hit(laptop4, "bad.example")
+	f.count(1, `SELECT count(*) FROM incident WHERE state = 'open' AND count = 1`)
+	f.count(2, `SELECT count(*) FROM incident`)
+	f.wantSent(1, 0) // the resolved one was notified an hour ago
+	f.now = t0.Add(renotifyAfter)
+	f.hit(laptop4, "bad.example")
+	f.wantSent(2, 0)
+	if err := f.Resolve(t.Context(), 99); !errors.Is(err, ErrNotFound) {
+		t.Errorf("unknown incident: %v", err)
+	}
+}
+
+func TestStaleList(t *testing.T) {
+	f := newFixture(t)
+	f.channel("a", urlA)
+	f.exec(`INSERT INTO list (id, url, class, enabled, updated_at) VALUES
+		(1, 'https://lists.example/k3y/threats.txt', 'threat', 1, ?1),
+		(2, 'https://lists.example/off', 'threat', 0, ?1),
+		(3, 'https://lists.example/never', 'threat', 1, NULL)`, t0.UnixMilli())
+	check := func(after time.Duration, want int) {
+		t.Helper()
+		f.now = t0.Add(after)
+		f.ok(f.checkStale(t.Context(), f.now))
+		f.deliver()
+		f.wantSent(want, 0)
+	}
+	check(staleAfter, 0)
+	check(staleAfter+time.Hour, 1)
+	m := f.sent[0]
+	if m.Title != "A blocklist has not updated for 3 days" || m.Severity != notify.Normal ||
+		!strings.Contains(m.Body, notify.Plain("lists.example", 100)) || strings.Contains(m.Body, "k3y") {
+		t.Errorf("message = %+v", m)
+	}
+	f.count(1, `SELECT count(*) FROM delivery WHERE kind = 'stale_list' AND incident_id IS NULL`)
+	check(staleAfter+2*time.Hour, 1)
+	recovered := staleAfter + 3*time.Hour
+	f.exec(`UPDATE list SET updated_at = ? WHERE id = 1`, t0.Add(recovered).UnixMilli())
+	check(recovered, 1)
+	f.count(0, `SELECT count(*) FROM list WHERE stale_notified = 1`)
+	check(recovered+staleAfter+time.Hour, 2)
+}
+
+func TestChannelURLIsSecret(t *testing.T) {
+	f := newFixture(t)
+	f.channel("a-visible-name", urlA)
+	var raw []byte
+	files, err := filepath.Glob(filepath.Join(f.dir, "*")) // the write-ahead log too
+	f.ok(err)
+	for _, name := range files {
+		b, err := os.ReadFile(name)
+		f.ok(err)
+		raw = append(raw, b...)
+	}
+	if !bytes.Contains(raw, []byte("a-visible-name")) {
+		t.Fatal("the channel is not in the files searched")
+	}
+	for _, s := range []string{"s3cr3tpass", "topic-aaaa", "ntfy.example"} {
+		if bytes.Contains(raw, []byte(s)) {
+			t.Errorf("%q is in the database in clear", s)
+		}
+	}
+}
+
+func TestAddChannelRefuses(t *testing.T) {
+	f := newFixture(t)
+	for _, url := range []string{"", "s3cr3tpass", "s3cr3tpass://x", "ntfy://u:s3cr3tpass@ntfy.example/t#x", "ntfy://%zz/s3cr3tpass",
+		"nosuch://s3cr3tpass@host/x"} {
+		_, err := f.AddChannel(t.Context(), "c", url)
+		if !errors.Is(err, ErrInvalidChannel) || strings.Contains(err.Error(), "s3cr3tpass") {
+			t.Errorf("%s: err = %v", url, err)
+		}
+	}
+	if _, err := f.AddChannel(t.Context(), " ", urlA); !errors.Is(err, ErrInvalidChannel) {
+		t.Errorf("empty name: %v", err)
+	}
+	f.count(0, `SELECT count(*) FROM channel`)
+	f.channel("c", urlA)
+	if _, err := f.AddChannel(t.Context(), "c", urlB); !errors.Is(err, ErrNameTaken) {
+		t.Errorf("taken name: %v", err)
+	}
+}
+
+func TestTestChannel(t *testing.T) {
+	f := newFixture(t)
+	c := f.channel("a", urlA)
+	f.ok(f.SetChannelEnabled(t.Context(), c.ID, false))
+	want := Channel{ID: c.ID, Name: "a", Service: "ntfy"}
+	check := func() {
+		t.Helper()
+		got, err := f.Channels(t.Context())
+		f.ok(err)
+		if len(got) != 1 || !got[0].LastAt.Equal(want.LastAt) {
+			t.Fatalf("channels = %+v, want %+v", got, want)
+		}
+		got[0].LastAt = want.LastAt
+		if got[0] != want {
+			t.Errorf("channel = %+v, want %+v", got[0], want)
+		}
+	}
+	check()
+	f.ok(f.TestChannel(t.Context(), c.ID))
+	f.wantSent(1, 0)
+	want.LastResult, want.LastAt = "ok", t0
+	check()
+	f.now = t0.Add(time.Minute)
+	f.fail[urlA] = errors.New("refused s3cr3tpass")
+	if err := f.TestChannel(t.Context(), c.ID); err == nil || err.Error() != "refused ***" {
+		t.Errorf("err = %v", err)
+	}
+	want.LastResult, want.LastError, want.LastAt = "failed", "refused ***", f.now
+	check()
+	if err := f.TestChannel(t.Context(), 99); !errors.Is(err, ErrNotFound) {
+		t.Errorf("unknown channel: %v", err)
+	}
+}
+
+func TestWrongKey(t *testing.T) {
+	f := newFixture(t)
+	c := f.channel("a", urlA)
+	f.Tracker = f.tracker(bytes.Repeat([]byte{8}, 32))
+	if err := f.TestChannel(t.Context(), c.ID); !errors.Is(err, errDecrypt) {
+		t.Errorf("err = %v", err)
+	}
+	got, err := f.Channels(t.Context())
+	if err != nil || len(got) != 1 || got[0].Service != "" || got[0].LastResult != "failed" {
+		t.Errorf("channels = %+v, %v", got, err)
+	}
+	if _, err := f.box.open([]byte("short")); !errors.Is(err, errDecrypt) {
+		t.Errorf("short value: %v", err)
+	}
+	f.wantSent(0, 0)
+}
+
+func TestChannelGoneWithPendingDeliveries(t *testing.T) {
+	f := newFixture(t)
+	a, b := f.channel("a", urlA), f.channel("b", urlB)
+	f.fail[urlA], f.fail[urlB] = errors.New("down"), errors.New("down")
+	f.hit(laptop4, "bad.example")
+	f.count(2, `SELECT count(*) FROM delivery WHERE state = 'pending'`)
+	f.ok(f.SetChannelEnabled(t.Context(), a.ID, false))
+	f.ok(f.SetChannelEnabled(t.Context(), a.ID, true))
+	f.ok(f.DeleteChannel(t.Context(), b.ID))
+	f.count(1, `SELECT count(*) FROM delivery`)
+	f.count(0, `SELECT count(*) FROM delivery WHERE state = 'pending'`)
+	clear(f.fail)
+	f.now = t0.Add(time.Hour)
+	f.deliver()
+	f.wantSent(0, 0)
+	for _, err := range []error{f.DeleteChannel(t.Context(), b.ID), f.SetChannelEnabled(t.Context(), b.ID, true)} {
+		if !errors.Is(err, ErrNotFound) {
+			t.Errorf("unknown channel: %v", err)
+		}
+	}
+}
+
+func TestDeletedDevice(t *testing.T) {
+	f := newFixture(t)
+	f.channel("a", urlA)
+	f.fail[urlA] = errors.New("down")
+	f.hit(laptop4, "bad.example")
+	f.exec(`DELETE FROM device WHERE id = 1`)
+	f.count(0, `SELECT count(*) FROM delivery`)
+	if err := f.handle(t.Context(), threat(laptop4, "bad.example", t0), t0); err == nil {
+		t.Error("tracked a threat of a device that does not exist")
+	}
+	clear(f.fail)
+	f.hit(tv, "bad.example")
+	f.wantSent(1, 0)
+}
+
+func TestRecordDropsWhenFull(t *testing.T) {
+	f := newFixture(t)
+	for range queueSize + 3 { // nothing reads: a blocking Record would hang here
+		f.Record(threat(laptop4, "bad.example", t0))
+	}
+	if got := f.Dropped(); got != 3 {
+		t.Errorf("dropped = %d, want 3", got)
+	}
+}
+
+func TestSendNotifyHidesURL(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel() // so that nothing goes out
+	if err := sendNotify(ctx, urlA, notify.Message{Title: "t"}); err == nil || strings.Contains(err.Error(), "s3cr3tpass") {
+		t.Errorf("err = %v", err)
+	}
+}
+
+func TestRun(t *testing.T) {
+	f := newFixture(t)
+	f.channel("a", urlA)
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() { defer close(done); f.Run(ctx) }()
+	stop := func() { cancel(); waittest.Done(t, "Run ends", done) }
+	defer stop()
+
+	bad := threat(laptop4, "bad.example", t0)
+	bad.Client = netip.MustParseAddr("198.51.100.9") // its device is not found: Run has to go on
+	f.Record(bad)
+	f.Record(threat(laptop4, "bad.example", t0))
+	waittest.For(t, "message sent", func() bool {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		return len(f.sent) >= 1
+	})
+	stop()
+	f.wantSent(1, 0)
+	f.count(1, `SELECT count(*) FROM delivery WHERE state = 'sent'`)
+}
+
+// Threats recorded before the shutdown become incidents, their messages wait for the next start.
+func TestRunDrains(t *testing.T) {
+	f := newFixture(t)
+	f.channel("a", urlA)
+	f.Record(threat(laptop4, "bad.example", t0))
+	f.Record(threat(tv, "bad.example", t0))
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	f.Run(ctx)
+	f.count(2, `SELECT count(*) FROM incident`)
+	f.wantSent(0, 0)
+	f.deliver()
+	f.wantSent(2, 0)
+}
