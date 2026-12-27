@@ -27,7 +27,11 @@ type Options struct {
 	// PTR is the reverse lookup, nil for no names. ok false is an answer: the address has no name. After an err it is
 	// asked again soon.
 	PTR func(ctx context.Context, ip netip.Addr) (name string, ok bool, err error)
-	Log *slog.Logger
+	// Merged is told that device from became part of device to and is gone, once that is committed; nil: nobody is.
+	// It must not call back into Devices: Resolve still holds the lock, so that from is not given to a new device
+	// before Merged returns.
+	Merged func(from, to int64)
+	Log    *slog.Logger
 }
 
 // Devices maps addresses to devices. Safe for concurrent use.
@@ -92,6 +96,10 @@ func (d *Devices) Resolve(ctx context.Context, ip netip.Addr, at time.Time) (int
 		}
 	}
 	d.cache[ip] = e
+	// A new device is stale under its own id, a merged one under another.
+	if stale != 0 && stale != e.id && d.opt.Merged != nil {
+		d.opt.Merged(stale, e.id)
+	}
 	return e.id, nil
 }
 
@@ -223,13 +231,37 @@ func merge(ctx context.Context, tx *sql.Tx, from, to int64) (merged bool, err er
 		`UPDATE delivery SET incident_id = t.id FROM incident f JOIN incident t ON t.indicator = f.indicator
 			WHERE delivery.incident_id = f.id AND f.device_id = ?1 AND f.state = 'open'
 			AND t.device_id = ?2 AND t.state = 'open'`,
+		// The signals behind it would lose their incident.
+		`UPDATE signal SET incident_id = t.id FROM incident f JOIN incident t ON t.indicator = f.indicator
+			WHERE signal.incident_id = f.id AND f.device_id = ?1 AND f.state = 'open'
+			AND t.device_id = ?2 AND t.state = 'open'`,
 		`DELETE FROM incident WHERE device_id = ?1 AND state = 'open'
 			AND indicator IN (SELECT indicator FROM incident WHERE device_id = ?2 AND state = 'open')`,
 		`UPDATE incident SET device_id = ?2 WHERE device_id = ?1`,
 		`UPDATE query SET device_id = ?2 WHERE device_id = ?1`,
+		// What both devices have is folded into the row of to first; OR IGNORE then leaves the other's row behind, and
+		// it goes down with its device.
+		`UPDATE device_domain SET first_seen = min(device_domain.first_seen, f.first_seen),
+			last_seen = max(device_domain.last_seen, f.last_seen), queries = device_domain.queries + f.queries
+			FROM device_domain f WHERE device_domain.device_id = ?2 AND f.device_id = ?1
+			AND f.domain = device_domain.domain`,
+		`UPDATE OR IGNORE device_domain SET device_id = ?2 WHERE device_id = ?1`,
+		`UPDATE signal SET count = signal.count + f.count, first_seen = min(signal.first_seen, f.first_seen),
+			last_seen = max(signal.last_seen, f.last_seen)
+			FROM signal f WHERE signal.device_id = ?2 AND signal.state = 'open'
+			AND f.device_id = ?1 AND f.state = 'open' AND f.kind = signal.kind AND f.subject = signal.subject`,
+		`UPDATE OR IGNORE signal SET device_id = ?2 WHERE device_id = ?1`,
+		`UPDATE normal SET source = iif(f.source = 'owner', 'owner', normal.source),
+			created_at = min(normal.created_at, f.created_at), last_seen = max(normal.last_seen, f.last_seen)
+			FROM normal f WHERE normal.device_id = ?2 AND f.device_id = ?1
+			AND f.kind = normal.kind AND f.subject = normal.subject`,
+		`UPDATE OR IGNORE normal SET device_id = ?2 WHERE device_id = ?1`,
 		`UPDATE device SET queries = device.queries + f.queries, blocked = device.blocked + f.blocked,
 			first_seen = min(device.first_seen, f.first_seen), last_seen = max(device.last_seen, f.last_seen),
-			muted_until = nullif(max(coalesce(device.muted_until, 0), coalesce(f.muted_until, 0)), 0)
+			muted_until = nullif(max(coalesce(device.muted_until, 0), coalesce(f.muted_until, 0)), 0),
+			learned_at = coalesce(min(device.learned_at, f.learned_at), device.learned_at, f.learned_at),
+			active_days = max(device.active_days, f.active_days),
+			last_active_day = nullif(max(coalesce(device.last_active_day, 0), coalesce(f.last_active_day, 0)), 0)
 			FROM device f WHERE device.id = ?2 AND f.id = ?1`,
 	} {
 		if _, err := tx.ExecContext(ctx, q, from, to); err != nil {

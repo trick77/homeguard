@@ -176,6 +176,107 @@ func TestMergeWhenTheMACAppears(t *testing.T) {
 	}
 }
 
+func TestMergeKeepsTheBehaviour(t *testing.T) {
+	f := newFixture(t)
+	f.macs[ip1] = macA
+	known, ghost := f.resolve(ip1, t0), f.resolve(ip2, t0)
+	f.exec(`UPDATE device SET learned_at = 900, active_days = 3, last_active_day = 20270110 WHERE id = ?`, known)
+	f.exec(`UPDATE device SET learned_at = 800, active_days = 5, last_active_day = 20270109 WHERE id = ?`, ghost)
+	f.exec(`INSERT INTO device_domain (device_id, domain, first_seen, last_seen, queries) VALUES
+		(?1, 'both.example', 20, 30, 5), (?2, 'both.example', 10, 40, 3),
+		(?1, 'old.example', 1, 2, 1), (?2, 'new.example', 3, 4, 2)`, known, ghost)
+	f.exec(`INSERT INTO incident (id, device_id, indicator, class, kind, state, count, first_seen, last_seen) VALUES
+		(1, ?1, 'behaviour', 'threat', 'behaviour', 'open', 2, 20, 30),
+		(2, ?2, 'behaviour', 'threat', 'behaviour', 'open', 3, 10, 40),
+		(3, ?2, 'behaviour', 'threat', 'behaviour', 'resolved', 1, 1, 1)`, known, ghost)
+	f.exec(`INSERT INTO signal (id, device_id, kind, subject, state, count, first_seen, last_seen, incident_id) VALUES
+		(1, ?1, 'beacon', 'both.example', 'open', 5, 20, 30, NULL),
+		(2, ?2, 'beacon', 'both.example', 'open', 3, 10, 40, NULL),
+		(3, ?2, 'beacon', 'both.example', 'dismissed', 1, 1, 1, NULL),
+		(4, ?2, 'new_destination', 'both.example', 'open', 1, 1, 1, NULL),
+		(5, ?1, 'beacon', 'c2.example', 'escalated', 1, 1, 1, 1),
+		(6, ?2, 'beacon', 'c2.example', 'escalated', 1, 1, 1, 2),
+		(7, ?2, 'nx_burst', '', 'escalated', 1, 1, 1, 3)`, known, ghost)
+	f.exec(`INSERT INTO normal (id, device_id, kind, subject, source, created_at, last_seen) VALUES
+		(1, ?1, 'beacon', 'a.example', 'learned', 20, 30), (2, ?2, 'beacon', 'a.example', 'owner', 10, 40),
+		(3, ?1, 'beacon', 'b.example', 'owner', 10, 40), (4, ?2, 'beacon', 'b.example', 'learned', 20, 30),
+		(5, ?1, 'beacon', 'c.example', 'learned', 1, 1), (6, ?2, 'beacon', 'c.example', 'learned', 1, 1),
+		(7, ?2, 'nx_burst', '', 'learned', 5, 6)`, known, ghost)
+
+	f.macs[ip2] = macA
+	if id := f.resolve(ip2, t0); id != known {
+		t.Fatalf("device = %d, want %d", id, known)
+	}
+	f.wantDevices(1)
+	// Nothing is left without its device: the foreign keys cascade.
+	for q, want := range map[string]string{
+		`SELECT concat_ws(' ', learned_at, active_days, last_active_day) FROM device`: "800 5 20270110",
+		`SELECT group_concat(concat_ws(' ', domain, first_seen, last_seen, queries), ', ' ORDER BY domain)
+			FROM device_domain`: "both.example 10 40 8, new.example 3 4 2, old.example 1 2 1",
+		`SELECT group_concat(concat_ws(' ', id, state, count, first_seen, last_seen), ', ' ORDER BY id)
+			FROM incident`: "1 open 5 10 40, 3 resolved 1 1 1",
+		`SELECT group_concat(concat_ws(' ', id, state, count, first_seen, last_seen, incident_id), ', ' ORDER BY id)
+			FROM signal`: "1 open 8 10 40, 3 dismissed 1 1 1, 4 open 1 1 1, 5 escalated 1 1 1 1, " +
+			"6 escalated 1 1 1 1, 7 escalated 1 1 1 3",
+		`SELECT group_concat(concat_ws(' ', id, source, created_at, last_seen), ', ' ORDER BY id)
+			FROM normal`: "1 owner 10 40, 3 owner 10 40, 5 learned 1 1, 7 learned 5 6",
+	} {
+		if got := query[string](f, q); got != want {
+			t.Errorf("%s\n got %s\nwant %s", q, got, want)
+		}
+	}
+}
+
+func TestMergeKeepsTheLearningState(t *testing.T) {
+	for _, tc := range []struct {
+		name                 string
+		known, ghost, wanted any // learned_at, last_active_day the same
+	}{
+		{"both learning", nil, nil, "- -"},
+		{"known learned", 5, nil, "5 5"},
+		{"ghost learned", nil, 5, "5 5"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t)
+			f.macs[ip1] = macA
+			known, ghost := f.resolve(ip1, t0), f.resolve(ip2, t0)
+			f.exec(`UPDATE device SET learned_at = ?1, last_active_day = ?1 WHERE id = ?2`, tc.known, known)
+			f.exec(`UPDATE device SET learned_at = ?1, last_active_day = ?1 WHERE id = ?2`, tc.ghost, ghost)
+			f.macs[ip2] = macA
+			f.resolve(ip2, t0)
+			f.wantDevices(1)
+			if got := query[string](f, `SELECT coalesce(learned_at, '-') || ' ' || coalesce(last_active_day, '-')
+				FROM device`); got != tc.wanted {
+				t.Errorf("learned_at, last_active_day = %s, want %s", got, tc.wanted)
+			}
+		})
+	}
+}
+
+func TestMergedIsTold(t *testing.T) {
+	f := newFixture(t)
+	var told [][2]int64
+	f.opt.Merged = func(from, to int64) {
+		told = append(told, [2]int64{from, to})
+		// Another connection sees only what is committed.
+		if n := query[int](f, `SELECT count(*) FROM device WHERE id = ?`, from); n != 0 {
+			t.Error("told before the commit")
+		}
+	}
+	f.macs[ip1] = macA
+	known, ghost := f.resolve(ip1, t0), f.resolve(ip2, t0)
+	f.resolve(ip2, t0.Add(stampEvery))
+	if len(told) != 0 {
+		t.Fatalf("told %v without a merge", told)
+	}
+	f.macs[ip2] = macA
+	f.resolve(ip2, t0)
+	f.resolve(ip2, t0)
+	if len(told) != 1 || told[0] != [2]int64{ghost, known} {
+		t.Errorf("told %v, want once %d into %d", told, ghost, known)
+	}
+}
+
 func TestNoMergeWhileAnAddressIsLeft(t *testing.T) {
 	f := newFixture(t)
 	f.macs[ip1] = macA
