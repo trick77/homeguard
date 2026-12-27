@@ -779,8 +779,15 @@ func TestStaleListWithALongRefresh(t *testing.T) {
 // behaviour opens or counts up device's behaviour incident and sends what is due.
 func (f *fixture) behaviour(device int64) (id int64) {
 	f.t.Helper()
-	id, err := f.OpenBehaviour(f.t.Context(), device, "Unusual behaviour", "Two signals at once.", f.now)
+	const deliveries = `SELECT count(*) FROM delivery`
+	var before, after int
+	f.ok(f.opt.DB.QueryRowContext(f.t.Context(), deliveries).Scan(&before))
+	id, queued, err := f.OpenBehaviour(f.t.Context(), device, "Unusual behaviour", "Two signals at once.", f.now)
 	f.ok(err)
+	f.ok(f.opt.DB.QueryRowContext(f.t.Context(), deliveries).Scan(&after))
+	if queued != (after > before) {
+		f.t.Errorf("queued = %v with %d new deliveries", queued, after-before)
+	}
 	f.deliver()
 	return id
 }
@@ -874,8 +881,8 @@ func TestTheSameNameAfterAResolvedOne(t *testing.T) {
 func TestOpenBehaviourOfAnUnknownDevice(t *testing.T) {
 	f := newFixture(t)
 	f.channel("a", urlA)
-	if id, err := f.OpenBehaviour(t.Context(), 99, "t", "b", t0); !errors.Is(err, ErrNotFound) || id != 0 {
-		t.Errorf("incident %d, err = %v", id, err)
+	if id, queued, err := f.OpenBehaviour(t.Context(), 99, "t", "b", t0); !errors.Is(err, ErrNotFound) || id != 0 || queued {
+		t.Errorf("incident %d, queued = %v, err = %v", id, queued, err)
 	}
 	f.count(0, `SELECT count(*) FROM incident`)
 	f.count(0, `SELECT count(*) FROM delivery`)

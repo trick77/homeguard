@@ -50,8 +50,9 @@ type Options struct {
 	Log *slog.Logger
 	// Device returns the device of an address.
 	Device func(ctx context.Context, ip netip.Addr, at time.Time) (int64, error)
-	// OpenIncident opens or counts up the device's behaviour incident and notifies by the incident rules.
-	OpenIncident func(ctx context.Context, deviceID int64, title, body string, at time.Time) (id int64, err error)
+	// OpenIncident opens or counts up the device's behaviour incident and notifies by the incident rules; queued says
+	// whether they let the message out.
+	OpenIncident func(ctx context.Context, deviceID int64, title, body string, at time.Time) (id int64, queued bool, err error)
 	// Digest queues one message; queued 0: no channel is switched on.
 	Digest func(ctx context.Context, title, body string) (queued int, err error)
 	// Registered asks the registry when a domain was registered; nil: never asked.
@@ -74,9 +75,9 @@ type Engine struct {
 	// incident or into a digest. Taken only by the background loops, before mu.
 	notifying chan struct{}
 
-	warned    time.Time // the worker's own: when it last warned
-	digestDay int       // the digest loop's own: the last day it was done with
-	lastAsk   time.Time // the age loop's own: when it last asked a registry
+	warned   time.Time   // the worker's own: when it last warned
+	unmarked *toldDigest // the digest loop's own: sent, but not stored yet
+	lastAsk  time.Time   // the age loop's own: when it last asked a registry
 
 	// mu guards the state below and every write of the engine once it runs. Held over the database, never over a function
 	// from Options: Device may call Forget.
@@ -245,6 +246,9 @@ func (e *Engine) prune(ctx context.Context) {
 			[]any{store.SignalOpen, now.Add(-keepFor).UnixMilli()}},
 		{`DELETE FROM normal WHERE id IN (SELECT id FROM normal WHERE source = ? AND last_seen < ? LIMIT ?)`,
 			[]any{store.NormalLearned, now.Add(-keepFor).UnixMilli()}},
+		{`DELETE FROM domain_age WHERE rowid IN (SELECT rowid FROM domain_age WHERE checked_at < ?
+			AND domain NOT IN (SELECT subject FROM signal WHERE state = ?) LIMIT ?)`,
+			[]any{now.Add(-ageStandsFor).UnixMilli(), store.SignalOpen}},
 	} {
 		if err := e.changeChunks(ctx, p.query, append(p.args, pruneChunk)...); err != nil && ctx.Err() == nil {
 			e.opt.Log.Warn("deleting old behaviour data failed", logging.Err(err))

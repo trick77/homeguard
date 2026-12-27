@@ -132,6 +132,7 @@ function notice({ openSignalCount: open, latestSignal: latest }: OverviewData) {
 function alarm({
   openIncidents: incidents,
   openIncidentCount: open,
+  openBehaviourIncidentCount: behaviour,
   openDeviceCount: devices,
 }: OverviewData): { title: string; sub?: string } {
   if (incidents.length === 0)
@@ -140,14 +141,15 @@ function alarm({
     Date.parse(b.lastSeen) > Date.parse(a.lastSeen) ? b : a,
   );
   const device = deviceLabel(latest.deviceName, latest.deviceIp);
-  const behaviour = incidents.filter(isBehaviour).length;
   const threats = open - behaviour === 1 ? "a known threat" : "known threats";
   const many = `${formatInteger(devices)} devices`;
   let title: string;
   if (devices === 1)
-    title = isBehaviour(latest)
-      ? `${device} shows several unusual signals.`
-      : `${device} is asking for ${threats}.`;
+    // A known threat is the graver of the two, also when the other is newer.
+    title =
+      behaviour === open
+        ? `${device} shows several unusual signals.`
+        : `${device} is asking for ${threats}.`;
   else if (behaviour === 0) title = `${many} are asking for ${threats}.`;
   else if (behaviour === open) title = `${many} show several unusual signals.`;
   else title = `${many} need attention.`;
