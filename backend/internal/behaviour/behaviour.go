@@ -51,36 +51,54 @@ type Options struct {
 	// Device returns the device of an address.
 	Device func(ctx context.Context, ip netip.Addr, at time.Time) (int64, error)
 	// OpenIncident opens or counts up the device's behaviour incident and notifies by the incident rules; queued says
-	// whether they let the message out.
-	OpenIncident func(ctx context.Context, deviceID int64, title, body string, at time.Time) (id int64, queued bool, err error)
-	// Digest queues one message; queued 0: no channel is switched on.
-	Digest func(ctx context.Context, title, body string) (queued int, err error)
+	// whether they let the message out. It works in the engine's transaction only, and must not call back.
+	OpenIncident func(ctx context.Context, tx *sql.Tx, deviceID int64, title, body string, at time.Time) (id int64, queued bool, err error)
+	// Digest queues one message, in the engine's transaction as well; queued 0: no channel is switched on.
+	Digest func(ctx context.Context, tx *sql.Tx, title, body string) (queued int, err error)
+	// Wake is called once a transaction with a message in it is committed; nil: nobody waits for that.
+	Wake func()
 	// Registered asks the registry when a domain was registered; nil: never asked.
 	Registered func(ctx context.Context, domain string) (at time.Time, known bool, err error)
-	Local      []string         // the home network's own domains, never looked at
-	Location   *time.Location   // of days and the digest hour, nil: time.Local
-	Now        func() time.Time // nil: time.Now
-	Buffer     int              // events waiting for the worker, default 8192
+
+	// The model. Nil, each on its own: there is none, and everything works without it. Any error means no answer now.
+
+	// Verdict returns one of store's verdicts on a signal.
+	Verdict func(ctx context.Context, in VerdictInput) (string, error)
+	// DeviceKind returns one of store.DeviceKinds.
+	DeviceKind func(ctx context.Context, in KindInput) (string, error)
+	// Explain writes what an incident could mean, Explained stores that.
+	Explain   func(ctx context.Context, in ExplainInput) (string, error)
+	Explained func(ctx context.Context, incidentID int64, text string) error
+	// Summarise writes a paragraph to the figures of a week.
+	Summarise func(ctx context.Context, facts SummaryFacts) (string, error)
+	// Vendor returns who made the device with a MAC address; nil: never known.
+	Vendor func(mac string) (string, bool)
+
+	Local    []string         // the home network's own domains, never looked at
+	Location *time.Location   // of days and the digest hour, nil: time.Local
+	Now      func() time.Time // nil: time.Now
+	Buffer   int              // events waiting for the worker, default 8192
 }
 
 // Engine is an event.Recorder that learns what each device usually does and raises a signal for what stands out.
 // Safe for concurrent use.
 type Engine struct {
-	opt        Options
-	ch         chan event.Event
-	grace      time.Duration
-	candidates chan string   // domains whose age is to be found out, each once, see waiting
-	rearm      chan struct{} // tells the digest loop that the hour changed
-	// notifying is held, one at a time, by whoever turns signals into a message: a signal goes either into an
-	// incident or into a digest. Taken only by the background loops, before mu.
-	notifying chan struct{}
+	opt          Options
+	ch           chan event.Event
+	grace        time.Duration
+	candidates   chan string   // domains whose age is to be found out, each once, see waiting
+	unrated      chan int64    // new signals the model is to rate
+	unexplained  chan int64    // incidents it is to explain
+	recount      chan struct{} // tells the count loop that another signal waits
+	rearm        chan struct{} // tells the digest loop that the hour changed
+	rearmSummary chan struct{} // the summary loop likewise
 
-	warned   time.Time   // the worker's own: when it last warned
-	unmarked *toldDigest // the digest loop's own: sent, but not stored yet
-	lastAsk  time.Time   // the age loop's own: when it last asked a registry
+	warned  time.Time // the worker's own: when it last warned
+	lastAsk time.Time // the age loop's own: when it last asked a registry
 
-	// mu guards the state below and every write of the engine once it runs. Held over the database, never over a function
-	// from Options: Device may call Forget.
+	// mu guards the state below and every write of the engine once it runs, so a signal goes either into an incident or
+	// into a digest. Held over the database, never over a function from Options: Device may call Forget, the model takes
+	// minutes. OpenIncident and Digest are the exception, they run inside the engine's transaction.
 	mu       sync.Mutex
 	devices  map[int64]*profile
 	settings *Settings           // nil until read
@@ -111,8 +129,24 @@ func New(o Options) *Engine {
 	o.Local = local
 	return &Engine{
 		opt: o, ch: make(chan event.Event, o.Buffer), grace: shutdownGrace,
-		candidates: make(chan string, candidateBuffer), waiting: map[string]struct{}{}, rearm: make(chan struct{}, 1),
-		notifying: make(chan struct{}, 1), devices: map[int64]*profile{}, dropped: recent{start: time.Now()},
+		candidates: make(chan string, candidateBuffer), waiting: map[string]struct{}{},
+		unrated: make(chan int64, verdictBuffer), unexplained: make(chan int64, explainBuffer),
+		recount: make(chan struct{}, 1), rearm: make(chan struct{}, 1), rearmSummary: make(chan struct{}, 1),
+		devices: map[int64]*profile{}, dropped: recent{start: time.Now()},
+	}
+}
+
+// nudge tells a loop to look again, unless it was told already.
+func nudge(loop chan<- struct{}) {
+	select {
+	case loop <- struct{}{}:
+	default:
+	}
+}
+
+func (e *Engine) wake() {
+	if e.opt.Wake != nil {
+		e.opt.Wake()
 	}
 }
 
@@ -147,8 +181,11 @@ func (e *Engine) drop(n int) {
 	e.dropped.add(e.lastDropped, uint64(n))
 }
 
-// Forget drops what is in memory of devices that were deleted or merged; the next access reads the database.
+// Forget drops what is in memory of devices that were deleted or merged; the next access reads the database. What waits
+// for the model needs no care: the queues hold ids alone, and an id whose row is gone or of no use any more is skipped
+// when its turn comes. A merged signal keeps its place, its time to count is read from the database.
 func (e *Engine) Forget(deviceIDs ...int64) {
+	defer nudge(e.recount)
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	for _, id := range deviceIDs {
@@ -172,6 +209,10 @@ func (e *Engine) Run(ctx context.Context) {
 	defer wg.Wait()
 	wg.Go(func() { e.ageLoop(ctx, wctx) })
 	wg.Go(func() { e.digestLoop(ctx, wctx) })
+	wg.Go(func() { e.summaryLoop(ctx, wctx) })
+	wg.Go(func() { e.countLoop(ctx, wctx) })
+	wg.Go(func() { e.verdictLoop(ctx, wctx) })
+	wg.Go(func() { e.describeLoop(ctx, wctx) })
 	e.workLoop(ctx, wctx)
 }
 
@@ -249,6 +290,8 @@ func (e *Engine) prune(ctx context.Context) {
 		{`DELETE FROM domain_age WHERE rowid IN (SELECT rowid FROM domain_age WHERE checked_at < ?
 			AND domain NOT IN (SELECT subject FROM signal WHERE state = ?) LIMIT ?)`,
 			[]any{now.Add(-ageStandsFor).UnixMilli(), store.SignalOpen}},
+		{`DELETE FROM summary WHERE week IN (SELECT week FROM summary WHERE created_at < ? LIMIT ?)`,
+			[]any{now.Add(-keepFor).UnixMilli()}},
 	} {
 		if err := e.changeChunks(ctx, p.query, append(p.args, pruneChunk)...); err != nil && ctx.Err() == nil {
 			e.opt.Log.Warn("deleting old behaviour data failed", logging.Err(err))
@@ -276,6 +319,26 @@ func (e *Engine) write(ctx context.Context, query string, args ...any) (sql.Resu
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	return e.opt.DB.ExecContext(ctx, query, args...)
+}
+
+// selectAll returns every row of a query as scan reads it.
+func selectAll[T any](ctx context.Context, db interface {
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+}, scan func(*sql.Rows) (T, error), query string, args ...any) ([]T, error) {
+	rows, err := db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var out []T
+	for rows.Next() {
+		v, err := scan(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, v)
+	}
+	return out, rows.Err()
 }
 
 // tx runs f in a transaction, what names it in the error.

@@ -15,45 +15,39 @@ import (
 )
 
 const (
-	// digestRetry is the wait after a digest that failed.
+	// digestRetry is the wait after a message that failed.
 	digestRetry = 15 * time.Minute
-	// digestCheck is the longest sleep of the digest loop: a timer knows nothing of a clock that was set.
+	// digestCheck is the longest sleep of a loop: a timer knows nothing of a clock that was set.
 	digestCheck = time.Hour
 )
 
-// toldDigest is a digest that went out, as far as it still has to be stored: without that the next one would tell the
-// same again. Kept in memory only, so a restart before a retry succeeds is the one gap left: the signals are then told
-// twice.
-type toldDigest struct {
-	at      time.Time
-	day     int     // yyyymmdd
-	signals []int64 // their ids
-}
-
 // digestLoop sends the digest once a day at the hour set.
 func (e *Engine) digestLoop(ctx, wctx context.Context) {
+	e.hourLoop(ctx, e.rearm, "sending the digest of unusual behaviour failed", e.untilDigest,
+		func() error { return e.digest(wctx) })
+}
+
+// hourLoop runs send whenever until says it is due, after an error again a while later. rearm tells it that until
+// changed, failed is what to log.
+func (e *Engine) hourLoop(ctx context.Context, rearm <-chan struct{}, failed string,
+	until func(context.Context) (time.Duration, error), send func() error) {
 	for ctx.Err() == nil {
-		// Before anything new is told.
-		err := e.markDigest(wctx)
-		var wait time.Duration
-		if err == nil {
-			wait, err = e.untilDigest(ctx)
-		}
+		wait, err := until(ctx)
 		if err == nil && wait <= 0 {
-			if err = e.digest(wctx); err == nil {
+			if err = send(); err == nil {
 				continue
 			}
 		}
 		if err != nil {
 			if ctx.Err() == nil {
-				e.opt.Log.Error("sending the digest of unusual behaviour failed", logging.Err(err))
+				e.opt.Log.Error(failed, logging.Err(err))
 			}
 			wait = digestRetry
 		}
 		timer := time.NewTimer(min(wait, digestCheck))
 		select {
 		case <-ctx.Done():
-		case <-e.rearm:
+		case <-rearm:
 		case <-timer.C:
 		}
 		timer.Stop()
@@ -80,64 +74,55 @@ func (e *Engine) untilDigest(ctx context.Context) (time.Duration, error) {
 
 // digest sends today's message about the signals none told of yet.
 func (e *Engine) digest(ctx context.Context) error {
-	release, err := e.claim(ctx)
-	if err != nil {
-		return err
+	told, err := e.queueDigest(ctx)
+	if told {
+		e.wake()
 	}
-	defer release()
-	now := e.opt.Now()
-	settings, err := e.current(ctx)
-	if err != nil {
-		return err
-	}
-	untold, err := e.undigested(ctx, now)
-	if err != nil {
-		return fmt.Errorf("read signals to tell of: %w", err)
-	}
-	// The muted ones count as told: the owner wants to hear nothing of them, later neither.
-	var told []int64
-	loud := slices.DeleteFunc(untold, func(s digestSignal) bool {
-		if s.muted {
-			told = append(told, s.id)
-		}
-		return s.muted
-	})
-	if len(loud) > 0 {
-		title, text := digestMessage(loud, now, For(settings.Sensitivity))
-		queued, err := e.opt.Digest(ctx, title, text)
-		if err != nil {
-			return err
-		}
-		if queued > 0 {
-			for _, s := range loud {
-				told = append(told, s.id)
-			}
-		}
-	}
-	e.unmarked = &toldDigest{at: now, day: e.date(now, 0), signals: told}
-	return e.markDigest(ctx)
+	return err
 }
 
-// markDigest stores what the last digest told and its day, unless that is done.
-func (e *Engine) markDigest(ctx context.Context) error {
-	d := e.unmarked
-	if d == nil {
-		return nil
-	}
+// queueDigest queues the message, marks its signals and ticks off the day, all or nothing: no signal is told twice.
+func (e *Engine) queueDigest(ctx context.Context) (told bool, err error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if err := e.tx(ctx, "mark digest", func(tx *sql.Tx) error {
-		for _, id := range d.signals {
-			if _, err := tx.ExecContext(ctx, `UPDATE signal SET digested_at = ? WHERE id = ?`, d.at.UnixMilli(), id); err != nil {
+	settings, err := e.currentLocked(ctx)
+	if err != nil {
+		return false, err
+	}
+	now := e.opt.Now()
+	err = e.tx(ctx, "queue digest", func(tx *sql.Tx) error {
+		untold, err := undigested(ctx, tx, now)
+		if err != nil {
+			return fmt.Errorf("read signals to tell of: %w", err)
+		}
+		// The muted ones count as told: the owner wants to hear nothing of them, later neither.
+		var done []int64
+		loud := slices.DeleteFunc(untold, func(s digestSignal) bool {
+			if s.muted {
+				done = append(done, s.id)
+			}
+			return s.muted
+		})
+		if len(loud) > 0 {
+			title, text := digestMessage(loud, now, For(settings.Sensitivity))
+			queued, err := e.opt.Digest(ctx, tx, title, text)
+			if err != nil {
+				return err
+			}
+			if told = queued > 0; told {
+				for _, s := range loud {
+					done = append(done, s.id)
+				}
+			}
+		}
+		for _, id := range done {
+			if _, err := tx.ExecContext(ctx, `UPDATE signal SET digested_at = ? WHERE id = ?`, now.UnixMilli(), id); err != nil {
 				return err
 			}
 		}
-		return setSetting(ctx, tx, keyDigestDay, strconv.Itoa(d.day))
-	}); err != nil {
-		return err
-	}
-	e.unmarked = nil
-	return nil
+		return setSetting(ctx, tx, keyDigestDay, strconv.Itoa(e.date(now, 0)))
+	})
+	return told && err == nil, err
 }
 
 func digestMessage(signals []digestSignal, now time.Time, th Thresholds) (title, text string) {
@@ -159,39 +144,31 @@ func digestMessage(signals []digestSignal, now time.Time, th Thresholds) (title,
 	return fmt.Sprintf("%d unusual %s on your network", len(signals), things), body(lines)
 }
 
-// undigested returns the signals no message told of: open ones, and those that joined an incident in silence as long as
-// the owner did not resolve it.
-func (e *Engine) undigested(ctx context.Context, now time.Time) ([]digestSignal, error) {
-	rows, err := e.opt.DB.QueryContext(ctx, `SELECT s.id, s.device_id, s.kind, s.subject, s.detail, s.first_seen, d.name,
-		coalesce((SELECT ip FROM device_addr WHERE device_id = d.id ORDER BY last_seen DESC LIMIT 1), ''),
-		coalesce(d.muted_until, 0) > ?1, a.registered_at,
-		s.subject <> '' AND EXISTS (SELECT 1 FROM signal y WHERE y.kind = ?2 AND y.subject = s.subject
-			AND y.state IN (?3, ?4))
-		FROM signal s JOIN device d ON d.id = s.device_id LEFT JOIN domain_age a ON a.domain = s.subject
-		WHERE s.digested_at IS NULL AND (s.state = ?3 OR s.state = ?4
-			AND EXISTS (SELECT 1 FROM incident i WHERE i.id = s.incident_id AND i.state = ?5))
-		ORDER BY s.first_seen, s.id`,
-		now.UnixMilli(), store.SignalYoungDestination, store.SignalOpen, store.SignalEscalated, store.IncidentOpen)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = rows.Close() }()
-	var out []digestSignal
-	for rows.Next() {
+// undigested returns the signals that count and no message told of: open ones, and those that joined an incident in
+// silence as long as the owner did not resolve it.
+func undigested(ctx context.Context, tx *sql.Tx, now time.Time) ([]digestSignal, error) {
+	return selectAll(ctx, tx, func(rows *sql.Rows) (s digestSignal, err error) {
 		var (
-			s          digestSignal
 			name, ip   string
 			registered sql.NullInt64
 		)
 		if err := rows.Scan(&s.id, &s.deviceID, &s.kind, &s.subject, &s.detail, &s.first, &name, &ip, &s.muted,
 			&registered, &s.youngKnown); err != nil {
-			return nil, err
+			return s, err
 		}
 		s.device = plainDevice(name, ip)
 		if registered.Valid {
 			s.registered = time.UnixMilli(registered.Int64)
 		}
-		out = append(out, s)
-	}
-	return out, rows.Err()
+		return s, nil
+	}, `SELECT s.id, s.device_id, s.kind, s.subject, s.detail, s.first_seen, d.name,
+		coalesce((SELECT ip FROM device_addr WHERE device_id = d.id ORDER BY last_seen DESC LIMIT 1), ''),
+		coalesce(d.muted_until, 0) > ?1, a.registered_at,
+		s.subject <> '' AND EXISTS (SELECT 1 FROM signal y WHERE y.kind = ?2 AND y.subject = s.subject
+			AND y.state IN (?3, ?4))
+		FROM signal s JOIN device d ON d.id = s.device_id LEFT JOIN domain_age a ON a.domain = s.subject
+		WHERE s.digested_at IS NULL AND s.counted_at IS NOT NULL AND s.damped = 0 AND (s.state = ?3 OR s.state = ?4
+			AND EXISTS (SELECT 1 FROM incident i WHERE i.id = s.incident_id AND i.state = ?5))
+		ORDER BY s.first_seen, s.id`,
+		now.UnixMilli(), store.SignalYoungDestination, store.SignalOpen, store.SignalEscalated, store.IncidentOpen)
 }
