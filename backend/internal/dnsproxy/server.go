@@ -14,6 +14,7 @@ import (
 
 	"github.com/trick77/ship/kit/logging"
 
+	"github.com/trick77/homeguard/internal/event"
 	"github.com/trick77/homeguard/internal/filter"
 )
 
@@ -42,6 +43,7 @@ type Options struct {
 	Clients   []netip.Prefix
 	CacheSize int
 	Matcher   Matcher
+	Recorder  event.Recorder // gets every query of a served client; nil: nothing is reported
 	Log       *slog.Logger
 }
 
@@ -99,7 +101,9 @@ func (s *Server) Run(ctx context.Context, pc net.PacketConn, l net.Listener) err
 
 // ServeDNS implements dns.Handler.
 func (s *Server) ServeDNS(w dns.ResponseWriter, req *dns.Msg) {
-	if !s.served(w.RemoteAddr()) {
+	arrived := time.Now()
+	client, ok := clientAddr(w.RemoteAddr())
+	if !ok || !s.served(client) {
 		// An open resolver is an amplifier for attacks on others.
 		_ = w.WriteMsg(new(dns.Msg).SetRcode(req, dns.RcodeRefused))
 		return
@@ -107,7 +111,10 @@ func (s *Server) ServeDNS(w dns.ResponseWriter, req *dns.Msg) {
 	s.queries.Add(1)
 	ctx, cancel := context.WithTimeout(context.Background(), queryTimeout)
 	defer cancel()
-	resp := finish(req, s.resolve(ctx, req, s.opt.Matcher))
+	m, d := s.resolve(ctx, req, s.opt.Matcher)
+	resp := finish(req, m)
+	// Before Truncate, which may drop the address the client then fetches over TCP.
+	ev := newEvent(req, resp, d)
 	size := dns.MaxMsgSize
 	if _, udp := w.RemoteAddr().(*net.UDPAddr); udp {
 		size = dns.MinMsgSize
@@ -119,6 +126,55 @@ func (s *Server) ServeDNS(w dns.ResponseWriter, req *dns.Msg) {
 	if err := w.WriteMsg(resp); err != nil {
 		s.opt.Log.Debug("dns answer not sent", logging.Err(err))
 	}
+	if s.opt.Recorder != nil {
+		ev.Time, ev.Client, ev.Duration = arrived, client, time.Since(arrived)
+		s.opt.Recorder.Record(ev)
+	}
+}
+
+// decision is what resolve decided besides the message.
+type decision struct {
+	result event.Result
+	cached bool // the upstream's answer came from the cache, even if a block replaced it
+	listID int64
+	rule   string
+}
+
+// blockedBy is the decision of a blocking verdict.
+func blockedBy(v filter.Verdict, cached bool) decision {
+	d := decision{result: event.AdBlocked, cached: cached, listID: v.ListID, rule: v.Rule}
+	if v.Class == filter.Threat {
+		d.result = event.ThreatBlocked
+	}
+	return d
+}
+
+// newEvent describes the answer resp to req; who asked and when is left to the caller.
+func newEvent(req, resp *dns.Msg, d decision) event.Event {
+	e := event.Event{Result: d.result, Cached: d.cached, Rcode: resp.Rcode, ListID: d.listID, Rule: d.rule}
+	if len(req.Question) > 0 {
+		e.Name, e.Qtype = filter.Normalize(req.Question[0].Name), req.Question[0].Qtype
+	}
+	if d.result == event.Allowed { // a blocked answer holds our placeholder, not an address
+		e.Answer = firstAddr(resp)
+	}
+	return e
+}
+
+func firstAddr(m *dns.Msg) netip.Addr {
+	for _, rr := range m.Answer {
+		var ip net.IP
+		switch rr := rr.(type) {
+		case *dns.A:
+			ip = rr.A
+		case *dns.AAAA:
+			ip = rr.AAAA
+		}
+		if a, ok := netip.AddrFromSlice(ip); ok {
+			return a.Unmap()
+		}
+	}
+	return netip.Addr{}
 }
 
 // Resolver looks names up as the server does, but blocks none: a blocklist that blocks its own host would never get
@@ -143,9 +199,9 @@ func (s *Server) answerUnfiltered(ctx context.Context, c *dns.Conn) {
 			return
 		}
 		qctx, cancel := context.WithTimeout(ctx, queryTimeout)
-		resp := finish(req, s.resolve(qctx, req, blockNothing{}))
+		m, _ := s.resolve(qctx, req, blockNothing{}) // not reported: no client asked
 		cancel()
-		if err := c.WriteMsg(resp); err != nil {
+		if err := c.WriteMsg(finish(req, m)); err != nil {
 			return
 		}
 	}
@@ -155,12 +211,16 @@ type blockNothing struct{}
 
 func (blockNothing) Match(string) filter.Verdict { return filter.Verdict{Allowed: true} }
 
-func (s *Server) served(a net.Addr) bool {
+// clientAddr is the address in a, unmapped and without a zone.
+func clientAddr(a net.Addr) (netip.Addr, bool) {
 	ap, err := netip.ParseAddrPort(a.String())
 	if err != nil {
-		return false
+		return netip.Addr{}, false
 	}
-	ip := ap.Addr().Unmap().WithZone("")
+	return ap.Addr().Unmap().WithZone(""), true
+}
+
+func (s *Server) served(ip netip.Addr) bool {
 	if ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() {
 		return true
 	}
@@ -172,65 +232,75 @@ func (s *Server) served(a net.Addr) bool {
 	return false
 }
 
-func (s *Server) resolve(ctx context.Context, req *dns.Msg, by Matcher) *dns.Msg {
+func (s *Server) resolve(ctx context.Context, req *dns.Msg, by Matcher) (*dns.Msg, decision) {
+	allowed := decision{result: event.Allowed}
 	if req.Opcode != dns.OpcodeQuery {
-		return status(req, dns.RcodeNotImplemented)
+		return status(req, dns.RcodeNotImplemented), allowed
 	}
 	if len(req.Question) != 1 {
-		return status(req, dns.RcodeFormatError)
+		return status(req, dns.RcodeFormatError), allowed
 	}
 	q := req.Question[0]
 	switch q.Qtype {
 	case dns.TypeANY, dns.TypeAXFR, dns.TypeIXFR:
-		return status(req, dns.RcodeNotImplemented)
+		return status(req, dns.RcodeNotImplemented), allowed
 	}
 	if q.Qclass != dns.ClassINET {
-		return status(req, dns.RcodeNotImplemented)
+		return status(req, dns.RcodeNotImplemented), allowed
 	}
 	name := filter.Normalize(q.Name)
 	if below(name, "use-application-dns.net") {
 		// A browser asks for it before it moves to its own encrypted DNS, past this server; NXDOMAIN keeps it here.
-		return status(req, dns.RcodeNameError)
+		return status(req, dns.RcodeNameError), allowed
 	}
 	if below(name, "resolver.arpa") {
 		// Discovery of encrypted resolvers: the upstream's answer would send clients there directly (RFC 9462).
-		return status(req, dns.RcodeSuccess)
+		return status(req, dns.RcodeSuccess), allowed
 	}
 	if privateReverse(name) || s.isLocal(name) {
 		if s.local == nil {
-			return status(req, dns.RcodeNameError)
+			return status(req, dns.RcodeNameError), allowed
 		}
-		return s.forward(ctx, s.local, req, name)
+		resp, cached := s.forward(ctx, s.local, req, name)
+		allowed.cached = cached
+		return resp, allowed
 	}
 	v := by.Match(name)
 	if v.Blocked {
-		return s.block(req)
+		return s.block(req), blockedBy(v, false)
 	}
-	resp := s.forward(ctx, s.up, req, name)
-	if !v.Allowed && s.blockedAlias(resp) {
-		return s.block(req)
-	}
-	return resp
-}
-
-// blockedAlias reports a CNAME to a blocked name: trackers hide behind a subdomain of the site itself.
-func (s *Server) blockedAlias(m *dns.Msg) bool {
-	for _, rr := range m.Answer {
-		if c, ok := rr.(*dns.CNAME); ok && s.opt.Matcher.Match(filter.Normalize(c.Target)).Blocked {
-			return true
+	resp, cached := s.forward(ctx, s.up, req, name)
+	if !v.Allowed {
+		if alias := s.blockedAlias(resp); alias.Blocked {
+			return s.block(req), blockedBy(alias, cached)
 		}
 	}
-	return false
+	allowed.cached = cached
+	return resp, allowed
 }
 
-func (s *Server) forward(ctx context.Context, to *pool, req *dns.Msg, name string) *dns.Msg {
+// blockedAlias returns the verdict on the first CNAME to a blocked name, the zero Verdict for none: trackers hide
+// behind a subdomain of the site itself.
+func (s *Server) blockedAlias(m *dns.Msg) filter.Verdict {
+	for _, rr := range m.Answer {
+		if c, ok := rr.(*dns.CNAME); ok {
+			if v := s.opt.Matcher.Match(filter.Normalize(c.Target)); v.Blocked {
+				return v
+			}
+		}
+	}
+	return filter.Verdict{}
+}
+
+// forward returns the answer of to and whether it came from the cache.
+func (s *Server) forward(ctx context.Context, to *pool, req *dns.Msg, name string) (m *dns.Msg, cached bool) {
 	k := key{name: name, qtype: req.Question[0].Qtype, cd: req.CheckingDisabled, ad: req.AuthenticatedData}
 	if opt := req.IsEdns0(); opt != nil {
 		k.do = opt.Do()
 	}
 	if m := s.cache.get(k); m != nil {
 		s.cached.Add(1)
-		return m
+		return m, true
 	}
 	// A message of our own: a client's EDNS options (its subnet, its cookie) stay in the house.
 	q := new(dns.Msg).SetQuestion(dns.Fqdn(name), k.qtype)
@@ -240,10 +310,10 @@ func (s *Server) forward(ctx context.Context, to *pool, req *dns.Msg, name strin
 	if err != nil {
 		s.failed.Add(1)
 		s.opt.Log.Warn("no upstream answered", logging.Err(err))
-		return status(req, dns.RcodeServerFailure)
+		return status(req, dns.RcodeServerFailure), false
 	}
 	s.cache.put(k, m)
-	return m
+	return m, false
 }
 
 // block answers with the unspecified address, which clients give up on at once; other types exist without data.

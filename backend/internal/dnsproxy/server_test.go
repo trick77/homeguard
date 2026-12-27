@@ -8,11 +8,13 @@ import (
 	"net/netip"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/miekg/dns"
 
 	"github.com/trick77/ship/kit/waittest"
 
+	"github.com/trick77/homeguard/internal/event"
 	"github.com/trick77/homeguard/internal/filter"
 )
 
@@ -168,6 +170,122 @@ func TestBlock_aliasOfABlockedName(t *testing.T) {
 	blocked["a.shop.example"] = filter.Verdict{Allowed: true}
 	if m := ask(s, query("a.shop.example.")); len(m.Answer) != 2 {
 		t.Errorf("allowed name = %v", m)
+	}
+}
+
+// reportTo makes the server report to the returned channel.
+func reportTo() (chan event.Event, func(*Options)) {
+	events := make(chan event.Event, 100) // more than any test asks: Record must not block
+	return events, func(o *Options) { o.Recorder = event.Func(func(e event.Event) { events <- e }) }
+}
+
+// nextEvent returns the next event without its times, after checking them.
+func nextEvent(t *testing.T, events <-chan event.Event) event.Event {
+	t.Helper()
+	e := waittest.Recv(t, "an event", events)
+	if e.Time.IsZero() || e.Duration < 0 {
+		t.Errorf("time = %v, duration = %v", e.Time, e.Duration)
+	}
+	e.Time, e.Duration = time.Time{}, 0
+	return e
+}
+
+func TestReport(t *testing.T) {
+	client, answer := netip.MustParseAddr("192.168.1.20"), netip.MustParseAddr("192.0.2.1")
+	chain := []string{"a.example. 60 IN CNAME b.example.", "b.example. 60 IN A 192.0.2.1"}
+	events, report := reportTo()
+	s := newTestServer(records(t, chain...), matcher{
+		"ads.example":    {Blocked: true, Class: filter.Ads, ListID: 3, Rule: "ads.example"},
+		"x.evil.example": {Blocked: true, Class: filter.Threat, ListID: 4, Rule: "evil.example"},
+		"ok.example":     {Allowed: true, Rule: "ok.example"},
+	}, report)
+	allowed := event.Event{Client: client, Name: "a.example", Qtype: dns.TypeA, Result: event.Allowed, Answer: answer}
+	again := allowed
+	again.Cached = true
+	byRule := allowed
+	byRule.Name = "ok.example"
+	ad := event.Event{
+		Client: client, Name: "ads.example", Qtype: dns.TypeA, Result: event.AdBlocked, ListID: 3, Rule: "ads.example",
+	}
+	threat := event.Event{
+		Client: client, Name: "x.evil.example", Qtype: dns.TypeA, Result: event.ThreatBlocked, ListID: 4,
+		Rule: "evil.example",
+	}
+	canary := event.Event{
+		Client: client, Name: "use-application-dns.net", Qtype: dns.TypeA, Result: event.Allowed,
+		Rcode: dns.RcodeNameError,
+	}
+	for _, tc := range []struct {
+		name string
+		want event.Event
+	}{
+		{"A.Example.", allowed},
+		{"a.example.", again},
+		{"ok.example.", byRule},
+		{"ads.example.", ad},
+		{"ads.example.", ad}, // blocked by its own name: never cached
+		{"x.evil.example.", threat},
+		{"use-application-dns.net.", canary},
+	} {
+		ask(s, query(tc.name))
+		if got := nextEvent(t, events); got != tc.want {
+			t.Errorf("%s = %+v, want %+v", tc.name, got, tc.want)
+		}
+	}
+	if len(events) != 0 {
+		t.Errorf("%d events too many", len(events))
+	}
+}
+
+func TestReport_threatBehindACachedAlias(t *testing.T) {
+	up := records(t, "a.shop.example. 60 IN CNAME c.evil.example.", "c.evil.example. 60 IN A 192.0.2.1")
+	events, report := reportTo()
+	s := newTestServer(up, matcher{
+		"c.evil.example": {Blocked: true, Class: filter.Threat, ListID: 7, Rule: "evil.example"},
+	}, report)
+	for _, cached := range []bool{false, true} {
+		ask(s, query("a.shop.example."))
+		want := event.Event{
+			Client: netip.MustParseAddr("192.168.1.20"), Name: "a.shop.example", Qtype: dns.TypeA,
+			Result: event.ThreatBlocked, Cached: cached, ListID: 7, Rule: "evil.example",
+		}
+		if got := nextEvent(t, events); got != want {
+			t.Errorf("event = %+v, want %+v", got, want)
+		}
+	}
+	if up.calls != 1 {
+		t.Errorf("upstream calls = %d, want 1", up.calls)
+	}
+}
+
+func TestReport_failure(t *testing.T) {
+	events, report := reportTo()
+	ask(newTestServer(&fake{fn: broken}, nil, report), query("a.example."))
+	if got := nextEvent(t, events); got.Result != event.Allowed || got.Rcode != dns.RcodeServerFailure {
+		t.Errorf("event = %+v", got)
+	}
+}
+
+// Whoever is not to be reported asks first, a served client after: its event comes first only if theirs is missing.
+func TestReport_onlyServedClients(t *testing.T) {
+	up := &fake{fn: func(q *dns.Msg) (*dns.Msg, error) {
+		m := new(dns.Msg).SetReply(q)
+		if q.Question[0].Qtype == dns.TypeA {
+			m.Answer = []dns.RR{rr(t, "lists.example. 60 IN A 192.0.2.1")}
+		}
+		return m, nil
+	}}
+	events, report := reportTo()
+	s := newTestServer(serial(up), nil, report)
+	s.ServeDNS(&recorder{addr: udp("203.0.113.9")}, query("refused.example."))
+	if _, err := s.Resolver().LookupHost(waittest.Context(t), "lists.example."); err != nil {
+		t.Fatal(err)
+	}
+	for in, want := range map[string]string{"::ffff:192.168.1.2": "192.168.1.2", "fe80::1%en0": "fe80::1"} {
+		s.ServeDNS(&recorder{addr: udp(in)}, query("a.example."))
+		if got := nextEvent(t, events); got.Name != "a.example" || got.Client != netip.MustParseAddr(want) {
+			t.Errorf("event = %+v, want one of %s", got, want)
+		}
 	}
 }
 
