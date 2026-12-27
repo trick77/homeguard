@@ -7,7 +7,12 @@ import {
   within,
 } from "@testing-library/react";
 
-import type { BehaviourSettings, Channel, ChannelTest } from "./api";
+import type {
+  BehaviourSettings,
+  Channel,
+  ChannelTest,
+  ModelState,
+} from "./api";
 import { Settings } from "./Settings";
 
 const channel = (id: number, more: Partial<Channel> = {}): Channel => ({
@@ -30,7 +35,18 @@ function stubBackend(channels: Channel[]) {
       sensitivity: "normal",
       digestHour: 8,
       rdap: true,
+      weeklySummary: true,
     } as BehaviourSettings,
+    model: {
+      model: "small-model",
+      textModel: "large-model",
+      status: "ok",
+      textStatus: "ok",
+      lastError: "",
+      lastOkAt: null,
+      callsToday: 12,
+      dailyCalls: 2_000,
+    } as ModelState,
     /** Calls that answer with an error. */
     failing: new Set<string>(),
     calls: [] as { call: string; body: unknown }[],
@@ -79,6 +95,8 @@ function stubBackend(channels: Channel[]) {
         case "PUT behaviour":
           backend.behaviour = body;
           return Response.json(backend.behaviour);
+        case "GET model":
+          return Response.json(backend.model);
         case "POST auth/password":
           if (body.old !== backend.password)
             return Response.json({ error: "wrong password" }, { status: 401 });
@@ -230,7 +248,12 @@ const rdap = () =>
 
 test("changes how behaviour is watched, one setting at a time", async () => {
   const backend = stubBackend([]);
-  backend.behaviour = { sensitivity: "low", digestHour: 21, rdap: false };
+  backend.behaviour = {
+    sensitivity: "low",
+    digestHour: 21,
+    rdap: false,
+    weeklySummary: true,
+  };
   render(<Settings />);
   const hour = await digestHour();
   expect(hour).toHaveDisplayValue("21:00");
@@ -248,9 +271,9 @@ test("changes how behaviour is watched, one setting at a time", async () => {
   await waitFor(() => expect(rdap()).toBeEnabled());
 
   expect(backend.sent("PUT behaviour")).toEqual([
-    { sensitivity: "high", digestHour: 21, rdap: false },
-    { sensitivity: "high", digestHour: 0, rdap: false },
-    { sensitivity: "high", digestHour: 0, rdap: true },
+    { sensitivity: "high", digestHour: 21, rdap: false, weeklySummary: true },
+    { sensitivity: "high", digestHour: 0, rdap: false, weeklySummary: true },
+    { sensitivity: "high", digestHour: 0, rdap: true, weeklySummary: true },
   ]);
   expect(sensitivity("High")).toHaveAttribute("aria-pressed", "true");
   expect(hour).toHaveDisplayValue("00:00");
@@ -270,6 +293,102 @@ test("a behaviour setting that was not saved goes back to the saved one", async 
     "PUT behaviour failed",
   );
   expect(hour).toHaveDisplayValue("09:00");
+});
+
+test("switches the weekly summary, and back when that is not saved", async () => {
+  const backend = stubBackend([]);
+  render(<Settings />);
+  const weekly = await screen.findByRole("switch", { name: "Weekly summary" });
+  expect(weekly).toBeChecked();
+  expect(weekly.closest("li")).toHaveTextContent(
+    "Sent on Mondays at the hour of the daily summary.",
+  );
+  fireEvent.click(weekly);
+  expect(weekly).not.toBeChecked();
+  await waitFor(() => expect(weekly).toBeEnabled());
+  expect(weekly).not.toBeChecked();
+  expect(backend.sent("PUT behaviour")).toEqual([
+    { sensitivity: "normal", digestHour: 8, rdap: true, weeklySummary: false },
+  ]);
+
+  backend.failing.add("PUT behaviour");
+  fireEvent.click(weekly);
+  expect(weekly).toBeChecked();
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "PUT behaviour failed",
+  );
+  expect(weekly).not.toBeChecked();
+});
+
+const modelSection = async () => {
+  await screen.findByText(/calls today$/);
+  return within(screen.getByRole("region", { name: "Model" }));
+};
+const noModel =
+  "No model is set up, so signals are not rated. Set BACKEND_LLM_MODEL and the key of its provider (LLMWIRE_<PROVIDER>_API_KEY), see .env.example.";
+const noTextModel =
+  "No text model is set up: incidents get no explanation and the weekly summary only its figures.";
+
+test("shows both models at work", async () => {
+  const backend = stubBackend([]);
+  backend.model.lastOkAt = new Date(
+    Date.now() - 2 * 3_600_000 - 10_000,
+  ).toISOString();
+  render(<Settings />);
+  const model = await modelSection();
+  expect(model.getByText("small-model")).toBeInTheDocument();
+  expect(model.getByText("large-model")).toBeInTheDocument();
+  expect(model.getAllByText("Working")).toHaveLength(2);
+  expect(model.getByText("12 of 2,000 calls today")).toBeInTheDocument();
+  expect(model.getByText("Last good answer 2 hours ago")).toBeInTheDocument();
+  expect(model.queryByText(/^Last error/)).not.toBeInTheDocument();
+  expect(model.queryByText(/^No .*model is set up/)).not.toBeInTheDocument();
+  expect(model.queryByRole("switch")).not.toBeInTheDocument();
+});
+
+test.each([
+  ["failing", "Not answering"],
+  ["budget", "Daily budget used up"],
+] as const)("a model that is %s", async (status, words) => {
+  const backend = stubBackend([]);
+  backend.model = { ...backend.model, status, lastError: "status 503" };
+  render(<Settings />);
+  const model = await modelSection();
+  expect(model.getByText("small-model").closest("li")).toHaveTextContent(words);
+  expect(model.getByText(words)).toHaveClass("warn");
+  expect(model.getByText("large-model").closest("li")).toHaveTextContent(
+    "Working",
+  );
+  expect(model.getByText("Last error: status 503")).toBeInTheDocument();
+  expect(model.queryByText(/^Last good answer/)).not.toBeInTheDocument();
+});
+
+test("without a model says what to set", async () => {
+  const backend = stubBackend([]);
+  backend.model = {
+    ...backend.model,
+    model: "",
+    textModel: "",
+    status: "missing",
+    textStatus: "missing",
+  };
+  render(<Settings />);
+  const model = await modelSection();
+  expect(model.getAllByText("Not set up")).toHaveLength(2);
+  expect(model.getByText(noModel)).toBeInTheDocument();
+  expect(model.queryByText(noTextModel)).not.toBeInTheDocument();
+});
+
+test("without only the text model says what is lost", async () => {
+  const backend = stubBackend([]);
+  backend.model = { ...backend.model, textStatus: "missing" };
+  render(<Settings />);
+  const model = await modelSection();
+  expect(model.getByText("large-model").closest("li")).toHaveTextContent(
+    "Not set up",
+  );
+  expect(model.getByText(noTextModel)).toBeInTheDocument();
+  expect(model.queryByText(noModel)).not.toBeInTheDocument();
 });
 
 test("says why the behaviour settings did not load", async () => {

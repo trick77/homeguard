@@ -51,6 +51,23 @@ const signal: Signal = {
   lastSeen: minutesAgo(9),
   incidentId: null,
   registeredAt: null,
+  verdict: null,
+  damped: false,
+};
+
+const summary: NonNullable<OverviewData["summary"]> = {
+  week: "2025-12-29",
+  text: "",
+  facts: {
+    queries: 312_480,
+    adBlocked: 61_002,
+    threatBlocked: 0,
+    incidentsOpened: 2,
+    incidentsResolved: 1,
+    signals: 9,
+    dampedSignals: 4,
+    newDevices: 3,
+  },
 };
 
 const calm: OverviewData = {
@@ -67,6 +84,8 @@ const calm: OverviewData = {
   openSignalCount: 0,
   signalDeviceCount: 0,
   latestSignal: null,
+  dampedSignalCount: 0,
+  summary: null,
   learningDevices: 0,
   watchedDevices: 2,
   hours: Array.from({ length: 24 }, (_, index) => ({
@@ -396,6 +415,52 @@ test("lists devices, names and upstreams", async () => {
   expect(screen.getByText("198.51.100.53:53").parentElement).toHaveTextContent(
     "unencrypted",
   );
+});
+
+test("last week in figures, Monday to Sunday", async () => {
+  show({ summary });
+  const week = within(await screen.findByRole("region", { name: "Last week" }));
+  // Across a turn of the year, whatever year it is now.
+  expect(week.getByText(/^29 Dec 2025 to 4 Jan( 2026)?$/)).toBeInTheDocument();
+  const figures = week
+    .getAllByRole("term")
+    .map((term) => [term.textContent, term.nextSibling?.textContent]);
+  expect(figures).toEqual([
+    ["Recorded lookups", "312,480"],
+    ["Ads blocked", "61,002"],
+    ["Threats blocked", "0"],
+    ["New devices", "3"],
+    ["Incidents opened", "2"],
+    ["Incidents resolved", "1"],
+    ["Signals", "9"],
+    ["Signals rated likely harmless", "4"],
+  ]);
+  expect(week.getByText("Threats blocked").nextSibling).not.toHaveClass(
+    "text-danger-ink",
+  );
+  expect(week.queryByText("Written by a model")).not.toBeInTheDocument();
+});
+
+test("last week with the model's paragraph and a blocked threat", async () => {
+  show({
+    summary: {
+      ...summary,
+      text: "A quiet week with three new devices.",
+      facts: { ...summary.facts, threatBlocked: 5 },
+    },
+  });
+  const text = await screen.findByText("A quiet week with three new devices.");
+  expect(text.nextSibling).toHaveTextContent("Written by a model");
+  const week = within(screen.getByRole("region", { name: "Last week" }));
+  expect(week.getByText("Threats blocked").nextSibling).toHaveClass(
+    "text-danger-ink",
+  );
+});
+
+test("no last week before the first summary", async () => {
+  show();
+  await headline("No anomalies detected.");
+  expect(screen.queryByText("Last week")).not.toBeInTheDocument();
 });
 
 test("a fresh start has empty panels", async () => {

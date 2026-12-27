@@ -10,11 +10,13 @@ import {
   errorMessage,
   getBehaviour,
   getChannels,
+  getModel,
+  type ModelStatus,
   setBehaviour,
   setChannelEnabled,
   testChannel,
 } from "./api";
-import { formatRelative } from "./format";
+import { formatInteger, formatRelative } from "./format";
 import {
   Button,
   Empty,
@@ -78,6 +80,12 @@ export function Settings() {
         lead="Homeguard learns what is normal for each device and signals what is not."
       >
         <Behaviour />
+      </Section>
+      <Section
+        title="Model"
+        lead="A language model rates signals and writes explanations. It is set up through the environment."
+      >
+        <Model />
       </Section>
       <Section title="Password">
         <ChangePassword />
@@ -312,7 +320,7 @@ function Behaviour() {
   return (
     <div className="grid gap-4">
       {problem}
-      {/* Each change sends all three: one at a time. */}
+      {/* Each change sends all of them: one at a time. */}
       <fieldset disabled={action.busy} className="min-w-0">
         <Panel>
           <ul className="rows">
@@ -356,6 +364,19 @@ function Behaviour() {
             </li>
             <li>
               <div className="min-w-0 flex-[1_1_220px]">
+                <p>Weekly summary</p>
+                <p className="text-[13px] text-muted">
+                  Sent on Mondays at the hour of the daily summary.
+                </p>
+              </div>
+              <Switch
+                label="Weekly summary"
+                checked={settings.weeklySummary}
+                onChange={(weeklySummary) => void change({ weeklySummary })}
+              />
+            </li>
+            <li>
+              <div className="min-w-0 flex-[1_1_220px]">
                 <p>{registration}</p>
                 <p className="text-[13px] text-muted">
                   The registry then sees those domain names.
@@ -372,6 +393,96 @@ function Behaviour() {
       </fieldset>
       <Problem of={action} />
     </div>
+  );
+}
+
+const modelStatus: Record<
+  ModelStatus,
+  { variant: "ok" | "warn" | "muted"; label: string }
+> = {
+  ok: { variant: "ok", label: "Working" },
+  missing: { variant: "muted", label: "Not set up" },
+  failing: { variant: "warn", label: "Not answering" },
+  budget: { variant: "warn", label: "Daily budget used up" },
+};
+
+function Model() {
+  const { data, error } = usePoll(getModel, pollEvery);
+  const problem = error && <ErrorBox>{errorMessage(error)}</ErrorBox>;
+  if (!data) return problem || <p className="text-muted">Loading …</p>;
+  return (
+    <div className="grid gap-4">
+      {problem}
+      <Panel>
+        <ul className="rows">
+          <ModelRow
+            task="Rates signals, guesses what a device is"
+            model={data.model}
+            status={data.status}
+          />
+          <ModelRow
+            task="Writes explanations and the weekly summary"
+            model={data.textModel}
+            status={data.textStatus}
+          />
+          <li>
+            <div className="min-w-0">
+              <p>
+                {formatInteger(data.callsToday)} of{" "}
+                {formatInteger(data.dailyCalls)} calls today
+              </p>
+              {data.lastOkAt && (
+                <p className="text-[13px] text-muted">
+                  Last good answer {formatRelative(data.lastOkAt)}
+                </p>
+              )}
+              {data.lastError && (
+                <p className="name text-[13px] text-ochre">
+                  Last error: {data.lastError}
+                </p>
+              )}
+            </div>
+          </li>
+        </ul>
+      </Panel>
+      {data.status === "missing" ? (
+        <p className="name max-w-[90ch] text-ochre">
+          No model is set up, so signals are not rated. Set BACKEND_LLM_MODEL
+          and the key of its provider (LLMWIRE_&lt;PROVIDER&gt;_API_KEY), see
+          .env.example.
+        </p>
+      ) : (
+        data.textStatus === "missing" && (
+          <p className="max-w-[90ch] text-muted">
+            No text model is set up: incidents get no explanation and the weekly
+            summary only its figures.
+          </p>
+        )
+      )}
+    </div>
+  );
+}
+
+function ModelRow({
+  task,
+  model,
+  status,
+}: {
+  task: string;
+  model: string;
+  status: ModelStatus;
+}) {
+  const { variant, label } = modelStatus[status];
+  return (
+    <li>
+      <div className="min-w-0 flex-[1_1_220px]">
+        <p>{task}</p>
+        {model && <p className="mono name">{model}</p>}
+      </div>
+      <Pill variant={variant} dot={variant !== "muted"}>
+        {label}
+      </Pill>
+    </li>
   );
 }
 
