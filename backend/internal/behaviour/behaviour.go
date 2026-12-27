@@ -9,6 +9,7 @@ import (
 	"net/netip"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/trick77/ship/kit/logging"
@@ -28,8 +29,8 @@ const (
 	defaultBuffer = 8192
 
 	day = 24 * time.Hour
-	// keepFor is how long after its last use a domain stays in the profile, a closed signal in the list and a learned
-	// habit in force.
+	// keepFor is how long after its last use a domain stays in the profile and a learned habit in force, and how long
+	// a closed signal stays in the list unless SetKeepSignals says otherwise.
 	keepFor = 90 * day
 	// expireAfter closes an open signal nobody dealt with.
 	expireAfter = 14 * day
@@ -92,6 +93,7 @@ type Engine struct {
 	recount      chan struct{} // tells the count loop that another signal waits
 	rearm        chan struct{} // tells the digest loop that the hour changed
 	rearmSummary chan struct{} // the summary loop likewise
+	keepSignals  atomic.Int64  // a time.Duration, see SetKeepSignals
 
 	warned  time.Time // the worker's own: when it last warned
 	lastAsk time.Time // the age loop's own: when it last asked a registry
@@ -127,12 +129,21 @@ func New(o Options) *Engine {
 		local = append(local, strings.ToLower(strings.Trim(d, ".")))
 	}
 	o.Local = local
-	return &Engine{
+	e := &Engine{
 		opt: o, ch: make(chan event.Event, o.Buffer), grace: shutdownGrace,
 		candidates: make(chan string, candidateBuffer), waiting: map[string]struct{}{},
 		unrated: make(chan int64, verdictBuffer), unexplained: make(chan int64, explainBuffer),
 		recount: make(chan struct{}, 1), rearm: make(chan struct{}, 1), rearmSummary: make(chan struct{}, 1),
 		devices: map[int64]*profile{}, dropped: recent{start: time.Now()},
+	}
+	e.keepSignals.Store(int64(keepFor))
+	return e
+}
+
+// SetKeepSignals sets how long a closed signal stays, from the next hourly prune on. d <= 0 changes nothing.
+func (e *Engine) SetKeepSignals(d time.Duration) {
+	if d > 0 {
+		e.keepSignals.Store(int64(d))
 	}
 }
 
@@ -153,7 +164,9 @@ func (e *Engine) wake() {
 // Record queues e for the worker. It never blocks: with a full buffer the event is dropped and counted. Blocked
 // queries are none of the engine's business.
 func (e *Engine) Record(ev event.Event) {
-	if ev.Result != event.Allowed {
+	// Passed: a name a list would have blocked must neither become normal for the device nor count as a new destination.
+	// Rewritten: the owner's own answer.
+	if ev.Result != event.Allowed || ev.Passed != "" || ev.Rewritten {
 		return
 	}
 	select {
@@ -284,7 +297,7 @@ func (e *Engine) prune(ctx context.Context) {
 			(SELECT id FROM signal WHERE state = ? AND last_seen < ? LIMIT ?)`,
 			[]any{store.SignalExpired, now.UnixMilli(), store.SignalOpen, now.Add(-expireAfter).UnixMilli()}},
 		{`DELETE FROM signal WHERE id IN (SELECT id FROM signal WHERE state <> ? AND closed_at < ? LIMIT ?)`,
-			[]any{store.SignalOpen, now.Add(-keepFor).UnixMilli()}},
+			[]any{store.SignalOpen, now.Add(-time.Duration(e.keepSignals.Load())).UnixMilli()}},
 		{`DELETE FROM normal WHERE id IN (SELECT id FROM normal WHERE source = ? AND last_seen < ? LIMIT ?)`,
 			[]any{store.NormalLearned, now.Add(-keepFor).UnixMilli()}},
 		{`DELETE FROM domain_age WHERE rowid IN (SELECT rowid FROM domain_age WHERE checked_at < ?

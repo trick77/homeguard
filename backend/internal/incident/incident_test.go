@@ -238,10 +238,54 @@ func TestAdsAreIgnored(t *testing.T) {
 	f.Record(ad)
 	ad.Result = event.Allowed
 	f.Record(ad)
+	ad.Passed = event.AdBlocked
+	f.Record(ad)
 	f.hit(laptop4, "bad.example") // queued behind them: once it is through, they would be too
 	f.count(1, `SELECT count(*) FROM incident`)
 	f.count(1, `SELECT count(*) FROM incident WHERE indicator = 'bad.example'`)
 	f.wantSent(1, 0)
+}
+
+func TestThreatWhilePaused(t *testing.T) {
+	f := newFixture(t)
+	f.channel("a", urlA)
+	paused := func() {
+		t.Helper()
+		e := threat(laptop4, "bad.example", f.now)
+		e.Result, e.Passed = event.Allowed, event.ThreatBlocked
+		f.Record(e)
+		f.process()
+		f.deliver()
+	}
+	want := func(sent int, title, body string) {
+		t.Helper()
+		f.wantSent(sent, 0)
+		if len(f.sent) != sent {
+			t.FailNow()
+		}
+		if m := f.sent[sent-1]; m.Title != title || !strings.HasSuffix(m.Body, body) || m.Severity != notify.High ||
+			!strings.Contains(m.Body, notify.Plain("www.bad.example", 100)) {
+			t.Errorf("message = %+v", m)
+		}
+	}
+	const (
+		blocked    = " The name is on a threat list and was blocked."
+		notBlocked = " The name is on a threat list. It was not blocked: blocking was paused."
+	)
+	paused()
+	want(1, "Threat not blocked on laptop", notBlocked)
+	f.count(1, `SELECT count(*) FROM incident WHERE device_id = 1 AND indicator = 'bad.example' AND list_id = 3
+		AND kind = 'list' AND class = 'threat' AND state = 'open' AND count = 1`)
+
+	// A repeat counts on the same incident, its message tells what became of the repeat.
+	f.now = t0.Add(renotifyAfter)
+	f.hit(laptop4, "bad.example")
+	want(2, "Threat blocked on laptop", blocked)
+	f.now = t0.Add(2 * renotifyAfter)
+	paused()
+	want(3, "Threat not blocked on laptop", notBlocked)
+	f.count(1, `SELECT count(*) FROM incident`)
+	f.count(1, `SELECT count(*) FROM incident WHERE count = 3`)
 }
 
 func TestRepeatsAndRenotify(t *testing.T) {
@@ -511,6 +555,20 @@ func TestStaleList(t *testing.T) {
 	check(recovered, 1)
 	f.count(0, `SELECT count(*) FROM list WHERE stale_notified = 1`)
 	check(recovered+staleAfter+time.Hour, 2)
+}
+
+func TestStaleList_pasted(t *testing.T) {
+	f := newFixture(t)
+	f.channel("a", urlA)
+	f.exec(`INSERT INTO list (id, url, content, class, enabled, updated_at) VALUES
+		(1, NULL, 'bad.example', 'threat', 1, ?1),
+		(2, 'https://lists.example/threats.txt', NULL, 'threat', 1, ?1)`, t0.UnixMilli())
+	f.now = t0.Add(staleAfter + time.Hour)
+	f.ok(f.checkStale(t.Context(), f.now))
+	f.deliver()
+	f.wantSent(1, 0)
+	f.count(1, `SELECT count(*) FROM list WHERE stale_notified = 1`)
+	f.count(1, `SELECT count(*) FROM list WHERE stale_notified = 1 AND id = 2`)
 }
 
 func TestStaleListWithoutChannel(t *testing.T) {
