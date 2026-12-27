@@ -1,10 +1,5 @@
-import { formatInteger, formatDateTime, formatTime } from "./format";
+import { counted, formatInteger, formatDateTime, formatTime } from "./format";
 import type { HourCounts } from "./api";
-
-/** (1, "query", "queries") → "1 query"; without a plural an s is added */
-export function counted(n: number, one: string, many = `${one}s`): string {
-  return `${formatInteger(n)} ${n === 1 ? one : many}`;
-}
 
 // The drawing's own units; at the panel's full width one is about a pixel.
 const width = 840;

@@ -35,6 +35,11 @@ export function formatInteger(n: number): string {
   return integer.format(n);
 }
 
+/** (1, "query", "queries") → "1 query"; without a plural an s is added */
+export function counted(n: number, one: string, many = `${one}s`): string {
+  return `${formatInteger(n)} ${n === 1 ? one : many}`;
+}
+
 /** 1840000 → "1.84 M"; below a thousand the number itself */
 export function formatCompact(n: number): string {
   return compact

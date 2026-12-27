@@ -1,4 +1,5 @@
 import {
+  counted,
   formatCompact,
   formatDateTime,
   formatDuration,
@@ -18,6 +19,12 @@ test("numbers", () => {
   expect(formatCompact(1_840_000)).toBe("1.84 M");
   expect(formatCompact(12_345)).toBe("12.3 K");
   expect(formatCompact(999)).toBe("999");
+});
+
+test("counted", () => {
+  expect(counted(1, "ad")).toBe("1 ad");
+  expect(counted(0, "ad")).toBe("0 ads");
+  expect(counted(1_200, "query", "queries")).toBe("1,200 queries");
 });
 
 test("percent", () => {

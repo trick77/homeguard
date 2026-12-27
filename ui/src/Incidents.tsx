@@ -12,8 +12,12 @@ import {
   muteDevice,
   resolveIncident,
 } from "./api";
-import { counted } from "./charts";
-import { formatDateTime, formatInteger, formatRelative } from "./format";
+import {
+  counted,
+  formatDateTime,
+  formatInteger,
+  formatRelative,
+} from "./format";
 import { Answer, LogTime, ResultPill } from "./Queries";
 import { Link } from "./router";
 import {

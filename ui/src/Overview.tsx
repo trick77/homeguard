@@ -8,8 +8,9 @@ import {
   type TopDevice,
   type Totals,
 } from "./api";
-import { counted, HoursChart } from "./charts";
+import { HoursChart } from "./charts";
 import {
+  counted,
   formatDateTime,
   formatInteger,
   formatPercent,

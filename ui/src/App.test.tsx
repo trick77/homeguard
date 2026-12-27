@@ -52,6 +52,8 @@ function stubBackend(start: { setup: boolean; signedIn: boolean }) {
                 })),
               })
             : fail(401);
+        case "GET overview":
+          return new Promise<Response>(() => {});
         default:
           return fail(404);
       }
@@ -123,7 +125,11 @@ test("a 401 from a data call returns to sign-in", async () => {
   await act(() => vi.advanceTimersByTimeAsync(0));
   expect(screen.getByRole("navigation")).toBeInTheDocument();
   await act(() => vi.advanceTimersByTimeAsync(0));
-  expect(backend.calls).toEqual(["GET auth/state", "GET incidents?state=open"]);
+  expect([...backend.calls].sort()).toEqual([
+    "GET auth/state",
+    "GET incidents?state=open",
+    "GET overview",
+  ]);
   backend.signedIn = false;
   // Hold the app's own look at the session back, so the 401 brings the news.
   const answer = vi.mocked(fetch).getMockImplementation()!;
