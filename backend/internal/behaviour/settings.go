@@ -10,20 +10,24 @@ import (
 
 // Keys of the table setting.
 const (
-	keySensitivity = "behaviour_sensitivity"
-	keyDigestHour  = "behaviour_digest_hour"
-	keyRDAP        = "behaviour_rdap"
-	keyBackfilled  = "behaviour_backfilled"
-	keyDigestDay   = "behaviour_digest_day"
+	keySensitivity   = "behaviour_sensitivity"
+	keyDigestHour    = "behaviour_digest_hour"
+	keyRDAP          = "behaviour_rdap"
+	keyWeeklySummary = "behaviour_weekly_summary"
+	keyBackfilled    = "behaviour_backfilled"
+	keyDigestDay     = "behaviour_digest_day"
+	keySummaryWeek   = "behaviour_summary_week" // the Monday of the last one, yyyymmdd
 )
 
-func defaultSettings() Settings { return Settings{Sensitivity: Normal, DigestHour: 8, RDAP: true} }
+func defaultSettings() Settings {
+	return Settings{Sensitivity: Normal, DigestHour: 8, RDAP: true, WeeklySummary: true}
+}
 
 // Settings returns the stored settings, the default for each one never set.
 func (e *Engine) Settings(ctx context.Context) (Settings, error) {
 	s := defaultSettings()
-	rows, err := e.opt.DB.QueryContext(ctx, `SELECT key, value FROM setting WHERE key IN (?, ?, ?)`,
-		keySensitivity, keyDigestHour, keyRDAP)
+	rows, err := e.opt.DB.QueryContext(ctx, `SELECT key, value FROM setting WHERE key IN (?, ?, ?, ?)`,
+		keySensitivity, keyDigestHour, keyRDAP, keyWeeklySummary)
 	if err != nil {
 		return s, fmt.Errorf("read behaviour settings: %w", err)
 	}
@@ -45,6 +49,10 @@ func (e *Engine) Settings(ctx context.Context) (Settings, error) {
 		case keyRDAP:
 			if on, err := strconv.ParseBool(value); err == nil {
 				s.RDAP = on
+			}
+		case keyWeeklySummary:
+			if on, err := strconv.ParseBool(value); err == nil {
+				s.WeeklySummary = on
 			}
 		}
 	}
@@ -69,16 +77,15 @@ func (e *Engine) SetSettings(ctx context.Context, s Settings) error {
 			setSetting(ctx, tx, keySensitivity, string(s.Sensitivity)),
 			setSetting(ctx, tx, keyDigestHour, strconv.Itoa(s.DigestHour)),
 			setSetting(ctx, tx, keyRDAP, strconv.FormatBool(s.RDAP)),
+			setSetting(ctx, tx, keyWeeklySummary, strconv.FormatBool(s.WeeklySummary)),
 		)
 	})
 	if err != nil {
 		return err
 	}
 	e.settings = &s
-	select {
-	case e.rearm <- struct{}{}:
-	default: // the digest loop is told already
-	}
+	nudge(e.rearm)
+	nudge(e.rearmSummary)
 	return nil
 }
 

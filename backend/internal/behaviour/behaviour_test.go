@@ -39,8 +39,9 @@ type rig struct {
 	e    *Engine
 	stop func()
 
-	// What the fakes were told and asked.
+	// What the fakes were told and asked, also by a transaction that failed. The table told holds the messages that count.
 	opened, sent notes[message]
+	woken        atomic.Int64
 	names        notes[string]
 	registered   map[string]time.Time // set before start
 
@@ -60,6 +61,15 @@ func (r *rig) answer() (int, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.queued, r.fail
+}
+
+// tell queues a message in the engine's transaction, as the real ones do.
+func (r *rig) tell(ctx context.Context, tx *sql.Tx, queued int, title, body string) error {
+	if queued == 0 {
+		return nil
+	}
+	_, err := tx.ExecContext(ctx, `INSERT INTO told (title, body) VALUES (?, ?)`, title, body)
+	return err
 }
 
 // inMemory says whether the engine holds a device, and whether its profile has a domain.
@@ -97,22 +107,24 @@ func inBubble(t *testing.T, f func(t *testing.T, r *rig)) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		// Two connections in each other's way sleep inside SQLite, on the bubble's clock. That stands still while another
+		// goroutine waits for the engine's lock, for good if the sleeper holds it.
+		st.DB.SetMaxOpenConns(1)
 		r := &rig{t: t, db: st.DB, queued: 1, registered: map[string]time.Time{}}
 		r.opt = Options{
 			DB: st.DB, Log: slog.New(slog.DiscardHandler), Location: time.UTC, Local: []string{"Home.Example."},
 			Device: func(_ context.Context, ip netip.Addr, _ time.Time) (int64, error) { return int64(ip.As4()[3]), nil },
-			OpenIncident: func(ctx context.Context, id int64, title, body string, at time.Time) (int64, bool, error) {
+			OpenIncident: func(ctx context.Context, tx *sql.Tx, id int64, title, body string, at time.Time) (int64, bool, error) {
 				r.opened.add(message{id, title, body})
 				queued, err := r.answer()
 				if err != nil {
 					return 0, false, err
 				}
-				// Also proof that the engine does not hold its lock here. Without it, a write of the engine could wait in
-				// SQLite's busy handler, on the bubble's clock, which stands still while another goroutine waits for mu.
-				r.e.mu.Lock()
-				defer r.e.mu.Unlock()
+				if err := r.tell(ctx, tx, queued, title, body); err != nil {
+					return 0, false, err
+				}
 				var incident int64
-				err = r.db.QueryRowContext(ctx, `INSERT INTO incident
+				err = tx.QueryRowContext(ctx, `INSERT INTO incident
 					(device_id, indicator, kind, class, state, count, first_seen, last_seen)
 					VALUES (?1, 'behaviour', 'behaviour', 'threat', 'open', 1, ?2, ?2)
 					ON CONFLICT (device_id, indicator) WHERE state = 'open' DO UPDATE SET count = count + 1,
@@ -120,10 +132,15 @@ func inBubble(t *testing.T, f func(t *testing.T, r *rig)) {
 					id, at.UnixMilli()).Scan(&incident)
 				return incident, queued > 0, err
 			},
-			Digest: func(_ context.Context, title, body string) (int, error) {
+			Digest: func(ctx context.Context, tx *sql.Tx, title, body string) (int, error) {
 				r.sent.add(message{0, title, body})
-				return r.answer()
+				queued, err := r.answer()
+				if err != nil {
+					return 0, err
+				}
+				return queued, r.tell(ctx, tx, queued, title, body)
 			},
+			Wake: func() { r.woken.Add(1) },
 			Registered: func(_ context.Context, domain string) (time.Time, bool, error) {
 				r.names.add(domain)
 				at, ok := r.registered[domain]
@@ -134,7 +151,8 @@ func inBubble(t *testing.T, f func(t *testing.T, r *rig)) {
 			r.exec(`INSERT INTO device (id, name, first_seen, last_seen) VALUES (?, ?, 1, 1)`, id, fmt.Sprintf("device %d", id))
 		}
 		r.exec(`UPDATE device SET active_days = 7, learned_at = 1 WHERE id < 3`)
-		r.exec(`INSERT INTO setting (key, value) VALUES (?, '1')`, keyBackfilled)
+		r.exec(`INSERT INTO setting (key, value) VALUES (?, '1'), (?, 'false')`, keyBackfilled, keyWeeklySummary)
+		r.exec(`CREATE TABLE told (title TEXT, body TEXT)`)
 		defer func() {
 			if r.stop != nil {
 				r.stop()
@@ -304,7 +322,7 @@ func TestSignals(t *testing.T) {
 		{"new destination", func(now time.Time) []event.Event { return []event.Event{query(1, "a.new.co.uk", now)} }, "",
 			"new_destination new.co.uk open 1", "Asked for new.co.uk, which no device here asked for before."},
 		{"beacon", func(now time.Time) []event.Event { return beacon(1, "c2.com", now) }, "c2.com",
-			"beacon c2.com open 1", "Asked for c2.com 13 times within 2 hours, regularly every 10 minutes."},
+			"beacon c2.com open 1", "Asked for c2.com 13 times, regularly every 10 minutes."},
 		{"nx burst", func(now time.Time) []event.Event { return burst(1, now) }, "",
 			"nx_burst  open 1", "Asked for 30 names that do not exist within 10 minutes, such as gone29.example, gone28.example, gone27.example."},
 		{"lookup data", func(now time.Time) []event.Event { return lookups(1, "tunnel.com", now) }, "tunnel.com",
@@ -345,8 +363,8 @@ func TestSignals(t *testing.T) {
 
 func TestReason(t *testing.T) {
 	for _, c := range []struct{ kind, detail, want string }{
-		{store.SignalBeacon, `{"count":30,"interval_s":60,"span_s":3600}`, "Asked for a.example 30 times within 1 hour, regularly every minute."},
-		{store.SignalBeacon, `{"count":300,"interval_s":45,"span_s":7000}`, "Asked for a.example 300 times within 2 hours, regularly every 45 seconds."},
+		{store.SignalBeacon, `{"count":30,"interval_s":60}`, "Asked for a.example 30 times, regularly every minute."},
+		{store.SignalBeacon, `{"count":300,"interval_s":45,"span_s":7000}`, "Asked for a.example 300 times, regularly every 45 seconds."}, // an older release's
 		{store.SignalBeacon, `x`, "Asked for a.example at regular intervals."},
 		{store.SignalNXBurst, `{}`, "Asked for many names that do not exist."},
 		{store.SignalLookupData, ``, "Asked for long random names under a.example, which can carry data out."},
@@ -651,7 +669,7 @@ func TestYoungDestination_escalatesAtEveryLevel(t *testing.T) {
 				now := time.Now()
 				r.registered["young.com"] = now.Add(-10 * day)
 				r.start()
-				r.must(r.e.SetSettings(t.Context(), Settings{level, 8, true}))
+				r.must(r.e.SetSettings(t.Context(), Settings{level, 8, true, false}))
 				r.record(query(1, "young.com", now))
 				r.wantSignals(1, "new_destination young.com escalated 1", "young_destination young.com escalated 1")
 				if len(r.opened.all()) != 1 {
@@ -674,20 +692,60 @@ func TestYoungDestination_asksAgainAfterAFailure(t *testing.T) {
 		}
 		r.start()
 		r.record(query(1, "young.com", time.Now()))
-		time.Sleep(askAgainAfter - requeueEvery)
+		time.Sleep(10*time.Minute - time.Second)
 		synctest.Wait()
 		if len(r.names.all()) != 1 {
-			t.Errorf("asked within a day: %q", r.names.all())
+			t.Errorf("asked too early: %q", r.names.all())
 		}
+		r.wantSignals(1, "new_destination young.com open 1")
 		up.Store(true)
-		time.Sleep(2 * requeueEvery)
+		time.Sleep(time.Second)
 		synctest.Wait()
-		// Together, although more than a day apart.
 		r.wantSignals(1, "new_destination young.com escalated 1", "young_destination young.com escalated 1")
+		if len(r.opened.all()) != 1 {
+			t.Errorf("incidents = %q", r.opened.all())
+		}
+		r.want(0, `SELECT failures FROM domain_age WHERE error = ''`)
 		time.Sleep(2 * requeueEvery)
 		synctest.Wait()
 		if len(r.names.all()) != 2 {
 			t.Errorf("asked = %q", r.names.all())
+		}
+	})
+}
+
+func TestYoungDestination_asksLessOftenWhileItFails(t *testing.T) {
+	inBubble(t, func(t *testing.T, r *rig) {
+		var known atomic.Bool
+		var asked notes[time.Duration]
+		start := time.Now()
+		r.opt.Registered = func(context.Context, string) (time.Time, bool, error) {
+			asked.add(time.Since(start))
+			if known.Load() {
+				return time.Time{}, false, nil // the registry does not know it
+			}
+			return time.Time{}, false, errors.New("no answer")
+		}
+		r.start()
+		r.record(query(1, "a.com", time.Now()))
+		time.Sleep(56 * time.Hour)
+		synctest.Wait()
+		r.want(6, `SELECT failures FROM domain_age`)
+		known.Store(true)
+		time.Sleep(24 * time.Hour) // 79 h 10 min: an answer
+		synctest.Wait()
+		r.want(0, `SELECT failures FROM domain_age`)
+		time.Sleep(20 * time.Hour)
+		known.Store(false)
+		time.Sleep(4 * time.Hour) // a day after it, and it counts from the start again
+		synctest.Wait()
+		r.want(2, `SELECT failures FROM domain_age`)
+		var minutes []int
+		for _, d := range asked.all() {
+			minutes = append(minutes, int(d.Minutes()))
+		}
+		if want := []int{0, 10, 70, 430, 1870, 3310, 4750, 6190, 6200}; !slices.Equal(minutes, want) {
+			t.Errorf("asked after minutes %v, want %v", minutes, want)
 		}
 	})
 }
@@ -701,6 +759,7 @@ func TestYoungDestination_asksAfterARestart(t *testing.T) {
 			(1, 'beacon', 'young.com', 'open', ?1, ?1), (1, 'lookup_data', 'young.com', 'open', ?1, ?1),
 			(2, 'lookup_data', 'young.com', 'open', ?1, ?1), (2, 'nx_burst', '', 'open', ?1, ?1),
 			(2, 'beacon', 'closed.com', 'dismissed', ?1, ?1), (2, 'beacon', 'known.com', 'open', ?1, ?1)`, now.UnixMilli())
+		r.exec(`UPDATE signal SET counted_at = first_seen`)
 		r.exec(`INSERT INTO domain_age (domain, registered_at, checked_at) VALUES ('known.com', 1, ?)`,
 			now.Add(-89*day).UnixMilli())
 		r.exec(`INSERT INTO setting (key, value) VALUES (?, 'false')`, keyRDAP)
@@ -755,6 +814,7 @@ func TestYoungDestination_joinsAnOpenIncident(t *testing.T) {
 		r.exec(`INSERT INTO signal (device_id, kind, subject, state, first_seen, last_seen) VALUES
 			(1, 'beacon', 'young.com', 'open', ?1, ?1), (1, 'lookup_data', 'old.com', 'open', ?1, ?1)`,
 			now.Add(-3*day).UnixMilli())
+		r.exec(`UPDATE signal SET counted_at = first_seen`)
 		r.start()
 		time.Sleep(askEvery)
 		synctest.Wait()
@@ -937,19 +997,28 @@ func TestEscalation_ofARepeatedSignal(t *testing.T) {
 }
 
 func TestEscalation_afterAFailedMark(t *testing.T) {
-	inBubble(t, func(_ *testing.T, r *rig) {
+	inBubble(t, func(t *testing.T, r *rig) {
 		r.opt.Registered = nil
 		now := time.Now()
 		r.start()
 		r.exec(`CREATE TRIGGER broken BEFORE UPDATE ON signal WHEN NEW.state = 'escalated' BEGIN SELECT RAISE(ABORT, 'no'); END`)
 		r.record(query(1, "a.com", now))
 		r.record(burst(1, now)...)
-		r.want(1, `SELECT count(*) FROM incident`)
+		// Neither message nor mark.
+		if len(r.opened.all()) != 1 || r.woken.Load() != 0 {
+			t.Errorf("incidents = %q, woken %d times", r.opened.all(), r.woken.Load())
+		}
+		r.want(0, `SELECT count(*) FROM incident`)
+		r.want(0, `SELECT count(*) FROM told`)
 		r.wantSignals(1, "new_destination a.com open 1", "nx_burst  open 1")
 		r.exec(`DROP TRIGGER broken`)
 		r.record(query(1, "b.com", now))
 		r.wantSignals(1, "new_destination a.com escalated 1", "nx_burst  escalated 1", "new_destination b.com escalated 1")
 		r.want(3, `SELECT count(*) FROM signal WHERE incident_id = (SELECT id FROM incident)`)
+		r.want(1, `SELECT count(*) FROM told WHERE body LIKE '%for a%for b%'`)
+		if r.woken.Load() != 1 {
+			t.Errorf("woken %d times", r.woken.Load())
+		}
 	})
 }
 
@@ -1063,29 +1132,26 @@ func TestDigest_failedMark(t *testing.T) {
 		r.record(query(1, "a.com", time.Now()))
 		r.exec(`CREATE TRIGGER broken BEFORE UPDATE ON setting BEGIN SELECT RAISE(ABORT, 'no'); END`)
 		toHour(8)
-		told := time.Now()
-		if len(r.sent.all()) != 1 {
-			t.Fatalf("digests = %q", r.sent.all())
+		if len(r.sent.all()) != 1 || r.woken.Load() != 0 {
+			t.Fatalf("digests = %q, woken %d times", r.sent.all(), r.woken.Load())
 		}
+		// Neither message nor mark.
+		r.want(0, `SELECT count(*) FROM told`)
 		r.want(0, `SELECT count(*) FROM signal WHERE digested_at IS NOT NULL`)
 
-		// Nothing new is told before that is stored, the next day neither.
 		r.record(query(1, "b.com", time.Now()))
-		toHour(8)
-		time.Sleep(digestRetry)
-		synctest.Wait()
-		if len(r.sent.all()) != 1 {
-			t.Fatalf("digests = %q", r.sent.all())
-		}
 		r.exec(`DROP TRIGGER broken`)
 		time.Sleep(digestRetry)
 		synctest.Wait()
-		r.want(told.UnixMilli(), `SELECT digested_at FROM signal WHERE subject = 'a.com'`)
-		sent := r.sent.all()
-		if len(sent) != 2 || sent[1].title != "1 unusual thing on your network" || !strings.HasPrefix(sent[1].body, "device 1: Asked for b") {
-			t.Errorf("digests = %q", sent)
-		}
+		r.stop()
+		r.start()
+		toHour(8)
+		r.want(1, `SELECT count(*) FROM told`)
+		r.want(1, `SELECT count(*) FROM told WHERE title LIKE '2 unusual%' AND body LIKE '%for a%for b%'`)
 		r.want(2, `SELECT count(*) FROM signal WHERE digested_at IS NOT NULL`)
+		if r.woken.Load() != 1 {
+			t.Errorf("woken %d times", r.woken.Load())
+		}
 	})
 }
 
@@ -1195,18 +1261,19 @@ func TestMarkNormal_ofAnEscalatedSignal(t *testing.T) {
 func TestSettings(t *testing.T) {
 	inBubble(t, func(t *testing.T, r *rig) {
 		r.opt.Registered = nil
+		r.exec(`DELETE FROM setting WHERE key = ?`, keyWeeklySummary)
 		r.start()
-		if s, err := r.e.Settings(t.Context()); err != nil || s != (Settings{Normal, 8, true}) {
+		if s, err := r.e.Settings(t.Context()); err != nil || s != (Settings{Normal, 8, true, true}) {
 			t.Errorf("defaults = %v, %v", s, err)
 		}
-		for _, s := range []Settings{{"max", 8, true}, {Normal, 24, true}, {Normal, -1, true}} {
+		for _, s := range []Settings{{"max", 8, true, true}, {Normal, 24, true, true}, {Normal, -1, true, true}} {
 			if err := r.e.SetSettings(t.Context(), s); !errors.Is(err, ErrInvalid) {
 				t.Errorf("%v: %v", s, err)
 			}
 		}
 		r.record(burst(1, time.Now())[:15]...)
 		r.wantSignals(1)
-		high := Settings{High, 0, false}
+		high := Settings{High, 0, false, false}
 		r.must(r.e.SetSettings(t.Context(), high))
 		r.record(burst(1, time.Now())[15:16]...)
 		r.wantSignals(1, "nx_burst  open 1")
@@ -1389,6 +1456,728 @@ func TestForget(t *testing.T) {
 		}
 		r.record(query(2, "merged.com", now), query(2, "b.com", now))
 		r.wantSignals(2, "new_destination b.com open 1")
+	})
+}
+
+// says is a model with one answer to everything.
+func says(verdict string) func(context.Context, VerdictInput) (string, error) {
+	return func(context.Context, VerdictInput) (string, error) { return verdict, nil }
+}
+
+// hanging is a model that answers only when told to, whatever becomes of ctx.
+type hanging struct {
+	asked  chan VerdictInput
+	limit  chan time.Duration // what the call was given
+	answer chan string        // "" is an error
+}
+
+func hang() hanging {
+	return hanging{make(chan VerdictInput, 100), make(chan time.Duration, 100), make(chan string)}
+}
+
+func (h hanging) verdict(ctx context.Context, in VerdictInput) (string, error) {
+	at, _ := ctx.Deadline()
+	h.asked <- in
+	h.limit <- time.Until(at)
+	if v := <-h.answer; v != "" {
+		return v, nil
+	}
+	return "", errors.New("no verdict")
+}
+
+func (h hanging) reply(verdict string) {
+	h.answer <- verdict
+	synctest.Wait()
+}
+
+func TestVerdict_damps(t *testing.T) {
+	inBubble(t, func(t *testing.T, r *rig) {
+		r.opt.Registered = nil
+		r.opt.Verdict = func(context.Context, VerdictInput) (string, error) {
+			// Would hang if the engine held its lock.
+			r.e.mu.Lock()
+			defer r.e.mu.Unlock()
+			return store.VerdictLikelyHarmless, nil
+		}
+		now := time.Now()
+		r.knows(2, now.Add(-day), "c2.com")
+		r.start()
+		// Each next to a signal of another kind, which counts all the same: without damping these are two incidents.
+		r.record(query(1, "a.com", now))
+		r.record(burst(1, now)...)
+		r.record(beacon(2, "c2.com", now)...)
+		r.record(lookups(2, "c2.com", now)...)
+		r.record(beacon(2, "c2.com", now.Add(130*time.Minute))...) // a repeat neither
+		r.want(4, `SELECT count(*) FROM signal WHERE state = 'open' AND verdict = 'likely_harmless' AND verdict_at = ?1
+			AND counted_at = ?1`, now.UnixMilli())
+		r.want(2, `SELECT count(*) FROM signal WHERE damped = 1 AND kind IN ('new_destination', 'beacon')`)
+		r.wantSignals(2, "beacon c2.com open 2", "lookup_data c2.com open 1")
+		if len(r.opened.all()) != 0 {
+			t.Errorf("incidents = %q", r.opened.all())
+		}
+		toHour(8)
+		sent := r.sent.all()
+		if len(sent) != 1 || sent[0].title != "2 unusual things on your network" ||
+			!strings.Contains(sent[0].body, "do not exist") || !strings.Contains(sent[0].body, "long random names") {
+			t.Errorf("digests = %q", sent)
+		}
+		r.want(0, `SELECT count(*) FROM signal WHERE damped = 1 AND digested_at IS NOT NULL`)
+
+		// The two undamped kinds together do escalate, without the damped ones.
+		r.record(lookups(1, "b.com", time.Now())...)
+		r.wantSignals(1, "new_destination a.com open 1", "nx_burst  escalated 1", "new_destination b.com open 1",
+			"lookup_data b.com escalated 1")
+	})
+}
+
+func TestVerdict_digestHourWithinTheWait(t *testing.T) {
+	inBubble(t, func(t *testing.T, r *rig) {
+		r.opt.Registered = nil
+		model := hang()
+		r.opt.Verdict = model.verdict
+		r.start()
+		toHour(7)
+		time.Sleep(59 * time.Minute)
+		r.record(query(1, "harmless.com", time.Now()), query(2, "unclear.com", time.Now()))
+		toHour(8)
+		r.want(20000102, `SELECT CAST(value AS INTEGER) FROM setting WHERE key = ?`, keyDigestDay)
+		r.want(2, `SELECT count(*) FROM signal WHERE counted_at IS NULL AND digested_at IS NULL`)
+		model.reply(store.VerdictLikelyHarmless)
+		model.reply(store.VerdictUnclear)
+		if len(r.sent.all()) != 0 {
+			t.Errorf("digests = %q", r.sent.all())
+		}
+		toHour(8)
+		if sent := r.sent.all(); len(sent) != 1 || !strings.Contains(sent[0].body, "for unclear") || strings.Contains(sent[0].body, "\n") {
+			t.Errorf("digests = %q", sent)
+		}
+	})
+}
+
+func TestVerdict_youngDomainAppearsLater(t *testing.T) {
+	inBubble(t, func(t *testing.T, r *rig) {
+		answer := make(chan struct{})
+		r.opt.Registered = func(context.Context, string) (time.Time, bool, error) {
+			<-answer
+			return time.Now().Add(-day), true, nil
+		}
+		r.opt.Verdict = says(store.VerdictLikelyHarmless)
+		now := time.Now()
+		r.knows(2, now.Add(-day), "young.com")
+		r.knows(1, now.Add(-day), "young.com")
+		// Normal there, so this device gets no signal of its own about the age.
+		r.exec(`INSERT INTO normal (device_id, kind, subject, source, created_at, last_seen)
+			VALUES (2, 'young_destination', 'young.com', 'owner', 1, 1)`)
+		r.start()
+		r.record(beacon(1, "young.com", now)...)
+		r.record(beacon(2, "young.com", now)...)
+		r.record(burst(2, now)...)
+		r.want(2, `SELECT count(*) FROM signal WHERE damped = 1`)
+		if len(r.opened.all()) != 0 {
+			t.Fatalf("incidents = %q", r.opened.all())
+		}
+		close(answer)
+		synctest.Wait()
+		r.want(0, `SELECT count(*) FROM signal WHERE damped = 1`)
+		r.wantSignals(1, "beacon young.com escalated 1", "young_destination young.com escalated 1")
+		r.wantSignals(2, "beacon young.com escalated 1", "nx_burst  escalated 1")
+		if len(r.opened.all()) != 2 {
+			t.Errorf("incidents = %q", r.opened.all())
+		}
+		// Known by now.
+		r.exec(`INSERT INTO device (id, name, first_seen, last_seen, learned_at) VALUES (4, 'late', 1, 1, 1)`)
+		r.knows(4, now.Add(-day), "young.com")
+		r.exec(`INSERT INTO normal (device_id, kind, subject, source, created_at, last_seen)
+			VALUES (4, 'young_destination', 'young.com', 'owner', 1, 1)`)
+		r.record(beacon(4, "young.com", now)...)
+		r.want(1, `SELECT count(*) FROM signal WHERE device_id = 4 AND verdict = 'likely_harmless' AND damped = 0`)
+	})
+}
+
+func TestVerdict_youngDomainWhileItWaits(t *testing.T) {
+	inBubble(t, func(t *testing.T, r *rig) {
+		model := hang()
+		r.opt.Verdict = model.verdict
+		r.registered["young.com"] = time.Now().Add(-day)
+		r.start()
+		r.record(query(1, "young.com", time.Now()))
+		waittest.Done(t, "model asked", model.asked)
+		// One message with both, as without a model.
+		r.wantSignals(1, "new_destination young.com escalated 1", "young_destination young.com escalated 1")
+		model.reply(store.VerdictLikelyHarmless)
+		r.want(1, `SELECT count(*) FROM signal WHERE verdict = 'likely_harmless' AND damped = 0 AND state = 'escalated'`)
+		r.want(1, `SELECT count(*) FROM signal WHERE verdict IS NULL AND kind = 'young_destination'`)
+		if opened := r.opened.all(); len(opened) != 1 || strings.Count(opened[0].body, "\n") != 1 {
+			t.Errorf("incidents = %q", opened)
+		}
+	})
+}
+
+// The same day with every model that damps nothing: what it says changes neither an incident nor a message.
+func TestVerdict_raisesNothing(t *testing.T) {
+	type outcome struct {
+		opened, sent []message
+		signals      [][]string
+	}
+	run := func(t *testing.T, verdict func(context.Context, VerdictInput) (string, error), pills int64) (o outcome) {
+		inBubble(t, func(_ *testing.T, r *rig) {
+			r.opt.Verdict = verdict
+			r.registered["young.com"] = time.Now().Add(-day)
+			r.start()
+			now := time.Now()
+			r.record(query(1, "a.com", now))
+			r.record(burst(1, now)...)
+			r.record(lookups(1, "a.com", now)...)
+			r.record(query(2, "b.com", now), query(2, "c.com", now))
+			toHour(8)
+			r.record(query(2, "young.com", time.Now()))
+			time.Sleep(askEvery)
+			toHour(8)
+			r.want(0, `SELECT count(*) FROM signal WHERE damped = 1 OR counted_at IS NULL OR counted_at - first_seen > 5000`)
+			r.want(pills, `SELECT count(*) FROM signal WHERE verdict IS NOT NULL`)
+			o = outcome{r.opened.all(), r.sent.all(), [][]string{r.signals(1), r.signals(2)}}
+		})
+		return o
+	}
+	want := run(t, nil, 0)
+	if len(want.opened) != 3 || len(want.sent) != 1 {
+		t.Fatalf("without a model: incidents %q, digests %q", want.opened, want.sent)
+	}
+	for name, c := range map[string]struct {
+		verdict func(context.Context, VerdictInput) (string, error)
+		pills   int64
+	}{
+		"malicious": {says(store.VerdictLikelyMalicious), 6},
+		"unclear":   {says(store.VerdictUnclear), 6},
+		"nonsense":  {says("harmless"), 0},
+		"failing":   {func(context.Context, VerdictInput) (string, error) { return "", errors.New("no") }, 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got := run(t, c.verdict, c.pills)
+			if fmt.Sprint(got) != fmt.Sprint(want) {
+				t.Errorf("got\n%v\nwant\n%v", got, want)
+			}
+		})
+	}
+}
+
+func TestVerdict_hangingModel(t *testing.T) {
+	inBubble(t, func(t *testing.T, r *rig) {
+		r.opt.Registered = nil
+		model := hang()
+		r.opt.Verdict = model.verdict
+		r.start()
+		now := time.Now()
+		r.record(query(1, "a.com", now))
+		r.record(burst(1, now)...)
+		r.record(query(2, "b.com", now))
+		waittest.Done(t, "model asked", model.asked)
+		if limit := <-model.limit; limit != verdictWait {
+			t.Errorf("the call got %s", limit)
+		}
+		time.Sleep(verdictWait - time.Second)
+		synctest.Wait()
+		r.want(3, `SELECT count(*) FROM signal WHERE counted_at IS NULL AND state = 'open'`)
+		// Lookups are worked all the while.
+		r.record(query(2, "a.com", time.Now()))
+		if _, has := r.inMemory(2, "a.com"); !has {
+			t.Error("a lookup waits for the model")
+		}
+		time.Sleep(time.Second)
+		synctest.Wait()
+		r.want(3, `SELECT count(*) FROM signal WHERE counted_at = ?`, now.Add(verdictWait).UnixMilli())
+		r.wantSignals(1, "new_destination a.com escalated 1", "nx_burst  escalated 1")
+		r.wantSignals(2, "new_destination b.com open 1")
+
+		// Too late to damp: only the pill.
+		for range 3 {
+			model.reply(store.VerdictLikelyHarmless)
+		}
+		r.want(3, `SELECT count(*) FROM signal WHERE verdict = 'likely_harmless' AND damped = 0 AND counted_at = ?`,
+			now.Add(verdictWait).UnixMilli())
+		if len(r.opened.all()) != 1 {
+			t.Errorf("incidents = %q", r.opened.all())
+		}
+		toHour(8)
+		if sent := r.sent.all(); len(sent) != 1 || !strings.Contains(sent[0].body, "for b") {
+			t.Errorf("digests = %q", sent)
+		}
+	})
+}
+
+func TestVerdict_fullQueue(t *testing.T) {
+	inBubble(t, func(t *testing.T, r *rig) {
+		r.opt.Registered = nil
+		model := hang()
+		r.opt.Verdict = model.verdict
+		r.start()
+		r.record(query(1, "a.com", time.Now()))
+		waittest.Done(t, "model asked", model.asked)
+		for range verdictBuffer {
+			r.e.unrated <- 99
+		}
+		r.record(query(2, "b.com", time.Now()))
+		r.want(1, `SELECT count(*) FROM signal WHERE counted_at IS NOT NULL AND subject = 'b.com'`)
+		r.want(1, `SELECT count(*) FROM signal WHERE counted_at IS NULL AND subject = 'a.com'`)
+		model.reply(store.VerdictUnclear)
+	})
+}
+
+func TestVerdict_closedMeanwhile(t *testing.T) {
+	inBubble(t, func(t *testing.T, r *rig) {
+		r.opt.Registered = nil
+		model := hang()
+		r.opt.Verdict = model.verdict
+		r.start()
+		now := time.Now()
+		r.record(query(1, "a.com", now))
+		waittest.Done(t, "model asked", model.asked)
+		r.record(burst(1, now)...)
+		r.must(r.e.Dismiss(t.Context(), r.signalID(store.SignalNewDestination)))
+		model.reply(store.VerdictLikelyMalicious)
+		waittest.Done(t, "model asked for the next", model.asked)
+		model.reply(store.VerdictUnclear)
+		r.want(1, `SELECT count(*) FROM signal WHERE kind = 'nx_burst' AND verdict = 'unclear' AND counted_at IS NOT NULL`)
+		r.want(1, `SELECT count(*) FROM signal WHERE subject = 'a.com' AND verdict IS NULL AND counted_at IS NULL`)
+		r.wantSignals(1, "new_destination a.com dismissed 1", "nx_burst  open 1")
+		if len(r.opened.all()) != 0 {
+			t.Errorf("incidents = %q", r.opened.all())
+		}
+	})
+}
+
+func TestVerdict_deviceGoneMeanwhile(t *testing.T) {
+	inBubble(t, func(t *testing.T, r *rig) {
+		r.opt.Registered = nil
+		model := hang()
+		r.opt.Verdict = model.verdict
+		r.start()
+		now := time.Now()
+		r.record(query(1, "a.com", now))
+		waittest.Done(t, "model asked", model.asked)
+		r.record(burst(1, now)...)
+		id := r.signalID(store.SignalNewDestination)
+		r.exec(`DELETE FROM device WHERE id = 1`)
+		r.e.Forget(1)
+		time.Sleep(time.Second)
+		// SQLite gives the id again.
+		r.record(query(2, "a.com", time.Now()))
+		r.want(id, `SELECT id FROM signal`)
+		model.reply(store.VerdictLikelyHarmless)
+		r.want(1, `SELECT count(*) FROM signal WHERE verdict IS NULL AND counted_at IS NULL`)
+		// The deleted burst is not asked about, the new signal is.
+		model.reply(store.VerdictUnclear)
+		r.want(1, `SELECT count(*) FROM signal WHERE verdict = 'unclear'`)
+		if n := len(model.asked); n != 1 {
+			t.Errorf("asked %d more times, want 1", n)
+		}
+		time.Sleep(flushEvery)
+		synctest.Wait()
+		if n, _ := r.e.Dropped(); n != 0 {
+			t.Errorf("dropped = %d", n)
+		}
+	})
+}
+
+func TestVerdict_mergedWhileItWaits(t *testing.T) {
+	inBubble(t, func(t *testing.T, r *rig) {
+		r.opt.Registered = nil
+		model := hang()
+		r.opt.Verdict = model.verdict
+		r.start()
+		now := time.Now()
+		r.record(query(1, "a.com", now))
+		waittest.Done(t, "model asked", model.asked)
+		r.record(burst(2, now)...)
+		r.exec(`UPDATE signal SET device_id = 2`)
+		r.exec(`DELETE FROM device WHERE id = 1`)
+		r.e.Forget(1, 2)
+		time.Sleep(verdictWait)
+		synctest.Wait()
+		r.wantSignals(2, "new_destination a.com escalated 1", "nx_burst  escalated 1")
+		model.reply(store.VerdictUnclear)
+		model.reply(store.VerdictUnclear)
+	})
+}
+
+func TestVerdict_asksAgain(t *testing.T) {
+	inBubble(t, func(t *testing.T, r *rig) {
+		r.opt.Registered = nil
+		var asked notes[string]
+		var up atomic.Bool
+		r.opt.Verdict = func(_ context.Context, in VerdictInput) (string, error) {
+			asked.add(in.Subject)
+			if !up.Load() || in.Subject == "never.com" {
+				return "", errors.New("no")
+			}
+			return store.VerdictLikelyHarmless, nil
+		}
+		// Left behind by the last run: one whose time is over, one that has some left, and none for a young domain.
+		now := time.Now()
+		r.exec(`INSERT INTO signal (device_id, kind, subject, state, first_seen, last_seen) VALUES
+			(1, 'beacon', 'never.com', 'open', ?1, ?1), (2, 'beacon', 'fresh.com', 'open', ?2, ?2)`,
+			now.Add(-verdictWait).UnixMilli(), now.Add(-time.Minute).UnixMilli())
+		r.exec(`INSERT INTO signal (device_id, kind, subject, state, first_seen, last_seen, counted_at) VALUES
+			(3, 'young_destination', 'young.com', 'open', ?1, ?1, ?1)`, now.UnixMilli())
+		r.start()
+		r.want(3, `SELECT count(*) FROM signal WHERE counted_at = ?`, now.UnixMilli())
+		slices.Sort(asked.items)
+		if want := []string{"fresh.com", "never.com"}; !slices.Equal(asked.all(), want) {
+			t.Fatalf("asked = %q, want %q", asked.all(), want)
+		}
+		up.Store(true)
+		time.Sleep(rateAgainEvery)
+		synctest.Wait()
+		r.want(1, `SELECT count(*) FROM signal WHERE verdict = 'likely_harmless' AND damped = 0 AND subject = 'fresh.com'`)
+		r.want(1, `SELECT count(*) FROM signal WHERE verdict IS NOT NULL`)
+		// The worker goes on.
+		r.record(query(1, "new.com", time.Now()))
+		r.want(1, `SELECT count(*) FROM signal WHERE damped = 1 AND subject = 'new.com'`)
+	})
+}
+
+func TestVerdict_countsAtTheStart(t *testing.T) {
+	inBubble(t, func(_ *testing.T, r *rig) {
+		r.opt.Registered = nil
+		model := hang()
+		r.opt.Verdict = model.verdict
+		now := time.Now()
+		r.exec(`INSERT INTO signal (device_id, kind, subject, state, first_seen, last_seen) VALUES
+			(1, 'beacon', 'a.com', 'open', ?1, ?1), (1, 'lookup_data', 'a.com', 'open', ?1, ?1),
+			(2, 'beacon', 'b.com', 'open', ?2, ?2), (3, 'beacon', 'c.com', 'open', ?3, ?3)`,
+			now.Add(-time.Hour).UnixMilli(), now.Add(-time.Minute).UnixMilli(), now.Add(day).UnixMilli())
+		r.start()
+		r.wantSignals(1, "beacon a.com escalated 1", "lookup_data a.com escalated 1")
+		r.want(1, `SELECT count(*) FROM signal WHERE counted_at IS NULL AND subject = 'b.com'`)
+		time.Sleep(time.Minute)
+		synctest.Wait()
+		r.want(0, `SELECT count(*) FROM signal WHERE counted_at IS NULL`) // nor waits one from a clock set back
+		// Those of the incident may have been in it before anybody looked for signals to rate.
+		for len(model.asked) > 0 {
+			<-model.asked
+			model.reply(store.VerdictUnclear)
+		}
+		r.want(0, `SELECT count(*) FROM signal WHERE verdict IS NULL AND state = 'open'`)
+	})
+}
+
+func TestVerdict_input(t *testing.T) {
+	inBubble(t, func(t *testing.T, r *rig) {
+		now := time.Now()
+		registered := now.Add(-900 * day).UnixMilli()
+		r.exec(`INSERT INTO domain_age (domain, registered_at, checked_at) VALUES ('new.com', ?, ?)`, registered, now.UnixMilli())
+		model := hang()
+		r.opt.Verdict = model.verdict
+		r.opt.Vendor = func(mac string) (string, bool) { return "Acme", mac == "02:00:00:00:00:01" }
+		r.exec(`UPDATE device SET mac = '02:00:00:00:00:01', kind = 'tv' WHERE id = 1`)
+		want := VerdictInput{Kind: store.SignalNewDestination, Subject: "new.com", Vendor: "Acme", DeviceKind: "tv",
+			Registered: time.UnixMilli(registered)}
+		for i := range topDomains + 5 {
+			d := fmt.Sprintf("d%02d.com", i)
+			r.knows(1, now.Add(-30*day), d)
+			r.exec(`UPDATE device_domain SET queries = ? WHERE domain = ?`, 100-i, d)
+			if i < topDomains {
+				want.TopDomains = append(want.TopDomains, d)
+			}
+		}
+		// A name of the home network may be a device's.
+		r.knows(1, now.Add(-30*day), "johns-nas.lan")
+		r.exec(`UPDATE device_domain SET queries = 1000 WHERE domain = 'johns-nas.lan'`)
+		r.start()
+		r.record(query(1, "www.new.com", now))
+		if got := waittest.Recv(t, "model asked", model.asked); fmt.Sprintf("%+v", got) != fmt.Sprintf("%+v", want) {
+			t.Errorf("input = %+v\nwant %+v", got, want)
+		}
+		events := burst(2, now)
+		for i := range events {
+			events[i].Name = fmt.Sprintf("www.gone%d.com", i)
+		}
+		events[28].Name = "johns-phone.lan"
+		r.record(events...)
+		model.reply("")
+		got := waittest.Recv(t, "model asked again", model.asked)
+		if !slices.Equal(got.Examples, []string{"gone29.com", "gone27.com"}) || got.Vendor != "" || got.Subject != "" || !got.Registered.IsZero() {
+			t.Errorf("input = %+v", got)
+		}
+		model.reply("")
+	})
+}
+
+func TestDeviceKind(t *testing.T) {
+	inBubble(t, func(t *testing.T, r *rig) {
+		r.opt.Registered = nil
+		var asked notes[string]
+		var up atomic.Bool
+		r.opt.Vendor = func(string) (string, bool) { return "Acme", true }
+		r.opt.DeviceKind = func(_ context.Context, in KindInput) (string, error) {
+			asked.add(fmt.Sprintf("%s %v", in.Vendor, in.TopDomains))
+			switch {
+			case in.Vendor == "Acme":
+				return store.DeviceKindTV, nil
+			case up.Load():
+				return store.DeviceKindPhone, nil
+			}
+			return "toaster", nil
+		}
+		now := time.Now()
+		r.exec(`UPDATE device SET mac = 'x' WHERE id = 2`)
+		for id := 1; id <= 3; id++ { // the third is still learning
+			r.knows(id, now, fmt.Sprintf("d%d.com", id))
+		}
+		r.start()
+		want := []string{" [d1.com]"}
+		if !slices.Equal(asked.all(), want) {
+			t.Errorf("asked at once = %q, want %q", asked.all(), want)
+		}
+		// One a minute, and the one it cannot place does not hold up the others.
+		time.Sleep(5 * kindEvery)
+		synctest.Wait()
+		if want = append(want, "Acme [d2.com]"); !slices.Equal(asked.all(), want) {
+			t.Errorf("asked = %q, want %q", asked.all(), want)
+		}
+		r.want(1, `SELECT count(*) FROM device WHERE kind = 'tv' AND kind_at = ?`, now.Add(kindEvery).UnixMilli())
+		r.want(2, `SELECT count(*) FROM device WHERE kind = ''`)
+		up.Store(true)
+		time.Sleep(kindRetry)
+		synctest.Wait()
+		r.want(1, `SELECT count(*) FROM device WHERE id = 1 AND kind = 'phone'`)
+		// Asked again a month later, not earlier.
+		r.exec(`UPDATE device SET kind_at = kind_at - ?`, (29 * day).Milliseconds())
+		time.Sleep(2 * kindEvery)
+		synctest.Wait()
+		if len(asked.all()) != 3 {
+			t.Errorf("asked = %q", asked.all())
+		}
+		r.exec(`UPDATE device SET kind_at = kind_at - ?`, day.Milliseconds())
+		time.Sleep(2 * kindEvery)
+		synctest.Wait()
+		if len(asked.all()) != 5 {
+			t.Errorf("asked after a month = %q", asked.all())
+		}
+	})
+}
+
+func TestExplanation(t *testing.T) {
+	inBubble(t, func(t *testing.T, r *rig) {
+		r.opt.Registered = nil
+		var explained notes[string]
+		asked, answer := make(chan ExplainInput, 100), make(chan string)
+		r.opt.Verdict = says(store.VerdictUnclear)
+		r.opt.Explain = func(_ context.Context, in ExplainInput) (string, error) {
+			asked <- in
+			if text := <-answer; text != "" {
+				return text, nil
+			}
+			return "", errors.New("no")
+		}
+		r.opt.Explained = func(ctx context.Context, id int64, text string) error {
+			explained.add(fmt.Sprintf("%d %s", id, text))
+			_, err := r.e.write(ctx, `UPDATE incident SET explanation = ? WHERE id = ?`, text, id)
+			return err
+		}
+		r.exec(`UPDATE device SET kind = 'tv'`)
+		r.start()
+		now := time.Now()
+		r.record(query(1, "a.com", now))
+		r.record(burst(1, now)...)
+		in := waittest.Recv(t, "model asked", asked)
+		if got, want := fmt.Sprintf("%+v", in), "{Vendor: DeviceKind:tv Signals:[{Kind:new_destination Subject:a.com Verdict:unclear} "+
+			"{Kind:nx_burst Subject: Verdict:unclear}]}"; got != want {
+			t.Errorf("input = %s\nwant %s", got, want)
+		}
+		r.want(1, `SELECT count(*) FROM told`) // without waiting for the text
+		answer <- "It may."
+		synctest.Wait()
+		r.want(1, `SELECT count(*) FROM incident WHERE device_id = 1 AND explanation = 'It may.'`)
+
+		// Another signal of it needs no new one.
+		r.record(query(1, "b.com", now))
+		r.want(2, `SELECT count FROM incident`)
+
+		// After an error once more, and that is it.
+		r.record(query(2, "c.com", now))
+		r.record(burst(2, now)...)
+		waittest.Done(t, "model asked for the second", asked)
+		answer <- ""
+		time.Sleep(explainRetry - time.Second)
+		synctest.Wait()
+		if len(asked) != 0 {
+			t.Error("asked again too early")
+		}
+		time.Sleep(time.Second + kindEvery)
+		waittest.Done(t, "model asked once more", asked)
+		answer <- ""
+		time.Sleep(3 * explainRetry)
+		synctest.Wait()
+		if len(asked) != 0 || len(explained.all()) != 1 {
+			t.Errorf("asked %d more times, explained %q", len(asked), explained.all())
+		}
+	})
+}
+
+func TestExplanation_deviceGoneMeanwhile(t *testing.T) {
+	inBubble(t, func(t *testing.T, r *rig) {
+		r.opt.Registered = nil
+		asked, answer := make(chan struct{}, 100), make(chan string)
+		var explained notes[int64]
+		r.opt.Explain = func(context.Context, ExplainInput) (string, error) {
+			asked <- struct{}{}
+			return <-answer, nil
+		}
+		r.opt.Explained = func(_ context.Context, id int64, _ string) error { explained.add(id); return nil }
+		r.start()
+		now := time.Now()
+		r.record(query(1, "a.com", now))
+		r.record(burst(1, now)...)
+		waittest.Done(t, "model asked", asked)
+		r.exec(`DELETE FROM device WHERE id = 1`)
+		r.e.Forget(1)
+		answer <- "It may."
+		synctest.Wait()
+		if len(explained.all()) != 0 {
+			t.Errorf("explained = %d", explained.all())
+		}
+		r.record(query(2, "b.com", now))
+		r.record(burst(2, now)...)
+		waittest.Done(t, "model asked for the next", asked)
+		answer <- "It may."
+		synctest.Wait()
+		if len(explained.all()) != 1 {
+			t.Errorf("explained = %d", explained.all())
+		}
+	})
+}
+
+// lastWeek fills the week from Monday, 27 December 1999: the bubble starts on the Saturday of it.
+func (r *rig) lastWeek() {
+	r.t.Helper()
+	monday := time.Date(1999, 12, 27, 0, 0, 0, 0, time.UTC)
+	r.exec(`INSERT INTO query_hour (hour, result, cached, count) VALUES (?1 - 3600000, 'allowed', 0, 1000),
+		(?1, 'allowed', 0, 5), (?1, 'allowed', 1, 3), (?2 - 3600000, 'ad_blocked', 0, 2),
+		(?1, 'threat_blocked', 0, 1), (?2, 'allowed', 0, 1000)`, monday.UnixMilli(), monday.AddDate(0, 0, 7).UnixMilli())
+	in := monday.Add(30 * time.Hour).UnixMilli()
+	r.exec(`INSERT INTO incident (device_id, indicator, class, state, count, first_seen, last_seen, resolved_at) VALUES
+		(1, 'a', 'threat', 'open', 1, ?1, ?1, NULL), (1, 'b', 'threat', 'resolved', 1, ?1, ?1, ?1),
+		(1, 'c', 'threat', 'resolved', 1, 1, 1, ?1)`, in)
+	r.exec(`INSERT INTO signal (device_id, kind, subject, state, first_seen, last_seen, counted_at, damped) VALUES
+		(1, 'beacon', 'a', 'dismissed', ?1, ?1, ?1, 0), (1, 'beacon', 'b', 'dismissed', ?1, ?1, ?1, 1),
+		(1, 'beacon', 'c', 'dismissed', 1, 1, 1, 1)`, in)
+	r.exec(`UPDATE device SET first_seen = ? WHERE id = 3`, in)
+	r.exec(`DELETE FROM setting WHERE key = ?`, keyWeeklySummary)
+}
+
+const lastWeekBody = "Recorded lookups: 11\nBlocked ads: 2\nBlocked threats: 1\nIncidents: 2 opened, 2 resolved\n" +
+	"Unusual signals: 2, 1 of them rated likely harmless\nNew devices: 1"
+
+func TestSummary(t *testing.T) {
+	for _, c := range []struct {
+		name       string
+		model      func(context.Context, SummaryFacts) (string, error)
+		text, body string
+	}{
+		{"with a text", func(context.Context, SummaryFacts) (string, error) { return "A calm week.", nil },
+			"A calm week.", lastWeekBody + "\n\nA calm week."},
+		{"without a model", nil, "", lastWeekBody},
+		{"failing", func(context.Context, SummaryFacts) (string, error) { return "", errors.New("no") }, "", lastWeekBody},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			inBubble(t, func(t *testing.T, r *rig) {
+				r.opt.Registered = nil
+				r.opt.Summarise = c.model
+				r.lastWeek()
+				r.exec(`INSERT INTO summary (week, facts, created_at) VALUES (19990101, '{}', 1)`)
+				r.start()
+				r.want(0, `SELECT count(*) FROM summary`) // that one was too old
+				toHour(8)
+				toHour(7)
+				if len(r.sent.all()) != 0 {
+					t.Fatalf("before Monday at eight: %q", r.sent.all())
+				}
+				toHour(8)
+				if sent := r.sent.all(); len(sent) != 1 || sent[0].title != "Last week on your network" || sent[0].body != c.body {
+					t.Fatalf("messages = %q", sent)
+				}
+				r.want(1, `SELECT count(*) FROM summary WHERE week = 19991227 AND text = ? AND created_at = ? AND facts = ?`,
+					c.text, time.Now().UnixMilli(), `{"queries":11,"adBlocked":2,"threatBlocked":1,"incidentsOpened":2,`+
+						`"incidentsResolved":2,"signals":2,"dampedSignals":1,"newDevices":1}`)
+				if r.woken.Load() != 1 {
+					t.Errorf("woken %d times", r.woken.Load())
+				}
+				// Once a week, whatever happens in between.
+				r.stop()
+				r.start()
+				s := defaultSettings()
+				s.DigestHour = 9
+				r.must(r.e.SetSettings(t.Context(), s))
+				time.Sleep(6 * day)
+				synctest.Wait()
+				r.want(1, `SELECT count(*) FROM summary`)
+				time.Sleep(day)
+				synctest.Wait()
+				toHour(9)
+				r.want(2, `SELECT count(*) FROM summary`)
+				r.want(20000103, `SELECT max(week) FROM summary`)
+				r.want(2, `SELECT count(*) FROM told WHERE title = 'Last week on your network'`)
+			})
+		})
+	}
+}
+
+func TestSummary_switchedOff(t *testing.T) {
+	inBubble(t, func(t *testing.T, r *rig) {
+		r.opt.Registered = nil
+		r.opt.Summarise = func(context.Context, SummaryFacts) (string, error) {
+			t.Error("the model was asked")
+			return "", nil
+		}
+		r.lastWeek()
+		r.exec(`INSERT INTO setting (key, value) VALUES (?, 'false')`, keyWeeklySummary)
+		r.start()
+		toHour(8)
+		toHour(8)
+		r.want(20000103, `SELECT CAST(value AS INTEGER) FROM setting WHERE key = ?`, keySummaryWeek)
+		// Switched on later, it waits for the next Monday.
+		r.must(r.e.SetSettings(t.Context(), defaultSettings()))
+		synctest.Wait()
+		r.want(0, `SELECT count(*) FROM summary`)
+		if len(r.sent.all()) != 0 {
+			t.Errorf("messages = %q", r.sent.all())
+		}
+	})
+}
+
+func TestSummary_failedWrite(t *testing.T) {
+	inBubble(t, func(t *testing.T, r *rig) {
+		r.opt.Registered = nil
+		r.lastWeek()
+		r.start()
+		r.exec(`CREATE TRIGGER broken BEFORE INSERT ON setting WHEN NEW.key = '` + keySummaryWeek + `'
+			BEGIN SELECT RAISE(ABORT, 'no'); END`)
+		toHour(8)
+		toHour(8)
+		if len(r.sent.all()) != 1 {
+			t.Fatalf("messages = %q", r.sent.all())
+		}
+		r.want(0, `SELECT (SELECT count(*) FROM told) + (SELECT count(*) FROM summary)`)
+		r.exec(`DROP TRIGGER broken`)
+		time.Sleep(digestRetry)
+		synctest.Wait()
+		r.want(1, `SELECT count(*) FROM told`)
+		r.want(1, `SELECT count(*) FROM summary`)
+	})
+}
+
+func TestSummary_nothingRecorded(t *testing.T) {
+	inBubble(t, func(t *testing.T, r *rig) {
+		r.opt.Registered = nil
+		r.exec(`DELETE FROM setting WHERE key = ?`, keyWeeklySummary)
+		r.start()
+		toHour(8)
+		toHour(8)
+		r.want(20000103, `SELECT CAST(value AS INTEGER) FROM setting WHERE key = ?`, keySummaryWeek)
+		if len(r.sent.all()) != 0 {
+			t.Errorf("messages = %q", r.sent.all())
+		}
 	})
 }
 

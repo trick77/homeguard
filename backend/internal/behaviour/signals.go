@@ -21,12 +21,10 @@ const (
 	candidateBuffer = 256
 	askEvery        = 5 * time.Second
 	asksPerDay      = 200
-	// askAgainAfter is how long an unknown registration date or an error stands.
-	askAgainAfter = day
-	// ageStandsFor is how long a known one does: a domain can lapse and be registered anew.
+	// ageStandsFor is how long a known registration date stands: a domain can lapse and be registered anew.
 	ageStandsFor = 90 * day
 	// requeueEvery is how often the open signals are looked through for a domain of unknown age.
-	requeueEvery = 30 * time.Minute
+	requeueEvery = 5 * time.Minute
 	maxErrorText = 200
 
 	maxDeviceText = 64
@@ -38,7 +36,6 @@ const (
 type detail struct {
 	Count      int      `json:"count,omitempty"`
 	IntervalS  int64    `json:"interval_s,omitempty"`
-	SpanS      int64    `json:"span_s,omitempty"`
 	Examples   []string `json:"examples,omitempty"`
 	Registered string   `json:"registered,omitempty"` // yyyy-mm-dd
 }
@@ -65,8 +62,9 @@ func reason(kind, subject, raw string, clean func(string) string) string {
 		if d.Count == 0 {
 			return fmt.Sprintf("Asked for %s at regular intervals.", subject)
 		}
-		return fmt.Sprintf("Asked for %s %d times within %s, regularly every %s.", subject, d.Count,
-			span(d.SpanS), strings.TrimPrefix(span(d.IntervalS), "1 "))
+		// Not within how long: the calls may have paused for hours in between.
+		return fmt.Sprintf("Asked for %s %d times, regularly every %s.", subject, d.Count,
+			strings.TrimPrefix(span(d.IntervalS), "1 "))
 	case store.SignalNXBurst:
 		if d.Count == 0 {
 			return "Asked for many names that do not exist."
@@ -152,25 +150,27 @@ func (e *Engine) hit(ctx context.Context, p *profile, kind, subject string, d de
 	if err != nil {
 		return nil, err
 	}
-	s := signal{deviceID: p.id, kind: kind, subject: subject, detail: string(raw)}
-	err = e.opt.DB.QueryRowContext(ctx, `UPDATE signal SET count = count + 1, last_seen = max(last_seen, ?), detail = ?
+	s, err := scanSignal(e.opt.DB.QueryRowContext(ctx, `UPDATE signal SET count = count + 1,
+		last_seen = max(last_seen, ?), detail = ?
 		WHERE id = (SELECT s.id FROM signal s JOIN incident i ON i.id = s.incident_id
 			WHERE s.device_id = ? AND s.kind = ? AND s.subject = ? AND s.state = ? AND i.kind = ? AND i.state = ?
-			ORDER BY s.id DESC LIMIT 1) RETURNING id, state, count, first_seen, last_seen`,
-		ts, s.detail, p.id, kind, subject, store.SignalEscalated, store.IncidentKindBehaviour, store.IncidentOpen).
-		Scan(&s.id, &s.state, &s.count, &s.first, &s.last)
+			ORDER BY s.id DESC LIMIT 1) RETURNING `+signalColumns,
+		ts, string(raw), p.id, kind, subject, store.SignalEscalated, store.IncidentKindBehaviour, store.IncidentOpen))
 	if err == nil {
 		return &s, nil
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
 		return nil, fmt.Errorf("repeat %s: %w", kind, err)
 	}
-	err = e.opt.DB.QueryRowContext(ctx, `INSERT INTO signal (device_id, kind, subject, detail, state, first_seen, last_seen)
-		SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?6 WHERE EXISTS (SELECT 1 FROM device WHERE id = ?1)
+	// Without a model there is nothing to wait for, and a young domain is never damped.
+	counted := sql.NullInt64{Int64: e.opt.Now().UnixMilli(),
+		Valid: e.opt.Verdict == nil || kind == store.SignalYoungDestination}
+	s, err = scanSignal(e.opt.DB.QueryRowContext(ctx, `INSERT INTO signal
+		(device_id, kind, subject, detail, state, first_seen, last_seen, counted_at)
+		SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?6, ?7 WHERE EXISTS (SELECT 1 FROM device WHERE id = ?1)
 		ON CONFLICT (device_id, kind, subject) WHERE state = 'open' DO UPDATE SET count = count + 1,
 		last_seen = max(last_seen, excluded.last_seen), detail = excluded.detail
-		RETURNING id, state, count, first_seen, last_seen`, p.id, kind, subject, s.detail, store.SignalOpen, ts).
-		Scan(&s.id, &s.state, &s.count, &s.first, &s.last)
+		RETURNING `+signalColumns, p.id, kind, subject, string(raw), store.SignalOpen, ts, counted))
 	if errors.Is(err, sql.ErrNoRows) {
 		delete(e.devices, p.id) // the device was deleted meanwhile
 		return nil, nil
@@ -186,6 +186,20 @@ func (e *Engine) follow(ctx context.Context, s signal) {
 	if s.count == 1 && s.kind != store.SignalNXBurst && s.kind != store.SignalYoungDestination {
 		e.queueAge(ctx, s.subject)
 	}
+	if s.counted {
+		e.addUp(ctx, s)
+		return
+	}
+	nudge(e.recount) // whatever becomes of its verdict, it counts in time
+	if s.count == 1 && !e.queueVerdict(s.id) {
+		if err := e.count(ctx, s.id); err != nil {
+			e.opt.Log.Warn("counting a signal without a verdict failed", logging.Err(err))
+		}
+	}
+}
+
+// addUp is escalate for a caller that has nobody to tell of a failure.
+func (e *Engine) addUp(ctx context.Context, s signal) {
 	if err := e.escalate(ctx, s); err != nil {
 		e.opt.Log.Error("opening an incident for unusual behaviour failed", logging.Err(err))
 	}
@@ -234,56 +248,76 @@ func (e *Engine) queueUnknownAges(ctx context.Context) error {
 }
 
 func (e *Engine) unknownAges(ctx context.Context) ([]string, error) {
-	rows, err := e.opt.DB.QueryContext(ctx, `SELECT s.subject FROM signal s LEFT JOIN domain_age a ON a.domain = s.subject
-		WHERE s.state = ? AND s.kind NOT IN (?, ?)
-		AND (a.domain IS NULL OR abs(? - a.checked_at) >= CASE WHEN a.registered_at IS NULL THEN ? ELSE ? END)
+	return selectAll(ctx, e.opt.DB, func(rows *sql.Rows) (d string, err error) { return d, rows.Scan(&d) },
+		`SELECT s.subject FROM signal s LEFT JOIN domain_age a ON a.domain = s.subject
+		WHERE s.state = ? AND s.kind NOT IN (?, ?) AND (a.domain IS NULL OR abs(? - a.checked_at) >=
+			CASE WHEN a.registered_at IS NOT NULL THEN ? WHEN a.failures <= 0 THEN ? WHEN a.failures = 1 THEN ?
+				WHEN a.failures = 2 THEN ? WHEN a.failures = 3 THEN ? ELSE ? END)
 		GROUP BY s.subject ORDER BY min(s.first_seen) LIMIT ?`,
-		store.SignalOpen, store.SignalNXBurst, store.SignalYoungDestination,
-		e.opt.Now().UnixMilli(), askAgainAfter.Milliseconds(), ageStandsFor.Milliseconds(), candidateBuffer)
-	if err != nil {
-		return nil, err
+		store.SignalOpen, store.SignalNXBurst, store.SignalYoungDestination, e.opt.Now().UnixMilli(),
+		ageStandsFor.Milliseconds(), askAgainAfter(0).Milliseconds(), askAgainAfter(1).Milliseconds(),
+		askAgainAfter(2).Milliseconds(), askAgainAfter(3).Milliseconds(), askAgainAfter(4).Milliseconds(),
+		candidateBuffer)
+}
+
+// askAgainAfter is how long an answer without a date stands, after that many failures in a row; 0: the registry does
+// not know the domain. A registry is often back soon, and until then a young domain raises no alarm.
+func askAgainAfter(failures int) time.Duration {
+	switch failures {
+	case 1:
+		return 10 * time.Minute
+	case 2:
+		return time.Hour
+	case 3:
+		return 6 * time.Hour
 	}
-	defer func() { _ = rows.Close() }()
-	var out []string
-	for rows.Next() {
-		var d string
-		if err := rows.Scan(&d); err != nil {
-			return nil, err
-		}
-		out = append(out, d)
-	}
-	return out, rows.Err()
+	return day
 }
 
 // escalate counts a signal on the device's open behaviour incident, or opens one when the recent signals add up. After
 // a failure they stay open, the next signal of the device tries again.
 func (e *Engine) escalate(ctx context.Context, s signal) error {
-	release, err := e.claim(ctx)
-	if err != nil {
+	incident, opened, err := e.intoIncident(ctx, s)
+	if err != nil || incident == 0 {
 		return err
 	}
-	defer release()
-	picked, err := e.pick(ctx, s)
-	if err != nil || len(picked) == 0 {
-		return err
+	e.wake()
+	if opened {
+		e.queueExplanation(incident)
 	}
-	device, err := e.deviceName(ctx, s.deviceID)
-	if err != nil {
-		return fmt.Errorf("read device name: %w", err)
-	}
-	lines := make([]string, len(picked))
-	for i, o := range picked {
-		lines[i] = plainReason(o)
-	}
-	incident, queued, err := e.opt.OpenIncident(ctx, s.deviceID, "Unusual behaviour on "+device, body(lines),
-		time.UnixMilli(s.last))
-	if err != nil {
-		return err
-	}
+	return nil
+}
+
+// intoIncident queues the message and marks its signals, all or nothing: no signal is told twice. It returns the
+// incident, 0 when the signals do not add up, and whether it is a new one.
+func (e *Engine) intoIncident(ctx context.Context, s signal) (incident int64, opened bool, err error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	now := e.opt.Now().UnixMilli()
-	return e.tx(ctx, "escalate signals", func(tx *sql.Tx) error {
+	settings, err := e.currentLocked(ctx)
+	if err != nil {
+		return 0, false, err
+	}
+	err = e.tx(ctx, "escalate signals", func(tx *sql.Tx) error {
+		picked, ongoing, err := pick(ctx, tx, s, For(settings.Sensitivity))
+		if err != nil || len(picked) == 0 {
+			return err
+		}
+		opened = !ongoing
+		device, err := deviceName(ctx, tx, s.deviceID)
+		if err != nil {
+			return fmt.Errorf("read device name: %w", err)
+		}
+		lines := make([]string, len(picked))
+		for i, o := range picked {
+			lines[i] = plainReason(o)
+		}
+		var queued bool
+		incident, queued, err = e.opt.OpenIncident(ctx, tx, s.deviceID, "Unusual behaviour on "+device, body(lines),
+			time.UnixMilli(s.last))
+		if err != nil {
+			return err
+		}
+		now := e.opt.Now().UnixMilli()
 		for _, o := range picked {
 			// Without a message the digest has to tell of them.
 			if _, err := tx.ExecContext(ctx, `UPDATE signal SET state = ?1, closed_at = coalesce(closed_at, ?2),
@@ -295,88 +329,60 @@ func (e *Engine) escalate(ctx context.Context, s signal) error {
 		}
 		return nil
 	})
+	if err != nil {
+		return 0, false, err
+	}
+	return incident, opened, nil
 }
 
-// pick returns the signals that go into an incident because of s, none when they do not add up.
-func (e *Engine) pick(ctx context.Context, s signal) ([]signal, error) {
-	settings, err := e.current(ctx)
-	if err != nil {
-		return nil, err
-	}
-	// Whether an incident is open, and whether s is part of it.
-	var ongoing, inside bool
-	if err := e.opt.DB.QueryRowContext(ctx, `SELECT count(*) > 0,
+// pick returns the signals that go into an incident because of s, none when they do not add up, and whether one is open.
+func pick(ctx context.Context, tx *sql.Tx, s signal, th Thresholds) (picked []signal, ongoing bool, err error) {
+	var inside bool // s is part of the open one
+	if err := tx.QueryRowContext(ctx, `SELECT count(*) > 0,
 		count(*) FILTER (WHERE EXISTS (SELECT 1 FROM signal WHERE id = ?1 AND state = ?2 AND incident_id = i.id)) > 0
 		FROM incident i WHERE device_id = ?3 AND kind = ?4 AND state = ?5`, s.id, store.SignalEscalated, s.deviceID,
 		store.IncidentKindBehaviour, store.IncidentOpen).Scan(&ongoing, &inside); err != nil {
-		return nil, fmt.Errorf("look for an open incident: %w", err)
+		return nil, false, fmt.Errorf("look for an open incident: %w", err)
 	}
-	open, err := e.openSignals(ctx, s.deviceID)
+	open, err := selectAll(ctx, tx, func(rows *sql.Rows) (signal, error) { return scanSignal(rows) },
+		`SELECT `+signalColumns+` FROM signal WHERE device_id = ? AND state = ? AND counted_at IS NOT NULL AND damped = 0
+		ORDER BY first_seen, id`, s.deviceID, store.SignalOpen)
 	if err != nil {
-		return nil, fmt.Errorf("read open signals: %w", err)
+		return nil, false, fmt.Errorf("read open signals: %w", err)
 	}
-	var picked []signal
 	if s.state == store.SignalEscalated {
 		if !inside {
-			return nil, nil // the owner dealt with it meanwhile
+			return nil, ongoing, nil // the owner dealt with it meanwhile
 		}
 		picked = append(picked, s)
 	} else if !slices.ContainsFunc(open, func(o signal) bool { return o.id == s.id }) {
-		return nil, nil // closed, or taken into an incident, meanwhile
+		return nil, ongoing, nil // closed, taken into an incident, or damped
 	}
-	// Also beside an open incident: signals it told of stay open when marking them failed.
+	// Also beside an open incident: what an earlier try could not write stayed open.
 	for _, o := range open {
+		// Either may be the later one: a signal counts long after it was seen when its damping is lifted.
+		apart := time.Duration(max(s.last-o.last, o.last-s.last)) * time.Millisecond
 		// A young domain takes along what it was looked up for, however old: the age may be known days later.
-		if s.last-o.last <= EscalationWindow.Milliseconds() ||
-			s.kind == store.SignalYoungDestination && o.subject == s.subject {
+		if apart <= EscalationWindow || s.kind == store.SignalYoungDestination && o.subject == s.subject {
 			picked = append(picked, o)
 		}
 	}
 	if ongoing {
-		return picked, nil
+		return picked, true, nil
 	}
 	kinds := make([]string, len(picked))
 	for i, o := range picked {
 		kinds[i] = o.kind
 	}
-	if !Escalates(kinds, For(settings.Sensitivity)) {
-		return nil, nil
+	if !Escalates(kinds, th) {
+		return nil, false, nil
 	}
-	return picked, nil
+	return picked, false, nil
 }
 
-// claim waits for the right to turn signals into a message, see Engine.notifying.
-func (e *Engine) claim(ctx context.Context) (release func(), err error) {
-	select {
-	case e.notifying <- struct{}{}:
-		return func() { <-e.notifying }, nil
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	}
-}
-
-func (e *Engine) openSignals(ctx context.Context, deviceID int64) ([]signal, error) {
-	rows, err := e.opt.DB.QueryContext(ctx, `SELECT id, device_id, kind, subject, detail, state, count, first_seen,
-		last_seen FROM signal WHERE device_id = ? AND state = ? ORDER BY first_seen, id`, deviceID, store.SignalOpen)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = rows.Close() }()
-	var out []signal
-	for rows.Next() {
-		var s signal
-		if err := rows.Scan(&s.id, &s.deviceID, &s.kind, &s.subject, &s.detail, &s.state, &s.count, &s.first,
-			&s.last); err != nil {
-			return nil, err
-		}
-		out = append(out, s)
-	}
-	return out, rows.Err()
-}
-
-func (e *Engine) deviceName(ctx context.Context, id int64) (string, error) {
+func deviceName(ctx context.Context, tx *sql.Tx, id int64) (string, error) {
 	var name, ip string
-	err := e.opt.DB.QueryRowContext(ctx, `SELECT name, coalesce((SELECT ip FROM device_addr WHERE device_id = device.id
+	err := tx.QueryRowContext(ctx, `SELECT name, coalesce((SELECT ip FROM device_addr WHERE device_id = device.id
 		ORDER BY last_seen DESC LIMIT 1), '') FROM device WHERE id = ?`, id).Scan(&name, &ip)
 	return plainDevice(name, ip), err
 }
@@ -458,7 +464,9 @@ func (e *Engine) registration(ctx context.Context, domain string) (registration,
 	now := e.opt.Now()
 	y, m, d := now.In(e.opt.Location).Date()
 	var asked int
-	if err := e.opt.DB.QueryRowContext(ctx, `SELECT count(*) FROM domain_age WHERE checked_at >= ?`,
+	// A domain that failed was asked for more than once today, at most four times.
+	if err := e.opt.DB.QueryRowContext(ctx, `SELECT coalesce(sum(max(1, min(failures, 4))), 0) FROM domain_age
+		WHERE checked_at >= ?`,
 		time.Date(y, m, d, 0, 0, 0, 0, e.opt.Location).UnixMilli()).Scan(&asked); err != nil {
 		return registration{}, err
 	}
@@ -473,14 +481,15 @@ func (e *Engine) registration(ctx context.Context, domain string) (registration,
 		return registration{}, ctx.Err() // says nothing about the domain
 	}
 	reg := registration{at: at, known: known && askErr == nil}
-	text := ""
+	text, failures := "", 0
 	if askErr != nil {
-		text = notify.Plain(askErr.Error(), maxErrorText)
+		text, failures = notify.Plain(askErr.Error(), maxErrorText), 1
 	}
-	if _, err := e.write(ctx, `INSERT INTO domain_age (domain, registered_at, checked_at, error)
-		VALUES (?, ?, ?, ?) ON CONFLICT (domain) DO UPDATE SET registered_at = excluded.registered_at,
-		checked_at = excluded.checked_at, error = excluded.error`, domain,
-		sql.NullInt64{Int64: at.UnixMilli(), Valid: reg.known}, now.UnixMilli(), text); err != nil {
+	if _, err := e.write(ctx, `INSERT INTO domain_age (domain, registered_at, checked_at, error, failures)
+		VALUES (?, ?, ?, ?, ?) ON CONFLICT (domain) DO UPDATE SET registered_at = excluded.registered_at,
+		checked_at = excluded.checked_at, error = excluded.error,
+		failures = iif(excluded.failures = 0, 0, domain_age.failures + 1)`, domain,
+		sql.NullInt64{Int64: at.UnixMilli(), Valid: reg.known}, now.UnixMilli(), text, failures); err != nil {
 		return reg, errors.Join(askErr, err)
 	}
 	return reg, askErr
@@ -520,18 +529,19 @@ func (e *Engine) devicesWithoutAge(ctx context.Context, domain string) ([]int64,
 // storedAge returns an earlier answer that still stands.
 func (e *Engine) storedAge(ctx context.Context, domain string) (reg registration, found bool, err error) {
 	var (
-		at      sql.NullInt64
-		checked int64
+		at       sql.NullInt64
+		checked  int64
+		failures int
 	)
-	err = e.opt.DB.QueryRowContext(ctx, `SELECT registered_at, checked_at FROM domain_age WHERE domain = ?`, domain).
-		Scan(&at, &checked)
+	err = e.opt.DB.QueryRowContext(ctx, `SELECT registered_at, checked_at, failures FROM domain_age WHERE domain = ?`,
+		domain).Scan(&at, &checked, &failures)
 	if errors.Is(err, sql.ErrNoRows) {
 		return registration{}, false, nil
 	}
 	if err != nil {
 		return registration{}, false, err
 	}
-	stands := askAgainAfter
+	stands := askAgainAfter(failures)
 	if at.Valid {
 		reg, stands = registration{at: time.UnixMilli(at.Int64), known: true}, ageStandsFor
 	}
@@ -543,33 +553,40 @@ func (e *Engine) storedAge(ctx context.Context, domain string) (reg registration
 
 // raiseYoung raises young_destination next to the open signals about a domain, if it is young.
 func (e *Engine) raiseYoung(ctx context.Context, domain string, registered time.Time) error {
-	raised, err := e.young(ctx, domain, registered)
+	raised, lifted, err := e.young(ctx, domain, registered)
 	for _, s := range raised {
 		e.follow(ctx, s)
+	}
+	for _, s := range lifted { // those that did not join a raised one
+		e.addUp(ctx, s)
 	}
 	return err
 }
 
-// young returns the signals it raised, also next to an error.
-func (e *Engine) young(ctx context.Context, domain string, registered time.Time) (raised []signal, err error) {
+// young returns the signals it raised and those that count because of it, also next to an error.
+func (e *Engine) young(ctx context.Context, domain string, registered time.Time) (raised, lifted []signal, err error) {
 	e.mu.Lock() // no action closes a signal in between
 	defer e.mu.Unlock()
 	settings, err := e.currentLocked(ctx)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	now := e.opt.Now()
 	if !Young(registered, now, For(settings.Sensitivity)) {
-		return nil, nil
+		return nil, nil, nil
 	}
 	devices, err := e.devicesWithoutAge(ctx, domain)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
+	}
+	// First: a failure behind it leaves a signal that counts, not a young domain that is damped.
+	if lifted, err = e.liftDamping(ctx, domain); err != nil {
+		return nil, nil, fmt.Errorf("lift damping: %w", err)
 	}
 	for _, id := range devices {
 		p, err := e.profile(ctx, id)
 		if err != nil {
-			return raised, err
+			return raised, lifted, err
 		}
 		if p == nil {
 			continue
@@ -577,13 +594,13 @@ func (e *Engine) young(ctx context.Context, domain string, registered time.Time)
 		s, err := e.hit(ctx, p, store.SignalYoungDestination, domain,
 			detail{Registered: registered.UTC().Format(time.DateOnly)}, now)
 		if err != nil {
-			return raised, err
+			return raised, lifted, err
 		}
 		if s != nil {
 			raised = append(raised, *s)
 		}
 	}
-	return raised, nil
+	return raised, lifted, nil
 }
 
 // Dismiss closes an open signal; the same behaviour raises another one, a beacon only after a whole new run.

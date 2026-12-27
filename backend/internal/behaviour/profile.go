@@ -287,7 +287,7 @@ func (o *observation) beacon(ctx context.Context, first time.Time) error {
 		}
 	}
 	if err := o.hit(ctx, store.SignalBeacon, o.domain, detail{
-		Count: b.Count, IntervalS: int64(b.Interval.Seconds()), SpanS: int64(b.Span.Seconds()),
+		Count: b.Count, IntervalS: int64(b.Interval.Seconds()),
 	}); err != nil {
 		return err
 	}
