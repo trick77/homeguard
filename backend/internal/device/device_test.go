@@ -338,6 +338,35 @@ func TestMergedIsTold(t *testing.T) {
 	}
 }
 
+func TestMergeKeepsTheKind(t *testing.T) {
+	for _, tc := range []struct {
+		name                string
+		known, ghost        string
+		knownAt, ghostAt    any // kind_at
+		wantKind, wantStamp string
+	}{
+		{"neither", "", "", nil, nil, "", "-"},
+		{"known", "tv", "", 5, nil, "tv", "5"},
+		{"ghost", "", "phone", nil, 7, "phone", "7"},
+		{"both", "tv", "phone", 5, 7, "tv", "5"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t)
+			f.macs[ip1] = macA
+			known, ghost := f.resolve(ip1, t0), f.resolve(ip2, t0)
+			f.exec(`UPDATE device SET kind = ?, kind_at = ? WHERE id = ?`, tc.known, tc.knownAt, known)
+			f.exec(`UPDATE device SET kind = ?, kind_at = ? WHERE id = ?`, tc.ghost, tc.ghostAt, ghost)
+			f.macs[ip2] = macA
+			f.resolve(ip2, t0)
+			f.wantDevices(1)
+			if got, want := query[string](f, `SELECT kind || ' ' || coalesce(kind_at, '-') FROM device`),
+				tc.wantKind+" "+tc.wantStamp; got != want {
+				t.Errorf("kind, kind_at = %q, want %q", got, want)
+			}
+		})
+	}
+}
+
 func TestNoMergeWhileAnAddressIsLeft(t *testing.T) {
 	f := newFixture(t)
 	f.macs[ip1] = macA

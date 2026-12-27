@@ -3,6 +3,7 @@ package incident
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"errors"
 	"log/slog"
 	"net/netip"
@@ -953,6 +954,138 @@ func TestDigest(t *testing.T) {
 	}
 	f.count(2, `SELECT count(*) FROM delivery WHERE kind = 'digest' AND incident_id IS NULL AND state = 'sent'`)
 	f.count(0, `SELECT count(*) FROM incident`)
+}
+
+// inTx runs do in a transaction of the caller's and ends it with a commit or a rollback.
+func (f *fixture) inTx(commit bool, do func(*sql.Tx)) {
+	f.t.Helper()
+	tx, err := f.st.DB.BeginTx(f.t.Context(), nil)
+	f.ok(err)
+	defer func() { _ = tx.Rollback() }()
+	do(tx)
+	if commit {
+		f.ok(tx.Commit())
+	} else {
+		f.ok(tx.Rollback())
+	}
+}
+
+// behaviourTx is OpenBehaviourTx in a transaction that commits or not.
+func (f *fixture) behaviourTx(commit, wantQueued bool) (id int64) {
+	f.t.Helper()
+	f.inTx(commit, func(tx *sql.Tx) {
+		var queued bool
+		var err error
+		id, queued, err = f.OpenBehaviourTx(f.t.Context(), tx, 1, "Unusual behaviour", "Two signals at once.", f.now)
+		f.ok(err)
+		if id == 0 || queued != wantQueued {
+			f.t.Errorf("incident %d, queued = %v, want %v", id, queued, wantQueued)
+		}
+	})
+	f.wantWoken(false) // the caller's part
+	return id
+}
+
+func TestOpenBehaviourTx(t *testing.T) {
+	f := newFixture(t)
+	f.channel("a", urlA)
+	f.behaviourTx(false, true)
+	f.count(0, `SELECT count(*) FROM incident`)
+	f.count(0, `SELECT count(*) FROM delivery`)
+	f.deliver()
+	f.wantSent(0, 0)
+
+	// What was rolled back does not count as told.
+	id := f.behaviourTx(true, true)
+	f.count(1, `SELECT count(*) FROM incident WHERE id = ? AND kind = 'behaviour' AND count = 1 AND notified_at = ?`,
+		id, t0.UnixMilli())
+	f.count(1, `SELECT count(*) FROM delivery WHERE kind = 'incident' AND incident_id = ?`, id)
+	f.deliver()
+	f.wantSent(1, 0)
+
+	f.now = t0.Add(renotifyAfter - time.Minute)
+	if again := f.behaviourTx(true, false); again != id {
+		t.Errorf("counted on incident %d, want %d", again, id)
+	}
+	f.now = t0.Add(renotifyAfter)
+	f.behaviourTx(false, true)
+	f.count(1, `SELECT count(*) FROM incident WHERE id = ? AND count = 2 AND notified_at = ?`, id, t0.UnixMilli())
+	f.behaviourTx(true, true)
+	f.deliver()
+	f.wantSent(2, 0)
+}
+
+func TestOpenBehaviourTxWhileMuted(t *testing.T) {
+	f := newFixture(t)
+	f.channel("a", urlA)
+	f.ok(f.Mute(t.Context(), 1, time.Hour))
+	f.behaviourTx(true, false)
+	f.count(1, `SELECT count(*) FROM incident WHERE notified_at IS NULL`)
+	f.count(0, `SELECT count(*) FROM delivery`)
+	f.now = t0.Add(time.Hour)
+	f.behaviourTx(true, true)
+	f.deliver()
+	f.wantSent(1, 0)
+}
+
+func TestOpenBehaviourTxOfAnUnknownDevice(t *testing.T) {
+	f := newFixture(t)
+	f.inTx(false, func(tx *sql.Tx) {
+		id, queued, err := f.OpenBehaviourTx(t.Context(), tx, 99, "t", "b", t0)
+		if !errors.Is(err, ErrNotFound) || id != 0 || queued {
+			t.Errorf("incident %d, queued = %v, err = %v", id, queued, err)
+		}
+	})
+}
+
+func TestDigestTx(t *testing.T) {
+	f := newFixture(t)
+	digest := func(commit bool, want int) {
+		t.Helper()
+		f.inTx(commit, func(tx *sql.Tx) {
+			if n, err := f.DigestTx(t.Context(), tx, "3 signals", "What stood out today."); err != nil || n != want {
+				t.Errorf("queued %d, %v, want %d", n, err, want)
+			}
+		})
+		f.wantWoken(false)
+		f.deliver()
+	}
+	digest(true, 0) // no channel
+	f.channel("a", urlA)
+	f.channel("b", urlB)
+	digest(false, 2)
+	f.count(0, `SELECT count(*) FROM delivery`)
+	f.wantSent(0, 0)
+	digest(true, 2)
+	f.count(2, `SELECT count(*) FROM delivery WHERE kind = 'digest' AND incident_id IS NULL AND state = 'sent'`)
+	f.wantSent(1, 1)
+}
+
+func TestWake(t *testing.T) {
+	f := newFixture(t)
+	f.Wake()
+	f.Wake() // never blocks
+	f.wantWoken(true)
+	f.wantWoken(false)
+}
+
+func TestSetExplanation(t *testing.T) {
+	f := newFixture(t)
+	id := f.behaviour(1)
+	f.hit(laptop4, "bad.example")
+	f.count(2, `SELECT count(*) FROM incident WHERE explanation IS NULL`)
+	for _, text := range []string{"Perhaps an update.", "Perhaps a backup."} {
+		f.ok(f.SetExplanation(t.Context(), id, text))
+		f.count(1, `SELECT count(*) FROM incident WHERE id = ? AND explanation = ?`, id, text)
+	}
+	var list int64
+	f.ok(f.st.DB.QueryRowContext(t.Context(), `SELECT id FROM incident WHERE kind = 'list'`).Scan(&list))
+	for name, id := range map[string]int64{"list": list, "unknown": 99} {
+		if err := f.SetExplanation(t.Context(), id, "text"); !errors.Is(err, ErrNotFound) {
+			t.Errorf("%s incident: err = %v, want ErrNotFound", name, err)
+		}
+	}
+	f.count(1, `SELECT count(*) FROM incident WHERE explanation IS NOT NULL`)
 }
 
 func TestSendNotifyHidesURL(t *testing.T) {
