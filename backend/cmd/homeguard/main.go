@@ -67,10 +67,13 @@ func serve(log *slog.Logger) error {
 	}
 
 	client := &http.Client{}
-	f := filter.New(filter.Options{
-		Lists: cfg.Lists, Allow: cfg.Allow, Block: cfg.Block, Dir: cfg.DataDir, Refresh: cfg.Refresh,
-		Client: client, Log: log,
-	})
+	f := filter.New(filter.Options{Dir: cfg.DataDir, Refresh: cfg.Refresh, Client: client, Log: log})
+	f.SetRules(cfg.Allow, cfg.Block)
+	specs := make([]filter.ListSpec, 0, len(cfg.Lists))
+	for i, u := range cfg.Lists {
+		specs = append(specs, filter.ListSpec{ID: int64(i + 1), URL: u, Class: filter.Ads})
+	}
+	f.SetLists(specs)
 	if len(cfg.Lists) == 0 {
 		log.Warn("BACKEND_BLOCKLISTS is empty: only BACKEND_BLOCK is blocked")
 	}

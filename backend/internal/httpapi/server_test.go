@@ -18,12 +18,13 @@ import (
 func get(t *testing.T, path string) *httptest.ResponseRecorder {
 	t.Helper()
 	log := slog.New(slog.DiscardHandler)
+	f := filter.New(filter.Options{Dir: t.TempDir(), Log: log})
+	f.SetLists([]filter.ListSpec{{ID: 1, URL: "https://lists.example/a.txt", Class: filter.Ads}})
+	f.SetRules(nil, []string{"ads.example"})
 	h := New(Options{
 		Log: log, Dist: fstest.MapFS{"index.html": {Data: []byte("INDEX")}}, StartedAt: time.Unix(1000, 0).UTC(),
-		Stats: func() dnsproxy.Stats { return dnsproxy.Stats{Queries: 10, Blocked: 3, Cached: 4, Failed: 1} },
-		Filter: filter.New(filter.Options{
-			Lists: []string{"https://lists.example/a.txt"}, Block: []string{"ads.example"}, Dir: t.TempDir(), Log: log,
-		}),
+		Stats:  func() dnsproxy.Stats { return dnsproxy.Stats{Queries: 10, Blocked: 3, Cached: 4, Failed: 1} },
+		Filter: f,
 	})
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
