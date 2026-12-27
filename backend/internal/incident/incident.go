@@ -11,7 +11,6 @@ import (
 	"net/netip"
 	"net/url"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/trick77/ship/kit/logging"
@@ -25,6 +24,7 @@ const (
 	queueSize = 1024
 	// renotifyAfter keeps a device that asks every minute from sending a message every minute.
 	renotifyAfter = 6 * time.Hour
+	// staleAfter is the least age of a stale list, see Tracker.staleAge.
 	staleAfter    = 3 * 24 * time.Hour
 	staleInterval = time.Hour
 	// firstStaleCheck is the wait after the start: after days without power every list looks stale until its download,
@@ -32,12 +32,15 @@ const (
 	firstStaleCheck = 15 * time.Minute
 	// drainTimeout bounds the work on threats still queued at shutdown.
 	drainTimeout  = 5 * time.Second
-	handleTimeout = 10 * time.Second // of one threat
+	handleTimeout = 10 * time.Second // of one attempt at one threat
 
 	maxDeviceText = 64
 	maxNameText   = 253 // a whole domain name
 	timeFormat    = "2006-01-02 15:04 MST"
 )
+
+// retryPauses are the waits before a threat that could not be recorded is tried again. Short: the next ones queue.
+var retryPauses = []time.Duration{250 * time.Millisecond, time.Second, 3 * time.Second}
 
 // ErrNotFound is an incident, device or channel that does not exist.
 var ErrNotFound = errors.New("not found")
@@ -54,7 +57,9 @@ type Options struct {
 	Send func(ctx context.Context, url string, m notify.Message) error
 	// RulesChanged is called after Allow wrote a rule, so that the caller reloads the filter. May be nil.
 	RulesChanged func()
-	Now          func() time.Time // nil for time.Now
+	// Refresh is how often the lists are downloaded: none is stale before that.
+	Refresh time.Duration
+	Now     func() time.Time // nil for time.Now
 }
 
 // Tracker is an event.Recorder. Safe for concurrent use.
@@ -62,9 +67,14 @@ type Tracker struct {
 	opt     Options
 	box     box
 	queue   chan event.Event
-	dropped atomic.Uint64
+	pauses  []time.Duration
+	grace   time.Duration // of the drain
 	wake    chan struct{} // tells the delivery loop that there is something new
 	unsaved *outcome      // belongs to deliverNext
+
+	mu          sync.Mutex // never held over anything slow, Record takes it
+	dropped     uint64
+	lastDropped time.Time
 }
 
 var _ event.Recorder = (*Tracker)(nil)
@@ -81,7 +91,10 @@ func New(o Options) (*Tracker, error) {
 	if o.Now == nil {
 		o.Now = time.Now
 	}
-	return &Tracker{opt: o, box: b, queue: make(chan event.Event, queueSize), wake: make(chan struct{}, 1)}, nil
+	return &Tracker{
+		opt: o, box: b, queue: make(chan event.Event, queueSize), pauses: retryPauses, grace: drainTimeout,
+		wake: make(chan struct{}, 1),
+	}, nil
 }
 
 // Record queues a blocked threat for Run and ignores every other event. With a full queue the event is dropped: the
@@ -93,12 +106,25 @@ func (t *Tracker) Record(e event.Event) {
 	select {
 	case t.queue <- e:
 	default:
-		t.dropped.Add(1) // logged by Run, a line per event would only add to the load
+		t.drop(1) // logged by Run, a line per event would only add to the load
 	}
 }
 
-// Dropped is how many threats were lost to a full queue.
-func (t *Tracker) Dropped() uint64 { return t.dropped.Load() }
+// Dropped returns how many threats were lost, to a full queue, a database that kept failing or a shutdown, and when
+// the last one was.
+func (t *Tracker) Dropped() (total uint64, last time.Time) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.dropped, t.lastDropped
+}
+
+func (t *Tracker) drop(n int) {
+	now := t.opt.Now()
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.dropped += uint64(max(n, 0))
+	t.lastDropped = now
+}
 
 // Run handles recorded threats, sends due notifications and looks for stale lists until ctx ends. The threats queued
 // by then are still handled, their notifications go out after the next start.
@@ -111,8 +137,8 @@ func (t *Tracker) Run(ctx context.Context) {
 	defer stale.Stop()
 	var logged uint64
 	logDropped := func() {
-		if n := t.Dropped(); n != logged {
-			t.opt.Log.Warn("threats dropped, the queue was full", "dropped", n-logged)
+		if n, _ := t.Dropped(); n != logged {
+			t.opt.Log.Warn("threats dropped, incidents may be missing", "dropped", n-logged)
 			logged = n
 		}
 	}
@@ -123,7 +149,11 @@ func (t *Tracker) Run(ctx context.Context) {
 			t.drain(ctx)
 			return
 		case e := <-t.queue:
-			t.handleLogged(ctx, e)
+			// Taken from the queue already, a shutdown in between would lose it.
+			if !t.track(ctx, context.WithoutCancel(ctx), e) {
+				t.drain(ctx, e)
+				return
+			}
 			if len(t.queue) == 0 {
 				logDropped()
 			}
@@ -137,25 +167,58 @@ func (t *Tracker) Run(ctx context.Context) {
 	}
 }
 
-func (t *Tracker) drain(ctx context.Context) {
-	deadline := time.Now().Add(drainTimeout)
-	for time.Now().Before(deadline) {
-		select {
-		case e := <-t.queue:
-			t.handleLogged(ctx, e)
-		default:
-			return
+// drain handles left and what is queued, and counts what it has no time for.
+func (t *Tracker) drain(ctx context.Context, left ...event.Event) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), t.grace)
+	defer cancel()
+	for events := append(left, t.queued()...); len(events) > 0; events = t.queued() {
+		for i, e := range events {
+			if ctx.Err() != nil || !t.track(ctx, ctx, e) {
+				t.drop(len(events) - i + len(t.queued()))
+				return
+			}
 		}
 	}
 }
 
-func (t *Tracker) handleLogged(ctx context.Context, e event.Event) {
-	// Taken from the queue already, a shutdown in between would lose it.
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), handleTimeout)
-	defer cancel()
-	if err := t.handle(ctx, e, t.opt.Now()); err != nil {
-		t.opt.Log.Error("recording a threat failed", logging.Err(err))
+// queued empties the queue.
+func (t *Tracker) queued() []event.Event {
+	var out []event.Event
+	for range len(t.queue) {
+		out = append(out, <-t.queue)
 	}
+	return out
+}
+
+// track handles e, with a few more attempts when that fails: the database may only be busy. It counts e as dropped
+// when it gives up. false: ctx ended before that, e is the caller's again. work is the context of an attempt.
+func (t *Tracker) track(ctx, work context.Context, e event.Event) bool {
+	for i := 0; ; i++ {
+		err := t.attempt(work, e)
+		if err == nil {
+			return true
+		}
+		if ctx.Err() != nil {
+			return false
+		}
+		if i == len(t.pauses) {
+			t.drop(1)
+			t.opt.Log.Error("recording a threat failed", logging.Err(err))
+			return true
+		}
+		t.opt.Log.Debug("recording a threat failed, trying again", logging.Err(err))
+		select {
+		case <-ctx.Done():
+			return false
+		case <-time.After(t.pauses[i]):
+		}
+	}
+}
+
+func (t *Tracker) attempt(ctx context.Context, e event.Event) error {
+	ctx, cancel := context.WithTimeout(ctx, handleTimeout)
+	defer cancel()
+	return t.handle(ctx, e, t.opt.Now())
 }
 
 // handle counts a threat on the open incident of its device and indicator, or opens one, and queues the notification.
@@ -227,11 +290,15 @@ func (t *Tracker) handle(ctx context.Context, e event.Event, now time.Time) erro
 	return err
 }
 
+// staleAge is the age at which a list counts as stale: with a day to spare after the next download was due.
+func (t *Tracker) staleAge() time.Duration { return max(staleAfter, t.opt.Refresh+24*time.Hour) }
+
 // checkStale notifies once about every list in use that stopped updating. Never loaded ones are left out: the user
 // just added them and sees their error. Without an enabled channel a list stays unnotified, so that one added later is
 // told on the next check.
 func (t *Tracker) checkStale(ctx context.Context, now time.Time) error {
-	cutoff := now.Add(-staleAfter).UnixMilli()
+	age := t.staleAge()
+	cutoff := now.Add(-age).UnixMilli()
 	var queued int64
 	err := t.tx(ctx, "check stale lists", func(tx *sql.Tx) error {
 		if _, err := tx.ExecContext(ctx, `UPDATE list SET stale_notified = 0
@@ -244,7 +311,7 @@ func (t *Tracker) checkStale(ctx context.Context, now time.Time) error {
 		}
 		for _, l := range stale {
 			n, err := queueDeliveries(ctx, tx, store.DeliveryStaleList, nil,
-				"A blocklist has not updated for 3 days",
+				fmt.Sprintf("A blocklist has not updated for %d days", age/(24*time.Hour)),
 				fmt.Sprintf("The list from %s last updated on %s. Its last copy stays in use.",
 					host(l.url), time.UnixMilli(l.updated).Format(timeFormat)), now)
 			if err != nil {

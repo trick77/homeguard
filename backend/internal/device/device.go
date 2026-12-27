@@ -23,8 +23,10 @@ const (
 // Options configures Devices.
 type Options struct {
 	DB  *sql.DB
-	MAC func(netip.Addr) (mac string, ok bool)                          // the neighbour table; nil: never known
-	PTR func(ctx context.Context, ip netip.Addr) (name string, ok bool) // nil: no names
+	MAC func(netip.Addr) (mac string, ok bool) // the neighbour table; nil: never known
+	// PTR is the reverse lookup, nil for no names. ok false is an answer: the address has no name. After an err it is
+	// asked again soon.
+	PTR func(ctx context.Context, ip netip.Addr) (name string, ok bool, err error)
 	Log *slog.Logger
 }
 
@@ -76,13 +78,12 @@ func (d *Devices) Resolve(ctx context.Context, ip netip.Addr, at time.Time) (int
 		d.forget(e.id)
 	}
 
-	e, created, err := d.lookup(ctx, ip, mac, at)
+	e, stale, err := d.lookup(ctx, ip, mac, at)
 	if err != nil {
 		return 0, fmt.Errorf("resolve device: %w", err)
 	}
-	if created {
-		// SQLite reuses the id of a deleted device: its addresses must not turn into the new one's.
-		d.forget(e.id)
+	if stale != 0 {
+		d.forget(stale)
 	}
 	if _, ok := d.cache[ip]; !ok && len(d.cache) >= maxCached {
 		for k := range d.cache { // any one: a miss costs one transaction
@@ -131,11 +132,12 @@ func (d *Devices) stamp(ctx context.Context, ip netip.Addr, id int64, at time.Ti
 	return true, tx.Commit()
 }
 
-// lookup finds or creates the device of ip and maps the address to it. mac is "" when unknown.
-func (d *Devices) lookup(ctx context.Context, ip netip.Addr, mac string, at time.Time) (e entry, created bool, err error) {
+// lookup finds or creates the device of ip and maps the address to it. mac is "" when unknown. What is cached of the
+// device stale, 0 for none, no longer holds.
+func (d *Devices) lookup(ctx context.Context, ip netip.Addr, mac string, at time.Time) (e entry, stale int64, err error) {
 	tx, err := d.opt.DB.BeginTx(ctx, nil)
 	if err != nil {
-		return entry{}, false, err
+		return entry{}, 0, err
 	}
 	defer func() { _ = tx.Rollback() }()
 
@@ -144,9 +146,10 @@ func (d *Devices) lookup(ctx context.Context, ip netip.Addr, mac string, at time
 		WHERE a.ip = ?`, ip.String()).Scan(&e.id, &e.mac)
 	mapped := err == nil
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return entry{}, false, err
+		return entry{}, 0, err
 	}
 
+	var ghost int64 // the device without a MAC that lost ip to the one with it
 	if !mapped || (mac != "" && mac != e.mac) {
 		create := true
 		if mac != "" {
@@ -154,13 +157,16 @@ func (d *Devices) lookup(ctx context.Context, ip netip.Addr, mac string, at time
 			err := tx.QueryRowContext(ctx, `SELECT id FROM device WHERE mac = ?`, mac).Scan(&id)
 			switch {
 			case err == nil:
+				if mapped && e.mac == "" {
+					ghost = e.id
+				}
 				e.id, create = id, false
 			case !errors.Is(err, sql.ErrNoRows):
-				return entry{}, false, err
+				return entry{}, 0, err
 			case mapped && e.mac == "":
 				// The device known by this address only: now it has a MAC.
 				if _, err := tx.ExecContext(ctx, `UPDATE device SET mac = ? WHERE id = ?`, mac, e.id); err != nil {
-					return entry{}, false, err
+					return entry{}, 0, err
 				}
 				create = false
 			}
@@ -169,9 +175,10 @@ func (d *Devices) lookup(ctx context.Context, ip netip.Addr, mac string, at time
 			err := tx.QueryRowContext(ctx, `INSERT INTO device (mac, first_seen, last_seen) VALUES (nullif(?, ''), ?, ?)
 				RETURNING id`, mac, at.UnixMilli(), at.UnixMilli()).Scan(&e.id)
 			if err != nil {
-				return entry{}, false, err
+				return entry{}, 0, err
 			}
-			created = true
+			// SQLite reuses the id of a deleted device: its addresses must not turn into the new one's.
+			stale = e.id
 		}
 		e.mac = mac
 	}
@@ -179,12 +186,58 @@ func (d *Devices) lookup(ctx context.Context, ip netip.Addr, mac string, at time
 	if _, err := tx.ExecContext(ctx, `INSERT INTO device_addr (ip, device_id, last_seen) VALUES (?, ?, ?)
 		ON CONFLICT (ip) DO UPDATE SET device_id = excluded.device_id, last_seen = max(last_seen, excluded.last_seen)`,
 		ip.String(), e.id, at.UnixMilli()); err != nil {
-		return entry{}, false, err
+		return entry{}, 0, err
 	}
 	if err := seen(ctx, tx, e.id, at); err != nil {
-		return entry{}, false, err
+		return entry{}, 0, err
 	}
-	return e, created, tx.Commit()
+	if ghost != 0 {
+		merged, err := merge(ctx, tx, ghost, e.id)
+		if err != nil {
+			return entry{}, 0, fmt.Errorf("merge devices: %w", err)
+		}
+		if merged {
+			stale = ghost
+		}
+	}
+	return e, stale, tx.Commit()
+}
+
+// merge moves all that is known of device from to device to and deletes it, unless it still has an address. The two
+// are one: a known device was taken for a new one while the neighbour table did not hold its new address yet.
+func merge(ctx context.Context, tx *sql.Tx, from, to int64) (merged bool, err error) {
+	var left bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM device_addr WHERE device_id = ?)`, from).
+		Scan(&left); err != nil || left {
+		return false, err
+	}
+	for _, q := range []string{
+		// Only one incident per name may be open: the older device's takes in the other. notified_at too, or the next
+		// hit sends the same message again.
+		`UPDATE incident SET count = incident.count + f.count, first_seen = min(incident.first_seen, f.first_seen),
+			last_seen = max(incident.last_seen, f.last_seen),
+			notified_at = nullif(max(coalesce(incident.notified_at, 0), coalesce(f.notified_at, 0)), 0)
+			FROM incident f WHERE incident.device_id = ?2 AND incident.state = 'open'
+			AND f.device_id = ?1 AND f.state = 'open' AND f.indicator = incident.indicator`,
+		// A notification still on its way would go down with its incident.
+		`UPDATE delivery SET incident_id = t.id FROM incident f JOIN incident t ON t.indicator = f.indicator
+			WHERE delivery.incident_id = f.id AND f.device_id = ?1 AND f.state = 'open'
+			AND t.device_id = ?2 AND t.state = 'open'`,
+		`DELETE FROM incident WHERE device_id = ?1 AND state = 'open'
+			AND indicator IN (SELECT indicator FROM incident WHERE device_id = ?2 AND state = 'open')`,
+		`UPDATE incident SET device_id = ?2 WHERE device_id = ?1`,
+		`UPDATE query SET device_id = ?2 WHERE device_id = ?1`,
+		`UPDATE device SET queries = device.queries + f.queries, blocked = device.blocked + f.blocked,
+			first_seen = min(device.first_seen, f.first_seen), last_seen = max(device.last_seen, f.last_seen),
+			muted_until = nullif(max(coalesce(device.muted_until, 0), coalesce(f.muted_until, 0)), 0)
+			FROM device f WHERE device.id = ?2 AND f.id = ?1`,
+	} {
+		if _, err := tx.ExecContext(ctx, q, from, to); err != nil {
+			return false, err
+		}
+	}
+	_, err = tx.ExecContext(ctx, `DELETE FROM device WHERE id = ?`, from)
+	return err == nil, err
 }
 
 // seen never moves last_seen back: events do not arrive in order.

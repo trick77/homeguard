@@ -16,7 +16,7 @@ import { Queries } from "./Queries";
 import { Link, type Path, paths, usePath } from "./router";
 import { Settings } from "./Settings";
 import { SetPassword, SignIn } from "./SignIn";
-import { Button, ErrorBox, usePoll } from "./ui";
+import { Button, ErrorBox, useIncidentsChanged, usePoll } from "./ui";
 
 const pollEvery = 5_000;
 
@@ -73,10 +73,11 @@ function View() {
 }
 
 function TopBar({ onSignedOut }: { onSignedOut: () => void }) {
-  const { data: open } = usePoll(
-    (signal) => getIncidents("open", signal),
+  const { data: open, reload } = usePoll(
+    async (signal) => (await getIncidents("open", signal)).total,
     pollEvery,
   );
+  useIncidentsChanged(reload);
   const [problem, setProblem] = useState<string>();
 
   async function leave() {
@@ -96,10 +97,9 @@ function TopBar({ onSignedOut }: { onSignedOut: () => void }) {
           {paths.map((path) => (
             <Link key={path} to={path}>
               {views[path].title}{" "}
-              {path === "/incidents" && !!open?.length && (
+              {path === "/incidents" && !!open && (
                 <span className="badge">
-                  {formatInteger(open.length)}{" "}
-                  <span className="sr-only">open</span>
+                  {formatInteger(open)} <span className="sr-only">open</span>
                 </span>
               )}
             </Link>

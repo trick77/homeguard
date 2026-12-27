@@ -32,6 +32,8 @@ const calm: OverviewData = {
   ],
   reasons: [],
   openIncidents: [],
+  openIncidentCount: 0,
+  openDeviceCount: 0,
   hours: Array.from({ length: 24 }, (_, index) => ({
     hour: new Date(2026, 11, 27, index).toISOString(),
     allowed: 100,
@@ -136,6 +138,8 @@ test("alarm with one incident links to it", async () => {
   const { container } = show({
     state: "alarm",
     openIncidents: [incident()],
+    openIncidentCount: 1,
+    openDeviceCount: 1,
     totals: { ...calm.totals, threatBlocked: 37 },
   });
   expect(
@@ -156,6 +160,8 @@ test("alarm with several incidents of one device", async () => {
   show({
     state: "alarm",
     openIncidents: [incident(), incident({ id: 8, indicator: "b.invalid" })],
+    openIncidentCount: 2,
+    openDeviceCount: 1,
   });
   expect(
     await headline("garden-camera is asking for known threats."),
@@ -175,13 +181,29 @@ test("alarm with several devices names the latest below", async () => {
         lastSeen: minutesAgo(1),
       }),
     ],
+    // More than the answer lists.
+    openIncidentCount: 35,
+    openDeviceCount: 9,
   });
   expect(
-    await headline("2 devices are asking for known threats."),
+    await headline("9 devices are asking for known threats."),
   ).toBeInTheDocument();
   expect(
-    screen.getByText("192.168.1.34, last 1 minute ago. 2 open incidents."),
+    screen.getByText("192.168.1.34, last 1 minute ago. 35 open incidents."),
   ).toBeInTheDocument();
+});
+
+test("an alarm still says that detection is limited", async () => {
+  show({
+    state: "alarm",
+    reasons: ["Log entries were dropped in the last hour"],
+    openIncidents: [incident()],
+    openIncidentCount: 1,
+    openDeviceCount: 1,
+  });
+  expect(
+    await screen.findByText("Log entries were dropped in the last hour."),
+  ).toHaveClass("text-ochre");
 });
 
 test("lists devices, names and upstreams", async () => {
@@ -194,11 +216,17 @@ test("lists devices, names and upstreams", async () => {
     "muted",
   );
   expect((await row(/^update-node7/)).getByText("Threat")).toHaveClass("bad");
+  expect((await row(/^update-node7/)).getByText("37")).toHaveClass(
+    "text-danger-ink",
+  );
+  expect((await row(/^ads\.example/)).getByText("2,114")).not.toHaveClass(
+    "text-danger-ink",
+  );
   expect(screen.getByText("192.0.2.53:853").parentElement).toHaveTextContent(
     "encrypted",
   );
   expect(screen.getByText("198.51.100.53:53").parentElement).toHaveTextContent(
-    "plain",
+    "unencrypted",
   );
 });
 

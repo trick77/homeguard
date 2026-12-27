@@ -8,7 +8,7 @@ export interface AuthState {
 }
 
 export interface Check {
-  id: "names" | "lists";
+  id: "names" | "lists" | "upstream";
   state: "ok" | "warn" | "bad";
   text: string;
 }
@@ -51,9 +51,13 @@ export interface Upstream {
 export interface Overview {
   state: "calm" | "degraded" | "alarm";
   checks: Check[];
-  /** Why the state is degraded. */
+  /** Why detection is limited, in the alarm state too. */
   reasons: string[];
+  /** The latest 20. */
   openIncidents: Incident[];
+  openIncidentCount: number;
+  /** Devices with an open incident. */
+  openDeviceCount: number;
   /** 24, oldest first. */
   hours: HourCounts[];
   totals: Totals;
@@ -84,6 +88,13 @@ export interface Incident {
 }
 
 export type IncidentFilter = "open" | "resolved" | "all";
+
+export interface IncidentPage {
+  /** The latest 200. */
+  incidents: Incident[];
+  /** Of the filter, those cut off included. */
+  total: number;
+}
 
 export interface IncidentLookup {
   ts: string;
@@ -293,9 +304,7 @@ export const getOverview = (signal?: AbortSignal) =>
   request<Overview>("overview", { signal });
 
 export const getIncidents = (state: IncidentFilter, signal?: AbortSignal) =>
-  request<{ incidents: Incident[] }>(`incidents${query({ state })}`, {
-    signal,
-  }).then((body) => body.incidents);
+  request<IncidentPage>(`incidents${query({ state })}`, { signal });
 
 export const getIncident = (id: number, signal?: AbortSignal) =>
   request<IncidentDetail>(`incidents/${id}`, { signal });

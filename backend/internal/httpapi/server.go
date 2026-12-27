@@ -26,7 +26,11 @@ import (
 const csp = "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; " +
 	"frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
 
-const maxBody = 16 << 10
+const (
+	maxBody = 16 << 10
+	// maxRulesBody is for all of the owner's domains, which are always sent together.
+	maxRulesBody = 1 << 20
+)
 
 // Options is what the API reports on and changes.
 type Options struct {
@@ -38,6 +42,7 @@ type Options struct {
 	Lists     *lists.Manager
 	Incidents *incident.Tracker
 	Upstreams []dnsproxy.Upstream
+	DNS       func() dnsproxy.Stats
 	// Dropped is querylog.Log's: how many log entries were lost, and when the last one was.
 	Dropped   func() (total uint64, last time.Time)
 	Version   string
@@ -164,8 +169,12 @@ func pathID(r *http.Request) (int64, error) {
 }
 
 func decode[T any](w http.ResponseWriter, r *http.Request) (T, error) {
+	return decodeUpTo[T](w, r, maxBody)
+}
+
+func decodeUpTo[T any](w http.ResponseWriter, r *http.Request, limit int64) (T, error) {
 	var b T
-	if !httpx.DecodeJSON(w, r, &b, maxBody) {
+	if !httpx.DecodeJSON(w, r, &b, limit) {
 		return b, errAnswered
 	}
 	return b, nil

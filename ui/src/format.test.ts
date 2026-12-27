@@ -1,5 +1,6 @@
 import {
   counted,
+  deviceLabel,
   formatCompact,
   formatDateTime,
   formatDuration,
@@ -25,6 +26,12 @@ test("counted", () => {
   expect(counted(1, "ad")).toBe("1 ad");
   expect(counted(0, "ad")).toBe("0 ads");
   expect(counted(1_200, "query", "queries")).toBe("1,200 queries");
+});
+
+test("device label", () => {
+  expect(deviceLabel("tv", "192.0.2.1")).toBe("tv");
+  expect(deviceLabel("", "192.0.2.1")).toBe("192.0.2.1");
+  expect(deviceLabel("", undefined)).toBe("Unnamed device");
 });
 
 test("percent", () => {

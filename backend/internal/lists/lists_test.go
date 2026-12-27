@@ -117,7 +117,7 @@ func TestStart_syncsCatalogue(t *testing.T) {
 	f.start(Seed{})
 	f.want("|https://t.example/new.txt|ads|on", "a|https://a.example/a.txt|ads|off")
 	ls := f.lists()
-	if ls[0].Name != "Ads" || ls[1].CatalogID != "" || ls[1].Name != "https://t.example/new.txt" {
+	if ls[0].Name != "Ads" || ls[1].CatalogID != "" || ls[1].Name != "t.example/new.txt" {
 		t.Errorf("lists = %+v", ls)
 	}
 }
@@ -261,13 +261,27 @@ func TestUpdated_persistsFailure(t *testing.T) {
 	}
 }
 
+func TestShortName(t *testing.T) {
+	for in, want := range map[string]string{
+		"http://127.0.0.1:18090/threat.txt":          "127.0.0.1:18090/threat.txt",
+		"https://me:pw@own.example/k3y/x.txt?key=k3": "own.example/x.txt",
+		"https://own.example/":                       "own.example",
+		"https://own.example":                        "own.example",
+		"http://%zz/x.txt":                           "invalid URL",
+	} {
+		if got := shortName(in); got != want {
+			t.Errorf("shortName(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
 func TestAddRemove(t *testing.T) {
 	f := newFixture(t, ads)
 	f.start(Seed{})
 	const secret = "https://me:pw@own.example/s3cret/x.txt?key=k3y"
 	l, err := f.Add(t.Context(), " "+secret+" ", filter.Threat)
 	f.ok(err)
-	if l.URL != "https://own.example/…/x.txt" || l.Name != l.URL || !l.Enabled || l.Class != filter.Threat {
+	if l.URL != "https://own.example/…/x.txt" || l.Name != "own.example/x.txt" || !l.Enabled || l.Class != filter.Threat {
 		t.Errorf("added %+v", l)
 	}
 	if ls := f.opt.Filter.Lists(); len(ls) != 1 || ls[0].ID != l.ID || ls[0].URL != l.URL {

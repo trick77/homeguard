@@ -35,6 +35,11 @@ export function formatInteger(n: number): string {
   return integer.format(n);
 }
 
+/** What a device goes by: its name, or its address while it has none */
+export function deviceLabel(name: string, address: string | undefined): string {
+  return name || address || "Unnamed device";
+}
+
 /** (1, "query", "queries") → "1 query"; without a plural an s is added */
 export function counted(n: number, one: string, many = `${one}s`): string {
   return `${formatInteger(n)} ${n === 1 ? one : many}`;

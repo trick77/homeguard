@@ -151,6 +151,7 @@ func wire(ctx context.Context, cfg config.Config, st *store.Store, log *slog.Log
 	queries := querylog.New(querylog.Options{DB: st.DB, Device: devices.Resolve, Log: log})
 	tracker, err := incident.New(incident.Options{
 		DB: st.DB, Log: log, Device: devices.Resolve, Key: auth.DeriveKey(cfg.Secret, "channel-urls"),
+		Refresh: cfg.Refresh,
 		RulesChanged: func() {
 			// Not the request's context: the rule is written, the filter has to follow.
 			rctx, cancel := context.WithTimeout(context.Background(), reloadTimeout)
@@ -177,7 +178,8 @@ func wire(ctx context.Context, cfg config.Config, st *store.Store, log *slog.Log
 		background: []func(context.Context){f.Run, devices.Run, queries.Run, tracker.Run},
 		handler: httpapi.New(httpapi.Options{
 			Log: log, Dist: web.Dist(), DB: st.DB, Auth: signIn, Filter: f, Lists: manager, Incidents: tracker,
-			Upstreams: cfg.Upstreams, Dropped: queries.Dropped, Version: version.String(), StartedAt: time.Now(),
+			Upstreams: cfg.Upstreams, DNS: proxy.Stats, Dropped: queries.Dropped,
+			Version: version.String(), StartedAt: time.Now(),
 		}),
 	}, nil
 }

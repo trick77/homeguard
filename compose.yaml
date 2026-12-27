@@ -22,6 +22,8 @@ services:
     env_file: .env
     environment:
       TZ: ${TZ:-Europe/Zurich}
+      # Named here too, so that an update without it stops here and not with a container that cannot start.
+      BACKEND_SECRET_KEY: ${BACKEND_SECRET_KEY:?set BACKEND_SECRET_KEY in .env, see .env.example}
       BACKEND_ADDR: ":8080"
       BACKEND_DNS_ADDR: ":5353"
       BACKEND_DATA_DIR: /data

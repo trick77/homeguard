@@ -50,6 +50,8 @@ type Options struct {
 // Stats counts queries since the start.
 type Stats struct {
 	Queries, Blocked, Cached, Failed uint64
+	// LastFailed is when a query last got no answer from any upstream, zero for never.
+	LastFailed time.Time
 }
 
 // Server answers DNS queries.
@@ -60,6 +62,7 @@ type Server struct {
 	cache *cache
 
 	queries, blocked, cached, failed atomic.Uint64
+	lastFailed                       atomic.Int64 // unix ms, 0 for never
 }
 
 // New returns a Server; Run serves it.
@@ -73,9 +76,14 @@ func New(o Options) *Server {
 
 // Stats returns the counters.
 func (s *Server) Stats() Stats {
-	return Stats{
+	last := s.lastFailed.Load() // before the count, so that a time never comes with a count of none
+	st := Stats{
 		Queries: s.queries.Load(), Blocked: s.blocked.Load(), Cached: s.cached.Load(), Failed: s.failed.Load(),
 	}
+	if last != 0 {
+		st.LastFailed = time.UnixMilli(last)
+	}
+	return st
 }
 
 // Run serves pc and l until ctx ends (nil) or one of them fails.
@@ -317,6 +325,7 @@ func (s *Server) forward(ctx context.Context, to *pool, req *dns.Msg, name strin
 	m, err := to.Exchange(ctx, q)
 	if err != nil {
 		s.failed.Add(1)
+		s.lastFailed.Store(time.Now().UnixMilli())
 		s.opt.Log.Warn("no upstream answered", logging.Err(err))
 		return status(req, dns.RcodeServerFailure), false
 	}

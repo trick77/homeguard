@@ -44,7 +44,8 @@ func (a api) readIncidents(ctx context.Context, limit int, cond string, args ...
 }
 
 type incidentsBody struct {
-	Incidents []incidentBody `json:"incidents"`
+	Incidents []incidentBody `json:"incidents"` // the latest maxIncidents
+	Total     int            `json:"total"`
 }
 
 func (a api) incidents(w http.ResponseWriter, r *http.Request) error {
@@ -62,7 +63,14 @@ func (a api) incidents(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	return ok(w, incidentsBody{Incidents: is})
+	total := len(is)
+	if total == maxIncidents {
+		if err := a.DB.QueryRowContext(r.Context(), `SELECT count(*) FROM incident i WHERE `+cond, args...).
+			Scan(&total); err != nil {
+			return fmt.Errorf("count incidents: %w", err)
+		}
+	}
+	return ok(w, incidentsBody{Incidents: is, Total: total})
 }
 
 type incidentDetail struct {

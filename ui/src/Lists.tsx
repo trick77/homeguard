@@ -162,7 +162,7 @@ function ListRow({
 }) {
   const action = useAction();
   const own = list.catalogId === null;
-  const name = own ? list.url : list.name;
+  const { name } = list;
   const toggle = useSwitch(list.enabled, at, action, {
     send: (enabled) => setListEnabled(list.id, enabled),
     onDone: reload,
@@ -173,7 +173,13 @@ function ListRow({
       <Switch label={`Enable ${name}`} {...toggle} />
       <div className="min-w-0 flex-[1_1_220px]">
         <p className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
-          <span className={list.class === "ads" ? "name text-muted" : "name"}>
+          <span
+            className={
+              list.class === "ads" && !toggle.checked
+                ? "name text-muted"
+                : "name"
+            }
+          >
             {name}
           </span>
           {list.recommended && <Pill variant="muted">recommended</Pill>}

@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -62,6 +63,29 @@ func TestIncidents(t *testing.T) {
 		t.Errorf("open after resolve: %v", got)
 	}
 }
+
+func TestIncidents_countsThoseCutOff(t *testing.T) {
+	f := signedIn(t)
+	f.household()
+	const more = maxIncidents + 4
+	f.exec(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?)
+		INSERT INTO incident (device_id, indicator, class, state, count, first_seen, last_seen)
+		SELECT 1 + i % 2, i || '.example', 'threat', 'open', 1, 1, 1 FROM n`, more)
+	for state, want := range map[string]incidentsCount{
+		"open": {maxIncidents, more + 1}, "all": {maxIncidents, more + 2}, "resolved": {1, 1},
+	} {
+		b := get[incidentsBody](f, "incidents?state="+state)
+		if got := (incidentsCount{len(b.Incidents), b.Total}); got != want {
+			t.Errorf("%s = %+v, want %+v", state, got, want)
+		}
+	}
+	o := get[overviewBody](f, "overview")
+	if len(o.OpenIncidents) != overviewIncidents || o.OpenIncidentCount != more+1 || o.OpenDeviceCount != 2 {
+		t.Errorf("overview lists %d, counts %d on %d devices", len(o.OpenIncidents), o.OpenIncidentCount, o.OpenDeviceCount)
+	}
+}
+
+type incidentsCount struct{ listed, total int }
 
 func TestIncidentAllow(t *testing.T) {
 	f := signedIn(t)
@@ -227,6 +251,18 @@ func TestRules(t *testing.T) {
 	if !f.filter.Match("bad.example").Blocked {
 		t.Error("the filter does not know the rule")
 	}
+
+	// All of them in one body, however many.
+	many := rulesBody{Allow: []string{}, Block: make([]string, 1000)}
+	for i := range many.Block {
+		many.Block[i] = fmt.Sprintf("a-rather-long-name-%d.example", i)
+	}
+	body, err := json.Marshal(many)
+	f.ok(err)
+	f.call("PUT", "rules", string(body), 204)
+	if n := len(get[rulesBody](f, "rules").Block); n != 1000 {
+		t.Errorf("%d rules, want 1000", n)
+	}
 }
 
 func TestChannels(t *testing.T) {
@@ -266,7 +302,9 @@ func TestLookup(t *testing.T) {
 	f := signedIn(t)
 	f.serveList(filter.Threat, "bad.example")
 	f.ok(f.lists.SetRules(t.Context(), []string{"good.example"}, []string{"ads.example"}))
-	source := f.filter.Lists()[0].URL
+	all, err := f.lists.Lists(t.Context())
+	f.ok(err)
+	source := all[len(all)-1].Name
 	for name, want := range map[string]lookupBody{
 		"X.Ads.example.": {Domain: "x.ads.example", Blocked: true, Rule: "ads.example", Source: "block"},
 		"bad.example":    {Domain: "bad.example", Blocked: true, Rule: "bad.example", Source: source, Class: filter.Threat},
