@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/trick77/homeguard/internal/event"
+	"github.com/trick77/homeguard/internal/store"
 )
 
 const (
@@ -25,7 +26,7 @@ const (
 	shutdownGrace = 5 * time.Second
 
 	defaultBuffer    = 8192
-	defaultKeep      = 7 * 24 * time.Hour
+	defaultKeep      = 30 * 24 * time.Hour
 	defaultKeepHours = 90 * 24 * time.Hour
 )
 
@@ -35,22 +36,24 @@ type Options struct {
 	Device    func(ctx context.Context, ip netip.Addr, at time.Time) (int64, error)
 	Log       *slog.Logger
 	Buffer    int           // events waiting for the writer, default 8192
-	Keep      time.Duration // of query rows, default 7 days
-	KeepHours time.Duration // of query_hour rows, default 90 days
+	Keep      time.Duration // of query rows, default 30 days; SetKeep changes it
+	KeepHours time.Duration // of query_hour rows, default 90 days; SetKeep changes it
 }
 
 // Log is the query log, an event.Recorder.
 type Log struct {
 	opt   Options
 	ch    chan event.Event
+	wake  chan struct{} // tells Run to prune now
 	grace time.Duration
 
 	// The writer's own: when it last warned.
 	writeWarned, deviceWarned time.Time
 
-	mu          sync.Mutex // never held over anything slow, Record takes it
-	dropped     recent
-	lastDropped time.Time
+	mu              sync.Mutex // never held over anything slow, Record takes it
+	dropped         recent
+	lastDropped     time.Time
+	keep, keepHours time.Duration // the retention in force, opt has only the first one
 }
 
 // New returns a Log. Events wait until Run.
@@ -65,8 +68,25 @@ func New(o Options) *Log {
 		o.KeepHours = defaultKeepHours
 	}
 	return &Log{
-		opt: o, ch: make(chan event.Event, o.Buffer), grace: shutdownGrace,
-		dropped: newRecent(time.Hour, time.Now()),
+		opt: o, ch: make(chan event.Event, o.Buffer), wake: make(chan struct{}, 1), grace: shutdownGrace,
+		dropped: newRecent(time.Hour, time.Now()), keep: o.Keep, keepHours: o.KeepHours,
+	}
+}
+
+// SetKeep changes how long query rows and query_hour rows are kept; a value <= 0 leaves that period as it is. A running
+// Log deletes what is now too old at once.
+func (l *Log) SetKeep(keep, keepHours time.Duration) {
+	l.mu.Lock()
+	if keep > 0 {
+		l.keep = keep
+	}
+	if keepHours > 0 {
+		l.keepHours = keepHours
+	}
+	l.mu.Unlock()
+	select {
+	case l.wake <- struct{}{}:
+	default: // one is pending, it will read the new values
 	}
 }
 
@@ -131,6 +151,8 @@ func (l *Log) Run(ctx context.Context) {
 			batch = batch[:0]
 		case <-prune.C:
 			l.prune(ctx, time.Now())
+		case <-l.wake:
+			l.prune(ctx, time.Now())
 		}
 	}
 }
@@ -185,8 +207,8 @@ func (l *Log) write(ctx context.Context, batch []event.Event, devices map[netip.
 
 	// The device is looked up again: one deleted since it was resolved would fail the whole batch on its foreign key.
 	ins, err := tx.PrepareContext(ctx, `INSERT INTO query (ts, device_id, client_ip, name, qtype, result, cached, rcode,
-		list_id, rule, answer_ip, duration_ms)
-		VALUES (?, (SELECT id FROM device WHERE id = ?), ?, ?, ?, ?, ?, ?, nullif(?, 0), ?, ?, ?)`)
+		list_id, rule, answer_ip, duration_ms, note)
+		VALUES (?, (SELECT id FROM device WHERE id = ?), ?, ?, ?, ?, ?, ?, nullif(?, 0), ?, ?, ?, ?)`)
 	if err != nil {
 		return err
 	}
@@ -200,7 +222,7 @@ func (l *Log) write(ctx context.Context, batch []event.Event, devices map[netip.
 		}
 		if _, err := ins.ExecContext(ctx, ts, sql.NullInt64{Int64: id, Valid: known}, e.Client.String(), e.Name,
 			int64(e.Qtype), string(e.Result), e.Cached, e.Rcode, e.ListID, e.Rule, answer,
-			e.Duration.Milliseconds()); err != nil {
+			e.Duration.Milliseconds(), note(e)); err != nil {
 			return fmt.Errorf("insert query: %w", err)
 		}
 		hours[hourKey{ts - ts%time.Hour.Milliseconds(), e.Result, e.Cached}]++
@@ -229,15 +251,29 @@ func (l *Log) write(ctx context.Context, batch []event.Event, devices map[netip.
 	return tx.Commit()
 }
 
+// note is why e was let through or answered locally. The pause goes first: it hid a block.
+func note(e event.Event) string {
+	switch {
+	case e.Passed != "":
+		return store.NotePaused
+	case e.Rewritten:
+		return store.NoteRewritten
+	}
+	return ""
+}
+
 // prune deletes what is older than the retention.
 func (l *Log) prune(ctx context.Context, now time.Time) {
+	l.mu.Lock()
+	keep, keepHours := l.keep, l.keepHours
+	l.mu.Unlock()
 	for _, p := range []struct {
 		query string
 		keep  time.Duration
 	}{
-		{`DELETE FROM query WHERE id IN (SELECT id FROM query WHERE ts < ? ORDER BY ts LIMIT ?)`, l.opt.Keep},
+		{`DELETE FROM query WHERE id IN (SELECT id FROM query WHERE ts < ? ORDER BY ts LIMIT ?)`, keep},
 		{`DELETE FROM query_hour WHERE (hour, result, cached) IN
-			(SELECT hour, result, cached FROM query_hour WHERE hour < ? LIMIT ?)`, l.opt.KeepHours},
+			(SELECT hour, result, cached FROM query_hour WHERE hour < ? LIMIT ?)`, keepHours},
 	} {
 		if err := l.deleteChunks(ctx, p.query, now.Add(-p.keep)); err != nil && ctx.Err() == nil {
 			l.opt.Log.Warn("deleting old queries failed", "err", err)

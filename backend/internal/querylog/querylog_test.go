@@ -262,3 +262,103 @@ func TestPrune(t *testing.T) {
 	want(t, db, 1, `SELECT count(*) FROM query WHERE ts = ?`, kept.UnixMilli())
 	want(t, db, hours-1, `SELECT count(*) FROM query_hour`)
 }
+
+const day = 24 * time.Hour
+
+// addOld writes one query and its hour counter for each age.
+func addOld(t *testing.T, l *Log, now time.Time, ages ...time.Duration) {
+	t.Helper()
+	for _, age := range ages {
+		l.flush(t.Context(), []event.Event{ev(now.Add(-age), event.Allowed, false)})
+	}
+	want(t, l.opt.DB, len(ages), `SELECT count(*) FROM query`)
+	want(t, l.opt.DB, len(ages), `SELECT count(*) FROM query_hour`)
+}
+
+func TestPrune_default(t *testing.T) {
+	db := openDB(t)
+	l := newLog(db, nil)
+	addOld(t, l, t0, 29*day, 31*day)
+	l.prune(t.Context(), t0)
+	want(t, db, 1, `SELECT count(*) FROM query`)
+	want(t, db, 1, `SELECT count(*) FROM query WHERE ts = ?`, t0.Add(-29*day).UnixMilli())
+	want(t, db, 2, `SELECT count(*) FROM query_hour`)
+}
+
+func TestSetKeep_prunesAtOnce(t *testing.T) {
+	db := openDB(t)
+	l := newLog(db, nil)
+	addOld(t, l, time.Now(), day, 20*day, 100*day)
+	stop := start(t, l)
+	// The counters go last: once the oldest is gone, the prune at start is over.
+	waittest.For(t, "pruned at start", func() bool { return count(t, db, `SELECT count(*) FROM query_hour`) <= 2 })
+	want(t, db, 2, `SELECT count(*) FROM query`)
+	want(t, db, 2, `SELECT count(*) FROM query_hour`)
+
+	l.SetKeep(10*day, 0)
+	waittest.For(t, "queries pruned", func() bool { return count(t, db, `SELECT count(*) FROM query`) <= 1 })
+	l.SetKeep(0, 10*day)
+	waittest.For(t, "counters pruned", func() bool { return count(t, db, `SELECT count(*) FROM query_hour`) <= 1 })
+	stop()
+	want(t, db, 1, `SELECT count(*) FROM query`)
+	want(t, db, 1, `SELECT count(*) FROM query_hour`)
+}
+
+func TestSetKeep_zeroKeepsThePeriod(t *testing.T) {
+	db := openDB(t)
+	l := newLog(db, nil)
+	addOld(t, l, t0, day, 20*day, 50*day, 100*day)
+	queries, hours := `SELECT count(*) FROM query`, `SELECT count(*) FROM query_hour`
+	for _, c := range []struct {
+		keep, keepHours time.Duration
+		queries, hours  int
+	}{
+		{0, 0, 2, 3},
+		{-1, 40 * day, 2, 2},
+		{10 * day, -1, 1, 2},
+		{0, 10 * day, 1, 1},
+	} {
+		l.SetKeep(c.keep, c.keepHours)
+		l.prune(t.Context(), t0)
+		want(t, db, c.queries, queries)
+		want(t, db, c.hours, hours)
+	}
+}
+
+func TestPrune_goesOnAfterAnError(t *testing.T) {
+	db := openDB(t)
+	l := newLog(db, nil)
+	addOld(t, l, time.Now(), 100*day)
+	exec(t, db, `CREATE TRIGGER broken BEFORE DELETE ON query BEGIN SELECT RAISE(ABORT, 'broken'); END`)
+	stop := start(t, l)
+	waittest.For(t, "counters pruned", func() bool { return count(t, db, `SELECT count(*) FROM query_hour`) == 0 })
+	want(t, db, 1, `SELECT count(*) FROM query`)
+
+	exec(t, db, `DROP TRIGGER broken`)
+	l.SetKeep(0, 0)
+	waittest.For(t, "queries pruned", func() bool { return count(t, db, `SELECT count(*) FROM query`) == 0 })
+	stop()
+}
+
+func TestNote(t *testing.T) {
+	db := openDB(t)
+	l := newLog(db, nil)
+	for _, c := range []struct {
+		name      string
+		passed    event.Result
+		rewritten bool
+		note      string
+	}{
+		{"paused.example", event.AdBlocked, false, store.NotePaused},
+		{"rewritten.example", "", true, store.NoteRewritten},
+		{"both.example", event.ThreatBlocked, true, store.NotePaused},
+		{"neither.example", "", false, ""},
+	} {
+		e := ev(t0, event.Allowed, false)
+		e.Name, e.Passed, e.Rewritten = c.name, c.passed, c.rewritten
+		l.flush(t.Context(), []event.Event{e})
+		want(t, db, 1, `SELECT count(*) FROM query WHERE name = ? AND result = 'allowed' AND note = ?`, c.name, c.note)
+	}
+	want(t, db, 4, `SELECT count FROM query_hour WHERE result = 'allowed'`)
+	want(t, db, 0, `SELECT blocked FROM device`)
+}
