@@ -27,6 +27,9 @@ const (
 	renotifyAfter = 6 * time.Hour
 	staleAfter    = 3 * 24 * time.Hour
 	staleInterval = time.Hour
+	// firstStaleCheck is the wait after the start: after days without power every list looks stale until its download,
+	// which starts now too, has run.
+	firstStaleCheck = 15 * time.Minute
 	// drainTimeout bounds the work on threats still queued at shutdown.
 	drainTimeout  = 5 * time.Second
 	handleTimeout = 10 * time.Second // of one threat
@@ -104,8 +107,7 @@ func (t *Tracker) Run(ctx context.Context) {
 	defer wg.Wait()
 	wg.Go(func() { t.deliverLoop(ctx) })
 
-	// No check at the start: after days without power every list is stale until its download, which starts now too.
-	stale := time.NewTicker(staleInterval)
+	stale := time.NewTicker(firstStaleCheck)
 	defer stale.Stop()
 	var logged uint64
 	logDropped := func() {
@@ -126,6 +128,7 @@ func (t *Tracker) Run(ctx context.Context) {
 				logDropped()
 			}
 		case <-stale.C:
+			stale.Reset(staleInterval)
 			logDropped()
 			if err := t.checkStale(ctx, t.opt.Now()); err != nil && ctx.Err() == nil {
 				t.opt.Log.Error("looking for stale lists failed", logging.Err(err))
@@ -225,7 +228,8 @@ func (t *Tracker) handle(ctx context.Context, e event.Event, now time.Time) erro
 }
 
 // checkStale notifies once about every list in use that stopped updating. Never loaded ones are left out: the user
-// just added them and sees their error.
+// just added them and sees their error. Without an enabled channel a list stays unnotified, so that one added later is
+// told on the next check.
 func (t *Tracker) checkStale(ctx context.Context, now time.Time) error {
 	cutoff := now.Add(-staleAfter).UnixMilli()
 	var queued int64
@@ -245,6 +249,9 @@ func (t *Tracker) checkStale(ctx context.Context, now time.Time) error {
 					host(l.url), time.UnixMilli(l.updated).Format(timeFormat)), now)
 			if err != nil {
 				return err
+			}
+			if n == 0 {
+				continue
 			}
 			queued += n
 			if _, err := tx.ExecContext(ctx, `UPDATE list SET stale_notified = 1 WHERE id = ?`, l.id); err != nil {

@@ -475,6 +475,24 @@ func TestStaleList(t *testing.T) {
 	check(recovered+staleAfter+time.Hour, 2)
 }
 
+func TestStaleListWithoutChannel(t *testing.T) {
+	f := newFixture(t)
+	f.exec(`INSERT INTO list (id, url, class, enabled, updated_at) VALUES
+		(1, 'https://lists.example/threats.txt', 'threat', 1, ?)`, t0.UnixMilli())
+	check := func(after time.Duration, notified, sent int) {
+		t.Helper()
+		f.now = t0.Add(after)
+		f.ok(f.checkStale(t.Context(), f.now))
+		f.deliver()
+		f.count(notified, `SELECT count(*) FROM list WHERE stale_notified = 1`)
+		f.wantSent(sent, 0)
+	}
+	check(staleAfter+time.Hour, 0, 0)
+	f.channel("a", urlA)
+	check(staleAfter+2*time.Hour, 1, 1)
+	check(staleAfter+3*time.Hour, 1, 1)
+}
+
 func TestChannelURLIsSecret(t *testing.T) {
 	f := newFixture(t)
 	f.channel("a-visible-name", urlA)

@@ -279,17 +279,25 @@ func (s *Server) resolve(ctx context.Context, req *dns.Msg, by Matcher) (*dns.Ms
 	return resp, allowed
 }
 
-// blockedAlias returns the verdict on the first CNAME to a blocked name, the zero Verdict for none: trackers hide
-// behind a subdomain of the site itself.
+// blockedAlias returns the verdict on the CNAMEs to blocked names, the zero Verdict for none: trackers hide behind a
+// subdomain of the site itself. The first threat wins over the first ad: only a threat raises an alarm, so an ad
+// before it in the chain must not hide it.
 func (s *Server) blockedAlias(m *dns.Msg) filter.Verdict {
+	var first filter.Verdict
 	for _, rr := range m.Answer {
-		if c, ok := rr.(*dns.CNAME); ok {
-			if v := s.opt.Matcher.Match(filter.Normalize(c.Target)); v.Blocked {
-				return v
-			}
+		c, ok := rr.(*dns.CNAME)
+		if !ok {
+			continue
+		}
+		v := s.opt.Matcher.Match(filter.Normalize(c.Target))
+		if v.Blocked && v.Class == filter.Threat {
+			return v
+		}
+		if v.Blocked && !first.Blocked {
+			first = v
 		}
 	}
-	return filter.Verdict{}
+	return first
 }
 
 // forward returns the answer of to and whether it came from the cache.
