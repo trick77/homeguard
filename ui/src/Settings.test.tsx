@@ -7,7 +7,7 @@ import {
   within,
 } from "@testing-library/react";
 
-import type { Channel, ChannelTest } from "./api";
+import type { BehaviourSettings, Channel, ChannelTest } from "./api";
 import { Settings } from "./Settings";
 
 const channel = (id: number, more: Partial<Channel> = {}): Channel => ({
@@ -26,6 +26,11 @@ function stubBackend(channels: Channel[]) {
     channels,
     test: { ok: true, error: "" } as ChannelTest,
     password: "correct horse",
+    behaviour: {
+      sensitivity: "normal",
+      digestHour: 8,
+      rdap: true,
+    } as BehaviourSettings,
     /** Calls that answer with an error. */
     failing: new Set<string>(),
     calls: [] as { call: string; body: unknown }[],
@@ -69,6 +74,11 @@ function stubBackend(channels: Channel[]) {
           backend.channels = [...backend.channels, added];
           return Response.json(added);
         }
+        case "GET behaviour":
+          return Response.json(backend.behaviour);
+        case "PUT behaviour":
+          backend.behaviour = body;
+          return Response.json(backend.behaviour);
         case "POST auth/password":
           if (body.old !== backend.password)
             return Response.json({ error: "wrong password" }, { status: 401 });
@@ -198,6 +208,67 @@ test("removes a channel after asking", async () => {
   expect(backend.sent("DELETE channels/1")).toHaveLength(1);
 });
 
+const sensitivity = (name: string) => screen.getByRole("button", { name });
+const digestHour = () => screen.findByLabelText("Daily summary");
+const rdap = () =>
+  screen.getByRole("switch", {
+    name: "Look up the registration date of suspicious domains",
+  });
+
+test("changes how behaviour is watched, one setting at a time", async () => {
+  const backend = stubBackend([]);
+  backend.behaviour = { sensitivity: "low", digestHour: 21, rdap: false };
+  render(<Settings />);
+  const hour = await digestHour();
+  expect(hour).toHaveDisplayValue("21:00");
+  expect(within(hour).getAllByRole("option")).toHaveLength(24);
+  expect(sensitivity("Low")).toHaveAttribute("aria-pressed", "true");
+  expect(rdap()).not.toBeChecked();
+
+  fireEvent.click(sensitivity("High"));
+  expect(sensitivity("High")).toHaveAttribute("aria-pressed", "true");
+  expect(hour).toBeDisabled();
+  await waitFor(() => expect(hour).toBeEnabled());
+  fireEvent.change(hour, { target: { value: "0" } });
+  await waitFor(() => expect(hour).toBeEnabled());
+  fireEvent.click(rdap());
+  await waitFor(() => expect(rdap()).toBeEnabled());
+
+  expect(backend.sent("PUT behaviour")).toEqual([
+    { sensitivity: "high", digestHour: 21, rdap: false },
+    { sensitivity: "high", digestHour: 0, rdap: false },
+    { sensitivity: "high", digestHour: 0, rdap: true },
+  ]);
+  expect(sensitivity("High")).toHaveAttribute("aria-pressed", "true");
+  expect(hour).toHaveDisplayValue("00:00");
+  expect(rdap()).toBeChecked();
+});
+
+test("a behaviour setting that was not saved goes back to the saved one", async () => {
+  const backend = stubBackend([]);
+  render(<Settings />);
+  const hour = await digestHour();
+  fireEvent.change(hour, { target: { value: "9" } });
+  await waitFor(() => expect(hour).toBeEnabled());
+
+  backend.failing.add("PUT behaviour");
+  fireEvent.change(hour, { target: { value: "10" } });
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "PUT behaviour failed",
+  );
+  expect(hour).toHaveDisplayValue("09:00");
+});
+
+test("says why the behaviour settings did not load", async () => {
+  const backend = stubBackend([]);
+  backend.failing.add("GET behaviour");
+  render(<Settings />);
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "GET behaviour failed",
+  );
+  expect(screen.queryByLabelText("Daily summary")).not.toBeInTheDocument();
+});
+
 test("changes the password", async () => {
   const backend = stubBackend([]);
   render(<Settings />);
@@ -233,7 +304,7 @@ test("keeps the last channels while the backend is away", async () => {
   vi.useFakeTimers();
   const backend = stubBackend([channel(1)]);
   render(<Settings />);
-  expect(screen.getByText("Loading …")).toBeInTheDocument();
+  expect(screen.getAllByText("Loading …")).not.toHaveLength(0);
   await act(() => vi.advanceTimersByTimeAsync(0));
   backend.failing.add("GET channels");
   await act(() => vi.advanceTimersByTimeAsync(10_000));

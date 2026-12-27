@@ -13,6 +13,7 @@ import { Link } from "./router";
 import { Button, Empty, ErrorBox, PageHead, Panel, Pill, usePoll } from "./ui";
 
 const maxAddresses = 3;
+const learningDays = 7;
 
 export function Devices() {
   const { data: devices, error, reload } = usePoll(getDevices, 15_000);
@@ -52,7 +53,7 @@ export function Devices() {
               </Empty>
             ) : (
               <div className="table-scroll">
-                <table className="t min-w-[1080px]">
+                <table className="t min-w-[1240px]">
                   <thead>
                     <tr>
                       <th>Device</th>
@@ -62,6 +63,7 @@ export function Devices() {
                       <th>Last lookup</th>
                       <th className="num">Queries</th>
                       <th className="num">Share blocked</th>
+                      <th>Behaviour</th>
                       <th>Open incidents</th>
                       <th>Notifications</th>
                     </tr>
@@ -82,12 +84,38 @@ export function Devices() {
           </Panel>
           <p className="note">
             A device is recognised by its MAC address where Homeguard can see
-            the network&apos;s neighbour table, otherwise by its address.
+            the network&apos;s neighbour table, otherwise by its address. On its
+            first {learningDays} active days Homeguard learns what is normal for
+            it, and signals nothing unusual.
           </p>
         </div>
       )}
     </>
   );
+}
+
+function Behaviour({
+  device: { id, learning, openSignals },
+}: {
+  device: Device;
+}) {
+  if (learning.state === "learning") {
+    const day = Math.min(Math.max(learning.activeDays, 1), learningDays);
+    return (
+      <span className="text-muted">
+        learning, day {day} of {learningDays}
+      </span>
+    );
+  }
+  if (openSignals > 0)
+    return (
+      <Link to={`/signals?device=${id}`}>
+        <Pill variant="warn" dot>
+          {counted(openSignals, "signal")}
+        </Pill>
+      </Link>
+    );
+  return <span className="text-muted">watching</span>;
 }
 
 function DeviceRow({
@@ -101,6 +129,7 @@ function DeviceRow({
 }) {
   const name = deviceLabel(device.name, device.addresses[0]);
   const more = device.addresses.slice(maxAddresses);
+  const vendor = device.randomMac ? "Private address" : device.vendor;
   const muted =
     device.mutedUntil !== null && new Date(device.mutedUntil) > new Date();
   return (
@@ -122,6 +151,8 @@ function DeviceRow({
         ) : (
           <span className="text-muted">not visible</span>
         )}
+        {/* A long name must not take the width from the other columns. */}
+        {vendor && <small className="max-w-[180px]">{vendor}</small>}
       </td>
       <td className="whitespace-nowrap">{formatDateTime(device.firstSeen)}</td>
       <td className="whitespace-nowrap" title={formatDateTime(device.lastSeen)}>
@@ -129,6 +160,9 @@ function DeviceRow({
       </td>
       <td className="num">{formatInteger(device.queries)}</td>
       <td className="num">{formatPercent(device.blocked, device.queries)}</td>
+      <td className="whitespace-nowrap">
+        <Behaviour device={device} />
+      </td>
       <td>
         {device.openIncidents > 0 ? (
           <Link to="/incidents">

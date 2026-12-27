@@ -85,6 +85,53 @@ test("lists what is known about each device", async () => {
   expect(unnamed.getByText("none")).toBeInTheDocument();
 });
 
+test("names the vendor, or a private address, or nothing", async () => {
+  stubBackend([
+    device({ vendor: "Example Cameras Ltd" }),
+    device({ id: 2, name: "phone", vendor: "ignored", randomMac: true }),
+    device({ id: 3, name: "plug" }),
+  ]);
+  render(<Devices />);
+  const mac = async (name: RegExp) =>
+    within(await screen.findByRole("row", { name })).getAllByRole("cell")[2];
+  expect(await mac(/^garden-camera/)).toHaveTextContent(
+    /^02:00:00:00:00:52Example Cameras Ltd$/,
+  );
+  expect(await mac(/^phone/)).toHaveTextContent(
+    /^02:00:00:00:00:52Private address$/,
+  );
+  expect(await mac(/^plug/)).toHaveTextContent(/^02:00:00:00:00:52$/);
+});
+
+test("shows how far the behaviour of each device is known", async () => {
+  const learning = (activeDays: number): Device["learning"] => ({
+    state: "learning",
+    activeDays,
+    learnedAt: null,
+  });
+  stubBackend([
+    device({ name: "new", learning: learning(0) }),
+    device({ id: 2, name: "tv", learning: learning(3) }),
+    device({ id: 3, name: "nas", learning: learning(8) }),
+    device({ id: 4, name: "plug" }),
+    device({ id: 5, name: "camera", openSignals: 2 }),
+    device({ id: 6, name: "lamp", openSignals: 1 }),
+  ]);
+  render(<Devices />);
+  const row = async (name: RegExp) =>
+    within(await screen.findByRole("row", { name }));
+  expect((await row(/^new/)).getByText("learning, day 1 of 7")).toBeVisible();
+  expect((await row(/^tv/)).getByText("learning, day 3 of 7")).toBeVisible();
+  expect((await row(/^nas/)).getByText("learning, day 7 of 7")).toBeVisible();
+  expect((await row(/^plug/)).getByText("watching")).toBeVisible();
+  const signals = (await row(/^camera/)).getByRole("link", {
+    name: "2 signals",
+  });
+  expect(signals).toHaveAttribute("href", "/signals?device=5");
+  expect(signals.firstChild).toHaveClass("warn");
+  expect((await row(/^lamp/)).getByText("1 signal")).toBeVisible();
+});
+
 test("mutes for a day and unmutes", async () => {
   const backend = stubBackend([device({})]);
   render(<Devices />);

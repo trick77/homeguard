@@ -1,6 +1,6 @@
 import { render, screen, within } from "@testing-library/react";
 
-import type { Incident, Overview as OverviewData } from "./api";
+import type { Incident, Overview as OverviewData, Signal } from "./api";
 import { Overview } from "./Overview";
 
 const minutesAgo = (minutes: number) =>
@@ -24,6 +24,34 @@ const incident = (change: Partial<Incident> = {}): Incident => ({
   muted: false,
   ...change,
 });
+
+/** As the server sends it: no list and no name behind it. */
+const behaviour = (change: Partial<Incident> = {}) =>
+  incident({
+    id: 9,
+    kind: "behaviour",
+    indicator: "behaviour",
+    listId: 0,
+    listName: "",
+    lastSeen: minutesAgo(2),
+    ...change,
+  });
+
+const signal: Signal = {
+  id: 4,
+  deviceId: 1,
+  deviceName: "garden-camera",
+  deviceIp: "192.168.1.52",
+  kind: "nx_burst",
+  subject: "",
+  reason: "Asked for 47 names that do not exist within 10 minutes.",
+  state: "open",
+  count: 1,
+  firstSeen: minutesAgo(9),
+  lastSeen: minutesAgo(9),
+  incidentId: null,
+  registeredAt: null,
+};
 
 const calm: OverviewData = {
   state: "calm",
@@ -137,6 +165,101 @@ test("degraded names its reasons", async () => {
   ).toBeInTheDocument();
   expect(
     screen.getByText("312 log entries dropped in the last hour."),
+  ).toBeInTheDocument();
+});
+
+test("open signals are a notice with the latest one", async () => {
+  const { container, unmount } = show({
+    state: "notice",
+    openSignalCount: 2,
+    signalDeviceCount: 1,
+    latestSignal: signal,
+    checks: [
+      {
+        id: "behaviour",
+        state: "warn",
+        text: "Behaviour: 2 signals on 1 device",
+      },
+    ],
+  });
+  expect(
+    await headline("Nothing blocked, but 2 things look unusual."),
+  ).toBeInTheDocument();
+  expect(container.querySelector("h1 .dot")).toHaveClass("warn");
+  const all = screen.getByRole("link", { name: "All signals" });
+  expect(all).toHaveAttribute("href", "/signals");
+  expect(all.parentElement).toHaveTextContent(
+    "garden-camera: Asked for 47 names that do not exist within 10 minutes. All signals",
+  );
+  expect(
+    screen.getByText("Behaviour: 2 signals on 1 device").previousSibling,
+  ).toHaveClass("warn");
+  expect(screen.queryByText("No anomalies detected.")).not.toBeInTheDocument();
+  unmount();
+
+  show({
+    state: "notice",
+    openSignalCount: 1,
+    signalDeviceCount: 1,
+    latestSignal: { ...signal, deviceName: "" },
+    reasons: ["no threat list is switched on"],
+  });
+  expect(
+    await headline("Nothing blocked, but 1 thing looks unusual."),
+  ).toBeInTheDocument();
+  expect(screen.getByText(/^192\.168\.1\.52: Asked for/)).toBeInTheDocument();
+  expect(screen.getByText("No threat list is switched on.")).toHaveClass(
+    "text-ochre",
+  );
+});
+
+test("alarm with unusual behaviour only", async () => {
+  const { unmount } = show({
+    state: "alarm",
+    openIncidents: [behaviour()],
+    openIncidentCount: 1,
+    openDeviceCount: 1,
+  });
+  expect(
+    await headline("garden-camera shows several unusual signals."),
+  ).toBeInTheDocument();
+  const cells = screen.getByRole("link", { name: "View" }).closest("tr")!.cells;
+  expect(cells[1]).toHaveTextContent(/^Unusual behaviour$/);
+  // A card leaves out what is empty.
+  expect(cells[2]).toBeEmptyDOMElement();
+  unmount();
+
+  show({
+    state: "alarm",
+    openIncidents: [behaviour(), behaviour({ id: 10, deviceId: 2 })],
+    openIncidentCount: 2,
+    openDeviceCount: 2,
+  });
+  expect(
+    await headline("2 devices show several unusual signals."),
+  ).toBeInTheDocument();
+});
+
+test("alarm with unusual behaviour and known threats", async () => {
+  const { unmount } = show({
+    state: "alarm",
+    openIncidents: [behaviour(), incident({ deviceId: 2 })],
+    openIncidentCount: 3,
+    openDeviceCount: 3,
+  });
+  expect(await headline("3 devices need attention.")).toBeInTheDocument();
+  unmount();
+
+  // On one device the latest decides, and only a list's incident is a threat
+  // with a name.
+  show({
+    state: "alarm",
+    openIncidents: [incident({ lastSeen: minutesAgo(1) }), behaviour()],
+    openIncidentCount: 2,
+    openDeviceCount: 1,
+  });
+  expect(
+    await headline("garden-camera is asking for a known threat."),
   ).toBeInTheDocument();
 });
 
