@@ -258,6 +258,33 @@ func TestReport_threatBehindACachedAlias(t *testing.T) {
 	}
 }
 
+func TestReport_aliasChain(t *testing.T) {
+	ads := func(id int64, rule string) filter.Verdict {
+		return filter.Verdict{Blocked: true, Class: filter.Ads, ListID: id, Rule: rule}
+	}
+	m := matcher{
+		"ads.example":    ads(3, "ads.example"),
+		"more.example":   ads(5, "more.example"),
+		"c.evil.example": {Blocked: true, Class: filter.Threat, ListID: 7, Rule: "evil.example"},
+	}
+	for _, tc := range []struct {
+		name, second string
+		want         event.Event
+	}{
+		{"threat behind an ad", "c.evil.example.", event.Event{Result: event.ThreatBlocked, ListID: 7, Rule: "evil.example"}},
+		{"two ads", "more.example.", event.Event{Result: event.AdBlocked, ListID: 3, Rule: "ads.example"}},
+	} {
+		events, report := reportTo()
+		s := newTestServer(records(t, "a.shop.example. 60 IN CNAME ads.example.", "ads.example. 60 IN CNAME "+tc.second,
+			tc.second+" 60 IN A 192.0.2.1"), m, report)
+		ask(s, query("a.shop.example."))
+		tc.want.Client, tc.want.Name, tc.want.Qtype = netip.MustParseAddr("192.168.1.20"), "a.shop.example", dns.TypeA
+		if got := nextEvent(t, events); got != tc.want {
+			t.Errorf("%s = %+v, want %+v", tc.name, got, tc.want)
+		}
+	}
+}
+
 func TestReport_failure(t *testing.T) {
 	events, report := reportTo()
 	ask(newTestServer(&fake{fn: broken}, nil, report), query("a.example."))
