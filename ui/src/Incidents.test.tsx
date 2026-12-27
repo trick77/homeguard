@@ -35,6 +35,7 @@ function stubBackend(incidents: Incident[]) {
     deliveries: [] as IncidentDetail["deliveries"],
     lookups: [] as IncidentDetail["lookups"],
     signals: [] as IncidentDetail["signals"],
+    explanation: null as IncidentDetail["explanation"],
     failing: false,
     /** Those the answer leaves out. */
     cutOff: 0,
@@ -68,6 +69,7 @@ function stubBackend(incidents: Incident[]) {
             deliveries,
             lookups,
             signals,
+            explanation: backend.explanation,
           });
         case "POST signals/1/normal":
           backend.signals = signals.map((s) =>
@@ -242,6 +244,8 @@ function stubBehaviour() {
     lastSeen: new Date().toISOString(),
     incidentId: 7,
     registeredAt: null,
+    verdict: null,
+    damped: false,
   } as const;
   backend.signals = [
     {
@@ -327,6 +331,38 @@ test("a behaviour incident shows its signals, no name and no lookups", async () 
 
   await press("Mark as resolved");
   expect(await screen.findByText("No open incidents.")).toBeInTheDocument();
+});
+
+test("a behaviour incident says what it could mean and how its signals were rated", async () => {
+  const backend = stubBehaviour();
+  backend.explanation = "The camera may look for a control server.";
+  backend.signals = backend.signals.map((s) =>
+    s.id === 1 ? { ...s, verdict: "likely_malicious" } : s,
+  );
+  render(<Incidents />);
+  await press("Details");
+  const block = within(
+    (await screen.findByRole("heading", { name: "What this could mean" }))
+      .parentElement!,
+  );
+  expect(
+    block.getByText("The camera may look for a control server."),
+  ).toBeInTheDocument();
+  expect(block.getByText("Written by a model")).toHaveClass("text-muted");
+  const [beacon, burst] = screen.getAllByRole("listitem");
+  expect(within(beacon!).getByText("Likely malicious")).toHaveClass("warn");
+  expect(burst!.querySelectorAll(".pill")).toHaveLength(1);
+});
+
+test("without an explanation there is no block for it", async () => {
+  stubBehaviour();
+  render(<Incidents />);
+  await press("Details");
+  await screen.findByRole("heading", { name: "Signals" });
+  expect(
+    screen.queryByRole("heading", { name: "What this could mean" }),
+  ).not.toBeInTheDocument();
+  expect(screen.queryByText("Written by a model")).not.toBeInTheDocument();
 });
 
 test("a muted device is the reason that nothing was reported", async () => {

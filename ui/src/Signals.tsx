@@ -11,6 +11,7 @@ import {
   type Signal,
   type SignalFilter,
   type SignalKind,
+  type SignalPage,
   type SignalState,
 } from "./api";
 import {
@@ -36,6 +37,7 @@ import {
   useAction,
   usePoll,
   useSignalsChanged,
+  VerdictPill,
 } from "./ui";
 
 const pollEvery = 5_000;
@@ -87,21 +89,49 @@ function useLinkedDevice(): number | undefined {
   return Number.isInteger(id) && id > 0 ? id : undefined;
 }
 
+const explained =
+  "A signal is behaviour that does not fit a device. Nothing is blocked; several signals on one device open an incident.";
+
 function headline(
   filter: SignalFilter,
-  total: number | undefined,
+  { signals, total, reasons }: SignalPage,
   ofDevice: boolean,
-): string {
-  if (total === undefined) return "Signals";
-  if (filter === "open") {
-    if (total === 0)
-      return ofDevice
-        ? "Nothing looks unusual on this device."
-        : "Nothing looks unusual.";
-    return `${counted(total, "thing looks", "things look")} unusual.`;
+): { title: string; sub: string; state?: "warn" } {
+  if (filter !== "open") {
+    const noun = filter === "closed" ? "closed signal" : "signal";
+    return {
+      title: total === 0 ? "Signals" : `${counted(total, noun)}.`,
+      sub: explained,
+    };
   }
-  if (total === 0) return "Signals";
-  return `${counted(total, filter === "closed" ? "closed signal" : "signal")}.`;
+  // The total counts damped ones too, so of those left out nothing is known.
+  const cutOff = signals.length < total;
+  const unusual = signals.filter((signal) => !signal.damped).length;
+  if (unusual > 0) {
+    const things = counted(unusual, "thing looks", "things look");
+    return {
+      title: `${cutOff ? "At least " : ""}${things} unusual.`,
+      sub: explained,
+    };
+  }
+  if (reasons.length > 0)
+    return {
+      title: "Detection is limited.",
+      sub: reasons.map(asSentence).join(" "),
+      state: "warn",
+    };
+  if (cutOff) return { title: "Signals", sub: explained };
+  return {
+    title: ofDevice
+      ? "Nothing looks unusual on this device."
+      : "Nothing looks unusual.",
+    sub: explained,
+  };
+}
+
+function asSentence(text: string): string {
+  const start = text.charAt(0).toUpperCase() + text.slice(1);
+  return /[.!?]$/.test(start) ? start : `${start}.`;
 }
 
 export function Signals() {
@@ -116,19 +146,24 @@ export function Signals() {
   useSignalsChanged(reload);
   useSignalsChanged(normals.reload);
   const signals = data?.signals;
+  const damped =
+    signals?.filter((signal) => signal.damped && signal.state === "open")
+      .length ?? 0;
   const problem = error ?? normals.error;
 
   return (
     <>
       {problem && <ErrorBox>{errorMessage(problem)}</ErrorBox>}
       <PageHead
-        title={headline(filter, data?.total, device !== undefined)}
-        sub={
-          signals || error
-            ? "A signal is behaviour that does not fit a device. Nothing is blocked; several signals on one device open an incident."
-            : "Loading …"
-        }
+        {...(data
+          ? headline(filter, data, device !== undefined)
+          : { title: "Signals", sub: error ? explained : "Loading …" })}
       />
+      {damped > 0 && (
+        <p className="mt-2 text-muted">
+          {formatInteger(damped)} rated likely harmless
+        </p>
+      )}
       <div className="filters">
         <Seg
           label="State"
@@ -204,10 +239,14 @@ export function Signals() {
 /** data-label: the column's title, for a card, which has no head. */
 function SignalRow({ signal }: { signal: Signal }) {
   return (
-    <tr>
+    <tr className={signal.damped ? "damped" : undefined}>
       <DeviceCell of={signal} />
       <td className="[grid-area:state]">
-        <KindPill kind={signal.kind} />
+        {/* One below the other: side by side they leave a card's device no room. */}
+        <span className="grid justify-items-end gap-1.5 min-[820px]:justify-items-start">
+          <KindPill kind={signal.kind} />
+          <VerdictPill verdict={signal.verdict} />
+        </span>
       </td>
       <td className="min-w-56 [grid-area:name]">
         <span className="name">{signal.reason}</span>

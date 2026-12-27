@@ -26,8 +26,13 @@ const signal = (change: Partial<Signal> = {}): Signal => ({
   lastSeen: new Date(2026, 11, 27, 21, 52).toISOString(),
   incidentId: null,
   registeredAt: null,
+  verdict: null,
+  damped: false,
   ...change,
 });
+
+const damped = (change: Partial<Signal> = {}) =>
+  signal({ verdict: "likely_harmless", damped: true, ...change });
 
 const normal = (change: Partial<Normal> = {}): Normal => ({
   id: 5,
@@ -48,6 +53,7 @@ function stubBackend(signals: Signal[], normals: Normal[] = []) {
     failing: false,
     /** Those the answer leaves out. */
     cutOff: 0,
+    reasons: [] as string[],
     calls: [] as string[],
   };
   const close = (id: number, state: Signal["state"]) => {
@@ -76,6 +82,7 @@ function stubBackend(signals: Signal[], normals: Normal[] = []) {
         return Response.json({
           signals: found,
           total: found.length + backend.cutOff,
+          reasons: backend.reasons,
         });
       }
       if (route === "GET normals")
@@ -235,13 +242,98 @@ test("empty lists say so", async () => {
   expect(await screen.findByText("No signals.")).toBeInTheDocument();
 });
 
-test("counts those that are cut off and says so", async () => {
+test("those that are cut off may be damped, the count says so", async () => {
   stubBackend([signal()]).cutOff = 1_300;
   render(<Signals />);
   expect(
-    await screen.findByRole("heading", { name: "1,301 things look unusual." }),
+    await screen.findByRole("heading", {
+      name: "At least 1 thing looks unusual.",
+    }),
   ).toBeInTheDocument();
   expect(screen.getByText("Showing the latest 1.")).toBeInTheDocument();
+});
+
+test("nothing is said of those that are cut off when the rest is damped", async () => {
+  stubBackend([damped()]).cutOff = 1_300;
+  render(<Signals />);
+  expect(await screen.findByText("1 rated likely harmless")).toBeVisible();
+  expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent(
+    /^Signals$/,
+  );
+});
+
+test("each signal shows its verdict, closed ones too", async () => {
+  stubBackend([
+    signal({ deviceName: "tv", verdict: "unclear" }),
+    signal({ id: 2, deviceName: "nas", verdict: "likely_malicious" }),
+    // Rated too late: it counts.
+    signal({ id: 3, deviceName: "plug", verdict: "likely_harmless" }),
+    signal({ id: 4, deviceName: "lamp" }),
+    signal({
+      id: 5,
+      deviceName: "radio",
+      verdict: "unclear",
+      state: "expired",
+    }),
+  ]);
+  render(<Signals />);
+  await screen.findByRole("heading", { name: "4 things look unusual." });
+  const row = (device: string) =>
+    screen.getByRole("row", { name: RegExp(`^${device}`) });
+  expect(within(row("tv")).getByText("Unclear")).toHaveClass("warn");
+  expect(within(row("nas")).getByText("Likely malicious")).toHaveClass("warn");
+  expect(within(row("plug")).getByText("Likely harmless")).toHaveClass("muted");
+  expect(row("plug")).not.toHaveClass("damped");
+  expect(row("lamp").querySelectorAll(".pill")).toHaveLength(1);
+  expect(screen.queryByText(/rated likely harmless/)).not.toBeInTheDocument();
+
+  await press("Closed");
+  await screen.findByRole("heading", { name: "1 closed signal." });
+  expect(within(row("radio")).getByText("Unclear")).toBeInTheDocument();
+});
+
+test("a damped signal steps back, does not count and keeps its actions", async () => {
+  stubBackend([
+    signal({ deviceName: "tv" }),
+    damped({ id: 2 }),
+    damped({ id: 3, deviceName: "nas" }),
+  ]);
+  render(<Signals />);
+  await screen.findByRole("heading", { name: "1 thing looks unusual." });
+  expect(screen.getByText("2 rated likely harmless")).toBeInTheDocument();
+  expect(screen.getByRole("row", { name: /^tv/ })).not.toHaveClass("damped");
+  const row = screen.getByRole("row", { name: /^garden-camera/ });
+  expect(row).toHaveClass("damped");
+  expect(
+    within(row)
+      .getAllByRole("button")
+      .map((b) => b.textContent),
+  ).toEqual(["This is normal for this device", "Dismiss"]);
+});
+
+test("with only damped signals nothing looks unusual", async () => {
+  stubBackend([damped()]);
+  render(<Signals />);
+  await screen.findByRole("heading", { name: "Nothing looks unusual." });
+  expect(screen.getByText("1 rated likely harmless")).toBeInTheDocument();
+});
+
+test("limited detection is said instead of nothing unusual", async () => {
+  const backend = stubBackend([damped()]);
+  backend.reasons = ["no threat list is on", "The model did not answer."];
+  const { unmount } = render(<Signals />);
+  await screen.findByRole("heading", { name: "Detection is limited." });
+  expect(
+    screen.getByText("No threat list is on. The model did not answer."),
+  ).toBeInTheDocument();
+  expect(screen.getByText("1 rated likely harmless")).toBeInTheDocument();
+  unmount();
+
+  // What is open comes first.
+  backend.signals = [signal()];
+  render(<Signals />);
+  await screen.findByRole("heading", { name: "1 thing looks unusual." });
+  expect(screen.queryByText("Detection is limited.")).not.toBeInTheDocument();
 });
 
 test.each([
