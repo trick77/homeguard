@@ -67,7 +67,7 @@ func TestSearch(t *testing.T) {
 
 func TestVendor_wellKnown(t *testing.T) {
 	if n := len(lines(t)); n < 30000 {
-		t.Skipf("oui.txt is a placeholder with %d entries: run go run ./internal/oui/gen", n)
+		t.Fatalf("oui.txt holds %d entries, not the registry: run go run ./internal/oui/gen", n)
 	}
 	for mac, want := range map[string]string{
 		"00:00:0c:01:02:03": "Cisco",
