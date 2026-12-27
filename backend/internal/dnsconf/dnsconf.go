@@ -99,7 +99,7 @@ func (c *Conf) Pause(ctx context.Context) (time.Time, error) {
 	ms, err := strconv.ParseInt(value, 10, 64)
 	if err != nil {
 		c.warn(keyPauseUntil, value)
-		return time.Time{}, nil
+		return time.Time{}, nil //nolint:nilerr // an unreadable end counts as no pause, as every unreadable setting
 	}
 	until := time.UnixMilli(ms)
 	if !until.After(c.opt.Now()) {
