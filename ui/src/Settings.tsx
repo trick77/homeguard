@@ -2,12 +2,15 @@ import { type FormEvent, useState } from "react";
 
 import {
   addChannel,
+  type BehaviourSettings,
   changePassword,
   type Channel,
   type ChannelTest,
   deleteChannel,
   errorMessage,
+  getBehaviour,
   getChannels,
+  setBehaviour,
   setChannelEnabled,
   testChannel,
 } from "./api";
@@ -22,6 +25,7 @@ import {
   Problem,
   Remove,
   Section,
+  Seg,
   stamped,
   Switch,
   TextField,
@@ -66,6 +70,12 @@ export function Settings() {
             ))}
           </ul>
         </Panel>
+      </Section>
+      <Section
+        title="Behaviour"
+        lead="Homeguard learns what is normal for each device and signals what is not."
+      >
+        <Behaviour />
       </Section>
       <Section title="Password">
         <ChangePassword />
@@ -258,6 +268,107 @@ function AddChannel({ onDone }: { onDone: () => void }) {
         ))}
       </ul>
     </Panel>
+  );
+}
+
+const sensitivities = [
+  { value: "low", label: "Low" },
+  { value: "normal", label: "Normal" },
+  { value: "high", label: "High" },
+] as const;
+
+const hours = Array.from(
+  { length: 24 },
+  (_, hour) => `${String(hour).padStart(2, "0")}:00`,
+);
+
+const registration = "Look up the registration date of suspicious domains";
+
+function Behaviour() {
+  const { data, error } = usePoll(
+    (signal) => stamped(getBehaviour(signal)),
+    pollEvery,
+  );
+  const action = useAction();
+  // Shown until an answer asked for after it was saved arrives, like useSwitch.
+  const [sent, setSent] = useState<{ value: BehaviourSettings; at: number }>();
+  const problem = error && <ErrorBox>{errorMessage(error)}</ErrorBox>;
+  if (!data) return problem || <p className="text-muted">Loading …</p>;
+  const settings = sent && data.at < sent.at ? sent.value : data.value;
+
+  async function change(part: Partial<BehaviourSettings>) {
+    const next = { ...settings, ...part };
+    setSent({ value: next, at: Infinity });
+    const done = await action.run(async () => {
+      const stored = await setBehaviour(next);
+      setSent(await stamped(Promise.resolve(stored)));
+    });
+    if (!done) setSent(sent);
+  }
+
+  return (
+    <div className="grid gap-4">
+      {problem}
+      {/* Each change sends all three: one at a time. */}
+      <fieldset disabled={action.busy} className="min-w-0">
+        <Panel>
+          <ul className="rows">
+            <li>
+              <div className="min-w-0 flex-[1_1_220px]">
+                <p>Sensitivity</p>
+                <p className="text-[13px] text-muted">
+                  High signals more and is wrong more often, Low signals only
+                  what stands out clearly.
+                </p>
+              </div>
+              <Seg
+                label="Sensitivity"
+                options={sensitivities}
+                value={settings.sensitivity}
+                onChange={(sensitivity) => void change({ sensitivity })}
+              />
+            </li>
+            <li>
+              <div className="min-w-0 flex-[1_1_220px]">
+                <label htmlFor="digest-hour">Daily summary</label>
+                <p className="text-[13px] text-muted">
+                  New signals are reported once a day at this hour, local time
+                  of the server.
+                </p>
+              </div>
+              <select
+                id="digest-hour"
+                className="field"
+                value={settings.digestHour}
+                onChange={(event) =>
+                  void change({ digestHour: Number(event.target.value) })
+                }
+              >
+                {hours.map((label, hour) => (
+                  <option key={label} value={hour}>
+                    {label}
+                  </option>
+                ))}
+              </select>
+            </li>
+            <li>
+              <div className="min-w-0 flex-[1_1_220px]">
+                <p>{registration}</p>
+                <p className="text-[13px] text-muted">
+                  The registry then sees those domain names.
+                </p>
+              </div>
+              <Switch
+                label={registration}
+                checked={settings.rdap}
+                onChange={(rdap) => void change({ rdap })}
+              />
+            </li>
+          </ul>
+        </Panel>
+      </fieldset>
+      <Problem of={action} />
+    </div>
   );
 }
 

@@ -1,3 +1,5 @@
+import type { ReactNode } from "react";
+
 import {
   type Check,
   errorMessage,
@@ -43,12 +45,13 @@ export function Overview() {
     <>
       {problem}
       <PageHead {...headline(data)} />
-      {/* An open incident must not hide that more may go unseen. */}
-      {data.state === "alarm" && data.reasons.length > 0 && (
-        <p className="mt-2 max-w-[80ch] text-ochre">
-          {data.reasons.map(asSentence).join(" ")}
-        </p>
-      )}
+      {/* What is open must not hide that more may go unseen. */}
+      {(data.state === "alarm" || data.state === "notice") &&
+        data.reasons.length > 0 && (
+          <p className="mt-2 max-w-[80ch] text-ochre">
+            {data.reasons.map(asSentence).join(" ")}
+          </p>
+        )}
       <Checks checks={data.checks} />
       <Section
         title="Open incidents"
@@ -89,7 +92,7 @@ export function Overview() {
 
 function headline(data: OverviewData): {
   title: string;
-  sub?: string;
+  sub?: ReactNode;
   state: State;
 } {
   switch (data.state) {
@@ -106,10 +109,23 @@ function headline(data: OverviewData): {
         state: "warn",
       };
     case "notice":
-      return { title: "Something looks unusual.", state: "warn" };
+      return { ...notice(data), state: "warn" };
     case "alarm":
       return { ...alarm(data), state: "bad" };
   }
+}
+
+function notice({ openSignalCount: open, latestSignal: latest }: OverviewData) {
+  return {
+    title: `Nothing blocked, but ${counted(open, "thing looks", "things look")} unusual.`,
+    sub: (
+      <>
+        {latest &&
+          `${deviceLabel(latest.deviceName, latest.deviceIp)}: ${asSentence(latest.reason)} `}
+        <Link to="/signals">All signals</Link>
+      </>
+    ),
+  };
 }
 
 /** The incidents are only the latest: the counts come on their own. */
@@ -124,15 +140,24 @@ function alarm({
     Date.parse(b.lastSeen) > Date.parse(a.lastSeen) ? b : a,
   );
   const device = deviceLabel(latest.deviceName, latest.deviceIp);
-  const threats = open === 1 ? "a known threat" : "known threats";
+  const behaviour = incidents.filter(isBehaviour).length;
+  const threats = open - behaviour === 1 ? "a known threat" : "known threats";
+  const many = `${formatInteger(devices)} devices`;
+  let title: string;
+  if (devices === 1)
+    title = isBehaviour(latest)
+      ? `${device} shows several unusual signals.`
+      : `${device} is asking for ${threats}.`;
+  else if (behaviour === 0) title = `${many} are asking for ${threats}.`;
+  else if (behaviour === open) title = `${many} show several unusual signals.`;
+  else title = `${many} need attention.`;
   return {
-    title:
-      devices === 1
-        ? `${device} is asking for ${threats}.`
-        : `${formatInteger(devices)} devices are asking for ${threats}.`,
+    title,
     sub: `${device}, last ${formatRelative(latest.lastSeen)}. ${counted(open, "open incident")}.`,
   };
 }
+
+const isBehaviour = ({ kind }: Incident) => kind === "behaviour";
 
 /** "No threat for 12 days." */
 function sinceThreat(at: string | null): string {
@@ -204,10 +229,15 @@ function OpenIncidents({ incidents }: { incidents: Incident[] }) {
                   )}
                 </td>
                 <td className="[grid-area:name]">
-                  <span className="name">{incident.indicator}</span>
+                  <span className="name">
+                    {isBehaviour(incident)
+                      ? "Unusual behaviour"
+                      : incident.indicator}
+                  </span>
                 </td>
+                {/* Left empty, a card drops the line. */}
                 <td className="name [grid-area:list]" data-label="List">
-                  {incident.listName}
+                  {!isBehaviour(incident) && incident.listName}
                 </td>
                 <td className="num [grid-area:count]" data-label="Count">
                   {formatInteger(incident.count)}
