@@ -1,0 +1,157 @@
+package httpapi
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/trick77/ship/kit/waittest"
+
+	"github.com/trick77/homeguard/internal/filter"
+)
+
+// serveList adds a list of class with one rule and runs the filter until it is loaded.
+func (f *fixture) serveList(class filter.Class, rule string) int64 {
+	f.t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(rule + "\n"))
+	}))
+	f.t.Cleanup(srv.Close)
+	l, err := f.lists.Add(f.t.Context(), srv.URL+"/list.txt", class)
+	f.ok(err)
+	ctx, cancel := context.WithCancel(f.t.Context())
+	done := make(chan struct{})
+	go func() { defer close(done); f.filter.Run(ctx) }()
+	waittest.For(f.t, "the list to load", func() bool { return f.filter.Match(rule).Blocked })
+	cancel()
+	<-done
+	return l.ID
+}
+
+func (f *fixture) wantOverview(state string, reasons ...string) overviewBody {
+	f.t.Helper()
+	b := get[overviewBody](f, "overview")
+	if b.State != state || !slices.Equal(b.Reasons, reasons) {
+		f.t.Errorf("overview = %s %q, want %s %q", b.State, b.Reasons, state, reasons)
+	}
+	return b
+}
+
+func TestOverview_states(t *testing.T) {
+	f := signedIn(t)
+	b := f.wantOverview("degraded", "No threat list is switched on")
+	want := []checkBody{
+		{"names", "ok", "Names: no lookup of a known threat"}, {"lists", "warn", "Lists: none switched on"},
+	}
+	if !slices.Equal(b.Checks, want) || b.LastThreatAt != nil {
+		t.Errorf("checks = %+v, last threat %v", b.Checks, b.LastThreatAt)
+	}
+
+	f.serveList(filter.Threat, "bad.example")
+	b = f.wantOverview("calm")
+	if b.Lists != (listCounts{Total: 1, Current: 1}) ||
+		b.Checks[1] != (checkBody{"lists", "ok", "Lists: 1 of 1 up to date"}) {
+		t.Errorf("lists = %+v, %+v", b.Lists, b.Checks)
+	}
+
+	f.dropped, f.droppedAt = 12, t0.Add(-59*time.Minute)
+	if b = f.wantOverview("degraded", "Log entries were dropped in the last hour"); b.Dropped != 12 {
+		t.Errorf("dropped = %d, want 12", b.Dropped)
+	}
+	f.droppedAt = t0.Add(-time.Hour)
+	if b = f.wantOverview("calm"); b.Dropped != 0 {
+		t.Errorf("dropped = %d an hour later, want 0", b.Dropped)
+	}
+
+	l, err := f.lists.Add(t.Context(), "https://never.example/x.txt", filter.Threat)
+	f.ok(err)
+	never := "The threat list https://never.example/x.txt has never loaded"
+	b = f.wantOverview("degraded", never)
+	if b.Lists != (listCounts{Total: 2, Current: 1}) {
+		t.Errorf("lists = %+v", b.Lists)
+	}
+
+	f.household()
+	b = f.wantOverview("alarm", never)
+	if b.Checks[0] != (checkBody{"names", "bad", "Names: 1 open incident on 1 device"}) {
+		t.Errorf("checks = %+v", b.Checks)
+	}
+	if len(b.OpenIncidents) != 1 || b.OpenIncidents[0].ID != 1 {
+		t.Errorf("open incidents = %+v", b.OpenIncidents)
+	}
+	if b.LastThreatAt == nil || !b.LastThreatAt.Equal(t0.Add(-time.Minute)) {
+		t.Errorf("last threat = %v", b.LastThreatAt)
+	}
+
+	f.call("POST", "incidents/1/resolve", "", 204)
+	f.ok(f.lists.SetEnabled(t.Context(), l.ID, false))
+	f.wantOverview("calm")
+}
+
+func TestListsCheck(t *testing.T) {
+	for _, tc := range []struct {
+		counts listCounts
+		want   checkBody
+	}{
+		{
+			listCounts{Total: 3, Current: 2, Failed: 1},
+			checkBody{"lists", "warn", "Lists: 2 of 3 up to date, 1 download failed"},
+		},
+		{listCounts{Total: 2, Failed: 2}, checkBody{"lists", "warn", "Lists: 0 of 2 up to date, 2 downloads failed"}},
+	} {
+		if got := listsCheck(tc.counts); got != tc.want {
+			t.Errorf("%+v = %+v", tc.counts, got)
+		}
+	}
+	if got := namesCheck(3, 2).Text; got != "Names: 3 open incidents on 2 devices" {
+		t.Errorf("names = %q", got)
+	}
+}
+
+func TestOverview_numbers(t *testing.T) {
+	f := signedIn(t)
+	f.household()
+	hour := t0.Truncate(time.Hour)
+	f.exec(`INSERT INTO query_hour (hour, result, cached, count) VALUES
+		(?1, 'allowed', 0, 10), (?1, 'allowed', 1, 5), (?1, 'ad_blocked', 0, 3), (?1, 'ad_blocked', 1, 1),
+		(?2, 'threat_blocked', 0, 2), (?3, 'allowed', 0, 100)`,
+		hour.UnixMilli(), hour.Add(-23*time.Hour).UnixMilli(), hour.Add(-24*time.Hour).UnixMilli())
+	for range 3 {
+		f.query(time.Minute, 1, "ads.example", "ad_blocked", "ads.example", 1)
+	}
+	f.query(time.Hour, 2, "bad.example", "threat_blocked", "bad.example", 5)
+	f.query(time.Hour, 2, "ok.example", "allowed", "", nil)
+	f.query(time.Hour, nil, "ok.example", "allowed", "", nil)
+	for range 9 {
+		f.query(25*time.Hour, 2, "yesterday.example", "ad_blocked", "x", 1)
+	}
+
+	b := get[overviewBody](f, "overview")
+	if len(b.Hours) != 24 || !b.Hours[23].Hour.Equal(hour) || !b.Hours[0].Hour.Equal(hour.Add(-23*time.Hour)) {
+		t.Fatalf("hours = %+v", b.Hours)
+	}
+	last, first := b.Hours[23], b.Hours[0]
+	if last.Allowed != 15 || last.Cached != 5 || last.AdBlocked != 4 || first.ThreatBlocked != 2 ||
+		b.Hours[5].Allowed != 0 {
+		t.Errorf("last = %+v, first = %+v", last, first)
+	}
+	if b.Totals != (totalsBody{Queries: 21, AdBlocked: 4, ThreatBlocked: 2, Cached: 5}) {
+		t.Errorf("totals = %+v", b.Totals)
+	}
+	busiest := []topDevice{{1, "laptop", "2001:db8::10", 3, 3}, {2, "", "192.168.1.20", 2, 1}}
+	if !slices.Equal(b.TopDevices, busiest) {
+		t.Errorf("top devices = %+v", b.TopDevices)
+	}
+	if want := []topBlocked{{"ads.example", "ads", 3}, {"bad.example", "threat", 1}}; !slices.Equal(b.TopBlocked, want) {
+		t.Errorf("top blocked = %+v", b.TopBlocked)
+	}
+	if want := []upstreamBody{{"https://192.0.2.1", true}, {"192.0.2.2:53", false}}; !slices.Equal(b.Upstreams, want) {
+		t.Errorf("upstreams = %+v", b.Upstreams)
+	}
+	if b.Version != "v1" || !b.StartedAt.Equal(t0.Add(-time.Hour)) {
+		t.Errorf("version %q, started %v", b.Version, b.StartedAt)
+	}
+}

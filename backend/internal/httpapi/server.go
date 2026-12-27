@@ -3,16 +3,22 @@
 package httpapi
 
 import (
+	"context"
+	"database/sql"
+	"errors"
 	"io/fs"
 	"log/slog"
 	"net/http"
+	"strconv"
 	"time"
 
 	"github.com/trick77/ship/kit/httpx"
-	"github.com/trick77/ship/kit/version"
 
+	"github.com/trick77/homeguard/internal/authn"
 	"github.com/trick77/homeguard/internal/dnsproxy"
 	"github.com/trick77/homeguard/internal/filter"
+	"github.com/trick77/homeguard/internal/incident"
+	"github.com/trick77/homeguard/internal/lists"
 	"github.com/trick77/homeguard/web"
 )
 
@@ -20,25 +26,41 @@ import (
 const csp = "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; " +
 	"frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
 
-// Options is what the API reports on.
+const maxBody = 16 << 10
+
+// Options is what the API reports on and changes.
 type Options struct {
 	Log       *slog.Logger
 	Dist      fs.FS // the built UI
-	StartedAt time.Time
-	Stats     func() dnsproxy.Stats
+	DB        *sql.DB
+	Auth      *authn.Auth
 	Filter    *filter.Filter
+	Lists     *lists.Manager
+	Incidents *incident.Tracker
+	Upstreams []dnsproxy.Upstream
+	// Dropped is querylog.Log's: how many log entries were lost, and when the last one was.
+	Dropped   func() (total uint64, last time.Time)
+	Version   string
+	StartedAt time.Time
+	Now       func() time.Time // nil for time.Now
 }
+
+type api struct{ Options }
 
 // New returns the server's root handler. The access log is outermost, so a panic's line and its 500 carry the
 // request id; the security headers sit outside Recover, so a 500 keeps them too.
 func New(o Options) http.Handler {
+	if o.Now == nil {
+		o.Now = time.Now
+	}
 	mux := http.NewServeMux()
 	httpx.Health(mux, o.Log)
-	mux.HandleFunc("GET /api/v1/status", o.status)
-	mux.HandleFunc("GET /api/v1/lookup", o.lookup)
+	o.Auth.Routes(mux)
+	// One guard around all of them: a new route cannot be forgotten outside it.
+	mux.Handle("/api/v1/", o.Auth.Guard(api{o}.routes()))
 	mux.Handle("/", web.Handler(o.Dist))
 	return httpx.Chain(mux,
-		// The UI polls the status: at info that alone would fill the log.
+		// The UI polls: at info that alone would fill the log.
 		httpx.AccessLog(o.Log, httpx.AccessLogOptions{RoutineLevel: slog.LevelDebug}),
 		httpx.SecurityHeaders(csp),
 		httpx.CrossOrigin,
@@ -46,54 +68,174 @@ func New(o Options) http.Handler {
 	)
 }
 
-type statusBody struct {
-	Version   string     `json:"version"`
-	StartedAt time.Time  `json:"startedAt"`
-	Queries   uint64     `json:"queries"`
-	Blocked   uint64     `json:"blocked"`
-	Cached    uint64     `json:"cached"`
-	Failed    uint64     `json:"failed"`
-	Lists     []listBody `json:"lists"`
-}
-
-type listBody struct {
-	URL       string     `json:"url"`
-	Rules     int        `json:"rules"`
-	Skipped   int        `json:"skipped"`
-	UpdatedAt *time.Time `json:"updatedAt"` // null: never loaded
-	Error     string     `json:"error"`
-}
-
-func (o Options) status(w http.ResponseWriter, _ *http.Request) {
-	st := o.Stats()
-	b := statusBody{
-		Version: version.String(), StartedAt: o.StartedAt,
-		Queries: st.Queries, Blocked: st.Blocked, Cached: st.Cached, Failed: st.Failed,
-		Lists: []listBody{},
+func (a api) routes() http.Handler {
+	mux := http.NewServeMux()
+	for pattern, h := range a.patterns() {
+		mux.Handle(pattern, h)
 	}
-	for _, l := range o.Filter.Lists() {
-		lb := listBody{URL: l.URL, Rules: l.Rules, Skipped: l.Skipped, Error: l.Error}
-		if !l.UpdatedAt.IsZero() {
-			lb.UpdatedAt = &l.UpdatedAt
-		}
-		b.Lists = append(b.Lists, lb)
+	return mux
+}
+
+func (a api) patterns() map[string]handler {
+	return map[string]handler{
+		"GET /api/v1/overview":                a.overview,
+		"GET /api/v1/incidents":               a.incidents,
+		"GET /api/v1/incidents/{id}":          a.incident,
+		"POST /api/v1/incidents/{id}/resolve": a.resolveIncident,
+		"POST /api/v1/incidents/{id}/allow":   a.allowIncident,
+		"GET /api/v1/queries":                 a.queries,
+		"GET /api/v1/devices":                 a.devices,
+		"POST /api/v1/devices/{id}/mute":      a.muteDevice,
+		"GET /api/v1/lists":                   a.lists,
+		"POST /api/v1/lists":                  a.addList,
+		"PUT /api/v1/lists/{id}":              a.switchList,
+		"DELETE /api/v1/lists/{id}":           a.removeList,
+		"GET /api/v1/rules":                   a.rules,
+		"PUT /api/v1/rules":                   a.setRules,
+		"GET /api/v1/channels":                a.channels,
+		"POST /api/v1/channels":               a.addChannel,
+		"PUT /api/v1/channels/{id}":           a.switchChannel,
+		"DELETE /api/v1/channels/{id}":        a.deleteChannel,
+		"POST /api/v1/channels/{id}/test":     a.testChannel,
+		"GET /api/v1/lookup":                  a.lookup,
 	}
-	httpx.WriteJSON(w, http.StatusOK, b)
 }
 
-type lookupBody struct {
-	Domain  string `json:"domain"`
-	Blocked bool   `json:"blocked"`
-	Rule    string `json:"rule"`
-	Source  string `json:"source"`
-}
+// handler answers a request, or returns why it cannot.
+type handler func(w http.ResponseWriter, r *http.Request) error
 
-func (o Options) lookup(w http.ResponseWriter, r *http.Request) {
-	d := filter.Normalize(r.URL.Query().Get("domain"))
-	if !filter.ValidName(d) {
-		httpx.WriteError(w, http.StatusBadRequest, "not a domain")
+// badRequest is an error the caller can fix; its text is the answer.
+type badRequest string
+
+func (e badRequest) Error() string { return string(e) }
+
+// errAnswered says that the response is written already.
+var errAnswered = errors.New("answered")
+
+// ServeHTTP maps the packages' errors to statuses.
+func (h handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	err := h(w, r)
+	if err == nil || errors.Is(err, errAnswered) {
 		return
 	}
-	v := o.Filter.Match(d)
-	httpx.WriteJSON(w, http.StatusOK, lookupBody{Domain: d, Blocked: v.Blocked, Rule: v.Rule, Source: v.Source})
+	if e, ok := errors.AsType[badRequest](err); ok {
+		httpx.WriteError(w, http.StatusBadRequest, e.Error())
+		return
+	}
+	switch {
+	case errors.Is(err, lists.ErrInvalid), errors.Is(err, incident.ErrInvalidChannel):
+		httpx.WriteError(w, http.StatusBadRequest, err.Error())
+	case errors.Is(err, lists.ErrNotFound), errors.Is(err, incident.ErrNotFound), errors.Is(err, sql.ErrNoRows):
+		httpx.WriteError(w, http.StatusNotFound, "not found")
+	case errors.Is(err, lists.ErrExists):
+		httpx.WriteError(w, http.StatusConflict, lists.ErrExists.Error())
+	case errors.Is(err, lists.ErrCatalogue):
+		httpx.WriteError(w, http.StatusConflict, lists.ErrCatalogue.Error())
+	case errors.Is(err, incident.ErrNameTaken):
+		httpx.WriteError(w, http.StatusConflict, incident.ErrNameTaken.Error())
+	default:
+		httpx.ServerError(w, r, err, "internal error")
+	}
+}
+
+func ok(w http.ResponseWriter, body any) error {
+	httpx.WriteJSON(w, http.StatusOK, body)
+	return nil
+}
+
+// done answers 204 unless err.
+func done(w http.ResponseWriter, err error) error {
+	if err == nil {
+		w.WriteHeader(http.StatusNoContent)
+	}
+	return err
+}
+
+// pathID is the {id} of the path; anything but a number names nothing.
+func pathID(r *http.Request) (int64, error) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		return 0, sql.ErrNoRows
+	}
+	return id, nil
+}
+
+func decode[T any](w http.ResponseWriter, r *http.Request) (T, error) {
+	var b T
+	if !httpx.DecodeJSON(w, r, &b, maxBody) {
+		return b, errAnswered
+	}
+	return b, nil
+}
+
+type enabledBody struct {
+	Enabled *bool `json:"enabled"` // a missing one must not switch off
+}
+
+// decodeSwitch reads the id and the body of a PUT that switches something.
+func decodeSwitch(w http.ResponseWriter, r *http.Request) (id int64, on bool, err error) {
+	if id, err = pathID(r); err != nil {
+		return 0, false, err
+	}
+	b, err := decode[enabledBody](w, r)
+	if err != nil {
+		return 0, false, err
+	}
+	if b.Enabled == nil {
+		return 0, false, badRequest("enabled is missing")
+	}
+	return id, *b.Enabled, nil
+}
+
+// selectAll returns the rows of a query as scan reads them, never nil: the UI expects [] for none.
+func selectAll[T any](
+	ctx context.Context, db *sql.DB, scan func(*sql.Rows) (T, error), query string, args ...any,
+) ([]T, error) {
+	rows, err := db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	out := []T{}
+	for rows.Next() {
+		v, err := scan(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, v)
+	}
+	return out, rows.Err()
+}
+
+func fromMillis(ms int64) time.Time { return time.UnixMilli(ms).UTC() }
+
+// nullTime is the time of a column that may be NULL.
+func nullTime(ms sql.NullInt64) *time.Time {
+	if !ms.Valid {
+		return nil
+	}
+	t := fromMillis(ms.Int64)
+	return &t
+}
+
+// optional is t, or null in JSON for the zero time.
+func optional(t time.Time) *time.Time {
+	if t.IsZero() {
+		return nil
+	}
+	t = t.UTC()
+	return &t
+}
+
+// listNames maps list ids to what the UI calls them. A removed list is missing: its history shows no name.
+func (a api) listNames(ctx context.Context) (map[int64]string, error) {
+	ls, err := a.Lists.Lists(ctx)
+	if err != nil {
+		return nil, err
+	}
+	names := make(map[int64]string, len(ls))
+	for _, l := range ls {
+		names[l.ID] = l.Name
+	}
+	return names, nil
 }

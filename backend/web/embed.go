@@ -41,4 +41,10 @@ func Handler(d fs.FS) http.Handler {
 
 // shellRoute is the app's route allowlist: a new client route is added here too. Anything else is a real 404, so a
 // typo does not look like an empty page.
-func shellRoute(path string) bool { return path == "/" }
+func shellRoute(path string) bool {
+	switch path {
+	case "/", "/incidents", "/queries", "/devices", "/lists", "/settings":
+		return true
+	}
+	return false
+}

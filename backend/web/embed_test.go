@@ -23,6 +23,12 @@ func TestHandler(t *testing.T) {
 		body string
 	}{
 		{"/", http.StatusOK, "INDEX"},
+		{"/incidents", http.StatusOK, "INDEX"},
+		{"/queries", http.StatusOK, "INDEX"},
+		{"/devices", http.StatusOK, "INDEX"},
+		{"/lists", http.StatusOK, "INDEX"},
+		{"/settings", http.StatusOK, "INDEX"},
+		{"/lists/1", http.StatusNotFound, ""},
 		{"/icon.svg", http.StatusOK, "<svg/>"},
 		{"/foo", http.StatusNotFound, ""},
 	} {

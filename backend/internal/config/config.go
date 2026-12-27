@@ -5,6 +5,7 @@ import (
 	"net/netip"
 	"net/url"
 	"time"
+	"unicode/utf8"
 
 	"github.com/trick77/ship/kit/env"
 
@@ -19,16 +20,22 @@ const DefaultAddr = ":8080"
 type Config struct {
 	Addr      string // API and UI
 	DNSAddr   string // DNS, UDP and TCP
-	DataDir   string // last good copy of every blocklist
+	DataDir   string // the database and the last good copy of every blocklist
 	Upstreams []dnsproxy.Upstream
 	Local     dnsproxy.Local
 	Clients   []netip.Prefix // served besides loopback and private ranges
 	CacheSize int
-	Lists     []string
 	Refresh   time.Duration
-	Allow     []string
-	Block     []string
+	// Secret signs the sessions and encrypts the notification channels.
+	Secret string
+	// Lists, Allow and Block seed the first start only.
+	Lists []string
+	Allow []string
+	Block []string
 }
+
+// minSecretChars is what a generated key easily has and a made-up password rarely does.
+const minSecretChars = 32
 
 // Load reads the configuration through lookup and reports every fault at once.
 func Load(lookup func(string) string) (Config, error) {
@@ -39,6 +46,10 @@ func Load(lookup func(string) string) (Config, error) {
 		DataDir:   r.String("BACKEND_DATA_DIR", "./data"),
 		CacheSize: r.Int("BACKEND_CACHE_SIZE", 10_000),
 		Refresh:   r.Duration("BACKEND_BLOCKLIST_REFRESH", 24*time.Hour),
+		Secret:    r.String("BACKEND_SECRET_KEY", ""),
+	}
+	if utf8.RuneCountInString(c.Secret) < minSecretChars {
+		r.Fail("BACKEND_SECRET_KEY is required, at least %d characters", minSecretChars)
 	}
 	upstreams := r.List("BACKEND_UPSTREAMS", nil)
 	if len(upstreams) == 0 {

@@ -1,0 +1,280 @@
+package httpapi
+
+import (
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/trick77/homeguard/internal/filter"
+)
+
+func TestIncidents(t *testing.T) {
+	f := signedIn(t)
+	f.household()
+	ids := func(state string) []int64 {
+		t.Helper()
+		out := []int64{}
+		for _, i := range get[incidentsBody](f, "incidents"+state).Incidents {
+			out = append(out, i.ID)
+		}
+		return out
+	}
+	for state, want := range map[string][]int64{
+		"": {1}, "?state=open": {1}, "?state=resolved": {2}, "?state=all": {1, 2},
+	} {
+		if got := ids(state); !slices.Equal(got, want) {
+			t.Errorf("%q = %v, want %v", state, got, want)
+		}
+	}
+
+	f.exec(`INSERT INTO channel (id, name, url_enc) VALUES (1, 'phone', x'00')`)
+	f.exec(`INSERT INTO delivery (incident_id, kind, channel_id, title, body, state, attempts, created_at, next_at,
+		sent_at, error) VALUES (1, 'incident', 1, '', '', 'sent', 1, 1, 1, ?, ''),
+		(1, 'incident', 1, '', '', 'pending', 2, 1, 1, NULL, 'no route')`, at(time.Minute))
+	f.query(3*time.Minute, 1, "www.bad.example", "threat_blocked", "bad.example", 5)
+	f.query(2*time.Minute, 1, "bad.example", "allowed", "", nil)
+	f.query(time.Minute, 1, "other.example", "allowed", "", nil)
+	f.query(time.Minute, 2, "bad.example", "threat_blocked", "bad.example", 5)
+
+	d := get[incidentDetail](f, "incidents/1")
+	name := get[listsBody](f, "lists").Lists[4].Name
+	if d.DeviceName != "laptop" || d.DeviceIP != "2001:db8::10" || d.Indicator != "bad.example" || d.ListName != name ||
+		d.Class != "threat" || d.State != "open" || d.Count != 3 || !d.Muted || !d.LastSeen.Equal(t0.Add(-time.Minute)) {
+		t.Errorf("incident = %+v", d.incidentBody)
+	}
+	if len(d.Lookups) != 2 || d.Lookups[0].Name != "bad.example" || d.Lookups[1].Name != "www.bad.example" ||
+		d.Lookups[1].Qtype != "A" || d.Lookups[1].Result != "threat_blocked" {
+		t.Errorf("lookups = %+v", d.Lookups)
+	}
+	if len(d.Deliveries) != 2 || d.Deliveries[0] != (deliveryBody{"phone", "pending", 2, "no route", nil}) ||
+		d.Deliveries[1].At == nil {
+		t.Errorf("deliveries = %+v", d.Deliveries)
+	}
+	if gone := get[incidentDetail](f, "incidents/2"); gone.ListName != "" || gone.ListID != 999 {
+		t.Errorf("incident of a removed list = %+v", gone.incidentBody)
+	}
+
+	f.call("POST", "incidents/1/resolve", "", 204)
+	if got := ids(""); len(got) != 0 {
+		t.Errorf("open after resolve: %v", got)
+	}
+}
+
+func TestIncidentAllow(t *testing.T) {
+	f := signedIn(t)
+	f.household()
+	f.serveList(filter.Threat, "bad.example")
+	f.call("POST", "incidents/1/allow", "", 204)
+	if f.filter.Match("bad.example").Blocked {
+		t.Error("still blocked")
+	}
+	if got := get[rulesBody](f, "rules").Allow; !slices.Equal(got, []string{"bad.example"}) {
+		t.Errorf("allow = %v", got)
+	}
+	if got := get[incidentsBody](f, "incidents").Incidents; len(got) != 0 {
+		t.Errorf("still open: %+v", got)
+	}
+}
+
+func TestQueries_paging(t *testing.T) {
+	f := signedIn(t)
+	f.household()
+	const n = 2*queriesPerPage + 1
+	for i := range n {
+		f.query(time.Minute, 1, fmt.Sprintf("n%d.example", i), "allowed", "", nil)
+	}
+	var names []string
+	path := "queries"
+	for page := 0; ; page++ {
+		b := get[queriesBody](f, path)
+		for _, q := range b.Queries {
+			names = append(names, q.Name)
+		}
+		if b.Next == nil {
+			if page != 2 {
+				t.Errorf("%d pages, want 3", page+1)
+			}
+			break
+		}
+		if len(b.Queries) != queriesPerPage || page > 2 {
+			t.Fatalf("page %d has %d", page, len(b.Queries))
+		}
+		path = "queries?before=" + *b.Next
+	}
+	if len(names) != n || names[0] != "n200.example" || names[n-1] != "n0.example" {
+		t.Errorf("%d names, %q to %q", len(names), names[0], names[len(names)-1])
+	}
+	// A last page that is just full has no next one.
+	if b := get[queriesBody](f, "queries?before=101"); len(b.Queries) != queriesPerPage || b.Next != nil {
+		t.Errorf("%d queries, next %v", len(b.Queries), b.Next)
+	}
+}
+
+func TestQueries_filters(t *testing.T) {
+	f := signedIn(t)
+	f.household()
+	f.query(time.Minute, 1, "a_b.example", "allowed", "", nil)
+	f.query(time.Minute, 1, "axb.example", "ad_blocked", "axb.example", 1)
+	f.query(time.Minute, 2, "bad.example", "threat_blocked", "bad.example", 5)
+	f.query(time.Minute, nil, `we%ird\.example`, "allowed", "", 999)
+	f.exec(`UPDATE query SET qtype = 65400, rcode = 3, cached = 1, answer_ip = '192.0.2.9' WHERE id = 1`)
+
+	for params, want := range map[string][]int64{
+		"": {4, 3, 2, 1}, "?result=ad_blocked": {2}, "?device=1": {2, 1}, "?q=B.EX": {2, 1}, "?q=a_b": {1},
+		"?q=%25": {4}, "?q=%5C": {4}, "?q=+bad+": {3}, "?device=1&result=allowed&q=example": {1}, "?q=nothing": nil,
+		"?before=3&device=1": {2, 1},
+	} {
+		var got []int64
+		for _, q := range get[queriesBody](f, "queries"+params).Queries {
+			got = append(got, q.ID)
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("%q = %v, want %v", params, got, want)
+		}
+	}
+
+	qs := get[queriesBody](f, "queries").Queries
+	want := queryBody{
+		ID: 1, TS: t0.Add(-time.Minute), DeviceID: 1, DeviceName: "laptop", ClientIP: "192.168.1.10", Name: "a_b.example",
+		Qtype: "TYPE65400", Result: "allowed", Cached: true, Rcode: "NXDOMAIN", AnswerIP: "192.0.2.9", DurationMS: 12,
+	}
+	if qs[3] != want {
+		t.Errorf("query = %+v, want %+v", qs[3], want)
+	}
+	first := get[listsBody](f, "lists").Lists[0].Name
+	if qs[2].List != first || qs[2].Qtype != "A" || qs[2].Rcode != "NOERROR" {
+		t.Errorf("query = %+v, want list %q", qs[2], first)
+	}
+	if qs[0].List != "" || qs[0].DeviceID != 0 {
+		t.Errorf("query of an unknown device and list = %+v", qs[0])
+	}
+}
+
+func TestDevices(t *testing.T) {
+	f := signedIn(t)
+	f.household()
+	f.exec(`INSERT INTO device (id, name, first_seen, last_seen) VALUES (3, 'gone', ?1, ?1), (4, 'infected', ?1, ?1)`,
+		at(8*24*time.Hour))
+	f.exec(`INSERT INTO incident (device_id, indicator, class, state, count, first_seen, last_seen)
+		VALUES (4, 'x.example', 'threat', 'open', 1, 1, 1)`)
+	ds := get[devicesBody](f, "devices").Devices
+	if len(ds) != 3 || ds[0].ID != 1 || ds[1].ID != 2 || ds[2].ID != 4 {
+		t.Fatalf("devices = %+v", ds)
+	}
+	d := ds[0]
+	if d.MAC != "02:00:00:00:00:01" || !slices.Equal(d.Addresses, []string{"2001:db8::10", "192.168.1.10"}) ||
+		d.Queries != 20 || d.Blocked != 3 || d.OpenIncidents != 1 || !d.LastSeen.Equal(t0.Add(-time.Minute)) ||
+		d.MutedUntil == nil || !d.MutedUntil.Equal(t0.Add(time.Hour)) {
+		t.Errorf("laptop = %+v", d)
+	}
+	if ds[1].MAC != "" || ds[1].MutedUntil != nil {
+		t.Errorf("no MAC, muted in the past: %+v", ds[1])
+	}
+	if ds[2].Addresses == nil {
+		t.Error("no addresses is null, want []")
+	}
+
+	f.call("POST", "devices/2/mute", `{"hours":720}`, 204)
+	f.call("POST", "devices/1/mute", `{"hours":0}`, 204)
+	ds = get[devicesBody](f, "devices").Devices
+	if ds[0].MutedUntil != nil || ds[1].MutedUntil == nil || !ds[1].MutedUntil.Equal(t0.Add(720*time.Hour)) {
+		t.Errorf("muted until %v and %v", ds[0].MutedUntil, ds[1].MutedUntil)
+	}
+}
+
+func TestLists(t *testing.T) {
+	f := signedIn(t)
+	built := get[listsBody](f, "lists").Lists
+	if l := built[0]; l.CatalogID == nil || l.Name == "" || l.Description == "" || l.Enabled || l.UpdatedAt != nil {
+		t.Errorf("catalogue list = %+v", l)
+	}
+	f.call("PUT", fmt.Sprintf("lists/%d", built[0].ID), `{"enabled":true}`, 204)
+	if ls := f.filter.Lists(); len(ls) != 1 || ls[0].ID != built[0].ID {
+		t.Errorf("filter has %+v", ls)
+	}
+
+	const body = `{"url":"https://me:pw@own.example/s3cret/x.txt?key=k3y","class":"threat"}`
+	own := parse[listBody](t, f.call("POST", "lists", body, 201))
+	if own.CatalogID != nil || own.URL != "https://own.example/…/x.txt" || own.Class != filter.Threat || !own.Enabled {
+		t.Errorf("own list = %+v", own)
+	}
+	f.call("POST", "lists", body, 409)
+	if ls := get[listsBody](f, "lists").Lists; len(ls) != len(built)+1 || ls[len(ls)-1] != own {
+		t.Errorf("lists = %+v", ls)
+	}
+	f.call("DELETE", fmt.Sprintf("lists/%d", own.ID), "", 204)
+	if n := len(get[listsBody](f, "lists").Lists); n != len(built) {
+		t.Errorf("%d lists after removing, want %d", n, len(built))
+	}
+	for _, s := range []string{"s3cret", "k3y", "me:pw"} {
+		if strings.Contains(f.bodies.String(), s) || strings.Contains(f.log.String(), s) {
+			t.Errorf("%q got out", s)
+		}
+	}
+}
+
+func TestRules(t *testing.T) {
+	f := signedIn(t)
+	f.call("PUT", "rules", `{"allow":["Good.example","both.example"],"block":["both.example","bad.example"]}`, 204)
+	b := get[rulesBody](f, "rules")
+	if !slices.Equal(b.Allow, []string{"both.example", "good.example"}) ||
+		!slices.Equal(b.Block, []string{"bad.example"}) {
+		t.Errorf("rules = %+v", b)
+	}
+	if !f.filter.Match("bad.example").Blocked {
+		t.Error("the filter does not know the rule")
+	}
+}
+
+func TestChannels(t *testing.T) {
+	f := signedIn(t)
+	const url = "ntfy://alice:s3cretpass@ntfy.example/t0pic-name"
+	c := parse[channelBody](t, f.call("POST", "channels", `{"name":"phone","url":"`+url+`"}`, 201))
+	if c.Name != "phone" || c.Service != "ntfy" || !c.Enabled || c.LastResult != "" || c.LastAt != nil {
+		t.Errorf("channel = %+v", c)
+	}
+	f.call("POST", "channels", `{"name":"phone","url":"`+url+`"}`, 409)
+
+	path := fmt.Sprintf("channels/%d", c.ID)
+	if b := parse[testBody](t, f.call("POST", path+"/test", "", 200)); !b.OK || b.Error != "" {
+		t.Errorf("test = %+v", b)
+	}
+	f.sendErr = errors.New("cannot reach " + url)
+	if b := parse[testBody](t, f.call("POST", path+"/test", "", 200)); b.OK || !strings.Contains(b.Error, "cannot reach") {
+		t.Errorf("failed test = %+v", b)
+	}
+	f.call("PUT", path, `{"enabled":false}`, 204)
+	cs := get[channelsBody](f, "channels").Channels
+	if len(cs) != 1 || cs[0].Enabled || cs[0].LastResult != "failed" || cs[0].LastAt == nil || !cs[0].LastAt.Equal(t0) {
+		t.Errorf("channels = %+v", cs)
+	}
+	f.call("DELETE", path, "", 204)
+	if cs := get[channelsBody](f, "channels").Channels; len(cs) != 0 {
+		t.Errorf("channels = %+v", cs)
+	}
+	for _, s := range []string{url, "s3cretpass", "t0pic-name"} {
+		if strings.Contains(f.bodies.String(), s) || strings.Contains(f.log.String(), s) {
+			t.Errorf("%q got out", s)
+		}
+	}
+}
+
+func TestLookup(t *testing.T) {
+	f := signedIn(t)
+	f.serveList(filter.Threat, "bad.example")
+	f.ok(f.lists.SetRules(t.Context(), []string{"good.example"}, []string{"ads.example"}))
+	source := f.filter.Lists()[0].URL
+	for name, want := range map[string]lookupBody{
+		"X.Ads.example.": {Domain: "x.ads.example", Blocked: true, Rule: "ads.example", Source: "block"},
+		"bad.example":    {Domain: "bad.example", Blocked: true, Rule: "bad.example", Source: source, Class: filter.Threat},
+		"good.example":   {Domain: "good.example", Rule: "good.example", Source: "allow"},
+		"ok.example":     {Domain: "ok.example"},
+	} {
+		if got := get[lookupBody](f, "lookup?domain="+name); got != want {
+			t.Errorf("lookup = %+v, want %+v", got, want)
+		}
+	}
+}
