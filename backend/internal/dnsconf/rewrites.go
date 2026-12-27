@@ -91,7 +91,7 @@ func (c *Conf) RemoveRewrite(ctx context.Context, id int64) error {
 // parseRewrite brings both sides into the form they are stored in.
 func parseRewrite(domain, answer string) (Rewrite, error) {
 	r := Rewrite{Domain: filter.Normalize(strings.TrimSpace(domain)), Answer: filter.Normalize(strings.TrimSpace(answer))}
-	if !filter.ValidName(strings.TrimPrefix(r.Domain, "*.")) {
+	if !isName(strings.TrimPrefix(r.Domain, "*.")) {
 		return r, fmt.Errorf("%w: %q is not a domain", ErrInvalid, domain)
 	}
 	if ip, err := netip.ParseAddr(r.Answer); err == nil {
@@ -102,13 +102,19 @@ func parseRewrite(domain, answer string) (Rewrite, error) {
 		r.Answer = ip.String()
 		return r, nil
 	}
-	if !filter.ValidName(r.Answer) {
+	if !isName(r.Answer) {
 		return r, fmt.Errorf("%w: %q is not an address or a domain", ErrInvalid, answer)
 	}
 	if r.Answer == r.Domain {
 		return r, fmt.Errorf("%w: %s cannot point to itself", ErrInvalid, r.Domain)
 	}
 	return r, nil
+}
+
+// isName refuses a last label of digits only: that is a mistyped address such as 192.168.1.400, no top-level domain is.
+func isName(name string) bool {
+	last := name[strings.LastIndexByte(name, '.')+1:]
+	return filter.ValidName(name) && strings.Trim(last, "0123456789") != ""
 }
 
 // fits checks r against the rewrites there are.

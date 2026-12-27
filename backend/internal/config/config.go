@@ -43,6 +43,9 @@ type Config struct {
 // minSecretChars is what a generated key easily has and a made-up password rarely does.
 const minSecretChars = 32
 
+// maxCacheSize is dnsconf's limit: a larger default would make the DNS settings impossible to save.
+const maxCacheSize = 1_000_000
+
 // Load reads the configuration through lookup and reports every fault at once.
 func Load(lookup func(string) string) (Config, error) {
 	r := env.New(lookup)
@@ -93,8 +96,8 @@ func Load(lookup func(string) string) (Config, error) {
 	}
 	c.Allow = domains(r, "BACKEND_ALLOW")
 	c.Block = domains(r, "BACKEND_BLOCK")
-	if c.CacheSize < 0 {
-		r.Fail("BACKEND_CACHE_SIZE: must not be negative")
+	if c.CacheSize < 0 || c.CacheSize > maxCacheSize {
+		r.Fail("BACKEND_CACHE_SIZE: must be between 0 and %d", maxCacheSize)
 	}
 	if c.Refresh < time.Hour {
 		r.Fail("BACKEND_BLOCKLIST_REFRESH: must be at least 1h")

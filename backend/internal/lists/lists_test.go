@@ -427,6 +427,15 @@ func TestSetContent(t *testing.T) {
 	if match("old.example").Blocked || !match("new.example").Blocked || !match("more.example").Blocked {
 		t.Error("the filter does not have the new content")
 	}
+	if got, err := f.Content(t.Context(), l.ID); err != nil || got != "new.example\n||more.example^" {
+		t.Errorf("content = %q, %v", got, err)
+	}
+	if _, err := f.Content(t.Context(), f.lists()[0].ID); !errors.Is(err, ErrInvalid) {
+		t.Errorf("content of a list with a URL: %v", err)
+	}
+	if _, err := f.Content(t.Context(), 99); !errors.Is(err, ErrNotFound) {
+		t.Errorf("content of an unknown list: %v", err)
+	}
 	if got := f.byID(l.ID); got.Rules != 2 || got.UpdatedAt.UnixMilli() <= 1 {
 		t.Errorf("list = %+v", got)
 	}

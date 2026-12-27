@@ -493,6 +493,22 @@ func (m *Manager) Rename(ctx context.Context, id int64, name string) error {
 	})
 }
 
+// Content returns what is in a pasted list, ErrInvalid for one with a URL.
+func (m *Manager) Content(ctx context.Context, id int64) (string, error) {
+	var content sql.NullString
+	err := m.opt.DB.QueryRowContext(ctx, `SELECT content FROM list WHERE id = ?`, id).Scan(&content)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", ErrNotFound
+	}
+	if err != nil {
+		return "", fmt.Errorf("read list content: %w", err)
+	}
+	if !content.Valid {
+		return "", fmt.Errorf("%w: not a pasted list", ErrInvalid)
+	}
+	return content.String, nil
+}
+
 // SetContent replaces what is in a pasted list. Its errors never quote the content.
 func (m *Manager) SetContent(ctx context.Context, id int64, content string) error {
 	content, rules, err := checkContent(content)

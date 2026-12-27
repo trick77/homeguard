@@ -615,6 +615,18 @@ func TestBackfill_learnsHabits(t *testing.T) {
 	})
 }
 
+func TestBackfill_skipsNotedQueries(t *testing.T) {
+	inBubble(t, func(_ *testing.T, r *rig) {
+		r.exec(`DELETE FROM setting`)
+		r.exec(`INSERT INTO query (ts, device_id, client_ip, name, qtype, result, cached, rcode, duration_ms, note) VALUES
+			(?1, 1, '', 'a.com', 1, 'allowed', 0, 0, 1, ''), (?1, 1, '', 'ads.com', 1, 'allowed', 0, 0, 1, 'paused'),
+			(?1, 1, '', 'nas.com', 1, 'allowed', 0, 0, 1, 'rewritten')`, time.Now().UnixMilli())
+		r.start()
+		r.want(1, `SELECT count(*) FROM device_domain`)
+		r.want(1, `SELECT count(*) FROM device_domain WHERE domain = 'a.com'`)
+	})
+}
+
 func TestBackfill_chunks(t *testing.T) {
 	inBubble(t, func(_ *testing.T, r *rig) {
 		r.exec(`DELETE FROM setting`)

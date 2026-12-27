@@ -18,6 +18,7 @@ import (
 
 	"github.com/trick77/homeguard/internal/authn"
 	"github.com/trick77/homeguard/internal/behaviour"
+	"github.com/trick77/homeguard/internal/dnsconf"
 	"github.com/trick77/homeguard/internal/dnsproxy"
 	"github.com/trick77/homeguard/internal/filter"
 	"github.com/trick77/homeguard/internal/incident"
@@ -44,10 +45,20 @@ type fixture struct {
 	now     time.Time // t0 unless a test moves it
 	dropped uint64
 	dns     dnsproxy.Stats
-	model   llm.State // answering unless a test changes it
+	proxy   *countingProxy
+	conf    []dnsconf.Settings // every one handed on
+	model   llm.State          // answering unless a test changes it
 	sendErr error
 	bodies  bytes.Buffer // every answer so far
 }
+
+// countingProxy is the DNS server without its listeners.
+type countingProxy struct {
+	*dnsproxy.Server
+	cleared int
+}
+
+func (p *countingProxy) ClearCache() { p.cleared++; p.Server.ClearCache() }
 
 func newFixture(t *testing.T) *fixture {
 	t.Helper()
@@ -86,9 +97,23 @@ func newFixture(t *testing.T) *fixture {
 		f.ok(err)
 		ups = append(ups, u)
 	}
+	f.proxy = &countingProxy{Server: dnsproxy.New(dnsproxy.Options{Upstreams: ups, Matcher: f.filter, Log: log, Now: now})}
+	conf := dnsconf.New(dnsconf.Options{
+		DB: st.DB, Log: log, Now: now, CacheSize: 10_000,
+		OnSettings: func(s dnsconf.Settings) { f.conf = append(f.conf, s) },
+		OnPause:    f.proxy.SetPause,
+		OnRewrites: func(rs []dnsconf.Rewrite) {
+			var out []dnsproxy.Rewrite
+			for _, r := range rs {
+				out = append(out, dnsproxy.Rewrite{Domain: r.Domain, Answer: r.Answer})
+			}
+			f.proxy.SetRewrites(out)
+		},
+	})
 	f.h = New(Options{
 		Log: log, Dist: fstest.MapFS{"index.html": {Data: []byte("INDEX")}}, DB: st.DB, Auth: auth,
 		Filter: f.filter, Lists: f.lists, Incidents: tracker, Behaviour: f.engine, Upstreams: ups,
+		DNSConf: conf, Proxy: f.proxy,
 		DNS:     func() dnsproxy.Stats { return f.dns },
 		Dropped: func() (uint64, time.Time) { return f.dropped, t0 },
 		Model:   func(context.Context) (llm.State, error) { return f.model, nil },
@@ -228,6 +253,7 @@ var dataRoutes = []struct {
 	{"POST", "lists", `{"url":"https://own.example/x.txt","class":"ads"}`, 201},
 	{"PUT", "lists/1", `{"enabled":true}`, 204},
 	{"DELETE", "lists/9", "", 204},
+	{"GET", "lists/1/content", "", 400}, // of the catalogue, not pasted
 	{"GET", "rules", "", 200},
 	{"PUT", "rules", `{"allow":[],"block":[]}`, 204},
 	{"GET", "channels", "", 200},
@@ -236,6 +262,15 @@ var dataRoutes = []struct {
 	{"POST", "channels/1/test", "", 200},
 	{"DELETE", "channels/1", "", 204},
 	{"GET", "lookup?domain=x.example", "", 200},
+	{"GET", "pause", "", 200},
+	{"PUT", "pause", `{"minutes":5}`, 200},
+	{"DELETE", "pause", "", 200},
+	{"GET", "dns", "", 200},
+	{"PUT", "dns", dnsJSON, 200},
+	{"POST", "dns/cache/clear", "", 204},
+	{"GET", "rewrites", "", 200},
+	{"POST", "rewrites", `{"domain":"nas.example","answer":"192.0.2.1"}`, 201},
+	{"DELETE", "rewrites/1", "", 204},
 }
 
 func TestDataRoutes_needASession(t *testing.T) {
@@ -273,6 +308,7 @@ func TestEmptyArrays(t *testing.T) {
 		"overview":  {"openIncidents", "topDevices", "topBlocked", "reasons"},
 		"incidents": {"incidents"}, "queries": {"queries"}, "devices": {"devices"}, "channels": {"channels"},
 		"rules": {"allow", "block"}, "signals": {"signals", "reasons"}, "normals": {"normals"},
+		"dns": {"rateLimitExempt"}, "rewrites": {"rewrites"}, "lookup?domain=x.example": {"rewrite"},
 	} {
 		b := get[map[string]json.RawMessage](f, path)
 		for _, k := range keys {
@@ -362,7 +398,24 @@ func TestBadInput(t *testing.T) {
 		{"PUT", "rules", `{"allow":["no domain"],"block":[]}`, 400},
 		{"PUT", "rules", `{"allow":[]}`, 400},
 		{"PUT", "rules", `{"allow":["` + strings.Repeat("a", maxRulesBody) + `"],"block":[]}`, 413},
-		{"POST", "lists", `{"url":"` + strings.Repeat("a", maxBody) + `","class":"ads"}`, 413},
+		{"POST", "lists", `{"url":"` + strings.Repeat("a", maxListBody) + `","class":"ads"}`, 413},
+		{"POST", "lists", `{"url":"https://x.example/s3cret","content":"x.example","class":"ads"}`, 400},
+		{"POST", "lists", `{"content":"s3cret line","class":"ads"}`, 400},
+		{"POST", "lists", `{"content":"` + strings.Repeat("a.example\\n", 210_000) + `","class":"ads"}`, 400},
+		{"PUT", "lists/x", `{"enabled":true}`, 404},
+		{"PUT", "lists/1", `{"name":"x"}`, 409},
+		{"PUT", "lists/1", `{"content":"x.example"}`, 400},
+		{"PUT", "lists/99", `{"content":"x.example"}`, 404},
+		{"GET", "lists/99/content", "", 404},
+		{"GET", "lists/x/content", "", 404},
+		{"PUT", "pause", `{}`, 400},
+		{"PUT", "pause", `{"minutes":6}`, 400},
+		{"PUT", "pause", `{"minutes":-5}`, 400},
+		{"POST", "rewrites", `{"domain":"no domain","answer":"192.0.2.1"}`, 400},
+		{"POST", "rewrites", `{"domain":"nas.example","answer":"192.168.1.400"}`, 400},
+		{"POST", "rewrites", `{"domain":"nas.example"}`, 400},
+		{"DELETE", "rewrites/99", "", 404},
+		{"DELETE", "rewrites/x", "", 404},
 		{"POST", "channels", `{"name":"","url":"ntfy://ntfy.example/s3cret"}`, 400},
 		{"POST", "channels", `{"name":"x","url":"nope://ntfy.example/s3cret"}`, 400},
 		{"PUT", "channels/99", `{"enabled":true}`, 404},

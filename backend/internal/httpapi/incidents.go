@@ -123,10 +123,10 @@ func (a api) readLookups(ctx context.Context, deviceID int64, indicator string) 
 			ts    int64
 			qtype int
 		)
-		err := rows.Scan(&ts, &l.Name, &qtype, &l.Result, &l.Cached, &l.AnswerIP)
+		err := rows.Scan(&ts, &l.Name, &qtype, &l.Result, &l.Cached, &l.AnswerIP, &l.Note)
 		l.TS, l.Qtype = fromMillis(ts), qtypeName(qtype)
 		return l, err
-	}, `SELECT ts, name, qtype, result, cached, answer_ip FROM query
+	}, `SELECT ts, name, qtype, result, cached, answer_ip, note FROM query
 		WHERE device_id = ?1 AND (name = ?2 OR rule = ?2) ORDER BY ts DESC, id DESC LIMIT ?3`,
 		deviceID, indicator, maxLookups)
 	if err != nil {

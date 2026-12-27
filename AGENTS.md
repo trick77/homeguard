@@ -36,3 +36,8 @@ Filtering DNS proxy for a home network. Go backend (`backend/`), React UI (`ui/`
 - Testing against a public upstream: a home firewall may redirect port 53 to its own filter. An allowed name answered 0.0.0.0 with a TTL other than 10 is that filter's work, not ours.
 - A failed list download keeps the last good copy, on disk too: stale protection beats none. Before the very first download nothing is blocked, names still resolve.
 - Blocked = 0.0.0.0 / ::, not NXDOMAIN: clients give up at once instead of trying their next resolver or search domain.
+- A pause lets everything through but still reports: a threat hit opens its incident and notifies, saying it was not blocked. What a list would have blocked stays out of the device profile.
+- An allow list counts against ads lists only, never a threat list: a third party must not unlock a threat, the owner's own allow domains do.
+- Rate limit per address, not per subnet: a home shares one /24. Burst = 3x the rate: a page with 30 hosts asks 60 questions at once.
+- A rewrite answers every type of its name, the others empty: a browser would fetch the real address through the HTTPS record. Beats every list, like an own allow domain. A name target is resolved in one step without rewrites: no loops.
+- Stale answers (optimistic cache) still pass the filter and the CNAME check: a name blocked meanwhile never comes from the cache.

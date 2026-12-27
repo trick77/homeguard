@@ -24,6 +24,7 @@ import (
 	"github.com/trick77/homeguard/internal/behaviour"
 	"github.com/trick77/homeguard/internal/config"
 	"github.com/trick77/homeguard/internal/device"
+	"github.com/trick77/homeguard/internal/dnsconf"
 	"github.com/trick77/homeguard/internal/dnsproxy"
 	"github.com/trick77/homeguard/internal/event"
 	"github.com/trick77/homeguard/internal/filter"
@@ -189,6 +190,10 @@ func wire(ctx context.Context, cfg config.Config, st *store.Store, log *slog.Log
 	if err := manager.Start(ctx, lists.Seed{Lists: cfg.Lists, Allow: cfg.Allow, Block: cfg.Block}); err != nil {
 		return nil, err
 	}
+	conf := newDNSConf(cfg, st, log, proxy, queries, engine)
+	if err := conf.Start(ctx); err != nil { // before the listeners serve: a pause or a rewrite survives a restart
+		return nil, err
+	}
 	signIn, err := authn.New(ctx, authn.Options{Store: st, Secret: cfg.Secret, Log: log})
 	if err != nil {
 		return nil, err
@@ -198,10 +203,36 @@ func wire(ctx context.Context, cfg config.Config, st *store.Store, log *slog.Log
 		background: []func(context.Context){f.Run, devices.Run, queries.Run, tracker.Run, engine.Run, models.Run},
 		handler: httpapi.New(httpapi.Options{
 			Log: log, Dist: web.Dist(), DB: st.DB, Auth: signIn, Filter: f, Lists: manager, Incidents: tracker,
-			Behaviour: engine, Upstreams: cfg.Upstreams, DNS: proxy.Stats, Dropped: queries.Dropped,
-			Model: models.State, Version: version.String(), StartedAt: time.Now(),
+			Behaviour: engine, DNSConf: conf, Proxy: proxy, Upstreams: cfg.Upstreams, DNS: proxy.Stats,
+			Dropped: queries.Dropped, Model: models.State, Version: version.String(), StartedAt: time.Now(),
 		}),
 	}, nil
+}
+
+// newDNSConf hands the owner's DNS settings to whoever they are for.
+func newDNSConf(
+	cfg config.Config, st *store.Store, log *slog.Logger, proxy *dnsproxy.Server, queries *querylog.Log,
+	engine *behaviour.Engine,
+) *dnsconf.Conf {
+	return dnsconf.New(dnsconf.Options{
+		DB: st.DB, Log: log, CacheSize: cfg.CacheSize,
+		OnSettings: func(s dnsconf.Settings) {
+			proxy.SetRateLimit(s.RateLimit, s.RateLimitExempt)
+			proxy.SetCache(dnsproxy.CacheOptions{
+				Size: s.CacheSize, MinTTL: s.CacheMinTTL, MaxTTL: s.CacheMaxTTL, Optimistic: s.CacheOptimistic,
+			})
+			queries.SetKeep(s.KeepQueries, s.KeepHistory)
+			engine.SetKeepSignals(s.KeepHistory)
+		},
+		OnPause: proxy.SetPause,
+		OnRewrites: func(rs []dnsconf.Rewrite) {
+			out := make([]dnsproxy.Rewrite, 0, len(rs))
+			for _, r := range rs {
+				out = append(out, dnsproxy.Rewrite{Domain: r.Domain, Answer: r.Answer})
+			}
+			proxy.SetRewrites(out)
+		},
+	})
 }
 
 // addModels gives the engine the models whose keys are set, reached through t. An unknown model is an error, a missing
