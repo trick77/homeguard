@@ -21,10 +21,24 @@ const (
 	digestCheck = time.Hour
 )
 
+// toldDigest is a digest that went out, as far as it still has to be stored: without that the next one would tell the
+// same again. Kept in memory only, so a restart before a retry succeeds is the one gap left: the signals are then told
+// twice.
+type toldDigest struct {
+	at      time.Time
+	day     int     // yyyymmdd
+	signals []int64 // their ids
+}
+
 // digestLoop sends the digest once a day at the hour set.
 func (e *Engine) digestLoop(ctx, wctx context.Context) {
 	for ctx.Err() == nil {
-		wait, err := e.untilDigest(ctx)
+		// Before anything new is told.
+		err := e.markDigest(wctx)
+		var wait time.Duration
+		if err == nil {
+			wait, err = e.untilDigest(ctx)
+		}
 		if err == nil && wait <= 0 {
 			if err = e.digest(wctx); err == nil {
 				continue
@@ -58,13 +72,13 @@ func (e *Engine) untilDigest(ctx context.Context) (time.Duration, error) {
 	}
 	now := e.opt.Now()
 	y, m, d := now.In(e.opt.Location).Date()
-	if today := e.date(now, 0); today == e.digestDay || strconv.Itoa(today) == done {
+	if strconv.Itoa(e.date(now, 0)) == done {
 		d++
 	}
 	return time.Date(y, m, d, settings.DigestHour, 0, 0, 0, e.opt.Location).Sub(now), nil
 }
 
-// digest sends today's message about the open signals none told of yet.
+// digest sends today's message about the signals none told of yet.
 func (e *Engine) digest(ctx context.Context) error {
 	release, err := e.claim(ctx)
 	if err != nil {
@@ -72,14 +86,13 @@ func (e *Engine) digest(ctx context.Context) error {
 	}
 	defer release()
 	now := e.opt.Now()
-	today := e.date(now, 0)
 	settings, err := e.current(ctx)
 	if err != nil {
 		return err
 	}
 	untold, err := e.undigested(ctx, now)
 	if err != nil {
-		return fmt.Errorf("read open signals: %w", err)
+		return fmt.Errorf("read signals to tell of: %w", err)
 	}
 	// The muted ones count as told: the owner wants to hear nothing of them, later neither.
 	var told []int64
@@ -101,18 +114,30 @@ func (e *Engine) digest(ctx context.Context) error {
 			}
 		}
 	}
-	e.digestDay = today // also if the write below fails: never twice a day
+	e.unmarked = &toldDigest{at: now, day: e.date(now, 0), signals: told}
+	return e.markDigest(ctx)
+}
 
+// markDigest stores what the last digest told and its day, unless that is done.
+func (e *Engine) markDigest(ctx context.Context) error {
+	d := e.unmarked
+	if d == nil {
+		return nil
+	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	return e.tx(ctx, "mark digest", func(tx *sql.Tx) error {
-		for _, id := range told {
-			if _, err := tx.ExecContext(ctx, `UPDATE signal SET digested_at = ? WHERE id = ?`, now.UnixMilli(), id); err != nil {
+	if err := e.tx(ctx, "mark digest", func(tx *sql.Tx) error {
+		for _, id := range d.signals {
+			if _, err := tx.ExecContext(ctx, `UPDATE signal SET digested_at = ? WHERE id = ?`, d.at.UnixMilli(), id); err != nil {
 				return err
 			}
 		}
-		return setSetting(ctx, tx, keyDigestDay, strconv.Itoa(today))
-	})
+		return setSetting(ctx, tx, keyDigestDay, strconv.Itoa(d.day))
+	}); err != nil {
+		return err
+	}
+	e.unmarked = nil
+	return nil
 }
 
 func digestMessage(signals []digestSignal, now time.Time, th Thresholds) (title, text string) {
@@ -134,14 +159,19 @@ func digestMessage(signals []digestSignal, now time.Time, th Thresholds) (title,
 	return fmt.Sprintf("%d unusual %s on your network", len(signals), things), body(lines)
 }
 
+// undigested returns the signals no message told of: open ones, and those that joined an incident in silence as long as
+// the owner did not resolve it.
 func (e *Engine) undigested(ctx context.Context, now time.Time) ([]digestSignal, error) {
 	rows, err := e.opt.DB.QueryContext(ctx, `SELECT s.id, s.device_id, s.kind, s.subject, s.detail, s.first_seen, d.name,
 		coalesce((SELECT ip FROM device_addr WHERE device_id = d.id ORDER BY last_seen DESC LIMIT 1), ''),
 		coalesce(d.muted_until, 0) > ?1, a.registered_at,
-		s.subject <> '' AND EXISTS (SELECT 1 FROM signal y WHERE y.kind = ?2 AND y.subject = s.subject AND y.state = ?3)
+		s.subject <> '' AND EXISTS (SELECT 1 FROM signal y WHERE y.kind = ?2 AND y.subject = s.subject
+			AND y.state IN (?3, ?4))
 		FROM signal s JOIN device d ON d.id = s.device_id LEFT JOIN domain_age a ON a.domain = s.subject
-		WHERE s.state = ?3 AND s.digested_at IS NULL ORDER BY s.first_seen, s.id`,
-		now.UnixMilli(), store.SignalYoungDestination, store.SignalOpen)
+		WHERE s.digested_at IS NULL AND (s.state = ?3 OR s.state = ?4
+			AND EXISTS (SELECT 1 FROM incident i WHERE i.id = s.incident_id AND i.state = ?5))
+		ORDER BY s.first_seen, s.id`,
+		now.UnixMilli(), store.SignalYoungDestination, store.SignalOpen, store.SignalEscalated, store.IncidentOpen)
 	if err != nil {
 		return nil, err
 	}

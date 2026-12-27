@@ -138,7 +138,7 @@ func (e *Engine) loadNormal(ctx context.Context, p *profile) error {
 	return rows.Err()
 }
 
-// observe puts an event into its device's profile and returns the signals it newly raised, also next to an error.
+// observe puts an event into its device's profile and returns the signals it raised, new or once more, also next to an error.
 func (e *Engine) observe(ctx context.Context, id int64, ev event.Event, domain string) (raised []signal, err error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -250,7 +250,7 @@ func (o *observation) newDestination(ctx context.Context) error {
 	if !Quiet(perDay, o.th) {
 		return nil
 	}
-	if other, err := o.e.knownElsewhere(ctx, o.p.id, o.domain); err != nil || other {
+	if other, err := o.e.knownElsewhere(ctx, o.p.id, o.domain, math.MaxInt64); err != nil || other {
 		return err
 	}
 	return o.hit(ctx, store.SignalNewDestination, o.domain, detail{})
@@ -281,7 +281,8 @@ func (o *observation) beacon(ctx context.Context, first time.Time) error {
 	}
 	// The backfill learns it all the same: the other device may be gone one day.
 	if o.habits == nil {
-		if other, err := o.e.knownElsewhere(ctx, o.p.id, o.domain); err != nil || other {
+		// New to the other one as well says nothing: two infected devices would excuse each other.
+		if other, err := o.e.knownElsewhere(ctx, o.p.id, o.domain, o.at.Add(-beaconAge).UnixMilli()); err != nil || other {
 			return err
 		}
 	}
@@ -345,16 +346,17 @@ func evictOldest[V any](m map[string]V, newest func(V) time.Time) {
 	delete(m, oldest)
 }
 
-// knownElsewhere says whether another device has the domain in its profile, written or not.
-func (e *Engine) knownElsewhere(ctx context.Context, id int64, domain string) (bool, error) {
+// knownElsewhere says whether another device has the domain in its profile, written or not, and first asked for it at
+// the latest at by, unix ms.
+func (e *Engine) knownElsewhere(ctx context.Context, id int64, domain string, by int64) (bool, error) {
 	for other, p := range e.devices {
-		if other != id && p.domains[domain] != nil {
+		if k := p.domains[domain]; other != id && k != nil && k.first <= by {
 			return true, nil
 		}
 	}
 	var found bool
-	err := e.opt.DB.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM device_domain WHERE domain = ? AND device_id <> ?)`,
-		domain, id).Scan(&found)
+	err := e.opt.DB.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM device_domain
+		WHERE domain = ? AND device_id <> ? AND first_seen <= ?)`, domain, id, by).Scan(&found)
 	return found, err
 }
 

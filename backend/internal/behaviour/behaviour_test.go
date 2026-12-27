@@ -45,7 +45,7 @@ type rig struct {
 	registered   map[string]time.Time // set before start
 
 	mu     sync.Mutex
-	queued int // what Digest returns
+	queued int // messages, by Digest and OpenIncident
 	fail   error
 }
 
@@ -101,22 +101,24 @@ func inBubble(t *testing.T, f func(t *testing.T, r *rig)) {
 		r.opt = Options{
 			DB: st.DB, Log: slog.New(slog.DiscardHandler), Location: time.UTC, Local: []string{"Home.Example."},
 			Device: func(_ context.Context, ip netip.Addr, _ time.Time) (int64, error) { return int64(ip.As4()[3]), nil },
-			OpenIncident: func(ctx context.Context, id int64, title, body string, at time.Time) (int64, error) {
+			OpenIncident: func(ctx context.Context, id int64, title, body string, at time.Time) (int64, bool, error) {
 				r.opened.add(message{id, title, body})
-				if _, err := r.answer(); err != nil {
-					return 0, err
+				queued, err := r.answer()
+				if err != nil {
+					return 0, false, err
 				}
 				// Also proof that the engine does not hold its lock here. Without it, a write of the engine could wait in
 				// SQLite's busy handler, on the bubble's clock, which stands still while another goroutine waits for mu.
 				r.e.mu.Lock()
 				defer r.e.mu.Unlock()
 				var incident int64
-				err := r.db.QueryRowContext(ctx, `INSERT INTO incident
+				err = r.db.QueryRowContext(ctx, `INSERT INTO incident
 					(device_id, indicator, kind, class, state, count, first_seen, last_seen)
 					VALUES (?1, 'behaviour', 'behaviour', 'threat', 'open', 1, ?2, ?2)
-					ON CONFLICT (device_id, indicator) WHERE state = 'open' DO UPDATE SET count = count + 1 RETURNING id`,
+					ON CONFLICT (device_id, indicator) WHERE state = 'open' DO UPDATE SET count = count + 1,
+					last_seen = max(last_seen, excluded.last_seen) RETURNING id`,
 					id, at.UnixMilli()).Scan(&incident)
-				return incident, err
+				return incident, queued > 0, err
 			},
 			Digest: func(_ context.Context, title, body string) (int, error) {
 				r.sent.add(message{0, title, body})
@@ -378,12 +380,30 @@ func TestBeacon_onlyForNewDomains(t *testing.T) {
 		now := time.Now()
 		r.knows(1, now.Add(-8*day), "old.com")
 		r.knows(1, now.Add(-day), "shared.com")
-		r.knows(2, now.Add(-day), "shared.com")
+		r.knows(2, now.Add(-8*day), "shared.com")
 		r.start()
 		r.record(beacon(1, "old.com", now)...)
 		r.record(beacon(1, "shared.com", now)...)
 		r.record(burst(1, now)...)
 		r.wantSignals(1, "nx_burst  open 1")
+		// Also when the other device's profile is in memory.
+		r.record(query(2, "shared.com", now))
+		r.record(beacon(1, "shared.com", now.Add(130*time.Minute))...)
+		r.wantSignals(1, "nx_burst  open 1")
+	})
+}
+
+func TestBeacon_onTwoDevicesAtOnce(t *testing.T) {
+	inBubble(t, func(_ *testing.T, r *rig) {
+		r.opt.Registered = nil
+		now := time.Now()
+		r.knows(1, now.Add(-day), "c2.com")
+		r.knows(2, now.Add(-2*day), "c2.com")
+		r.start()
+		r.record(beacon(1, "c2.com", now)...)
+		r.record(beacon(2, "c2.com", now)...)
+		r.wantSignals(1, "beacon c2.com open 1")
+		r.wantSignals(2, "beacon c2.com open 1")
 	})
 }
 
@@ -406,6 +426,7 @@ func TestBeacon_countsEachRunOnce(t *testing.T) {
 
 func TestBeacon_repeatedInAnIncident(t *testing.T) {
 	inBubble(t, func(t *testing.T, r *rig) {
+		r.answers(0, nil) // muted, say
 		now := time.Now()
 		r.knows(1, now.Add(-day), "c2.com")
 		r.start()
@@ -413,17 +434,29 @@ func TestBeacon_repeatedInAnIncident(t *testing.T) {
 		r.record(burst(1, now)...)
 		r.record(run(0)...)
 		r.wantSignals(1, "nx_burst  escalated 1", "beacon c2.com escalated 1")
+		r.want(0, `SELECT count(*) FROM signal WHERE digested_at IS NOT NULL`)
+		// Each run counts on the incident once, not each query, and the incident may let a message out again.
 		r.record(run(1)...)
+		r.want(2, `SELECT count FROM incident`)
+		r.answers(1, nil)
 		r.record(run(2)...)
 		r.wantSignals(1, "nx_burst  escalated 1", "beacon c2.com escalated 3")
 		r.want(now.Add(260*time.Minute).UnixMilli(), `SELECT last_seen FROM signal WHERE kind = 'beacon'`)
-		r.want(1, `SELECT count FROM incident`)
-		if len(r.opened.all()) != 1 {
-			t.Errorf("incidents = %q", r.opened.all())
+		r.want(3, `SELECT count FROM incident WHERE last_seen = ?`, now.Add(260*time.Minute).UnixMilli())
+		opened := r.opened.all()
+		if len(opened) != 3 || opened[2].title != "Unusual behaviour on device 1" ||
+			!strings.HasPrefix(opened[2].body, "Asked for c2") || strings.Contains(opened[2].body, "\n") {
+			t.Errorf("incidents = %q", opened)
 		}
+		r.want(1, `SELECT count(*) FROM signal WHERE digested_at IS NOT NULL AND kind = 'beacon'`)
+		r.want(1, `SELECT count(*) FROM signal WHERE digested_at IS NOT NULL`)
 
 		// The next one is another matter.
 		r.exec(`UPDATE incident SET state = 'resolved'`)
+		// Resolved between the repeat and its count on the incident: no new one because of what is dealt with.
+		r.must(r.e.escalate(t.Context(), signal{id: r.signalID(store.SignalBeacon), deviceID: 1, kind: store.SignalBeacon,
+			subject: "c2.com", state: store.SignalEscalated, count: 3, last: now.Add(260 * time.Minute).UnixMilli()}))
+		r.want(1, `SELECT count(*) FROM incident`)
 		r.record(run(3)...)
 		r.wantSignals(1, "nx_burst  escalated 1", "beacon c2.com escalated 3", "beacon c2.com open 1")
 	})
@@ -668,7 +701,8 @@ func TestYoungDestination_asksAfterARestart(t *testing.T) {
 			(1, 'beacon', 'young.com', 'open', ?1, ?1), (1, 'lookup_data', 'young.com', 'open', ?1, ?1),
 			(2, 'lookup_data', 'young.com', 'open', ?1, ?1), (2, 'nx_burst', '', 'open', ?1, ?1),
 			(2, 'beacon', 'closed.com', 'dismissed', ?1, ?1), (2, 'beacon', 'known.com', 'open', ?1, ?1)`, now.UnixMilli())
-		r.exec(`INSERT INTO domain_age (domain, registered_at, checked_at) VALUES ('known.com', 1, 1)`)
+		r.exec(`INSERT INTO domain_age (domain, registered_at, checked_at) VALUES ('known.com', 1, ?)`,
+			now.Add(-89*day).UnixMilli())
 		r.exec(`INSERT INTO setting (key, value) VALUES (?, 'false')`, keyRDAP)
 		r.start()
 		time.Sleep(2 * requeueEvery)
@@ -683,6 +717,51 @@ func TestYoungDestination_asksAfterARestart(t *testing.T) {
 			t.Errorf("asked = %q", r.names.all())
 		}
 		r.want(2, `SELECT count(*) FROM signal WHERE kind = 'young_destination' AND state = 'escalated' AND count = 1`)
+	})
+}
+
+func TestYoungDestination_aKnownDateExpires(t *testing.T) {
+	inBubble(t, func(t *testing.T, r *rig) {
+		now := time.Now()
+		// Both lapsed and were registered anew since.
+		r.registered["a.com"], r.registered["b.com"] = now.Add(-2*day), now.Add(-2*day)
+		r.exec(`INSERT INTO domain_age (domain, registered_at, checked_at) VALUES ('a.com', 1, ?), ('b.com', 1, ?)`,
+			now.Add(-90*day).UnixMilli(), now.Add(-90*day+time.Hour).UnixMilli())
+		// Kept by its open signal: the start prunes, and asks for a.com on its own.
+		r.exec(`INSERT INTO signal (device_id, kind, subject, state, first_seen, last_seen) VALUES
+			(1, 'beacon', 'a.com', 'open', ?1, ?1), (2, 'beacon', 'b.com', 'open', ?1, ?1)`, now.UnixMilli())
+		r.start()
+		if !slices.Equal(r.names.all(), []string{"a.com"}) {
+			t.Errorf("asked = %q", r.names.all())
+		}
+		r.wantSignals(1, "beacon a.com escalated 1", "young_destination a.com escalated 1")
+		r.wantSignals(2, "beacon b.com open 1")
+		time.Sleep(time.Hour + requeueEvery)
+		synctest.Wait()
+		if !slices.Equal(r.names.all(), []string{"a.com", "b.com"}) {
+			t.Errorf("asked = %q", r.names.all())
+		}
+		r.wantSignals(2, "beacon b.com escalated 1", "young_destination b.com escalated 1")
+	})
+}
+
+func TestYoungDestination_joinsAnOpenIncident(t *testing.T) {
+	inBubble(t, func(_ *testing.T, r *rig) {
+		now := time.Now()
+		r.registered["young.com"] = now.Add(-10 * day)
+		r.registered["old.com"] = now.Add(-900 * day)
+		r.exec(`INSERT INTO incident (id, device_id, indicator, kind, class, state, count, first_seen, last_seen)
+			VALUES (5, 1, 'behaviour', 'behaviour', 'threat', 'open', 1, 1, 1)`)
+		r.exec(`INSERT INTO signal (device_id, kind, subject, state, first_seen, last_seen) VALUES
+			(1, 'beacon', 'young.com', 'open', ?1, ?1), (1, 'lookup_data', 'old.com', 'open', ?1, ?1)`,
+			now.Add(-3*day).UnixMilli())
+		r.start()
+		time.Sleep(askEvery)
+		synctest.Wait()
+		// The one it was looked up for comes along, the other is too old.
+		r.wantSignals(1, "beacon young.com escalated 1", "lookup_data old.com open 1", "young_destination young.com escalated 1")
+		r.want(2, `SELECT count(*) FROM signal WHERE incident_id = 5`)
+		r.want(2, `SELECT count FROM incident`)
 	})
 }
 
@@ -808,7 +887,7 @@ func TestEscalation(t *testing.T) {
 		r.record(lookups(1, "a.com", now.Add(26*time.Hour))...)
 		r.wantSignals(1, "new_destination a.com open 1", "new_destination b.com open 1", "nx_burst  escalated 1", "lookup_data a.com escalated 1")
 		if len(r.opened.all()) != 1 || strings.ContainsAny(r.opened.all()[0].title+r.opened.all()[0].body, "@<") ||
-			strings.Contains(r.opened.all()[0].body, "a.com") {
+			strings.Contains(r.opened.all()[0].body, "Asked for a") {
 			t.Errorf("incidents = %q", r.opened.all())
 		}
 		// While the incident is open, one signal is enough.
@@ -827,6 +906,50 @@ func TestEscalation(t *testing.T) {
 		if last := r.opened.all()[len(r.opened.all())-1]; last.title != "Unusual behaviour on 192.0.2.2" {
 			t.Errorf("title = %q", last.title)
 		}
+	})
+}
+
+func TestEscalation_ofARepeatedSignal(t *testing.T) {
+	inBubble(t, func(t *testing.T, r *rig) {
+		r.opt.Registered = nil
+		now := time.Now()
+		at := func(hours int) time.Time { return now.Add(time.Duration(hours) * time.Hour) }
+		r.start()
+		// Still going on when the second kind comes, though it began long before.
+		for i := range 3 {
+			r.record(burst(1, at(20*i))...)
+		}
+		r.wantSignals(1, "nx_burst  open 3")
+		r.record(query(1, "a.com", at(41)))
+		r.wantSignals(1, "nx_burst  escalated 3", "new_destination a.com escalated 1")
+		r.want(at(41).UnixMilli(), `SELECT last_seen FROM incident`)
+
+		// Too far apart, until the first one comes again.
+		r.record(burst(2, now)...)
+		r.record(query(2, "b.com", at(30)))
+		r.wantSignals(2, "nx_burst  open 1", "new_destination b.com open 1")
+		if len(r.opened.all()) != 1 {
+			t.Errorf("incidents = %q", r.opened.all())
+		}
+		r.record(burst(2, at(31))...)
+		r.wantSignals(2, "nx_burst  escalated 2", "new_destination b.com escalated 1")
+	})
+}
+
+func TestEscalation_afterAFailedMark(t *testing.T) {
+	inBubble(t, func(_ *testing.T, r *rig) {
+		r.opt.Registered = nil
+		now := time.Now()
+		r.start()
+		r.exec(`CREATE TRIGGER broken BEFORE UPDATE ON signal WHEN NEW.state = 'escalated' BEGIN SELECT RAISE(ABORT, 'no'); END`)
+		r.record(query(1, "a.com", now))
+		r.record(burst(1, now)...)
+		r.want(1, `SELECT count(*) FROM incident`)
+		r.wantSignals(1, "new_destination a.com open 1", "nx_burst  open 1")
+		r.exec(`DROP TRIGGER broken`)
+		r.record(query(1, "b.com", now))
+		r.wantSignals(1, "new_destination a.com escalated 1", "nx_burst  escalated 1", "new_destination b.com escalated 1")
+		r.want(3, `SELECT count(*) FROM signal WHERE incident_id = (SELECT id FROM incident)`)
 	})
 }
 
@@ -865,7 +988,8 @@ func TestDigest(t *testing.T) {
 			t.Fatalf("digests = %q", r.sent.all())
 		}
 		r.want(1, `SELECT count(*) FROM signal WHERE digested_at IS NOT NULL AND device_id = 4`)
-		r.want(1, `SELECT count(*) FROM signal WHERE digested_at IS NOT NULL`)
+		r.want(1, `SELECT count(*) FROM signal WHERE digested_at IS NOT NULL AND device_id <> 2`)
+		r.want(3, `SELECT count(*) FROM signal WHERE digested_at = ? AND device_id = 2`, now.UnixMilli())
 
 		// An error does not stop the timer.
 		r.answers(1, errors.New("no"))
@@ -888,6 +1012,80 @@ func TestDigest(t *testing.T) {
 		if len(r.sent.all()) != 4 || strings.Contains(r.sent.all()[3].body, "\n") {
 			t.Errorf("digests = %q", r.sent.all())
 		}
+	})
+}
+
+func TestDigest_tellsOfSilentIncidents(t *testing.T) {
+	inBubble(t, func(t *testing.T, r *rig) {
+		r.opt.Registered = nil
+		r.start()
+		now := time.Now()
+		r.exec(`INSERT INTO device (id, name, first_seen, last_seen, learned_at) VALUES (4, 'done', 1, 1, 1)`)
+		r.exec(`UPDATE device SET muted_until = ? WHERE id = 2`, now.Add(5*day).UnixMilli())
+		r.answers(0, nil)
+		for id := range byte(4) {
+			if id != 2 {
+				r.record(query(id+1, fmt.Sprintf("d%d.com", id+1), now))
+				r.record(burst(id+1, now)...)
+			}
+		}
+		r.want(3, `SELECT count(*) FROM incident`)
+		r.want(6, `SELECT count(*) FROM signal WHERE state = 'escalated' AND digested_at IS NULL`)
+		r.exec(`UPDATE incident SET state = 'resolved' WHERE device_id = 4`)
+
+		r.answers(1, nil)
+		toHour(8)
+		sent := r.sent.all()
+		if len(sent) != 1 || sent[0].title != "2 unusual things on your network" ||
+			strings.Count(sent[0].body, "device 1: ") != 2 || strings.Count(sent[0].body, "\n") != 1 {
+			t.Fatalf("digests = %q", sent)
+		}
+		// Those of the muted device in silence; what the owner resolved needs none.
+		r.want(2, `SELECT count(*) FROM signal WHERE digested_at IS NOT NULL AND device_id = 1`)
+		r.want(2, `SELECT count(*) FROM signal WHERE digested_at IS NOT NULL AND device_id = 2`)
+		r.want(0, `SELECT count(*) FROM signal WHERE digested_at IS NOT NULL AND device_id = 4`)
+
+		// This one the incident's own message tells of.
+		r.record(query(1, "more.com", time.Now()))
+		r.want(time.Now().UnixMilli(), `SELECT digested_at FROM signal WHERE subject = 'more.com' AND state = 'escalated'`)
+		toHour(8)
+		r.want(int64(r.e.date(time.Now(), 0)), `SELECT CAST(value AS INTEGER) FROM setting WHERE key = ?`, keyDigestDay)
+		if len(r.sent.all()) != 1 {
+			t.Errorf("digests = %q", r.sent.all())
+		}
+	})
+}
+
+func TestDigest_failedMark(t *testing.T) {
+	inBubble(t, func(t *testing.T, r *rig) {
+		r.opt.Registered = nil
+		r.start()
+		r.record(query(1, "a.com", time.Now()))
+		r.exec(`CREATE TRIGGER broken BEFORE UPDATE ON setting BEGIN SELECT RAISE(ABORT, 'no'); END`)
+		toHour(8)
+		told := time.Now()
+		if len(r.sent.all()) != 1 {
+			t.Fatalf("digests = %q", r.sent.all())
+		}
+		r.want(0, `SELECT count(*) FROM signal WHERE digested_at IS NOT NULL`)
+
+		// Nothing new is told before that is stored, the next day neither.
+		r.record(query(1, "b.com", time.Now()))
+		toHour(8)
+		time.Sleep(digestRetry)
+		synctest.Wait()
+		if len(r.sent.all()) != 1 {
+			t.Fatalf("digests = %q", r.sent.all())
+		}
+		r.exec(`DROP TRIGGER broken`)
+		time.Sleep(digestRetry)
+		synctest.Wait()
+		r.want(told.UnixMilli(), `SELECT digested_at FROM signal WHERE subject = 'a.com'`)
+		sent := r.sent.all()
+		if len(sent) != 2 || sent[1].title != "1 unusual thing on your network" || !strings.HasPrefix(sent[1].body, "device 1: Asked for b") {
+			t.Errorf("digests = %q", sent)
+		}
+		r.want(2, `SELECT count(*) FROM signal WHERE digested_at IS NOT NULL`)
 	})
 }
 
@@ -1130,6 +1328,23 @@ func TestPrune(t *testing.T) {
 		time.Sleep(pruneEvery) // and again
 		synctest.Wait()
 		r.want(2, `SELECT count(*) FROM signal WHERE state = 'expired'`)
+	})
+}
+
+func TestPrune_domainAges(t *testing.T) {
+	inBubble(t, func(_ *testing.T, r *rig) {
+		r.opt.Registered = nil
+		now := time.Now()
+		old := now.Add(-90*day - time.Second).UnixMilli()
+		r.exec(`WITH RECURSIVE n (i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?)
+			INSERT INTO domain_age (domain, registered_at, checked_at) SELECT 'd' || i, 1, ? FROM n`, 2*pruneChunk+1, old)
+		r.exec(`INSERT INTO domain_age (domain, registered_at, checked_at) VALUES
+			('fresh.com', 1, ?2), ('open.com', 1, ?1), ('closed.com', NULL, ?1)`, old, now.Add(-90*day).UnixMilli())
+		r.exec(`INSERT INTO signal (device_id, kind, subject, state, first_seen, last_seen, closed_at) VALUES
+			(1, 'beacon', 'open.com', 'open', ?1, ?1, NULL), (1, 'beacon', 'closed.com', 'dismissed', ?1, ?1, ?1)`, now.UnixMilli())
+		r.start()
+		r.want(2, `SELECT count(*) FROM domain_age`)
+		r.want(2, `SELECT count(*) FROM domain_age WHERE domain IN ('fresh.com', 'open.com')`)
 	})
 }
 

@@ -71,6 +71,9 @@ type overviewBody struct {
 	Reasons           []string       `json:"reasons"`       // why detection is limited, in every state
 	OpenIncidents     []incidentBody `json:"openIncidents"` // the latest overviewIncidents
 	OpenIncidentCount int            `json:"openIncidentCount"`
+
+	OpenBehaviourIncidentCount int `json:"openBehaviourIncidentCount"` // those of kind behaviour
+
 	OpenDeviceCount   int            `json:"openDeviceCount"` // with an open incident
 	OpenSignalCount   int            `json:"openSignalCount"`
 	SignalDeviceCount int            `json:"signalDeviceCount"` // with an open signal
@@ -126,6 +129,7 @@ func (a api) overview(w http.ResponseWriter, r *http.Request) error {
 		return fmt.Errorf("count incidents: %w", err)
 	}
 	b.OpenIncidentCount, b.OpenDeviceCount, b.LastThreatAt = open, openDevices, nullTime(lastThreat)
+	b.OpenBehaviourIncidentCount = open - names // there are only the two kinds
 	if err := a.readBehaviour(ctx, &b, now); err != nil {
 		return err
 	}

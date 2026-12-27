@@ -56,6 +56,8 @@ export interface Overview {
   /** The latest 20. */
   openIncidents: Incident[];
   openIncidentCount: number;
+  /** Those of kind behaviour. */
+  openBehaviourIncidentCount: number;
   /** Devices with an open incident. */
   openDeviceCount: number;
   openSignalCount: number;

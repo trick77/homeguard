@@ -318,7 +318,7 @@ Go types:
 
 Go types:
 
-- `behaviour.digestSignal` (internal/behaviour): digestSignal is an open signal no digest told of yet.
+- `behaviour.digestSignal` (internal/behaviour): digestSignal is an open signal, or one of an open incident, that no message told of yet.
 - `behaviour.signal` (internal/behaviour): signal is one thing that stood out, as the engine passes it on.
 - `httpapi.signalBody` (internal/httpapi): signalBody is a signal with its device.
 

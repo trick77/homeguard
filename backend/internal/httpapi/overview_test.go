@@ -92,6 +92,29 @@ func TestOverview_states(t *testing.T) {
 	f.wantOverview("calm")
 }
 
+func TestOverview_countsBehaviourIncidentsApart(t *testing.T) {
+	f := signedIn(t)
+	f.exec(`INSERT INTO device (id, name, first_seen, last_seen) VALUES (1, 'laptop', 1, 1), (2, 'tv', 1, 1)`)
+	want := func(open, unusual int) {
+		t.Helper()
+		b := get[overviewBody](f, "overview")
+		if b.OpenIncidentCount != open || b.OpenBehaviourIncidentCount != unusual {
+			t.Errorf("%d open incidents, %d of behaviour, want %d and %d", b.OpenIncidentCount,
+				b.OpenBehaviourIncidentCount, open, unusual)
+		}
+	}
+	want(0, 0)
+	f.exec(`INSERT INTO incident (device_id, kind, indicator, class, state, count, first_seen, last_seen) VALUES
+		(1, 'list', 'bad.example', 'threat', 'open', 1, 1, 1), (1, 'behaviour', 'behaviour', 'threat', 'open', 1, 1, 1),
+		(2, 'behaviour', 'behaviour', 'threat', 'open', 1, 1, 1), (2, 'behaviour', 'behaviour', 'threat', 'resolved', 1, 1, 1)`)
+	want(3, 2)
+	// More than the answer lists, and all of them newer.
+	f.exec(`WITH RECURSIVE n (i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?)
+		INSERT INTO incident (device_id, kind, indicator, class, state, count, first_seen, last_seen)
+		SELECT 1, 'list', i || '.example', 'threat', 'open', 1, 2, 2 FROM n`, overviewIncidents)
+	want(overviewIncidents+3, 2)
+}
+
 func TestOverview_droppedThreats(t *testing.T) {
 	f := signedIn(t)
 	f.serveList(filter.Threat, "bad.example")

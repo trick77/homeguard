@@ -16,10 +16,12 @@ type signal struct {
 	id, deviceID  int64
 	kind, subject string
 	detail        string // JSON, see detail
-	first         int64  // unix ms
+	state         string
+	count         int   // 1: new
+	first, last   int64 // unix ms
 }
 
-// digestSignal is an open signal no digest told of yet.
+// digestSignal is an open signal, or one of an open incident, that no message told of yet.
 // Table: signal
 type digestSignal struct {
 	signal

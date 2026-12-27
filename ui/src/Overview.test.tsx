@@ -62,6 +62,7 @@ const calm: OverviewData = {
   reasons: [],
   openIncidents: [],
   openIncidentCount: 0,
+  openBehaviourIncidentCount: 0,
   openDeviceCount: 0,
   openSignalCount: 0,
   signalDeviceCount: 0,
@@ -218,6 +219,7 @@ test("alarm with unusual behaviour only", async () => {
     state: "alarm",
     openIncidents: [behaviour()],
     openIncidentCount: 1,
+    openBehaviourIncidentCount: 1,
     openDeviceCount: 1,
   });
   expect(
@@ -233,6 +235,7 @@ test("alarm with unusual behaviour only", async () => {
     state: "alarm",
     openIncidents: [behaviour(), behaviour({ id: 10, deviceId: 2 })],
     openIncidentCount: 2,
+    openBehaviourIncidentCount: 2,
     openDeviceCount: 2,
   });
   expect(
@@ -243,19 +246,21 @@ test("alarm with unusual behaviour only", async () => {
 test("alarm with unusual behaviour and known threats", async () => {
   const { unmount } = show({
     state: "alarm",
-    openIncidents: [behaviour(), incident({ deviceId: 2 })],
+    // The answer lists only the latest, the threat is not among them.
+    openIncidents: [behaviour(), behaviour({ id: 10, deviceId: 2 })],
     openIncidentCount: 3,
+    openBehaviourIncidentCount: 2,
     openDeviceCount: 3,
   });
   expect(await headline("3 devices need attention.")).toBeInTheDocument();
   unmount();
 
-  // On one device the latest decides, and only a list's incident is a threat
-  // with a name.
+  // On one device the known threat wins, although the other is newer.
   show({
     state: "alarm",
-    openIncidents: [incident({ lastSeen: minutesAgo(1) }), behaviour()],
+    openIncidents: [behaviour(), incident()],
     openIncidentCount: 2,
+    openBehaviourIncidentCount: 1,
     openDeviceCount: 1,
   });
   expect(
