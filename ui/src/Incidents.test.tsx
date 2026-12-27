@@ -1,0 +1,247 @@
+import {
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
+
+import type { Incident, IncidentDetail } from "./api";
+import { Incidents } from "./Incidents";
+
+const incident = (change: Partial<Incident> = {}): Incident => ({
+  id: 7,
+  deviceId: 4,
+  deviceName: "garden-camera",
+  deviceIp: "192.168.1.52",
+  indicator: "update-node7.invalid",
+  listId: 3,
+  listName: "Botnet control servers",
+  class: "threat",
+  state: "open",
+  count: 37,
+  firstSeen: new Date(2026, 11, 27, 21, 14).toISOString(),
+  lastSeen: new Date(2026, 11, 27, 21, 52).toISOString(),
+  muted: false,
+  ...change,
+});
+
+/** Keeps incidents and changes them as the real one would. */
+function stubBackend(incidents: Incident[]) {
+  const backend = {
+    incidents,
+    deliveries: [] as IncidentDetail["deliveries"],
+    lookups: [] as IncidentDetail["lookups"],
+    failing: false,
+    calls: [] as string[],
+  };
+  const change = (part: Partial<Incident>) => {
+    backend.incidents = backend.incidents.map((i) => ({ ...i, ...part }));
+    return new Response(null, { status: 204 });
+  };
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (path: string, init: RequestInit) => {
+      const call = `${init.method} ${path.replace("/api/v1/", "")}`;
+      backend.calls.push(init.body ? `${call} ${init.body as string}` : call);
+      const { incidents, deliveries, lookups } = backend;
+      if (init.method === "POST" && backend.failing)
+        return Response.json({ error: "database is locked" }, { status: 500 });
+      switch (call) {
+        case "GET incidents?state=open":
+        case "GET incidents?state=resolved": {
+          const state = call.split("=")[1];
+          return Response.json({
+            incidents: incidents.filter((i) => i.state === state),
+          });
+        }
+        case "GET incidents?state=all":
+          return Response.json({ incidents });
+        case "GET incidents/7":
+          return Response.json({ ...incidents[0], deliveries, lookups });
+        case "POST incidents/7/resolve":
+        case "POST incidents/7/allow":
+          return change({ state: "resolved" });
+        case "POST devices/4/mute":
+          return change({
+            muted:
+              (JSON.parse(init.body as string) as { hours: number }).hours > 0,
+          });
+        default:
+          return Response.json({ error: "not found" }, { status: 404 });
+      }
+    }),
+  );
+  return backend;
+}
+
+beforeEach(() => {
+  window.history.replaceState(null, "", "/incidents");
+});
+afterEach(() => {
+  window.history.replaceState(null, "", "/");
+  vi.unstubAllGlobals();
+});
+
+const press = async (name: string) => {
+  const button = await screen.findByRole("button", { name });
+  await waitFor(() => expect(button).toBeEnabled());
+  fireEvent.click(button);
+};
+
+test("the filter asks for its incidents", async () => {
+  const backend = stubBackend([
+    incident(),
+    incident({
+      id: 8,
+      deviceName: "",
+      indicator: "old.invalid",
+      state: "resolved",
+      muted: true,
+    }),
+  ]);
+  render(<Incidents />);
+  expect(screen.getByText("Loading …")).toBeInTheDocument();
+  expect(
+    await screen.findByRole("heading", { name: "1 open incident." }),
+  ).toBeInTheDocument();
+  expect(screen.getByText("blocked")).toHaveClass("bad");
+  expect(screen.queryByText("old.invalid")).not.toBeInTheDocument();
+
+  await press("Resolved");
+  const old = await screen.findByRole("row", { name: /old\.invalid/ });
+  expect(within(old).getByText("resolved")).toHaveClass("muted");
+  expect(within(old).getByText("muted")).toBeInTheDocument();
+  expect(screen.queryByText("update-node7.invalid")).not.toBeInTheDocument();
+
+  await press("All");
+  expect(
+    await screen.findByRole("heading", { name: "2 incidents." }),
+  ).toBeInTheDocument();
+  expect(backend.calls).toEqual([
+    "GET incidents?state=open",
+    "GET incidents?state=resolved",
+    "GET incidents?state=all",
+  ]);
+});
+
+test("empty lists say so", async () => {
+  stubBackend([]);
+  render(<Incidents />);
+  expect(await screen.findByText("No open incidents.")).toBeInTheDocument();
+  await press("Resolved");
+  expect(await screen.findByText("No incidents.")).toBeInTheDocument();
+});
+
+test("?id= opens the detail, of a resolved incident too", async () => {
+  window.history.replaceState(null, "", "/incidents?id=7");
+  const backend = stubBackend([incident({ state: "resolved" })]);
+  backend.lookups = [
+    {
+      ts: new Date(2026, 11, 27, 21, 52, 7).toISOString(),
+      name: "update-node7.invalid",
+      qtype: "AAAA",
+      result: "threat_blocked",
+      cached: false,
+      answerIp: "::",
+    },
+  ];
+  backend.deliveries = [
+    {
+      channel: "Phone",
+      state: "sent",
+      attempts: 1,
+      error: "",
+      at: new Date().toISOString(),
+    },
+    { channel: "Mail", state: "pending", attempts: 2, error: "", at: null },
+    {
+      channel: "Chat",
+      state: "failed",
+      attempts: 5,
+      error: "HTTP 403",
+      at: null,
+    },
+  ];
+  render(<Incidents />);
+  const lookup = within(await screen.findByRole("row", { name: /^21:52:07/ }));
+  expect(lookup.getByText("AAAA")).toBeInTheDocument();
+  expect(lookup.getByText("threat blocked")).toHaveClass("bad");
+  expect(lookup.getByText("::")).toBeInTheDocument();
+  expect(screen.getByText("sent")).toHaveClass("ok");
+  expect(screen.getByText("pending, 2 attempts")).toHaveClass("muted");
+  expect(screen.getByText("failed")).toHaveClass("warn");
+  expect(screen.getByText("HTTP 403")).toBeInTheDocument();
+  expect(
+    screen.queryByRole("button", { name: "Mark as resolved" }),
+  ).not.toBeInTheDocument();
+
+  await press("Details");
+  expect(screen.queryByText("AAAA")).not.toBeInTheDocument();
+});
+
+test("without a delivery the detail points to the settings", async () => {
+  stubBackend([incident()]);
+  render(<Incidents />);
+  await press("Details");
+  expect(
+    await screen.findByText(/No channel was notified\./),
+  ).toBeInTheDocument();
+  expect(screen.getByRole("link", { name: "Set up channels" })).toHaveAttribute(
+    "href",
+    "/settings",
+  );
+});
+
+test.each([
+  ["Mark as resolved", "POST incidents/7/resolve"],
+  ["Allow name", "POST incidents/7/allow"],
+])("%s takes the incident off the open list", async (name, call) => {
+  const backend = stubBackend([incident()]);
+  render(<Incidents />);
+  await press("Details");
+  await press(name);
+  expect(await screen.findByText("No open incidents.")).toBeInTheDocument();
+  expect(backend.calls).toContain(call);
+});
+
+test("mutes the device and unmutes it", async () => {
+  const backend = stubBackend([incident()]);
+  render(<Incidents />);
+  await press("Details");
+  await press("Mute device (24 h)");
+  // Both the detail and the list were asked again.
+  await press("Unmute device");
+  expect(await screen.findByText("muted")).toBeInTheDocument();
+  await screen.findByRole("button", { name: "Mute device (24 h)" });
+  await waitFor(() =>
+    expect(screen.queryByText("muted")).not.toBeInTheDocument(),
+  );
+  expect(backend.calls.filter((call) => call.startsWith("POST"))).toEqual([
+    'POST devices/4/mute {"hours":24}',
+    'POST devices/4/mute {"hours":0}',
+  ]);
+});
+
+test("a failed action says why and changes nothing", async () => {
+  const backend = stubBackend([incident()]);
+  backend.failing = true;
+  render(<Incidents />);
+  await press("Details");
+  await press("Mark as resolved");
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "database is locked",
+  );
+  expect(screen.getByText("blocked")).toBeInTheDocument();
+});
+
+test("a list that cannot be loaded says why", async () => {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () => Promise.reject(new TypeError("Failed to fetch"))),
+  );
+  render(<Incidents />);
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "Homeguard is not answering.",
+  );
+});
