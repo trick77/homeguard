@@ -73,14 +73,6 @@ func (a api) incidents(w http.ResponseWriter, r *http.Request) error {
 	return ok(w, incidentsBody{Incidents: is, Total: total})
 }
 
-type incidentDetail struct {
-	incidentBody
-	Lookups     []lookupEntry  `json:"lookups"`     // [] for kind behaviour
-	Signals     []signalBody   `json:"signals"`     // [] for kind list
-	Explanation *string        `json:"explanation"` // the model's, null without one and for kind list
-	Deliveries  []deliveryBody `json:"deliveries"`
-}
-
 func (a api) incident(w http.ResponseWriter, r *http.Request) error {
 	id, err := pathID(r)
 	if err != nil {
