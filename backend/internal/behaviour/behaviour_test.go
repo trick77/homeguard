@@ -1139,6 +1139,49 @@ func TestDigest_tellsOfSilentIncidents(t *testing.T) {
 	})
 }
 
+// What the digest told of still adds up to an incident, whose message does not repeat it.
+func TestDigest_thenAnIncident(t *testing.T) {
+	inBubble(t, func(t *testing.T, r *rig) {
+		r.opt.Registered = nil
+		r.start()
+		now := time.Now()
+		r.record(query(1, "a.com", now))
+		r.record(query(2, "b.com", now), query(2, "c.com", now))
+		toHour(8)
+		digested := time.Now().UnixMilli()
+		if sent := r.sent.all(); len(sent) != 1 || strings.Count(sent[0].body, "Asked for ") != 3 {
+			t.Fatalf("digests = %q", sent)
+		}
+
+		later := time.Now().Add(time.Hour)
+		r.record(burst(1, later)...)
+		r.record(burst(2, later)...)
+		r.wantSignals(1, "new_destination a.com escalated 1", "nx_burst  escalated 1")
+		r.want(2, `SELECT count(*) FROM signal WHERE incident_id = (SELECT id FROM incident WHERE device_id = 1)`)
+		r.want(3, `SELECT count(*) FROM signal WHERE incident_id = (SELECT id FROM incident WHERE device_id = 2)`)
+		r.want(3, `SELECT count(*) FROM signal WHERE kind = 'new_destination' AND digested_at = ?`, digested)
+		r.want(2, `SELECT count(*) FROM signal WHERE kind = 'nx_burst' AND digested_at IS NOT NULL`)
+		opened := r.opened.all()
+		if len(opened) != 2 {
+			t.Fatalf("incidents = %q", opened)
+		}
+		for i, more := range []string{"and 1 more from an earlier daily summary", "and 2 more from an earlier daily summary"} {
+			lines := strings.Split(opened[i].body, "\n")
+			if len(lines) != 2 || !strings.HasPrefix(lines[0], "Asked for 30 names") || lines[1] != more {
+				t.Errorf("incident %d = %q", i, opened[i])
+			}
+		}
+
+		// One that only comes again: the incident may let a message out, which has nothing to list.
+		r.record(burst(1, later.Add(25*time.Hour))...)
+		r.wantSignals(1, "new_destination a.com escalated 1", "nx_burst  escalated 2")
+		opened = r.opened.all()
+		if len(opened) != 3 || opened[2].body != "What an earlier message told of goes on." {
+			t.Errorf("incidents = %q", opened)
+		}
+	})
+}
+
 func TestDigest_failedMark(t *testing.T) {
 	inBubble(t, func(t *testing.T, r *rig) {
 		r.opt.Registered = nil

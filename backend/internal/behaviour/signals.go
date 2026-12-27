@@ -310,12 +310,12 @@ func (e *Engine) intoIncident(ctx context.Context, s signal) (incident int64, op
 		if err != nil {
 			return fmt.Errorf("read device name: %w", err)
 		}
-		lines := make([]string, len(picked))
-		for i, o := range picked {
-			lines[i] = plainReason(o)
+		text, err := incidentText(ctx, tx, picked)
+		if err != nil {
+			return fmt.Errorf("read what was told: %w", err)
 		}
 		var queued bool
-		incident, queued, err = e.opt.OpenIncident(ctx, tx, s.deviceID, "Unusual behaviour on "+device, body(lines),
+		incident, queued, err = e.opt.OpenIncident(ctx, tx, s.deviceID, "Unusual behaviour on "+device, text,
 			time.UnixMilli(s.last))
 		if err != nil {
 			return err
@@ -336,6 +336,33 @@ func (e *Engine) intoIncident(ctx context.Context, s signal) (incident int64, op
 		return 0, false, err
 	}
 	return incident, opened, nil
+}
+
+// incidentText lists the signals no message told of yet. The others are only counted: a signal is in one message at most.
+func incidentText(ctx context.Context, tx *sql.Tx, picked []signal) (string, error) {
+	var lines []string
+	earlier := 0
+	for _, o := range picked {
+		var told bool
+		if err := tx.QueryRowContext(ctx, `SELECT digested_at IS NOT NULL FROM signal WHERE id = ?`, o.id).
+			Scan(&told); err != nil {
+			return "", err
+		}
+		switch {
+		case !told:
+			lines = append(lines, plainReason(o))
+		case o.state == store.SignalOpen: // one of the incident already is nothing more, it only came again
+			earlier++
+		}
+	}
+	if len(lines) == 0 {
+		return "What an earlier message told of goes on.", nil
+	}
+	text := body(lines)
+	if earlier > 0 {
+		text += fmt.Sprintf("\nand %d more from an earlier daily summary", earlier)
+	}
+	return text, nil
 }
 
 // pick returns the signals that go into an incident because of s, none when they do not add up, and whether one is open.
