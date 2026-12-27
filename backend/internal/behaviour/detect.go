@@ -24,6 +24,8 @@ const (
 	windowCap = 4096
 	// beaconGap is how many median intervals of silence end a run of regular calls.
 	beaconGap = 3
+	// beaconRhythm is how many intervals a run needs to show a rhythm.
+	beaconRhythm = 3
 )
 
 // Level is how readily a signal is raised.
@@ -138,9 +140,15 @@ func Beacon(times []time.Time, t Thresholds) (BeaconResult, bool) {
 		return (median(run)-rhythm).Abs().Seconds() > t.BeaconVariation*rhythm.Seconds() ||
 			variation(run) > t.BeaconVariation
 	})
+	together := append(alike, latest[0])
+	// One interval cannot be irregular: a domain only ever asked for in pairs would pass as regular. So short runs count
+	// only along with one long enough to show a rhythm.
+	rhythmic := slices.ContainsFunc(together, func(run []time.Duration) bool { return len(run) >= beaconRhythm })
 	// All together first, only for the figures of the result: they tell more. An earlier run never hides the latest one.
-	if b, ok := beaconOf(append(alike, latest[0]), t); ok {
-		return b, true
+	if rhythmic {
+		if b, ok := beaconOf(together, t); ok {
+			return b, true
+		}
 	}
 	return beaconOf(latest, t)
 }
