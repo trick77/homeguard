@@ -393,6 +393,22 @@ func TestNewDestination_onlyForQuietDevices(t *testing.T) {
 	})
 }
 
+func TestPausedAndRewrittenAreIgnored(t *testing.T) {
+	inBubble(t, func(_ *testing.T, r *rig) {
+		r.start()
+		now := time.Now()
+		ad, threat, rewritten := query(1, "ads.com", now), query(1, "bad.com", now), query(1, "nas.com", now)
+		ad.Passed, threat.Passed, rewritten.Rewritten = event.AdBlocked, event.ThreatBlocked, true
+		// The last one is queued behind them: once it is through, they would be too.
+		r.record(ad, threat, rewritten, query(1, "new.com", now))
+		r.wantSignals(1, "new_destination new.com open 1")
+		time.Sleep(flushEvery)
+		synctest.Wait()
+		r.want(1, `SELECT count(*) FROM device_domain`)
+		r.want(1, `SELECT count(*) FROM device_domain WHERE domain = 'new.com'`)
+	})
+}
+
 func TestBeacon_onlyForNewDomains(t *testing.T) {
 	inBubble(t, func(_ *testing.T, r *rig) {
 		now := time.Now()
@@ -1452,6 +1468,47 @@ func TestPrune(t *testing.T) {
 		time.Sleep(pruneEvery) // and again
 		synctest.Wait()
 		r.want(2, `SELECT count(*) FROM signal WHERE state = 'expired'`)
+	})
+}
+
+func TestSetKeepSignals(t *testing.T) {
+	inBubble(t, func(_ *testing.T, r *rig) {
+		now := time.Now()
+		closed := func(id int, age time.Duration) {
+			r.exec(`INSERT INTO signal (id, device_id, kind, subject, state, first_seen, last_seen, closed_at)
+				VALUES (?, 1, 'beacon', ?1, 'dismissed', 1, 1, ?)`, id, now.Add(-age).UnixMilli())
+		}
+		prune := func() {
+			time.Sleep(pruneEvery)
+			synctest.Wait()
+		}
+		closed(1, 20*day)
+		closed(2, 40*day)
+		r.knows(1, now.Add(-40*day), "kept.com")
+		r.exec(`INSERT INTO normal (device_id, kind, subject, source, created_at, last_seen)
+			VALUES (1, 'beacon', 'a', 'learned', 1, ?)`, now.Add(-40*day).UnixMilli())
+		r.start()
+		r.want(2, `SELECT count(*) FROM signal`)
+
+		r.e.SetKeepSignals(30 * day)
+		r.e.SetKeepSignals(0)
+		r.e.SetKeepSignals(-day)
+		prune()
+		r.want(1, `SELECT count(*) FROM signal`)
+		r.want(1, `SELECT count(*) FROM signal WHERE id = 1`)
+		r.want(1, `SELECT count(*) FROM device_domain`)
+		r.want(1, `SELECT count(*) FROM normal`)
+
+		// Longer than the profile, which goes after 90 days all the same.
+		r.e.SetKeepSignals(180 * day)
+		closed(3, 120*day)
+		closed(4, 200*day)
+		r.knows(1, now.Add(-120*day), "gone.com")
+		prune()
+		r.want(2, `SELECT count(*) FROM signal`)
+		r.want(0, `SELECT count(*) FROM signal WHERE id = 4`)
+		r.want(1, `SELECT count(*) FROM device_domain`)
+		r.want(1, `SELECT count(*) FROM device_domain WHERE domain = 'kept.com'`)
 	})
 }
 

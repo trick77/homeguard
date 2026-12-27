@@ -1,4 +1,4 @@
-// Package incident turns threat-blocked queries into incidents, one per device and name, and a device's suspicious
+// Package incident turns queries for threats into incidents, one per device and name, and a device's suspicious
 // behaviour into one per device, and notifies the configured channels about them. Ads never raise one.
 package incident
 
@@ -100,10 +100,10 @@ func New(o Options) (*Tracker, error) {
 	}, nil
 }
 
-// Record queues a blocked threat for Run and ignores every other event. With a full queue the event is dropped: the
-// caller is answering a DNS query.
+// Record queues a threat for Run, blocked or let through by the pause, and ignores every other event. With a full queue
+// the event is dropped: the caller is answering a DNS query.
 func (t *Tracker) Record(e event.Event) {
-	if e.Result != event.ThreatBlocked {
+	if e.Result != event.ThreatBlocked && e.Passed != event.ThreatBlocked {
 		return
 	}
 	select {
@@ -254,9 +254,13 @@ func (t *Tracker) handle(ctx context.Context, e event.Event, now time.Time) erro
 			if device == "" {
 				device = e.Client.String()
 			}
-			return "Threat blocked on " + device,
-				fmt.Sprintf("%s asked for %s at %s. The name is on a threat list and was blocked.",
-					device, notify.Plain(e.Name, maxNameText), at.Local().Format(timeFormat))
+			title, body := "Threat blocked on ", "%s asked for %s at %s. The name is on a threat list and was blocked."
+			if e.Passed == event.ThreatBlocked {
+				title = "Threat not blocked on "
+				body = "%s asked for %s at %s. The name is on a threat list. It was not blocked: blocking was paused."
+			}
+			return title + device,
+				fmt.Sprintf(body, device, notify.Plain(e.Name, maxNameText), at.Local().Format(timeFormat))
 		})
 		return err
 	})
@@ -363,9 +367,10 @@ func (t *Tracker) checkStale(ctx context.Context, now time.Time) error {
 	return err
 }
 
+// staleLists leaves out pasted lists: they have no URL and are never downloaded.
 func staleLists(ctx context.Context, tx *sql.Tx, cutoff int64) ([]staleList, error) {
 	rows, err := tx.QueryContext(ctx, `SELECT id, url, updated_at FROM list
-		WHERE enabled = 1 AND stale_notified = 0 AND updated_at < ? ORDER BY id`, cutoff)
+		WHERE enabled = 1 AND stale_notified = 0 AND updated_at < ? AND url IS NOT NULL ORDER BY id`, cutoff)
 	if err != nil {
 		return nil, err
 	}
