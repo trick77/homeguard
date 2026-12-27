@@ -1,98 +1,115 @@
-import { useEffect, useState } from "react";
+import { type ComponentType, useEffect, useState } from "react";
 
-import { fetchStatus, type Status } from "./api/status";
+import {
+  errorMessage,
+  getAuthState,
+  getIncidents,
+  setOnUnauthorized,
+  signOut,
+} from "./api";
+import { Devices } from "./Devices";
+import { formatInteger } from "./format";
+import { Incidents } from "./Incidents";
 import { Lists } from "./Lists";
-import { LookupForm } from "./LookupForm";
+import { Overview } from "./Overview";
+import { Queries } from "./Queries";
+import { Link, type Path, paths, usePath } from "./router";
+import { Settings } from "./Settings";
+import { SetPassword, SignIn } from "./SignIn";
+import { Button, ErrorBox, usePoll } from "./ui";
 
 const pollEvery = 5_000;
-const number = new Intl.NumberFormat("de-CH");
-const percent = new Intl.NumberFormat("de-CH", {
-  style: "percent",
-  maximumFractionDigits: 1,
-});
+
+const views: Record<Path, { title: string; View: ComponentType }> = {
+  "/": { title: "Overview", View: Overview },
+  "/incidents": { title: "Incidents", View: Incidents },
+  "/queries": { title: "Queries", View: Queries },
+  "/devices": { title: "Devices", View: Devices },
+  "/lists": { title: "Lists", View: Lists },
+  "/settings": { title: "Settings", View: Settings },
+};
 
 export function App() {
-  const [status, setStatus] = useState<Status>();
-  const [failed, setFailed] = useState(false);
+  // The server alone says who is signed in: signing in or out and a 401 only
+  // ask it again.
+  const { data: auth, error, reload } = usePoll(getAuthState, pollEvery);
 
   useEffect(() => {
-    const controller = new AbortController();
-    let timer: number | undefined;
-    // The next round starts after the last one ended, failed or not.
-    const poll = async () => {
-      try {
-        setStatus(await fetchStatus(controller.signal));
-        setFailed(false);
-      } catch {
-        if (!controller.signal.aborted) setFailed(true);
-      }
-      if (!controller.signal.aborted)
-        timer = window.setTimeout(() => void poll(), pollEvery);
-    };
-    void poll();
-    return () => {
-      controller.abort();
-      window.clearTimeout(timer);
-    };
-  }, []);
+    setOnUnauthorized(reload);
+    return () => setOnUnauthorized(undefined);
+  }, [reload]);
 
+  const unreachable = error && (
+    <ErrorBox>Homeguard is not answering. Trying again.</ErrorBox>
+  );
+
+  if (auth?.setup && auth.signedIn)
+    return (
+      <>
+        <TopBar onSignedOut={reload} />
+        <main className="page">
+          {unreachable}
+          <View />
+        </main>
+      </>
+    );
   return (
-    <main className="mx-auto grid max-w-3xl gap-10 px-5 py-10">
-      <header className="flex items-baseline justify-between gap-4">
-        <h1 className="text-2xl font-semibold">Homeguard</h1>
-        {status && (
-          <p className="text-sm text-stone-500 dark:text-stone-400">
-            Version {status.version}
-          </p>
-        )}
-      </header>
-      {failed && (
-        <p
-          role="alert"
-          className="rounded-md bg-red-100 px-4 py-3 text-red-900 dark:bg-red-950 dark:text-red-200"
-        >
-          Backend nicht erreichbar.
-        </p>
-      )}
-      {status ? (
-        <>
-          <Counters status={status} />
-          <LookupForm />
-          <Lists lists={status.lists} />
-        </>
-      ) : (
-        !failed && <p>Lädt …</p>
-      )}
+    <main className="page">
+      {unreachable}
+      {!auth && !error && <p className="text-muted">Loading</p>}
+      {auth &&
+        (auth.setup ? (
+          <SignIn onDone={reload} />
+        ) : (
+          <SetPassword onDone={reload} />
+        ))}
     </main>
   );
 }
 
-function Counters({ status }: { status: Status }) {
-  const share = status.queries ? status.blocked / status.queries : 0;
-  const rows = [
-    ["Anfragen", number.format(status.queries)],
-    [
-      "Blockiert",
-      `${number.format(status.blocked)} (${percent.format(share)})`,
-    ],
-    ["Aus dem Cache", number.format(status.cached)],
-    ["Ohne Antwort", number.format(status.failed)],
-  ];
+function View() {
+  const { View } = views[usePath()];
+  return <View />;
+}
+
+function TopBar({ onSignedOut }: { onSignedOut: () => void }) {
+  const { data: open } = usePoll(
+    (signal) => getIncidents("open", signal),
+    pollEvery,
+  );
+  const [problem, setProblem] = useState<string>();
+
+  async function leave() {
+    try {
+      await signOut();
+      onSignedOut();
+    } catch (error) {
+      setProblem(errorMessage(error));
+    }
+  }
+
   return (
-    <section aria-labelledby="counters" className="grid gap-3">
-      <h2 id="counters" className="font-semibold">
-        Seit {new Date(status.startedAt).toLocaleString("de-CH")}
-      </h2>
-      <dl className="grid grid-cols-2 gap-x-6 gap-y-5 sm:grid-cols-4">
-        {rows.map(([label, value]) => (
-          <div key={label}>
-            <dt className="text-sm text-stone-500 dark:text-stone-400">
-              {label}
-            </dt>
-            <dd className="text-xl tabular-nums">{value}</dd>
-          </div>
-        ))}
-      </dl>
-    </section>
+    <>
+      <header className="topbar">
+        <div className="wordmark">Homeguard</div>
+        <nav aria-label="Main menu">
+          {paths.map((path) => (
+            <Link key={path} to={path}>
+              {views[path].title}{" "}
+              {path === "/incidents" && !!open?.length && (
+                <span className="badge">
+                  {formatInteger(open.length)}{" "}
+                  <span className="sr-only">open</span>
+                </span>
+              )}
+            </Link>
+          ))}
+        </nav>
+        <Button variant="plain" onClick={() => void leave()}>
+          Sign out
+        </Button>
+      </header>
+      {problem && <ErrorBox>Signing out failed. {problem}</ErrorBox>}
+    </>
   );
 }
