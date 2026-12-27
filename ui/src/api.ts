@@ -1,5 +1,11 @@
 export type Result = "allowed" | "ad_blocked" | "threat_blocked";
-export type ListClass = "ads" | "threat";
+/** allow: exceptions from the lists of ads, never from those of threats. */
+export type ListClass = "ads" | "threat" | "allow";
+/**
+ * Why a query got another answer than usual. paused: a list would have blocked
+ * it. rewritten: the owner's own answer.
+ */
+export type QueryNote = "" | "paused" | "rewritten";
 
 export interface AuthState {
   /** A password exists. */
@@ -8,7 +14,7 @@ export interface AuthState {
 }
 
 export interface Check {
-  id: "names" | "lists" | "upstream" | "behaviour";
+  id: "blocking" | "names" | "lists" | "upstream" | "rate_limit" | "behaviour";
   state: "ok" | "warn" | "bad";
   text: string;
 }
@@ -39,7 +45,7 @@ export interface TopDevice {
 
 export interface TopBlocked {
   name: string;
-  class: ListClass;
+  class: Exclude<ListClass, "allow">;
   count: number;
 }
 
@@ -70,7 +76,9 @@ export interface Summary {
 }
 
 export interface Overview {
-  state: "calm" | "degraded" | "notice" | "alarm";
+  state: "calm" | "paused" | "degraded" | "notice" | "alarm";
+  /** null: blocking is on. */
+  pausedUntil: string | null;
   checks: Check[];
   /** Why detection is limited, in the alarm state too. */
   reasons: string[];
@@ -139,6 +147,7 @@ export interface IncidentLookup {
   result: Result;
   cached: boolean;
   answerIp: string;
+  note: QueryNote;
 }
 
 export interface Delivery {
@@ -259,6 +268,7 @@ export interface Query {
   rule: string;
   answerIp: string;
   durationMs: number;
+  note: QueryNote;
 }
 
 export interface QueryFilter {
@@ -306,13 +316,58 @@ export interface BlockList {
   catalogId: string | null;
   name: string;
   description: string;
+  /** "" for a pasted one. */
   url: string;
+  /** Its content was given, so it is never downloaded. */
+  pasted: boolean;
   class: ListClass;
   enabled: boolean;
   recommended: boolean;
   rules: number;
   updatedAt: string | null;
   error: string;
+}
+
+/** A list of the owner's own; without a name it gets a derived one. */
+export type NewList = { class: ListClass; name?: string } & (
+  { url: string } | { content: string }
+);
+
+export interface Pause {
+  /** null: not paused. */
+  until: string | null;
+}
+
+export type PauseMinutes = 5 | 30 | 60 | 1440;
+
+export interface DnsSettings {
+  /** Queries per second and client; 0: no limit. */
+  rateLimit: number;
+  /** Addresses and networks. */
+  rateLimitExempt: string[];
+  /** Entries; 0: no cache. */
+  cacheSize: number;
+  /** In seconds, like the maximum. */
+  cacheMinTtl: number;
+  cacheMaxTtl: number;
+  /** Serve an expired answer while it is refreshed. */
+  cacheOptimistic: boolean;
+  keepQueriesDays: number;
+  /** Of hourly counters and closed signals. */
+  keepHistoryDays: number;
+}
+
+export interface Dns extends DnsSettings {
+  /** About how many the query log holds. */
+  queryRows: number;
+}
+
+export interface Rewrite {
+  id: number;
+  /** A name, or *.name for all below it. */
+  domain: string;
+  /** An address or a name. */
+  answer: string;
 }
 
 export interface Rules {
@@ -341,6 +396,8 @@ export interface DomainLookup {
   rule: string;
   source: string;
   class: "" | ListClass;
+  /** The owner's answers, which come before all of the above; [] for none. */
+  rewrite: string[];
 }
 
 /** An answer other than 2xx, with the server's message. */
@@ -519,11 +576,21 @@ export const getLists = (signal?: AbortSignal) =>
 export const setListEnabled = (id: number, enabled: boolean) =>
   request<void>(`lists/${id}`, { method: "PUT", body: { enabled } });
 
-export const addList = (url: string, listClass: ListClass) =>
-  request<BlockList>("lists", {
-    method: "POST",
-    body: { url, class: listClass },
-  });
+/** Own lists only, like the two below; "" restores the derived name. */
+export const renameList = (id: number, name: string) =>
+  request<void>(`lists/${id}`, { method: "PUT", body: { name } });
+
+/** Pasted lists only. */
+export const getListContent = (id: number, signal?: AbortSignal) =>
+  request<{ content: string }>(`lists/${id}/content`, { signal }).then(
+    (body) => body.content,
+  );
+
+export const setListContent = (id: number, content: string) =>
+  request<void>(`lists/${id}`, { method: "PUT", body: { content } });
+
+export const addList = (list: NewList) =>
+  request<BlockList>("lists", { method: "POST", body: list });
 
 /** Own lists only (catalogId null). */
 export const deleteList = (id: number) =>
@@ -534,6 +601,56 @@ export const getRules = (signal?: AbortSignal) =>
 
 export const putRules = ({ allow, block }: Rules) =>
   request<void>("rules", { method: "PUT", body: { allow, block } });
+
+export const getRewrites = (signal?: AbortSignal) =>
+  request<{ rewrites: Rewrite[] }>("rewrites", { signal }).then(
+    (body) => body.rewrites,
+  );
+
+export const addRewrite = (domain: string, answer: string) =>
+  request<Rewrite>("rewrites", { method: "POST", body: { domain, answer } });
+
+export const deleteRewrite = (id: number) =>
+  request<void>(`rewrites/${id}`, { method: "DELETE" });
+
+export const getPause = (signal?: AbortSignal) =>
+  request<Pause>("pause", { signal });
+
+export const pauseBlocking = (minutes: PauseMinutes) =>
+  request<Pause>("pause", { method: "PUT", body: { minutes } });
+
+export const resumeBlocking = () =>
+  request<Pause>("pause", { method: "DELETE" });
+
+export const getDns = (signal?: AbortSignal) => request<Dns>("dns", { signal });
+
+/** Answers the stored settings. */
+export const setDns = ({
+  rateLimit,
+  rateLimitExempt,
+  cacheSize,
+  cacheMinTtl,
+  cacheMaxTtl,
+  cacheOptimistic,
+  keepQueriesDays,
+  keepHistoryDays,
+}: DnsSettings) =>
+  request<Dns>("dns", {
+    method: "PUT",
+    body: {
+      rateLimit,
+      rateLimitExempt,
+      cacheSize,
+      cacheMinTtl,
+      cacheMaxTtl,
+      cacheOptimistic,
+      keepQueriesDays,
+      keepHistoryDays,
+    },
+  });
+
+export const clearCache = () =>
+  request<void>("dns/cache/clear", { method: "POST" });
 
 export const getChannels = (signal?: AbortSignal) =>
   request<{ channels: Channel[] }>("channels", { signal }).then(

@@ -8,6 +8,7 @@ import {
   formatPercent,
   formatRelative,
   formatTime,
+  formatUntil,
 } from "./format";
 
 // Local time, so the tests hold in every time zone.
@@ -45,6 +46,11 @@ test("date and time", () => {
   expect(formatTime(now.toISOString())).toBe("21:55:08");
   const older = new Date(2025, 0, 2, 0, 4);
   expect(formatDateTime(older.toISOString(), now)).toBe("2 Jan 2025 00:04");
+});
+
+test("until", () => {
+  expect(formatUntil(ago(-3_600), now)).toBe("22:55");
+  expect(formatUntil(ago(-86_400), now)).toBe("28 Dec 21:55");
 });
 
 test("relative time", () => {

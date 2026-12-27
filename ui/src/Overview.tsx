@@ -29,11 +29,13 @@ import {
   Pill,
   Section,
   type State,
+  usePauseChanged,
   usePoll,
 } from "./ui";
 
 export function Overview() {
-  const { data, error } = usePoll(getOverview, 5_000);
+  const { data, error, reload } = usePoll(getOverview, 5_000);
+  usePauseChanged(reload);
   const problem = error && <ErrorBox>{errorMessage(error)}</ErrorBox>;
   if (!data)
     return (
@@ -103,6 +105,12 @@ function headline(data: OverviewData): {
         title: "No anomalies detected.",
         sub: `${sinceThreat(data.lastThreatAt)} ${listsSentence(data.lists)}.`,
         state: "ok",
+      };
+    case "paused":
+      return {
+        title: "Blocking is paused.",
+        sub: "Every name is answered. Detection goes on and threats are still reported.",
+        state: "warn",
       };
     case "degraded":
       return {
@@ -190,11 +198,12 @@ function Checks({ checks }: { checks: Check[] }) {
   return (
     <section aria-label="What is checked" className="mt-7">
       <Panel>
-        <ul className="grid text-sm md:grid-flow-col md:auto-cols-fr">
+        {/* The lines between them are the background in the gaps. */}
+        <ul className="grid gap-px bg-border-soft text-sm md:grid-cols-2 lg:grid-cols-3">
           {checks.map((check) => (
             <li
               key={check.id}
-              className="flex min-w-0 gap-2.5 border-border-soft px-[22px] py-4 not-first:border-t md:not-first:border-t-0 md:not-first:border-l"
+              className="flex min-w-0 gap-2.5 bg-panel px-[22px] py-4"
             >
               <span className={`dot mt-[7px] ${check.state}`} aria-hidden />
               <span className="min-w-0">{check.text}</span>

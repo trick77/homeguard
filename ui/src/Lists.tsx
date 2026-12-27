@@ -1,17 +1,30 @@
-import { type FormEvent, useEffect, useState } from "react";
+import {
+  type ChangeEvent,
+  type FormEvent,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
 
 import {
   addList,
+  addRewrite,
   type BlockList,
   deleteList,
+  deleteRewrite,
   type DomainLookup,
   errorMessage,
+  getListContent,
   getLists,
+  getRewrites,
   getRules,
   type ListClass,
   lookUpDomain,
   putRules,
+  renameList,
+  type Rewrite,
   type Rules,
+  setListContent,
   setListEnabled,
 } from "./api";
 import {
@@ -30,8 +43,10 @@ import {
   Problem,
   Remove,
   Section,
+  Seg,
   stamped,
   Switch,
+  TextArea,
   TextField,
   useAction,
   usePoll,
@@ -43,7 +58,18 @@ const pollEvery = 10_000;
 const classNames: Record<ListClass, string> = {
   threat: "Threat",
   ads: "Ads & tracking",
+  allow: "Exceptions",
 };
+
+/** What the server takes of a pasted list. */
+const maxContentBytes = 2 * 1024 * 1024;
+
+/** What is wrong with a pasted list, if anything. */
+function contentProblem(content: string): string | undefined {
+  if (!content.trim()) return "Paste the list or choose a file.";
+  if (new Blob([content.trim()]).size > maxContentBytes)
+    return "The list is larger than 2 MiB.";
+}
 
 const count = (n: number, noun: string, format = formatInteger) =>
   `${format(n)} ${noun}${n === 1 ? "" : "s"}`;
@@ -56,6 +82,8 @@ export function Lists() {
   const enabling = useAction();
   const lists = data?.value;
   const on = lists?.filter((list) => list.enabled) ?? [];
+  // A list of exceptions alone blocks nothing.
+  const blocking = on.some((list) => list.class !== "allow");
   const recommended = lists?.filter((list) => list.recommended) ?? [];
 
   async function enableRecommended() {
@@ -97,7 +125,7 @@ export function Lists() {
       {error && <ErrorBox>{errorMessage(error)}</ErrorBox>}
       {!lists ? (
         <PageHead title="Lists" sub={error ? undefined : "Loading …"} />
-      ) : on.length ? (
+      ) : blocking ? (
         <PageHead
           title={`${count(on.length, "list")} on, ${count(
             on.reduce((sum, list) => sum + list.rules, 0),
@@ -108,12 +136,12 @@ export function Lists() {
         />
       ) : (
         <PageHead
-          title="No list is on."
+          title={on.length ? "Only exceptions are on." : "No list is on."}
           state="warn"
           sub="Nothing is blocked and no threat can be detected."
         />
       )}
-      {lists && !on.length && recommended.length > 0 && (
+      {lists && !blocking && recommended.length > 0 && (
         <Panel padded className="mt-7">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <p>Start with the recommended lists.</p>
@@ -136,13 +164,25 @@ export function Lists() {
           <Section title="Ads & tracking" lead="Blocked silently.">
             {rows("ads")}
           </Section>
+          <Section
+            title="Exceptions"
+            lead="Names on these lists are never blocked as ads. Threat lists still apply."
+          >
+            {rows("allow")}
+          </Section>
         </>
       )}
-      <Section title="Own lists" lead="Add a list by URL.">
+      <Section title="Own lists" lead="Add a list by URL, or paste one.">
         <AddList onDone={reload} />
       </Section>
       <Section title="Own domains" lead="Each entry covers its subdomains too.">
         <OwnDomains />
+      </Section>
+      <Section
+        title="Rewrites"
+        lead="Answer a name yourself. *.name covers everything below it."
+      >
+        <Rewrites />
       </Section>
       <Section title="Check a name" lead="See what happens to a domain.">
         <CheckName />
@@ -163,6 +203,28 @@ function ListRow({
   const action = useAction();
   const own = list.catalogId === null;
   const { name } = list;
+  const [editing, setEditing] = useState<"name" | "content">();
+  const opener = useRef<HTMLButtonElement>(null);
+
+  const editButton = (what: "name" | "content", label: string) => (
+    <Button
+      variant="plain"
+      aria-label={`${label} ${name}`}
+      aria-expanded={editing === what}
+      onClick={(event) => {
+        opener.current = event.currentTarget;
+        setEditing(editing === what ? undefined : what);
+      }}
+    >
+      {label}
+    </Button>
+  );
+  const edited = (changed: boolean) => {
+    setEditing(undefined);
+    // The field that had the focus is gone.
+    opener.current?.focus();
+    if (changed) reload();
+  };
   const toggle = useSwitch(list.enabled, at, action, {
     send: (enabled) => setListEnabled(list.id, enabled),
     onDone: reload,
@@ -187,11 +249,15 @@ function ListRow({
         {list.description && (
           <p className="text-[13px] text-muted">{list.description}</p>
         )}
-        {!own && <p className="mono name">{host(list.url)}</p>}
+        {/* A derived name begins with the host. */}
+        {(list.pasted || !own || !name.startsWith(host(list.url))) && (
+          <p className="mono name">{list.pasted ? "Pasted" : host(list.url)}</p>
+        )}
         {list.error && (
           <p className="name text-[13px] text-ochre">
-            Last download failed: {list.error}
-            {toggle.checked && list.updatedAt && (
+            {!list.pasted && "Last download failed: "}
+            {list.error}
+            {!list.pasted && toggle.checked && list.updatedAt && (
               <>
                 {/[.!?]$/.test(list.error) ? " " : ". "}
                 The copy from {formatDateTime(list.updatedAt)} stays active.
@@ -200,7 +266,9 @@ function ListRow({
           </p>
         )}
         {own && (
-          <div className="mt-1.5">
+          <div className="mt-1.5 flex flex-wrap items-center gap-2">
+            {editButton("name", "Rename")}
+            {list.pasted && editButton("content", "Edit")}
             <Remove
               name={name}
               question="Remove this list?"
@@ -221,12 +289,142 @@ function ListRow({
         </span>
         <span className="sm:w-44 sm:text-right">
           {list.updatedAt
-            ? `Updated ${formatRelative(list.updatedAt)}`
-            : "Not loaded yet"}
+            ? `${list.pasted ? "Changed" : "Updated"} ${formatRelative(list.updatedAt)}`
+            : !list.pasted && "Not loaded yet"}
         </span>
       </div>
+      {editing === "name" && <RenameList list={list} onDone={edited} />}
+      {editing === "content" && <EditList list={list} onDone={edited} />}
       <Problem of={action} />
     </li>
+  );
+}
+
+interface EditProps {
+  list: BlockList;
+  onDone: (changed: boolean) => void;
+}
+
+function RenameList({ list, onDone }: EditProps) {
+  const action = useAction();
+  const [name, setName] = useState(list.name);
+
+  async function submit(event: FormEvent) {
+    event.preventDefault();
+    const next = name.trim();
+    // A derived name must not become a fixed one unasked.
+    if (next === list.name) return onDone(false);
+    if (await action.run(() => renameList(list.id, next))) onDone(true);
+  }
+
+  return (
+    <form
+      noValidate
+      className="form basis-full"
+      onSubmit={(event) => void submit(event)}
+    >
+      <TextField
+        label="New name, empty for the automatic one"
+        autoFocus
+        value={name}
+        onChange={setName}
+      />
+      <SaveOrCancel busy={action.busy} onCancel={() => onDone(false)} />
+      <Problem of={action} />
+    </form>
+  );
+}
+
+function EditList({ list, onDone }: EditProps) {
+  const action = useAction();
+  const [content, setContent] = useState<string>();
+  const [loadError, setLoadError] = useState<string>();
+
+  useEffect(() => {
+    const controller = new AbortController();
+    const { signal } = controller;
+    getListContent(list.id, signal).then(
+      (loaded) => {
+        if (!signal.aborted) setContent(loaded);
+      },
+      (error) => {
+        if (!signal.aborted) setLoadError(errorMessage(error));
+      },
+    );
+    return () => controller.abort();
+  }, [list.id]);
+
+  if (content === undefined)
+    return (
+      <div className="basis-full">
+        {loadError ? (
+          <ErrorBox>{loadError}</ErrorBox>
+        ) : (
+          <p className="text-[13px] text-muted">Loading …</p>
+        )}
+      </div>
+    );
+
+  async function submit(event: FormEvent) {
+    event.preventDefault();
+    const problem = contentProblem(content!);
+    if (problem) return action.fail(problem);
+    if (await action.run(() => setListContent(list.id, content!))) onDone(true);
+  }
+
+  return (
+    <form
+      noValidate
+      className="form basis-full"
+      onSubmit={(event) => void submit(event)}
+    >
+      <ContentField autoFocus value={content} onChange={setContent} />
+      <SaveOrCancel busy={action.busy} onCancel={() => onDone(false)} />
+      <Problem of={action} />
+    </form>
+  );
+}
+
+function SaveOrCancel({
+  busy,
+  onCancel,
+}: {
+  busy: boolean;
+  onCancel: () => void;
+}) {
+  return (
+    <>
+      <Button type="submit" variant="primary" disabled={busy}>
+        Save
+      </Button>
+      <Button disabled={busy} onClick={onCancel}>
+        Cancel
+      </Button>
+    </>
+  );
+}
+
+/** A pasted list's text, on lines of its own in a form. */
+function ContentField({
+  value,
+  onChange,
+  autoFocus,
+}: {
+  value: string;
+  onChange: (value: string) => void;
+  autoFocus?: boolean;
+}) {
+  return (
+    <label className="field-label basis-full">
+      List, one entry per line
+      <TextArea
+        rows={8}
+        autoFocus={autoFocus}
+        placeholder={"ads.example\n||tracker.example^"}
+        value={value}
+        onChange={onChange}
+      />
+    </label>
   );
 }
 
@@ -234,21 +432,52 @@ function host(url: string): string {
   return URL.parse(url)?.host || url;
 }
 
+const sources = [
+  { value: "url", label: "From a URL" },
+  { value: "content", label: "Paste or upload" },
+] as const;
+
 function AddList({ onDone }: { onDone: () => void }) {
   const action = useAction();
+  const [source, setSource] = useState<"url" | "content">("url");
   const [url, setUrl] = useState("");
+  const [content, setContent] = useState("");
+  const [name, setName] = useState("");
   const [listClass, setListClass] = useState<ListClass>("threat");
 
   async function submit(event: FormEvent) {
     event.preventDefault();
     const address = url.trim();
-    if (!/^https?:\/\/\S+$/i.test(address))
-      return action.fail(
-        "Enter an address that starts with http:// or https://.",
-      );
-    if (!(await action.run(() => addList(address, listClass)))) return;
+    const problem =
+      source === "content"
+        ? contentProblem(content)
+        : /^https?:\/\/\S+$/i.test(address)
+          ? undefined
+          : "Enter an address that starts with http:// or https://.";
+    if (problem) return action.fail(problem);
+    const added = await action.run(() =>
+      addList({
+        ...(source === "content" ? { content } : { url: address }),
+        class: listClass,
+        ...(name.trim() && { name: name.trim() }),
+      }),
+    );
+    if (!added) return;
     setUrl("");
+    setContent("");
+    setName("");
     onDone();
+  }
+
+  async function choose(event: ChangeEvent<HTMLInputElement>) {
+    const input = event.currentTarget;
+    const file = input.files?.[0];
+    if (!file) return;
+    if (file.size > maxContentBytes)
+      action.fail("The file is larger than 2 MiB.");
+    else await action.run(async () => setContent(await file.text()));
+    // Else the same file cannot be chosen again.
+    input.value = "";
   }
 
   return (
@@ -258,12 +487,43 @@ function AddList({ onDone }: { onDone: () => void }) {
         className="form"
         onSubmit={(event) => void submit(event)}
       >
-        <TextField
-          label="URL"
-          value={url}
-          onChange={setUrl}
-          placeholder="https://lists.example/my-list.txt"
-        />
+        <div className="basis-full">
+          <Seg
+            label="Source"
+            options={sources}
+            value={source}
+            onChange={(next) => {
+              setSource(next);
+              // It was about the field that goes.
+              action.fail(undefined);
+            }}
+          />
+        </div>
+        {source === "url" ? (
+          <TextField
+            label="URL"
+            value={url}
+            onChange={setUrl}
+            placeholder="https://lists.example/my-list.txt"
+          />
+        ) : (
+          <>
+            <ContentField value={content} onChange={setContent} />
+            <div className="flex basis-full flex-wrap items-center gap-x-3 gap-y-1 text-[13px] text-muted">
+              <label className="btn relative cursor-pointer text-ink focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-accent-strong">
+                Choose file
+                <input
+                  type="file"
+                  className="sr-only"
+                  accept=".txt,.list,.hosts,text/plain"
+                  onChange={(event) => void choose(event)}
+                />
+              </label>
+              Fills the field above, up to 2 MiB.
+            </div>
+          </>
+        )}
+        <TextField label="Name (optional)" value={name} onChange={setName} />
         <label className="field-label">
           Class
           <select
@@ -273,6 +533,7 @@ function AddList({ onDone }: { onDone: () => void }) {
           >
             <option value="threat">{classNames.threat}</option>
             <option value="ads">{classNames.ads}</option>
+            <option value="allow">{classNames.allow}</option>
           </select>
         </label>
         <Button type="submit" variant="primary" disabled={action.busy}>
@@ -441,6 +702,124 @@ function DomainPanel({
   );
 }
 
+function Rewrites() {
+  const { data, error, reload } = usePoll(getRewrites, pollEvery);
+  return (
+    <div className="grid gap-4">
+      {error && <ErrorBox>{errorMessage(error)}</ErrorBox>}
+      {!data && !error && <p className="text-muted">Loading …</p>}
+      {data && (
+        <Panel>
+          {data.length ? (
+            <div className="table-scroll">
+              <table className="t">
+                <thead>
+                  <tr>
+                    <th>Name</th>
+                    <th>Answer</th>
+                    <th aria-label="Remove" />
+                  </tr>
+                </thead>
+                <tbody>
+                  {data.map((rewrite) => (
+                    <RewriteRow
+                      key={rewrite.id}
+                      rewrite={rewrite}
+                      reload={reload}
+                    />
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          ) : (
+            <Empty>No rewrite yet.</Empty>
+          )}
+        </Panel>
+      )}
+      <AddRewrite onDone={reload} />
+    </div>
+  );
+}
+
+function RewriteRow({
+  rewrite: { id, domain, answer },
+  reload,
+}: {
+  rewrite: Rewrite;
+  reload: () => void;
+}) {
+  const action = useAction();
+  return (
+    <tr>
+      <td>
+        <span className="name">{domain}</span>
+      </td>
+      <td>
+        <span className="name">{answer}</span>
+      </td>
+      <td className="text-right">
+        <Remove
+          name={`${domain} to ${answer}`}
+          question="Remove this rewrite?"
+          busy={action.busy}
+          onRemove={async () => {
+            const done = await action.run(() => deleteRewrite(id));
+            if (done) reload();
+            return done;
+          }}
+        />
+        <Problem of={action} />
+      </td>
+    </tr>
+  );
+}
+
+function AddRewrite({ onDone }: { onDone: () => void }) {
+  const action = useAction();
+  const [domain, setDomain] = useState("");
+  const [answer, setAnswer] = useState("");
+
+  async function submit(event: FormEvent) {
+    event.preventDefault();
+    const [from, to] = [domain.trim(), answer.trim()];
+    if (!from || !to) return action.fail("Enter a name and an answer.");
+    if (!(await action.run(() => addRewrite(from, to)))) return;
+    setDomain("");
+    setAnswer("");
+    onDone();
+  }
+
+  return (
+    <Panel padded>
+      <form
+        noValidate
+        className="form"
+        onSubmit={(event) => void submit(event)}
+      >
+        <TextField
+          label="Name"
+          value={domain}
+          onChange={setDomain}
+          placeholder="nas.home.example"
+        />
+        <TextField
+          label="Answer: an IPv4 or IPv6 address, or a name"
+          value={answer}
+          onChange={setAnswer}
+          placeholder="192.168.1.10"
+        />
+        <Button type="submit" disabled={action.busy}>
+          Add rewrite
+        </Button>
+      </form>
+      <Problem of={action} />
+      <p className="note">
+        A rewritten name answers only what is set here; it wins over every list.
+      </p>
+    </Panel>
+  );
+}
+
 function CheckName() {
   const action = useAction();
   const [text, setText] = useState("");
@@ -475,7 +854,7 @@ function CheckName() {
         {result && (
           <p className="mt-4 flex flex-wrap items-center gap-x-3 gap-y-1">
             <span className="name min-w-0">{verdict(result)}</span>
-            {result.blocked && result.class && (
+            {!result.rewrite.length && result.blocked && result.class && (
               <Pill variant={result.class === "threat" ? "bad" : "muted"}>
                 {classNames[result.class]}
               </Pill>
@@ -488,13 +867,23 @@ function CheckName() {
   );
 }
 
-function verdict({ domain, blocked, rule, source }: DomainLookup): string {
+function verdict({
+  domain,
+  blocked,
+  rule,
+  source,
+  rewrite,
+}: DomainLookup): string {
+  if (rewrite.length)
+    return `${domain} is rewritten to ${rewrite.join(", ")}. Lists do not apply.`;
   if (blocked) {
     // The backend calls the owner's own rules "block".
     const by = source === "block" ? "your own domains" : source;
     return `${domain} is blocked by ${by} (rule ${rule})`;
   }
-  return rule
+  if (!rule) return `${domain} is not on any list.`;
+  // An exception of a list; "allow" are the owner's own.
+  return source === "allow"
     ? `${domain} is always allowed.`
-    : `${domain} is not on any list.`;
+    : `${domain} is allowed by ${source} (rule ${rule})`;
 }

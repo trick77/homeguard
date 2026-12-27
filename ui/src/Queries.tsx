@@ -6,6 +6,7 @@ import {
   getQueries,
   type Query,
   type QueryFilter,
+  type QueryNote,
   type Result,
 } from "./api";
 import {
@@ -14,6 +15,7 @@ import {
   formatDuration,
   formatTime,
 } from "./format";
+import { Link } from "./router";
 import {
   Button,
   Empty,
@@ -183,7 +185,10 @@ export function Queries() {
               Load more
             </Button>
           )}
-          <p className="note">Queries are kept for 7 days.</p>
+          <p className="note">
+            How long queries are kept is set in the{" "}
+            <Link to="/settings">settings</Link>.
+          </p>
         </>
       )}
     </>
@@ -222,12 +227,17 @@ function QueryTable({ queries }: { queries: Query[] }) {
               </td>
               <td>{query.qtype}</td>
               <td>
-                <ResultPill result={query.result} cached={query.cached} />
-                {query.result !== "allowed" && (query.list || query.rule) && (
-                  <small className="name">
-                    {[query.list, query.rule].filter(Boolean).join(": ")}
-                  </small>
-                )}
+                <ResultPill
+                  result={query.result}
+                  cached={query.cached}
+                  note={query.note}
+                />
+                {(query.result !== "allowed" || query.note === "paused") &&
+                  (query.list || query.rule) && (
+                    <small className="name">
+                      {[query.list, query.rule].filter(Boolean).join(": ")}
+                    </small>
+                  )}
               </td>
               <td>
                 <Answer ip={query.answerIp} rcode={query.rcode} />
@@ -255,15 +265,23 @@ export function LogTime({ ts }: { ts: string }) {
 export function ResultPill({
   result,
   cached,
+  note,
 }: {
   result: Result;
   cached: boolean;
+  note: QueryNote;
 }) {
   switch (result) {
     case "allowed":
       return (
         <>
-          <Pill>allowed</Pill>
+          {note === "paused" ? (
+            <span title="A list would have blocked this; blocking was paused.">
+              <Pill>allowed, paused</Pill>
+            </span>
+          ) : (
+            <Pill>{note === "rewritten" ? "rewritten" : "allowed"}</Pill>
+          )}
           {cached && <span className="ml-2 text-xs text-muted">cached</span>}
         </>
       );

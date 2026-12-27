@@ -25,6 +25,7 @@ const query = (change: Partial<Query> = {}): Query => ({
   rule: "",
   answerIp: "192.0.2.14",
   durationMs: 18,
+  note: "",
   ...change,
 });
 
@@ -103,10 +104,41 @@ test("shows result, reason and answer of a query", async () => {
   expect(
     (await row(/gone\.example/)).getByText("NXDOMAIN"),
   ).toBeInTheDocument();
-  expect(screen.getByText("Queries are kept for 7 days.")).toBeInTheDocument();
+  expect(screen.getByRole("link", { name: "settings" })).toHaveAttribute(
+    "href",
+    "/settings",
+  );
   expect(
     screen.queryByRole("button", { name: "Load more" }),
   ).not.toBeInTheDocument();
+});
+
+test("says which queries were let through or rewritten", async () => {
+  stubBackend(() => ({
+    queries: [
+      query({
+        name: "ads.example",
+        note: "paused",
+        list: "Ad networks",
+        rule: "ads.example",
+      }),
+      query({ id: 2, name: "nas.home.example", note: "rewritten" }),
+    ],
+    next: null,
+  }));
+  render(<Queries />);
+  const row = async (name: RegExp) =>
+    within(await screen.findByRole("row", { name }));
+  const passed = await row(/ads\.example/);
+  expect(
+    within(
+      passed.getByTitle("A list would have blocked this; blocking was paused."),
+    ).getByText("allowed, paused"),
+  ).toBeInTheDocument();
+  expect(passed.getByText("Ad networks: ads.example")).toBeInTheDocument();
+  const rewritten = await row(/nas\.home\.example/);
+  expect(rewritten.getByText("rewritten")).toBeInTheDocument();
+  expect(rewritten.queryByText("allowed")).not.toBeInTheDocument();
 });
 
 test("result, device and Enter in the search add to the request", async () => {

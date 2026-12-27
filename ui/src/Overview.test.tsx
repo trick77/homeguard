@@ -1,7 +1,8 @@
-import { render, screen, within } from "@testing-library/react";
+import { act, render, screen, within } from "@testing-library/react";
 
 import type { Incident, Overview as OverviewData, Signal } from "./api";
 import { Overview } from "./Overview";
+import { announcePauseChanged } from "./ui";
 
 const minutesAgo = (minutes: number) =>
   new Date(Date.now() - minutes * 60_000 - 10_000).toISOString();
@@ -72,7 +73,9 @@ const summary: NonNullable<OverviewData["summary"]> = {
 
 const calm: OverviewData = {
   state: "calm",
+  pausedUntil: null,
   checks: [
+    { id: "blocking", state: "ok", text: "Blocking: on" },
     { id: "names", state: "ok", text: "Names: no lookup of a known threat" },
     { id: "lists", state: "warn", text: "Lists: 1 download failed" },
   ],
@@ -186,6 +189,36 @@ test("degraded names its reasons", async () => {
   expect(
     screen.getByText("312 log entries dropped in the last hour."),
   ).toBeInTheDocument();
+});
+
+test("a pause is neither calm nor limited, and shows at once", async () => {
+  const { container } = show();
+  await headline("No anomalies detected.");
+  const limited =
+    "Rate limit: tv was slowed down, 120 queries dropped in the last 10 minutes";
+  vi.mocked(fetch).mockImplementation(async () =>
+    Response.json({
+      ...calm,
+      state: "paused",
+      pausedUntil: minutesAgo(-30),
+      checks: [
+        { id: "blocking", state: "warn", text: "Blocking: paused" },
+        { id: "rate_limit", state: "warn", text: limited },
+      ],
+    }),
+  );
+  act(() => announcePauseChanged());
+  expect(await headline("Blocking is paused.")).toBeInTheDocument();
+  expect(container.querySelector("h1 .dot")).toHaveClass("warn");
+  expect(
+    screen.getByText(
+      "Every name is answered. Detection goes on and threats are still reported.",
+    ),
+  ).toBeInTheDocument();
+  for (const text of ["Blocking: paused", limited])
+    expect(screen.getByText(text).previousSibling).toHaveClass("warn");
+  expect(screen.queryByText("No anomalies detected.")).not.toBeInTheDocument();
+  expect(screen.queryByText("Detection is limited.")).not.toBeInTheDocument();
 });
 
 test("open signals are a notice with the latest one", async () => {

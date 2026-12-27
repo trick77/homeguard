@@ -68,6 +68,14 @@ export function formatDateTime(iso: string, now: Date = new Date()): string {
   return `${format.format(date)} ${minutes.format(date)}`;
 }
 
+/** "14:32"; on another day than now "28 Dec 14:32" */
+export function formatUntil(iso: string, now: Date = new Date()): string {
+  const date = new Date(iso);
+  return date.toDateString() === now.toDateString()
+    ? minutes.format(date)
+    : formatDateTime(iso, now);
+}
+
 /** "21:55:48" */
 export function formatTime(iso: string): string {
   return seconds.format(new Date(iso));

@@ -161,6 +161,16 @@ test("?id= opens the detail, of a resolved incident too", async () => {
       result: "threat_blocked",
       cached: false,
       answerIp: "::",
+      note: "",
+    },
+    {
+      ts: new Date(2026, 11, 27, 21, 40, 1).toISOString(),
+      name: "update-node7.invalid",
+      qtype: "A",
+      result: "allowed",
+      cached: false,
+      answerIp: "192.0.2.7",
+      note: "paused",
     },
   ];
   backend.deliveries = [
@@ -185,6 +195,9 @@ test("?id= opens the detail, of a resolved incident too", async () => {
   expect(lookup.getByText("AAAA")).toBeInTheDocument();
   expect(lookup.getByText("threat blocked")).toHaveClass("bad");
   expect(lookup.getByText("::")).toBeInTheDocument();
+  expect(screen.getByRole("row", { name: /^21:40:01/ })).toHaveTextContent(
+    "allowed, paused",
+  );
   expect(screen.getByText("sent")).toHaveClass("ok");
   expect(screen.getByText("pending, 2 attempts")).toHaveClass("muted");
   expect(screen.getByText("failed")).toHaveClass("warn");

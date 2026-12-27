@@ -38,7 +38,11 @@ function stubBackend(start: { setup: boolean; signedIn: boolean }) {
     open: 0,
     /** Not damped; undefined: the overview does not answer. */
     openSignals: undefined as number | undefined,
+    pausedUntil: null as string | null,
+    pauseFails: false,
     calls: [] as string[],
+    /** The body of the last one. */
+    sent: undefined as unknown,
   };
   const none = () => new Response(null, { status: 204 });
   const fail = (status: number) => Response.json({ error: "no" }, { status });
@@ -50,7 +54,19 @@ function stubBackend(start: { setup: boolean; signedIn: boolean }) {
       backend.calls.push(call);
       const { setup, signedIn } = backend;
       const sent = init.body && JSON.parse(init.body as string);
+      if (sent) backend.sent = sent;
       switch (call) {
+        case "GET pause":
+          return signedIn
+            ? Response.json({ until: backend.pausedUntil })
+            : fail(401);
+        case "PUT pause":
+        case "DELETE pause":
+          if (backend.pauseFails) return fail(500);
+          backend.pausedUntil = sent
+            ? new Date(Date.now() + sent.minutes * 60_000).toISOString()
+            : null;
+          return Response.json({ until: backend.pausedUntil });
         case "GET auth/state":
           return Response.json({ setup, signedIn });
         case "POST auth/setup":
@@ -167,6 +183,7 @@ test("a 401 from a data call returns to sign-in", async () => {
     "GET incidents?state=open",
     "GET overview", // of the view
     "GET overview", // of the signals badge
+    "GET pause",
   ]);
   backend.signedIn = false;
   // Hold the app's own look at the session back, so the 401 brings the news.
@@ -260,6 +277,128 @@ test("the signals badge is ochre, leaves out damped ones, follows a change at on
   await settle();
   expect(link).toHaveAccessibleName("Signals");
   expect(link.querySelector(".badge")).toBeNull();
+});
+
+/** Lets answers arrive; no time passes, so no poll can bring them. */
+const settle = async () => {
+  for (let i = 0; i < 5; i++) await act(() => vi.advanceTimersByTimeAsync(0));
+};
+const band = () => screen.queryByText(/^Blocking is paused until /);
+
+test("pauses from the top bar and resumes from the band", async () => {
+  vi.useFakeTimers({ now: new Date(2026, 11, 27, 14, 2) });
+  const backend = stubBackend({ setup: true, signedIn: true });
+  window.history.replaceState(null, "", "/incidents");
+  render(<App />);
+  await settle();
+  expect(band()).not.toBeInTheDocument();
+  press("Pause blocking");
+  const choice = within(screen.getByRole("group", { name: "Pause for" }));
+  expect(
+    choice.getAllByRole("button").map((button) => button.textContent),
+  ).toEqual(["5 minutes", "30 minutes", "1 hour", "24 hours"]);
+  press("30 minutes");
+  await settle();
+  expect(backend.sent).toEqual({ minutes: 30 });
+  expect(band()).toHaveTextContent("Blocking is paused until 14:32.");
+  expect(
+    screen.queryByRole("group", { name: "Pause for" }),
+  ).not.toBeInTheDocument();
+  expect(
+    screen.queryByRole("button", { name: "Pause blocking" }),
+  ).not.toBeInTheDocument();
+  // The button that was pressed is gone.
+  expect(screen.getByRole("button", { name: "Resume blocking" })).toHaveFocus();
+
+  fireEvent.click(screen.getByRole("link", { name: "Queries" }));
+  await settle();
+  expect(band()).toBeInTheDocument();
+
+  press("Resume");
+  await settle();
+  expect(backend.calls).toContain("DELETE pause");
+  expect(band()).not.toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Pause blocking" })).toHaveFocus();
+});
+
+test("a pause into another day names it", async () => {
+  vi.useFakeTimers({ now: new Date(2026, 11, 27, 14, 2) });
+  const backend = stubBackend({ setup: true, signedIn: true });
+  backend.pausedUntil = new Date(2026, 11, 28, 14, 2).toISOString();
+  render(<App />);
+  await settle();
+  expect(band()).toHaveTextContent("Blocking is paused until 28 Dec 14:02.");
+});
+
+test("the band goes when the pause ends, without an answer too", async () => {
+  vi.useFakeTimers();
+  const backend = stubBackend({ setup: true, signedIn: true });
+  backend.pausedUntil = new Date(Date.now() + 60_000).toISOString();
+  render(<App />);
+  await settle();
+  backend.up = false;
+  await act(() => vi.advanceTimersByTimeAsync(59_999));
+  expect(band()).toBeInTheDocument();
+  await act(() => vi.advanceTimersByTimeAsync(1));
+  expect(band()).not.toBeInTheDocument();
+
+  // The polls went on, and a new pause counts.
+  backend.up = true;
+  backend.pausedUntil = new Date(Date.now() + 60_000).toISOString();
+  await act(() => vi.advanceTimersByTimeAsync(5_000));
+  expect(band()).toBeInTheDocument();
+});
+
+test("a pause made elsewhere shows with the next poll or the focus", async () => {
+  vi.useFakeTimers();
+  const backend = stubBackend({ setup: true, signedIn: true });
+  render(<App />);
+  await settle();
+  press("Pause blocking");
+  backend.pausedUntil = new Date(Date.now() + 60_000).toISOString();
+  await act(() => vi.advanceTimersByTimeAsync(5_000));
+  expect(band()).toBeInTheDocument();
+  backend.pausedUntil = null;
+  fireEvent.focus(window);
+  await settle();
+  expect(band()).not.toBeInTheDocument();
+  // The choice that was open before does not come back.
+  expect(
+    screen.queryByRole("group", { name: "Pause for" }),
+  ).not.toBeInTheDocument();
+  backend.pausedUntil = new Date(Date.now() + 60_000).toISOString();
+  fireEvent(document, new Event("visibilitychange"));
+  await settle();
+  expect(band()).toBeInTheDocument();
+});
+
+test("the choice of a pause closes with Escape or when it is left", async () => {
+  stubBackend({ setup: true, signedIn: true });
+  render(<App />);
+  const button = await screen.findByRole("button", { name: "Pause blocking" });
+  expect(button).toHaveAttribute("aria-expanded", "false");
+  fireEvent.click(button);
+  const entry = screen.getByRole("button", { name: "1 hour" });
+  act(() => entry.focus());
+  fireEvent.keyDown(entry, { key: "Escape" });
+  expect(entry).not.toBeInTheDocument();
+  expect(button).toHaveFocus();
+  fireEvent.click(button);
+  expect(button).toHaveAttribute("aria-expanded", "true");
+  act(() => screen.getByRole("button", { name: "Sign out" }).focus());
+  expect(button).toHaveAttribute("aria-expanded", "false");
+});
+
+test("says so when a pause was refused", async () => {
+  const backend = stubBackend({ setup: true, signedIn: true });
+  backend.pauseFails = true;
+  render(<App />);
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Pause blocking" }),
+  );
+  press("5 minutes");
+  expect(await screen.findByText("no")).toHaveAttribute("role", "alert");
+  expect(band()).not.toBeInTheDocument();
 });
 
 test("keeps trying while the backend is away", async () => {
