@@ -47,7 +47,7 @@ func TestOverview_states(t *testing.T) {
 	b := f.wantOverview("degraded", "No threat list is switched on")
 	want := []checkBody{
 		{"names", "ok", "Names: no lookup of a known threat"}, {"lists", "warn", "Lists: none switched on"},
-		{"upstream", "ok", "Upstream: answering"},
+		{"upstream", "ok", "Upstream: answering"}, {"behaviour", "ok", "Behaviour: no device seen yet"},
 	}
 	if !slices.Equal(b.Checks, want) || b.LastThreatAt != nil {
 		t.Errorf("checks = %+v, last threat %v", b.Checks, b.LastThreatAt)

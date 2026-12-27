@@ -1,0 +1,261 @@
+package httpapi
+
+import (
+	"encoding/json"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/trick77/homeguard/internal/behaviour"
+	"github.com/trick77/homeguard/internal/event"
+	"github.com/trick77/homeguard/internal/filter"
+	"github.com/trick77/homeguard/internal/incident"
+	"github.com/trick77/homeguard/internal/oui"
+)
+
+func (f *fixture) signalIDs(params string) []int64 {
+	f.t.Helper()
+	ids := []int64{}
+	for _, s := range get[signalsBody](f, "signals"+params).Signals {
+		ids = append(ids, s.ID)
+	}
+	return ids
+}
+
+func TestSignals(t *testing.T) {
+	f := signedIn(t)
+	f.household()
+	f.signals()
+	for params, want := range map[string][]int64{
+		"": {1, 2}, "?state=open": {1, 2}, "?state=closed": {3}, "?state=all": {1, 3, 2}, "?device=2": {},
+		"?state=all&device=2": {3}, "?device=1": {1, 2}, "?state=all&device=99": {},
+	} {
+		if got := f.signalIDs(params); !slices.Equal(got, want) {
+			t.Errorf("%q = %v, want %v", params, got, want)
+		}
+	}
+
+	b := get[signalsBody](f, "signals?state=all")
+	if b.Total != 3 {
+		t.Errorf("total = %d, want 3", b.Total)
+	}
+	s := b.Signals[0]
+	if s.DeviceID != 1 || s.DeviceName != "laptop" || s.DeviceIP != "2001:db8::10" || s.Kind != "new_destination" ||
+		s.Subject != "fresh.example" || s.State != "open" || s.Count != 2 || !s.FirstSeen.Equal(t0.Add(-time.Hour)) ||
+		!s.LastSeen.Equal(t0.Add(-2*time.Minute)) || s.IncidentID != nil ||
+		s.Reason != behaviour.Reason("new_destination", "fresh.example", "{}") {
+		t.Errorf("signal = %+v", s)
+	}
+	if s.RegisteredAt == nil || !s.RegisteredAt.Equal(t0.Add(-48*time.Hour)) {
+		t.Errorf("registered at %v", s.RegisteredAt)
+	}
+	if e := b.Signals[1]; e.IncidentID == nil || *e.IncidentID != 3 || e.RegisteredAt != nil || e.State != "escalated" {
+		t.Errorf("escalated = %+v", e)
+	}
+	if n := b.Signals[2]; n.RegisteredAt != nil || !strings.Contains(n.Reason, "47 names") {
+		t.Errorf("burst = %+v", n)
+	}
+}
+
+func TestSignals_countsThoseCutOff(t *testing.T) {
+	f := signedIn(t)
+	f.household()
+	f.signals()
+	const more = maxSignals + 4
+	f.exec(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?)
+		INSERT INTO signal (device_id, kind, subject, state, first_seen, last_seen)
+		SELECT 1, 'beacon', i || '.example', 'open', 1, 1 FROM n`, more)
+	for params, want := range map[string]incidentsCount{
+		"": {maxSignals, more + 2}, "?state=all": {maxSignals, more + 3}, "?device=1": {maxSignals, more + 2},
+		"?state=closed": {1, 1},
+	} {
+		b := get[signalsBody](f, "signals"+params)
+		if got := (incidentsCount{len(b.Signals), b.Total}); got != want {
+			t.Errorf("%q = %+v, want %+v", params, got, want)
+		}
+	}
+}
+
+func TestSignalActions(t *testing.T) {
+	f := signedIn(t)
+	f.household()
+	f.signals()
+	f.call("POST", "signals/1/dismiss", "", 204)
+	f.call("POST", "signals/1/dismiss", "", 404) // closed already
+	f.call("POST", "signals/2/normal", "", 204)
+	if got := f.signalIDs(""); len(got) != 0 {
+		t.Errorf("still open: %v", got)
+	}
+	states := map[int64]string{}
+	for _, s := range get[signalsBody](f, "signals?state=closed").Signals {
+		states[s.ID] = s.State
+	}
+	if states[1] != "dismissed" || states[2] != "normal" {
+		t.Errorf("states = %v", states)
+	}
+
+	ns := get[normalsBody](f, "normals").Normals
+	if len(ns) != 2 || ns[1].ID != 1 { // the newest first, what was learned not at all
+		t.Fatalf("normals = %+v", ns)
+	}
+	want := normalBody{
+		ID: ns[0].ID, DeviceID: 1, DeviceName: "laptop", DeviceIP: "2001:db8::10", Kind: "nx_burst", CreatedAt: t0,
+	}
+	if ns[0] != want {
+		t.Errorf("normal = %+v, want %+v", ns[0], want)
+	}
+	f.call("DELETE", "normals/1", "", 204)
+	f.call("DELETE", "normals/1", "", 404)
+	f.call("DELETE", "normals/2", "", 404) // learned, not the owner's word
+	if ns := get[normalsBody](f, "normals").Normals; len(ns) != 1 || ns[0] != want {
+		t.Errorf("normals = %+v", ns)
+	}
+}
+
+func TestBehaviourSettings(t *testing.T) {
+	f := signedIn(t)
+	want := func(want string, rec []byte) {
+		t.Helper()
+		if got := strings.TrimSpace(string(rec)); got != want {
+			t.Errorf("settings = %s, want %s", got, want)
+		}
+	}
+	read := func() []byte { return f.call("GET", "behaviour", "", 200).Body.Bytes() }
+	want(`{"sensitivity":"normal","digestHour":8,"rdap":true}`, read())
+	const changed = `{"sensitivity":"high","digestHour":0,"rdap":false}`
+	want(changed, f.call("PUT", "behaviour", changed, 200).Body.Bytes())
+	f.call("PUT", "behaviour", `{"sensitivity":"max","digestHour":1,"rdap":true}`, 400)
+	want(changed, read())
+}
+
+func TestDevices_behaviour(t *testing.T) {
+	f := signedIn(t)
+	f.household()
+	f.signals()
+	const mac = "00:00:0c:11:22:33"
+	vendor, known := oui.Vendor(mac)
+	if !known {
+		t.Fatalf("the registry has no vendor for %s", mac)
+	}
+	f.exec(`UPDATE device SET mac = ?, active_days = 7, learned_at = ? WHERE id = 2`, mac, at(time.Hour))
+	f.exec(`UPDATE device SET active_days = 3 WHERE id = 1`)
+	// Not seen for long, but the first still has something open.
+	f.exec(`INSERT INTO device (id, name, first_seen, last_seen) VALUES (3, 'odd', ?1, ?1), (4, 'gone', ?1, ?1)`,
+		at(8*24*time.Hour))
+	f.exec(`INSERT INTO signal (device_id, kind, subject, state, first_seen, last_seen) VALUES
+		(3, 'beacon', 'x.example', 'open', 1, 1), (4, 'beacon', 'x.example', 'dismissed', 1, 1)`)
+
+	ds := get[devicesBody](f, "devices").Devices
+	if len(ds) != 3 || ds[0].ID != 1 || ds[1].ID != 2 || ds[2].ID != 3 {
+		t.Fatalf("devices = %+v", ds)
+	}
+	if d := ds[0]; d.Vendor != "" || !d.RandomMAC || d.OpenSignals != 2 || d.Learning != (learningBody{"learning", 3, nil}) {
+		t.Errorf("laptop = %+v", d)
+	}
+	d := ds[1]
+	if d.Vendor != vendor || d.RandomMAC || d.OpenSignals != 0 || d.Learning.State != "watching" ||
+		d.Learning.ActiveDays != 7 || d.Learning.LearnedAt == nil || !d.Learning.LearnedAt.Equal(t0.Add(-time.Hour)) {
+		t.Errorf("watched = %+v", d)
+	}
+	if d := ds[2]; d.Vendor != "" || d.RandomMAC || d.OpenSignals != 1 {
+		t.Errorf("without a MAC = %+v", d)
+	}
+}
+
+func TestIncident_behaviour(t *testing.T) {
+	f := signedIn(t)
+	f.household()
+	f.signals()
+	f.query(time.Minute, 2, "behaviour", "allowed", "", nil) // a name like the indicator is no lookup of it
+	d := get[incidentDetail](f, "incidents/3")
+	if d.Kind != "behaviour" || d.ListID != 0 || d.ListName != "" || len(d.Lookups) != 0 {
+		t.Errorf("incident = %+v", d)
+	}
+	if len(d.Signals) != 1 || d.Signals[0].ID != 3 || d.Signals[0].Subject != "tunnel.example" {
+		t.Errorf("signals = %+v", d.Signals)
+	}
+	if l := get[incidentDetail](f, "incidents/1"); l.Kind != "list" || len(l.Signals) != 0 {
+		t.Errorf("list incident = %+v", l)
+	}
+
+	rec := f.call("POST", "incidents/3/allow", "", 409)
+	if got := parse[struct{ Error string }](t, rec).Error; got != incident.ErrNoIndicator.Error() {
+		t.Errorf("error = %q", got)
+	}
+	if got := get[rulesBody](f, "rules").Allow; len(got) != 0 {
+		t.Errorf("allow = %v", got)
+	}
+
+	f.exec(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?)
+		INSERT INTO signal (device_id, kind, subject, state, first_seen, last_seen, incident_id)
+		SELECT 2, 'beacon', i || '.example', 'escalated', 1, 1, 3 FROM n`, maxIncidentSignals)
+	if d := get[incidentDetail](f, "incidents/3"); len(d.Signals) != maxIncidentSignals || d.Signals[0].ID != 3 {
+		t.Errorf("%d signals, want the latest %d", len(d.Signals), maxIncidentSignals)
+	}
+}
+
+func TestOverview_behaviour(t *testing.T) {
+	f := signedIn(t)
+	f.serveList(filter.Threat, "bad.example")
+	check := func(b overviewBody, names, behaviour checkBody) {
+		t.Helper()
+		if b.Checks[0] != names || b.Checks[3] != behaviour {
+			t.Errorf("checks = %+v, want %+v and %+v", b.Checks, names, behaviour)
+		}
+	}
+	noNames := checkBody{"names", "ok", "Names: no lookup of a known threat"}
+
+	f.exec(`INSERT INTO device (id, name, first_seen, last_seen, learned_at) VALUES (1, 'laptop', ?1, ?1, NULL),
+		(2, 'camera', ?1, ?1, ?1), (3, 'tv', ?1, ?1, ?1), (4, 'gone', ?2, ?2, ?2)`, at(time.Hour), at(8*24*time.Hour))
+	b := f.wantOverview("calm")
+	check(b, noNames, checkBody{"behaviour", "ok", "Behaviour: watching 2 devices, 1 still learning"})
+	if b.LearningDevices != 1 || b.WatchedDevices != 2 || b.LatestSignal != nil {
+		t.Errorf("learning %d, watched %d, latest %+v", b.LearningDevices, b.WatchedDevices, b.LatestSignal)
+	}
+	f.exec(`UPDATE device SET learned_at = ? WHERE id = 1`, at(0))
+	check(f.wantOverview("calm"), noNames, checkBody{"behaviour", "ok", "Behaviour: watching 3 devices"})
+
+	// Lost events are a reason of their own; every state above degraded keeps it.
+	const lost = "Behaviour events were lost in the last hour"
+	for n := uint64(0); n == 0; n, _ = f.engine.Dropped() { // nothing reads the queue
+		f.engine.Record(event.Event{Result: event.Allowed})
+	}
+	f.wantOverview("degraded", lost)
+
+	f.exec(`INSERT INTO signal (id, device_id, kind, subject, state, first_seen, last_seen) VALUES
+		(1, 2, 'beacon', 'a.example', 'open', 1, ?1), (2, 2, 'beacon', 'b.example', 'open', 1, ?2),
+		(3, 3, 'beacon', 'c.example', 'dismissed', 1, ?3)`, at(time.Hour), at(time.Minute), at(0))
+	b = f.wantOverview("notice", lost)
+	check(b, noNames, checkBody{"behaviour", "warn", "Behaviour: 2 signals on 1 device"})
+	if b.OpenSignalCount != 2 || b.SignalDeviceCount != 1 || b.LatestSignal == nil || b.LatestSignal.ID != 2 {
+		t.Errorf("%d signals on %d devices, latest %+v", b.OpenSignalCount, b.SignalDeviceCount, b.LatestSignal)
+	}
+
+	const open = `INSERT INTO incident (device_id, kind, indicator, class, state, count, first_seen, last_seen)
+		VALUES (?, ?, ?, 'threat', 'open', 1, 1, 1)`
+	f.exec(open, 2, "behaviour", "behaviour")
+	b = f.wantOverview("alarm", lost)
+	check(b, noNames, checkBody{"behaviour", "bad", "Behaviour: 1 device shows several signals"})
+	if len(b.OpenIncidents) != 1 || b.OpenIncidents[0].Kind != "behaviour" || b.OpenIncidentCount != 1 {
+		t.Errorf("open incidents = %+v", b.OpenIncidents)
+	}
+
+	f.exec(open, 3, "behaviour", "behaviour")
+	f.exec(open, 3, "list", "bad.example")
+	b = f.wantOverview("alarm", lost)
+	check(b, checkBody{"names", "bad", "Names: 1 open incident on 1 device"},
+		checkBody{"behaviour", "bad", "Behaviour: 2 devices show several signals"})
+	if b.OpenIncidentCount != 3 || b.OpenDeviceCount != 2 {
+		t.Errorf("%d open incidents on %d devices", b.OpenIncidentCount, b.OpenDeviceCount)
+	}
+}
+
+// The UI tells "nothing" by null.
+func TestOverview_latestSignalNull(t *testing.T) {
+	f := signedIn(t)
+	b := get[map[string]json.RawMessage](f, "overview")
+	if got := string(b["latestSignal"]); got != "null" {
+		t.Errorf("latestSignal = %s, want null", got)
+	}
+}

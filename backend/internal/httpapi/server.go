@@ -15,6 +15,7 @@ import (
 	"github.com/trick77/ship/kit/httpx"
 
 	"github.com/trick77/homeguard/internal/authn"
+	"github.com/trick77/homeguard/internal/behaviour"
 	"github.com/trick77/homeguard/internal/dnsproxy"
 	"github.com/trick77/homeguard/internal/filter"
 	"github.com/trick77/homeguard/internal/incident"
@@ -41,6 +42,7 @@ type Options struct {
 	Filter    *filter.Filter
 	Lists     *lists.Manager
 	Incidents *incident.Tracker
+	Behaviour *behaviour.Engine
 	Upstreams []dnsproxy.Upstream
 	DNS       func() dnsproxy.Stats
 	// Dropped is querylog.Log's: how many log entries were lost, and when the last one was.
@@ -91,6 +93,13 @@ func (a api) patterns() map[string]handler {
 		"GET /api/v1/incidents/{id}":          a.incident,
 		"POST /api/v1/incidents/{id}/resolve": a.resolveIncident,
 		"POST /api/v1/incidents/{id}/allow":   a.allowIncident,
+		"GET /api/v1/signals":                 a.signals,
+		"POST /api/v1/signals/{id}/dismiss":   a.dismissSignal,
+		"POST /api/v1/signals/{id}/normal":    a.markSignalNormal,
+		"GET /api/v1/normals":                 a.normals,
+		"DELETE /api/v1/normals/{id}":         a.removeNormal,
+		"GET /api/v1/behaviour":               a.behaviour,
+		"PUT /api/v1/behaviour":               a.setBehaviour,
 		"GET /api/v1/queries":                 a.queries,
 		"GET /api/v1/devices":                 a.devices,
 		"POST /api/v1/devices/{id}/mute":      a.muteDevice,
@@ -131,9 +140,11 @@ func (h handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch {
-	case errors.Is(err, lists.ErrInvalid), errors.Is(err, incident.ErrInvalidChannel):
+	case errors.Is(err, lists.ErrInvalid), errors.Is(err, incident.ErrInvalidChannel),
+		errors.Is(err, behaviour.ErrInvalid):
 		httpx.WriteError(w, http.StatusBadRequest, err.Error())
-	case errors.Is(err, lists.ErrNotFound), errors.Is(err, incident.ErrNotFound), errors.Is(err, sql.ErrNoRows):
+	case errors.Is(err, lists.ErrNotFound), errors.Is(err, incident.ErrNotFound), errors.Is(err, behaviour.ErrNotFound),
+		errors.Is(err, sql.ErrNoRows):
 		httpx.WriteError(w, http.StatusNotFound, "not found")
 	case errors.Is(err, lists.ErrExists):
 		httpx.WriteError(w, http.StatusConflict, lists.ErrExists.Error())
@@ -141,6 +152,8 @@ func (h handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, http.StatusConflict, lists.ErrCatalogue.Error())
 	case errors.Is(err, incident.ErrNameTaken):
 		httpx.WriteError(w, http.StatusConflict, incident.ErrNameTaken.Error())
+	case errors.Is(err, incident.ErrNoIndicator):
+		httpx.WriteError(w, http.StatusConflict, incident.ErrNoIndicator.Error())
 	default:
 		httpx.ServerError(w, r, err, "internal error")
 	}

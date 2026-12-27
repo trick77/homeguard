@@ -20,6 +20,7 @@ import (
 	"github.com/trick77/ship/kit/version"
 
 	"github.com/trick77/homeguard/internal/authn"
+	"github.com/trick77/homeguard/internal/behaviour"
 	"github.com/trick77/homeguard/internal/config"
 	"github.com/trick77/homeguard/internal/device"
 	"github.com/trick77/homeguard/internal/dnsproxy"
@@ -30,6 +31,7 @@ import (
 	"github.com/trick77/homeguard/internal/lists"
 	"github.com/trick77/homeguard/internal/neigh"
 	"github.com/trick77/homeguard/internal/querylog"
+	"github.com/trick77/homeguard/internal/rdap"
 	"github.com/trick77/homeguard/internal/store"
 	"github.com/trick77/homeguard/web"
 )
@@ -74,7 +76,7 @@ func serve(log *slog.Logger) (err error) {
 		return err
 	}
 	var wg sync.WaitGroup
-	// In this order on every way out: the query log and the incidents still write what is queued.
+	// In this order on every way out: the query log, the incidents and the behaviour engine still write what is queued.
 	defer func() {
 		cancel()
 		wg.Wait()
@@ -126,11 +128,12 @@ type app struct {
 }
 
 func wire(ctx context.Context, cfg config.Config, st *store.Store, log *slog.Logger) (*app, error) {
-	// Filter and manager need each other, as do the proxy and the recorders, which name devices through it. The
-	// closures are first called by the goroutines serve starts, when all of it is set.
+	// Filter and manager need each other, as do the proxy and the recorders, which name devices through it, and the
+	// devices and the engine. The closures are first called by the goroutines serve starts, when all of it is set.
 	var (
 		manager  *lists.Manager
 		recorder event.Recorder
+		engine   *behaviour.Engine
 	)
 	client := &http.Client{}
 	f := filter.New(filter.Options{
@@ -147,7 +150,10 @@ func wire(ctx context.Context, cfg config.Config, st *store.Store, log *slog.Log
 	t.DialContext = (&net.Dialer{Timeout: 10 * time.Second, Resolver: proxy.Resolver()}).DialContext
 	client.Transport = t
 
-	devices := device.New(device.Options{DB: st.DB, MAC: neigh.New().Lookup, PTR: proxy.LookupPTR, Log: log})
+	devices := device.New(device.Options{
+		DB: st.DB, MAC: neigh.New().Lookup, PTR: proxy.LookupPTR, Log: log,
+		Merged: func(from, to int64) { engine.Forget(from, to) },
+	})
 	queries := querylog.New(querylog.Options{DB: st.DB, Device: devices.Resolve, Log: log})
 	tracker, err := incident.New(incident.Options{
 		DB: st.DB, Log: log, Device: devices.Resolve, Key: auth.DeriveKey(cfg.Secret, "channel-urls"),
@@ -164,7 +170,12 @@ func wire(ctx context.Context, cfg config.Config, st *store.Store, log *slog.Log
 	if err != nil {
 		return nil, err
 	}
-	recorder = event.Multi(queries, tracker)
+	registry := &rdap.Client{HTTP: client} // it copies client: only after the transport is set
+	engine = behaviour.New(behaviour.Options{
+		DB: st.DB, Log: log, Device: devices.Resolve, OpenIncident: tracker.OpenBehaviour, Digest: tracker.Digest,
+		Registered: registry.Registered, Local: cfg.Local.Domains,
+	})
+	recorder = event.Multi(queries, tracker, engine)
 
 	if err := manager.Start(ctx, lists.Seed{Lists: cfg.Lists, Allow: cfg.Allow, Block: cfg.Block}); err != nil {
 		return nil, err
@@ -175,10 +186,10 @@ func wire(ctx context.Context, cfg config.Config, st *store.Store, log *slog.Log
 	}
 	return &app{
 		proxy:      proxy,
-		background: []func(context.Context){f.Run, devices.Run, queries.Run, tracker.Run},
+		background: []func(context.Context){f.Run, devices.Run, queries.Run, tracker.Run, engine.Run},
 		handler: httpapi.New(httpapi.Options{
 			Log: log, Dist: web.Dist(), DB: st.DB, Auth: signIn, Filter: f, Lists: manager, Incidents: tracker,
-			Upstreams: cfg.Upstreams, DNS: proxy.Stats, Dropped: queries.Dropped,
+			Behaviour: engine, Upstreams: cfg.Upstreams, DNS: proxy.Stats, Dropped: queries.Dropped,
 			Version: version.String(), StartedAt: time.Now(),
 		}),
 	}, nil

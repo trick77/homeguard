@@ -7,7 +7,14 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/trick77/homeguard/internal/oui"
 	"github.com/trick77/homeguard/internal/store"
+)
+
+// States of a device's profile.
+const (
+	stateLearning = "learning"
+	stateWatching = "watching"
 )
 
 const (
@@ -33,24 +40,33 @@ func (a api) devices(w http.ResponseWriter, r *http.Request) error {
 			addresses   string
 			first, last int64
 			muted       sql.NullInt64
+			learned     sql.NullInt64
 		)
 		if err := rows.Scan(&d.ID, &d.Name, &d.MAC, &first, &last, &d.Queries, &d.Blocked, &muted,
-			&d.OpenIncidents, &addresses); err != nil {
+			&learned, &d.Learning.ActiveDays, &d.OpenIncidents, &d.OpenSignals, &addresses); err != nil {
 			return d, err
 		}
 		d.FirstSeen, d.LastSeen = fromMillis(first), fromMillis(last)
+		d.Vendor, _ = oui.Vendor(d.MAC)
+		d.RandomMAC = oui.Random(d.MAC)
+		d.Learning.State, d.Learning.LearnedAt = stateLearning, nullTime(learned)
+		if learned.Valid {
+			d.Learning.State = stateWatching
+		}
 		if muted.Int64 > now.UnixMilli() {
 			d.MutedUntil = nullTime(muted)
 		}
 		err := json.Unmarshal([]byte(addresses), &d.Addresses)
 		return d, err
 	}, `SELECT d.id, d.name, coalesce(d.mac, ''), d.first_seen, d.last_seen, d.queries, d.blocked, d.muted_until,
+			d.learned_at, d.active_days,
 			(SELECT count(*) FROM incident i WHERE i.device_id = d.id AND i.state = ?1) AS open_incidents,
+			(SELECT count(*) FROM signal s WHERE s.device_id = d.id AND s.state = ?5) AS open_signals,
 			(SELECT json_group_array(ip) FROM
 				(SELECT ip FROM device_addr WHERE device_id = d.id ORDER BY last_seen DESC, ip LIMIT ?2))
-		FROM device d WHERE d.last_seen >= ?3 OR open_incidents > 0
+		FROM device d WHERE d.last_seen >= ?3 OR open_incidents > 0 OR open_signals > 0
 		ORDER BY d.last_seen DESC, d.id DESC LIMIT ?4`,
-		store.IncidentOpen, maxAddresses, now.Add(-deviceAge).UnixMilli(), maxDevices)
+		store.IncidentOpen, maxAddresses, now.Add(-deviceAge).UnixMilli(), maxDevices, store.SignalOpen)
 	if err != nil {
 		return fmt.Errorf("read devices: %w", err)
 	}

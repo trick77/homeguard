@@ -28,13 +28,13 @@ func (a api) readIncidents(ctx context.Context, limit int, cond string, args ...
 			first, last int64
 			muted       sql.NullInt64
 		)
-		err := rows.Scan(&i.ID, &i.DeviceID, &i.DeviceName, &i.DeviceIP, &i.Indicator, &i.ListID, &i.Class, &i.State,
+		err := rows.Scan(&i.ID, &i.Kind, &i.DeviceID, &i.DeviceName, &i.DeviceIP, &i.Indicator, &i.ListID, &i.Class, &i.State,
 			&i.Count, &first, &last, &muted)
 		i.FirstSeen, i.LastSeen, i.Muted = fromMillis(first), fromMillis(last), muted.Int64 > now
 		i.ListName = names[i.ListID]
 		return i, err
-	}, `SELECT i.id, i.device_id, d.name, `+deviceIP+`, i.indicator, coalesce(i.list_id, 0), i.class, i.state,
-			i.count, i.first_seen, i.last_seen, d.muted_until
+	}, `SELECT i.id, i.kind, i.device_id, d.name, `+deviceIP+`, i.indicator, coalesce(i.list_id, 0), i.class,
+			i.state, i.count, i.first_seen, i.last_seen, d.muted_until
 		FROM incident i JOIN device d ON d.id = i.device_id
 		WHERE `+cond+` ORDER BY i.last_seen DESC, i.id DESC LIMIT ?`, append(args, limit)...)
 	if err != nil {
@@ -75,7 +75,8 @@ func (a api) incidents(w http.ResponseWriter, r *http.Request) error {
 
 type incidentDetail struct {
 	incidentBody
-	Lookups    []lookupEntry  `json:"lookups"`
+	Lookups    []lookupEntry  `json:"lookups"` // [] for kind behaviour
+	Signals    []signalBody   `json:"signals"` // [] for kind list
 	Deliveries []deliveryBody `json:"deliveries"`
 }
 
@@ -92,21 +93,14 @@ func (a api) incident(w http.ResponseWriter, r *http.Request) error {
 	if len(is) == 0 {
 		return sql.ErrNoRows
 	}
-	b := incidentDetail{incidentBody: is[0]}
-	b.Lookups, err = selectAll(ctx, a.DB, func(rows *sql.Rows) (lookupEntry, error) {
-		var (
-			l     lookupEntry
-			ts    int64
-			qtype int
-		)
-		err := rows.Scan(&ts, &l.Name, &qtype, &l.Result, &l.Cached, &l.AnswerIP)
-		l.TS, l.Qtype = fromMillis(ts), qtypeName(qtype)
-		return l, err
-	}, `SELECT ts, name, qtype, result, cached, answer_ip FROM query
-		WHERE device_id = ?1 AND (name = ?2 OR rule = ?2) ORDER BY ts DESC, id DESC LIMIT ?3`,
-		b.DeviceID, b.Indicator, maxLookups)
+	b := incidentDetail{incidentBody: is[0], Lookups: []lookupEntry{}, Signals: []signalBody{}}
+	if b.Kind == store.IncidentKindBehaviour {
+		b.Signals, err = a.readSignals(ctx, maxIncidentSignals, "s.incident_id = ?", id)
+	} else {
+		b.Lookups, err = a.readLookups(ctx, b.DeviceID, b.Indicator)
+	}
 	if err != nil {
-		return fmt.Errorf("read an incident's lookups: %w", err)
+		return err
 	}
 	b.Deliveries, err = selectAll(ctx, a.DB, func(rows *sql.Rows) (deliveryBody, error) {
 		var (
@@ -122,6 +116,26 @@ func (a api) incident(w http.ResponseWriter, r *http.Request) error {
 		return fmt.Errorf("read an incident's deliveries: %w", err)
 	}
 	return ok(w, b)
+}
+
+// readLookups returns the latest queries of a device for an indicator.
+func (a api) readLookups(ctx context.Context, deviceID int64, indicator string) ([]lookupEntry, error) {
+	ls, err := selectAll(ctx, a.DB, func(rows *sql.Rows) (lookupEntry, error) {
+		var (
+			l     lookupEntry
+			ts    int64
+			qtype int
+		)
+		err := rows.Scan(&ts, &l.Name, &qtype, &l.Result, &l.Cached, &l.AnswerIP)
+		l.TS, l.Qtype = fromMillis(ts), qtypeName(qtype)
+		return l, err
+	}, `SELECT ts, name, qtype, result, cached, answer_ip FROM query
+		WHERE device_id = ?1 AND (name = ?2 OR rule = ?2) ORDER BY ts DESC, id DESC LIMIT ?3`,
+		deviceID, indicator, maxLookups)
+	if err != nil {
+		return nil, fmt.Errorf("read an incident's lookups: %w", err)
+	}
+	return ls, nil
 }
 
 func (a api) resolveIncident(w http.ResponseWriter, r *http.Request) error {

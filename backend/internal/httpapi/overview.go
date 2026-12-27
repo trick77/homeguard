@@ -29,6 +29,7 @@ const (
 const (
 	stateCalm     = "calm"
 	stateDegraded = "degraded" // detection is blind in part, so calm would be a guess
+	stateNotice   = "notice"   // something looks unusual, but it is no incident
 	stateAlarm    = "alarm"
 )
 
@@ -67,10 +68,15 @@ type listCounts struct {
 type overviewBody struct {
 	State             string         `json:"state"`
 	Checks            []checkBody    `json:"checks"`
-	Reasons           []string       `json:"reasons"`
+	Reasons           []string       `json:"reasons"`       // why detection is limited, in every state
 	OpenIncidents     []incidentBody `json:"openIncidents"` // the latest overviewIncidents
 	OpenIncidentCount int            `json:"openIncidentCount"`
 	OpenDeviceCount   int            `json:"openDeviceCount"` // with an open incident
+	OpenSignalCount   int            `json:"openSignalCount"`
+	SignalDeviceCount int            `json:"signalDeviceCount"` // with an open signal
+	LatestSignal      *signalBody    `json:"latestSignal"`      // null for none open
+	LearningDevices   int            `json:"learningDevices"`   // of those seen within deviceAge
+	WatchedDevices    int            `json:"watchedDevices"`    // the others of them
 	Hours             []hourBody     `json:"hours"`
 	Totals            totalsBody     `json:"totals"`
 	TopDevices        []topDevice    `json:"topDevices"`
@@ -85,7 +91,7 @@ type overviewBody struct {
 
 func (a api) overview(w http.ResponseWriter, r *http.Request) error {
 	ctx, now := r.Context(), a.Now()
-	b := overviewBody{State: stateCalm, Upstreams: []upstreamBody{}, Version: a.Version, StartedAt: a.StartedAt.UTC()}
+	b := overviewBody{Upstreams: []upstreamBody{}, Version: a.Version, StartedAt: a.StartedAt.UTC()}
 	for _, u := range a.Upstreams {
 		s := u.String()
 		b.Upstreams = append(b.Upstreams, upstreamBody{Address: s, Encrypted: strings.HasPrefix(s, "https://")})
@@ -99,26 +105,33 @@ func (a api) overview(w http.ResponseWriter, r *http.Request) error {
 	b.Dropped, _ = a.Dropped()
 	threats, lastLost := a.Incidents.Dropped()
 	unanswered := a.DNS().FailedLately
-	b.Reasons = blindSpots(ls, b.Dropped > 0, threats > 0 && now.Sub(lastLost) < droppedFor, unanswered > 0)
-	if len(b.Reasons) > 0 {
-		b.State = stateDegraded
-	}
+	unwatched, _ := a.Behaviour.Dropped()
+	b.Reasons = blindSpots(ls, b.Dropped > 0, threats > 0 && now.Sub(lastLost) < droppedFor, unwatched > 0,
+		unanswered > 0)
 
 	var (
-		open, devices int
-		lastThreat    sql.NullInt64
+		names, nameDevices int // open incidents of kind list, and their devices
+		unusual            int // devices with an open incident of kind behaviour
+		lastThreat         sql.NullInt64
 	)
 	// The counts apart from the incidents shown, which are cut off.
 	if err := a.DB.QueryRowContext(ctx, `SELECT count(*) FILTER (WHERE state = ?1),
-		count(DISTINCT device_id) FILTER (WHERE state = ?1), max(last_seen) FROM incident`, store.IncidentOpen).
-		Scan(&open, &devices, &lastThreat); err != nil {
+		count(DISTINCT device_id) FILTER (WHERE state = ?1),
+		count(*) FILTER (WHERE state = ?1 AND kind = ?2),
+		count(DISTINCT device_id) FILTER (WHERE state = ?1 AND kind = ?2),
+		count(DISTINCT device_id) FILTER (WHERE state = ?1 AND kind = ?3), max(last_seen) FROM incident`,
+		store.IncidentOpen, store.IncidentKindList, store.IncidentKindBehaviour).
+		Scan(&b.OpenIncidentCount, &b.OpenDeviceCount, &names, &nameDevices, &unusual, &lastThreat); err != nil {
 		return fmt.Errorf("count incidents: %w", err)
 	}
-	b.OpenIncidentCount, b.OpenDeviceCount, b.LastThreatAt = open, devices, nullTime(lastThreat)
-	if open > 0 {
-		b.State = stateAlarm
+	b.LastThreatAt = nullTime(lastThreat)
+	if err := a.readBehaviour(ctx, &b, now); err != nil {
+		return err
 	}
-	b.Checks = []checkBody{namesCheck(open, devices), listsCheck(b.Lists), upstreamCheck(unanswered)}
+	b.State = overviewState(b)
+	b.Checks = []checkBody{
+		namesCheck(names, nameDevices), listsCheck(b.Lists), upstreamCheck(unanswered), behaviourCheck(b, unusual),
+	}
 	if b.OpenIncidents, err = a.readIncidents(ctx, overviewIncidents, "i.state = ?", store.IncidentOpen); err != nil {
 		return err
 	}
@@ -129,6 +142,38 @@ func (a api) overview(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	return ok(w, b)
+}
+
+// readBehaviour fills in the open signals and how many devices are watched.
+func (a api) readBehaviour(ctx context.Context, b *overviewBody, now time.Time) error {
+	if err := a.DB.QueryRowContext(ctx, `SELECT count(*), count(DISTINCT device_id) FROM signal WHERE state = ?`,
+		store.SignalOpen).Scan(&b.OpenSignalCount, &b.SignalDeviceCount); err != nil {
+		return fmt.Errorf("count signals: %w", err)
+	}
+	latest, err := a.readSignals(ctx, 1, "s.state = ?", store.SignalOpen)
+	if err != nil {
+		return err
+	}
+	if len(latest) > 0 {
+		b.LatestSignal = &latest[0]
+	}
+	if err := a.DB.QueryRowContext(ctx, `SELECT count(*) - count(learned_at), count(learned_at) FROM device
+		WHERE last_seen >= ?`, now.Add(-deviceAge).UnixMilli()).Scan(&b.LearningDevices, &b.WatchedDevices); err != nil {
+		return fmt.Errorf("count devices: %w", err)
+	}
+	return nil
+}
+
+func overviewState(b overviewBody) string {
+	switch {
+	case b.OpenIncidentCount > 0:
+		return stateAlarm
+	case b.OpenSignalCount > 0:
+		return stateNotice
+	case len(b.Reasons) > 0:
+		return stateDegraded
+	}
+	return stateCalm
 }
 
 // topLists is the last answer of tops that was not empty.
@@ -183,7 +228,7 @@ func countLists(ls []lists.List) listCounts {
 }
 
 // blindSpots says why no open incident does not mean that nothing happened.
-func blindSpots(ls []lists.List, logDropped, threatsDropped, upstreamFailed bool) []string {
+func blindSpots(ls []lists.List, logDropped, threatsDropped, behaviourDropped, upstreamFailed bool) []string {
 	reasons := []string{}
 	threatLists := 0
 	for _, l := range ls {
@@ -203,6 +248,9 @@ func blindSpots(ls []lists.List, logDropped, threatsDropped, upstreamFailed bool
 	}
 	if threatsDropped {
 		reasons = append(reasons, "Threats were dropped in the last hour, incidents may be missing")
+	}
+	if behaviourDropped {
+		reasons = append(reasons, "Behaviour events were lost in the last hour")
 	}
 	if upstreamFailed {
 		reasons = append(reasons, "An upstream did not answer in the last 10 minutes")
@@ -241,6 +289,28 @@ func upstreamCheck(n uint64) checkBody {
 	}
 	return checkBody{ID: "upstream", State: "warn", Text: fmt.Sprintf(
 		"Upstream: %d %s got no answer in the last 10 minutes", n, noun)}
+}
+
+// behaviourCheck tells of the devices with an open behaviour incident, else of the open signals.
+func behaviourCheck(b overviewBody, incidentDevices int) checkBody {
+	c := checkBody{ID: "behaviour"}
+	switch {
+	case incidentDevices == 1:
+		c.State, c.Text = "bad", "Behaviour: 1 device shows several signals"
+	case incidentDevices > 1:
+		c.State, c.Text = "bad", fmt.Sprintf("Behaviour: %d devices show several signals", incidentDevices)
+	case b.OpenSignalCount > 0:
+		c.State, c.Text = "warn", "Behaviour: "+counted(b.OpenSignalCount, "signal")+" on "+
+			counted(b.SignalDeviceCount, "device")
+	case b.WatchedDevices+b.LearningDevices == 0:
+		c.State, c.Text = "ok", "Behaviour: no device seen yet"
+	default:
+		c.State, c.Text = "ok", "Behaviour: watching "+counted(b.WatchedDevices, "device")
+		if b.LearningDevices > 0 {
+			c.Text += fmt.Sprintf(", %d still learning", b.LearningDevices)
+		}
+	}
+	return c
 }
 
 func counted(n int, noun string) string {
