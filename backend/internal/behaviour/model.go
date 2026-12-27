@@ -24,15 +24,25 @@ type signal struct {
 	damped        bool  // rated harmless, never adds up to anything
 }
 
-// signalColumns are what scanSignal reads.
-const signalColumns = `id, device_id, kind, subject, detail, state, count, first_seen, last_seen,
-	counted_at IS NOT NULL, damped`
+// ExplainSignal is one signal behind an incident.
+// Table: signal
+type ExplainSignal struct {
+	Kind, Subject string
+	Verdict       string // "" while it has none
+}
 
-func scanSignal(row interface{ Scan(dest ...any) error }) (signal, error) {
-	var s signal
-	err := row.Scan(&s.id, &s.deviceID, &s.kind, &s.subject, &s.detail, &s.state, &s.count, &s.first, &s.last,
-		&s.counted, &s.damped)
-	return s, err
+// SummaryFacts are the figures of one week, counted from several tables, stored as JSON and served as they are. Those
+// of the query log lack what it dropped, the others are exact.
+// Table: -
+type SummaryFacts struct {
+	Queries           int64 `json:"queries"`
+	AdBlocked         int64 `json:"adBlocked"`
+	ThreatBlocked     int64 `json:"threatBlocked"`
+	IncidentsOpened   int64 `json:"incidentsOpened"`
+	IncidentsResolved int64 `json:"incidentsResolved"`
+	Signals           int64 `json:"signals"`
+	DampedSignals     int64 `json:"dampedSignals"` // of Signals
+	NewDevices        int64 `json:"newDevices"`
 }
 
 // digestSignal is an open signal, or one of an open incident, that no message told of yet.

@@ -14,19 +14,6 @@ import (
 	"github.com/trick77/homeguard/internal/store"
 )
 
-// SummaryFacts are the figures of one week, stored as JSON and served as they are. Those of the query log lack what it
-// dropped, the others are exact.
-type SummaryFacts struct {
-	Queries           int64 `json:"queries"`
-	AdBlocked         int64 `json:"adBlocked"`
-	ThreatBlocked     int64 `json:"threatBlocked"`
-	IncidentsOpened   int64 `json:"incidentsOpened"`
-	IncidentsResolved int64 `json:"incidentsResolved"`
-	Signals           int64 `json:"signals"`
-	DampedSignals     int64 `json:"dampedSignals"` // of Signals
-	NewDevices        int64 `json:"newDevices"`
-}
-
 // summaryLoop tells of the last week every Monday at the hour of the digest. A loop of its own: the model writes a part
 // of it, and the digest does not wait for that.
 func (e *Engine) summaryLoop(ctx, wctx context.Context) {

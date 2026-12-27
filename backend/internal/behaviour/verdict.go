@@ -63,10 +63,15 @@ type ExplainInput struct {
 	Signals            []ExplainSignal
 }
 
-// ExplainSignal is one signal behind an incident.
-type ExplainSignal struct {
-	Kind, Subject string
-	Verdict       string // "" while it has none
+// signalColumns are what scanSignal reads.
+const signalColumns = `id, device_id, kind, subject, detail, state, count, first_seen, last_seen,
+	counted_at IS NOT NULL, damped`
+
+func scanSignal(row interface{ Scan(dest ...any) error }) (signal, error) {
+	var s signal
+	err := row.Scan(&s.id, &s.deviceID, &s.kind, &s.subject, &s.detail, &s.state, &s.count, &s.first, &s.last,
+		&s.counted, &s.damped)
+	return s, err
 }
 
 // damps says whether a verdict may keep a signal of this kind from counting. The other kinds hold names an attacker

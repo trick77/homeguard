@@ -93,6 +93,16 @@ type incidentBody struct {
 	Muted      bool      `json:"muted"`
 }
 
+// incidentDetail is an incident with all that belongs to it.
+// Table: incident
+type incidentDetail struct {
+	incidentBody
+	Lookups     []lookupEntry  `json:"lookups"`     // [] for kind behaviour
+	Signals     []signalBody   `json:"signals"`     // [] for kind list
+	Explanation *string        `json:"explanation"` // the model's, null without one and for kind list
+	Deliveries  []deliveryBody `json:"deliveries"`
+}
+
 // lookupEntry is a query that belongs to an incident.
 // Table: query
 type lookupEntry struct {

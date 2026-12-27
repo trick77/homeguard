@@ -156,6 +156,7 @@ Go types:
 Go types:
 
 - `httpapi.incidentBody` (internal/httpapi): incidentBody is an incident with its device.
+- `httpapi.incidentDetail` (internal/httpapi): incidentDetail is an incident with all that belongs to it.
 
 | Column | Type | Null | Default | PK |
 | --- | --- | --- | --- | --- |
@@ -338,6 +339,7 @@ Go types:
 
 Go types:
 
+- `behaviour.ExplainSignal` (internal/behaviour): ExplainSignal is one signal behind an incident.
 - `behaviour.digestSignal` (internal/behaviour): digestSignal is an open signal, or one of an open incident, that no message told of yet.
 - `behaviour.signal` (internal/behaviour): signal is one thing that stood out, as the engine passes it on.
 - `httpapi.signalBody` (internal/httpapi): signalBody is a signal with its device.
@@ -411,6 +413,21 @@ Checks:
 - `CHECK (verdict IN ('likely_harmless', 'unclear', 'likely_malicious'))`
 
 ## Types not stored as rows
+
+### behaviour.SummaryFacts
+
+In `internal/behaviour`. SummaryFacts are the figures of one week, counted from several tables, stored as JSON and served as they are. Those of the query log lack what it dropped, the others are exact.
+
+| Field | Type | Doc |
+| --- | --- | --- |
+| `Queries` | `int64` |  |
+| `AdBlocked` | `int64` |  |
+| `ThreatBlocked` | `int64` |  |
+| `IncidentsOpened` | `int64` |  |
+| `IncidentsResolved` | `int64` |  |
+| `Signals` | `int64` |  |
+| `DampedSignals` | `int64` | of Signals |
+| `NewDevices` | `int64` |  |
 
 ### httpapi.topBlocked
 
