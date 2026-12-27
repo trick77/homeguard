@@ -33,6 +33,7 @@ function stubBackend(incidents: Incident[]) {
     incidents,
     deliveries: [] as IncidentDetail["deliveries"],
     lookups: [] as IncidentDetail["lookups"],
+    signals: [] as IncidentDetail["signals"],
     failing: false,
     /** Those the answer leaves out. */
     cutOff: 0,
@@ -49,7 +50,7 @@ function stubBackend(incidents: Incident[]) {
     vi.fn(async (path: string, init: RequestInit) => {
       const call = `${init.method} ${path.replace("/api/v1/", "")}`;
       backend.calls.push(init.body ? `${call} ${init.body as string}` : call);
-      const { incidents, deliveries, lookups } = backend;
+      const { incidents, deliveries, lookups, signals } = backend;
       if (init.method === "POST" && backend.failing)
         return Response.json({ error: "database is locked" }, { status: 500 });
       switch (call) {
@@ -61,7 +62,12 @@ function stubBackend(incidents: Incident[]) {
         case "GET incidents?state=all":
           return page(incidents);
         case "GET incidents/7":
-          return Response.json({ ...incidents[0], deliveries, lookups });
+          return Response.json({
+            ...incidents[0],
+            deliveries,
+            lookups,
+            signals,
+          });
         case "POST incidents/7/resolve":
         case "POST incidents/7/allow":
           return change({ state: "resolved" });
@@ -208,6 +214,80 @@ test("the actions come first in the detail, the lookups last", async () => {
   const { DOCUMENT_POSITION_FOLLOWING: after } = Node;
   expect(action.compareDocumentPosition(notifications!) & after).toBeTruthy();
   expect(notifications!.compareDocumentPosition(lookups!) & after).toBeTruthy();
+});
+
+test("a behaviour incident shows its signals, no name and no lookups", async () => {
+  const backend = stubBackend([
+    incident({
+      kind: "behaviour",
+      indicator: "behaviour",
+      listId: 0,
+      listName: "",
+    }),
+  ]);
+  const signal = {
+    deviceId: 4,
+    deviceName: "garden-camera",
+    deviceIp: "192.168.1.52",
+    state: "escalated",
+    count: 1,
+    firstSeen: new Date().toISOString(),
+    lastSeen: new Date().toISOString(),
+    incidentId: 7,
+    registeredAt: null,
+  } as const;
+  backend.signals = [
+    {
+      ...signal,
+      id: 1,
+      kind: "beacon",
+      subject: "telemetry.invalid",
+      reason: "Asks for it every 5 minutes.",
+    },
+    {
+      ...signal,
+      id: 2,
+      kind: "nx_burst",
+      subject: "",
+      reason: "Asked for 60 names that do not exist.",
+    },
+  ];
+  render(<Incidents />);
+  const row = within(await screen.findByRole("row", { name: /garden-camera/ }));
+  expect(row.getByText("Unusual behaviour")).toBeInTheDocument();
+  expect(row.queryByText("behaviour")).not.toBeInTheDocument();
+  // Nothing was blocked.
+  expect(row.getByText("open")).toHaveClass("bad");
+
+  await press("Details");
+  expect(
+    await screen.findByRole("heading", { name: "Signals" }),
+  ).toBeInTheDocument();
+  const [beacon, burst] = screen.getAllByRole("listitem");
+  expect(within(beacon!).getByText("Regular contact")).toHaveClass("warn");
+  expect(
+    within(beacon!).getByText("Asks for it every 5 minutes."),
+  ).toBeInTheDocument();
+  expect(within(beacon!).getByText("telemetry.invalid")).toHaveClass("mono");
+  expect(within(beacon!).getByText(/^last seen/)).toBeInTheDocument();
+  expect(
+    within(burst!).getByText("Burst of unknown names"),
+  ).toBeInTheDocument();
+  expect(
+    screen.queryByRole("heading", { name: "Lookups" }),
+  ).not.toBeInTheDocument();
+  expect(
+    screen.getByRole("heading", { name: "Notifications" }),
+  ).toBeInTheDocument();
+  expect(
+    screen.queryByRole("button", { name: "Allow name" }),
+  ).not.toBeInTheDocument();
+  expect(
+    screen.getByRole("button", { name: "Mute device (24 h)" }),
+  ).toBeInTheDocument();
+
+  await press("Mark as resolved");
+  expect(await screen.findByText("No open incidents.")).toBeInTheDocument();
 });
 
 test("a muted device is the reason that nothing was reported", async () => {

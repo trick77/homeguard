@@ -21,6 +21,7 @@ import {
 } from "./format";
 import { Answer, LogTime, ResultPill } from "./Queries";
 import { Link } from "./router";
+import { KindPill } from "./Signals";
 import {
   announceIncidentsChanged,
   Button,
@@ -75,7 +76,7 @@ export function Incidents() {
         }
         sub={
           incidents || error
-            ? "An incident opens when a device asks for a known threat. Ads never open an incident."
+            ? "An incident opens when a device asks for a known threat or shows several unusual signals. Ads never open an incident."
             : "Loading …"
         }
       />
@@ -149,6 +150,7 @@ function IncidentRows({
   onChanged: () => void;
 }) {
   const detailId = useId();
+  const behaviour = incident.kind === "behaviour";
   return (
     <>
       {/* data-label: the column's title, for a card, which has no head. */}
@@ -160,10 +162,14 @@ function IncidentRows({
           )}
         </td>
         <td className="[grid-area:name]">
-          <span className="name">{incident.indicator}</span>
+          {behaviour ? (
+            "Unusual behaviour"
+          ) : (
+            <span className="name">{incident.indicator}</span>
+          )}
         </td>
         <td className="name [grid-area:list]" data-label="List">
-          {incident.listName}
+          {!behaviour && incident.listName}
         </td>
         <td className="num [grid-area:count]" data-label="Count">
           {formatInteger(incident.count)}
@@ -185,7 +191,8 @@ function IncidentRows({
           <span className="flex flex-wrap gap-1.5">
             {incident.state === "open" ? (
               <Pill variant="bad" dot>
-                blocked
+                {/* Behaviour is only watched, its names were answered. */}
+                {behaviour ? "open" : "blocked"}
               </Pill>
             ) : (
               <Pill variant="muted">resolved</Pill>
@@ -258,12 +265,14 @@ function Detail({ id, onChanged }: { id: number; onChanged: () => void }) {
                   Mark as resolved
                 </Button>
               )}
-              <Button
-                disabled={busy}
-                onClick={() => void run(allowIncident(id))}
-              >
-                Allow name
-              </Button>
+              {data.kind === "list" && (
+                <Button
+                  disabled={busy}
+                  onClick={() => void run(allowIncident(id))}
+                >
+                  Allow name
+                </Button>
+              )}
               <Button
                 disabled={busy}
                 onClick={() =>
@@ -277,9 +286,15 @@ function Detail({ id, onChanged }: { id: number; onChanged: () => void }) {
               <Deliveries deliveries={data.deliveries} muted={data.muted} />
             </Block>
           </div>
-          <Block title="Lookups">
-            <Lookups lookups={data.lookups} />
-          </Block>
+          {data.kind === "behaviour" ? (
+            <Block title="Signals">
+              <IncidentSignals signals={data.signals} />
+            </Block>
+          ) : (
+            <Block title="Lookups">
+              <Lookups lookups={data.lookups} />
+            </Block>
+          )}
         </div>
       )}
     </div>
@@ -292,6 +307,30 @@ function Block({ title, children }: { title: string; children: ReactNode }) {
       <h3 className="mb-2 text-sm font-semibold">{title}</h3>
       {children}
     </div>
+  );
+}
+
+function IncidentSignals({ signals }: { signals: IncidentDetail["signals"] }) {
+  if (signals.length === 0)
+    return <p className="text-muted">The signals are no longer kept.</p>;
+  return (
+    <ul className="grid gap-4">
+      {signals.map((signal) => (
+        <li key={signal.id} className="grid gap-1">
+          <p className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
+            <KindPill kind={signal.kind} />
+            <span
+              className="text-xs text-muted"
+              title={formatDateTime(signal.lastSeen)}
+            >
+              last seen {formatRelative(signal.lastSeen)}
+            </span>
+          </p>
+          <p className="name">{signal.reason}</p>
+          {signal.subject && <p className="mono name">{signal.subject}</p>}
+        </li>
+      ))}
+    </ul>
   );
 }
 
