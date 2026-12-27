@@ -2,7 +2,7 @@
 
 # Database schema
 
-14 tables; the diagram is at the end. Go types are the `model.go` structs whose rows they hold.
+17 tables; the diagram is at the end. Go types are the `model.go` structs whose rows they hold.
 
 ## channel
 
@@ -87,10 +87,16 @@ Go types:
 | `learned_at` | INTEGER | yes |  |  |
 | `active_days` | INTEGER | no | `0` |  |
 | `last_active_day` | INTEGER | yes |  |  |
+| `kind` | TEXT | no | `''` |  |
+| `kind_at` | INTEGER | yes |  |  |
 
 Indexes:
 
 - `sqlite_autoindex_device_1` (`mac`) unique
+
+Checks:
+
+- `CHECK (kind IN ('', 'phone', 'tablet', 'computer', 'tv', 'speaker', 'camera', 'console', 'printer', 'appliance', 'network', 'wearable', 'server', 'other'))`
 
 ## device_addr
 
@@ -143,6 +149,7 @@ Go types:
 | `registered_at` | INTEGER | yes |  |  |
 | `checked_at` | INTEGER | no |  |  |
 | `error` | TEXT | no | `''` |  |
+| `failures` | INTEGER | no | `0` |  |
 
 ## incident
 
@@ -164,6 +171,7 @@ Go types:
 | `notified_at` | INTEGER | yes |  |  |
 | `resolved_at` | INTEGER | yes |  |  |
 | `kind` | TEXT | no | `'list'` |  |
+| `explanation` | TEXT | yes |  |  |
 
 Foreign keys:
 
@@ -209,6 +217,14 @@ Checks:
 - `CHECK (class IN ('ads', 'threat'))`
 - `CHECK (enabled IN (0, 1))`
 - `CHECK (stale_notified IN (0, 1))`
+
+## model_usage
+
+| Column | Type | Null | Default | PK |
+| --- | --- | --- | --- | --- |
+| `day` | INTEGER | no |  | 1 |
+| `calls` | INTEGER | no | `0` |  |
+| `tokens` | INTEGER | no | `0` |  |
 
 ## normal
 
@@ -336,6 +352,10 @@ Go types:
 | `digested_at` | INTEGER | yes |  |  |
 | `closed_at` | INTEGER | yes |  |  |
 | `incident_id` | INTEGER | yes |  |  |
+| `verdict` | TEXT | yes |  |  |
+| `verdict_at` | INTEGER | yes |  |  |
+| `counted_at` | INTEGER | yes |  |  |
+| `damped` | INTEGER | no | `0` |  |
 
 Foreign keys:
 
@@ -352,6 +372,31 @@ Checks:
 
 - `CHECK (kind IN ('new_destination', 'beacon', 'nx_burst', 'lookup_data', 'young_destination'))`
 - `CHECK (state IN ('open', 'dismissed', 'normal', 'escalated', 'expired'))`
+- `CHECK (verdict IN ('likely_harmless', 'unclear', 'likely_malicious'))`
+- `CHECK (damped IN (0, 1))`
+
+## summary
+
+| Column | Type | Null | Default | PK |
+| --- | --- | --- | --- | --- |
+| `week` | INTEGER | no |  | 1 |
+| `facts` | TEXT | no |  |  |
+| `text` | TEXT | no | `''` |  |
+| `created_at` | INTEGER | no |  |  |
+
+## verdict
+
+| Column | Type | Null | Default | PK |
+| --- | --- | --- | --- | --- |
+| `kind` | TEXT | no |  | 1 |
+| `subject` | TEXT | no |  | 2 |
+| `device_kind` | TEXT | no |  | 3 |
+| `verdict` | TEXT | no |  |  |
+| `created_at` | INTEGER | no |  |  |
+
+Checks:
+
+- `CHECK (verdict IN ('likely_harmless', 'unclear', 'likely_malicious'))`
 
 ## Types not stored as rows
 
@@ -417,6 +462,8 @@ erDiagram
         INTEGER learned_at
         INTEGER active_days
         INTEGER last_active_day
+        TEXT kind
+        INTEGER kind_at
     }
     device_addr {
         TEXT ip PK
@@ -435,6 +482,7 @@ erDiagram
         INTEGER registered_at
         INTEGER checked_at
         TEXT error
+        INTEGER failures
     }
     incident {
         INTEGER id PK
@@ -449,6 +497,7 @@ erDiagram
         INTEGER notified_at
         INTEGER resolved_at
         TEXT kind
+        TEXT explanation
     }
     list {
         INTEGER id PK
@@ -460,6 +509,11 @@ erDiagram
         INTEGER updated_at
         TEXT error
         INTEGER stale_notified
+    }
+    model_usage {
+        INTEGER day PK
+        INTEGER calls
+        INTEGER tokens
     }
     normal {
         INTEGER id PK
@@ -512,6 +566,23 @@ erDiagram
         INTEGER digested_at
         INTEGER closed_at
         INTEGER incident_id FK
+        TEXT verdict
+        INTEGER verdict_at
+        INTEGER counted_at
+        INTEGER damped
+    }
+    summary {
+        INTEGER week PK
+        TEXT facts
+        TEXT text
+        INTEGER created_at
+    }
+    verdict {
+        TEXT kind PK
+        TEXT subject PK
+        TEXT device_kind PK
+        TEXT verdict
+        INTEGER created_at
     }
     delivery }o--|| channel : "channel_id"
     delivery }o--o| incident : "incident_id"

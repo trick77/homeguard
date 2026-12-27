@@ -217,6 +217,61 @@ func TestBehaviourMigration(t *testing.T) {
 	}
 }
 
+// 0003 extends signal, device, incident and domain_age: what 0002 held stays as it was, and its signals count already.
+func TestModelMigration(t *testing.T) {
+	path := filepath.Join(t.TempDir(), FileName)
+	old := openAt(t, path, "0001_init.sql", "0002_behaviour.sql")
+	old.exec(t, `INSERT INTO device (id, mac, name, first_seen, last_seen, queries, blocked, learned_at, active_days,
+		last_active_day) VALUES (1, '02:00:00:00:00:01', 'tv', 1, 2, 3, 4, 5, 6, 20261201)`)
+	old.exec(t, `INSERT INTO incident (id, device_id, indicator, kind, class, state, count, first_seen, last_seen)
+		VALUES (7, 1, ?, ?, 'threat', 'open', 2, 10, 11)`, BehaviourIndicator, IncidentKindBehaviour)
+	old.exec(t, `INSERT INTO signal (id, device_id, kind, subject, detail, state, count, first_seen, last_seen,
+		digested_at, closed_at, incident_id) VALUES
+		(3, 1, 'beacon', 'a.example', '{"a":1}', 'open', 2, 20, 21, NULL, NULL, NULL),
+		(4, 1, 'nx_burst', '', '{}', 'escalated', 1, 30, 31, 32, 33, 7)`)
+	old.exec(t, `INSERT INTO domain_age (domain, registered_at, checked_at, error) VALUES ('a.example', NULL, 40, 'e')`)
+	queries := []string{
+		`SELECT id, mac, name, first_seen, last_seen, queries, blocked, learned_at, active_days, last_active_day
+			FROM device`,
+		`SELECT id, device_id, indicator, kind, class, state, count, first_seen, last_seen FROM incident`,
+		`SELECT id, device_id, kind, subject, detail, state, count, first_seen, last_seen, digested_at, closed_at,
+			incident_id FROM signal ORDER BY id`,
+		`SELECT domain, registered_at, checked_at, error FROM domain_age`,
+	}
+	var before [][]string
+	for _, q := range queries {
+		before = append(before, old.rows(t, q))
+	}
+	if err := old.DB.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	st := open(t, path)
+	for i, q := range queries {
+		if got := st.rows(t, q); len(got) == 0 || !slices.Equal(got, before[i]) {
+			t.Errorf("%s\n got %v\nwant %v", q, got, before[i])
+		}
+	}
+	for query, want := range map[string][]string{
+		`SELECT counted_at, damped, verdict, verdict_at FROM signal ORDER BY id`: {
+			"[20 0 <nil> <nil>]", "[30 0 <nil> <nil>]",
+		},
+		`SELECT kind = '', kind_at FROM device`: {"[1 <nil>]"},
+		`SELECT explanation FROM incident`:      {"[<nil>]"},
+		`SELECT failures FROM domain_age`:       {"[0]"},
+	} {
+		if got := st.rows(t, query); !slices.Equal(got, want) {
+			t.Errorf("%s = %v, want %v", query, got, want)
+		}
+	}
+	// A new signal waits for its verdict.
+	st.exec(t, addSignal, 1, SignalBeacon, "b.example", SignalOpen)
+	if got := st.rows(t, `SELECT counted_at FROM signal WHERE subject = 'b.example'`); !slices.Equal(got,
+		[]string{"[<nil>]"}) {
+		t.Errorf("counted_at of a new signal = %v, want NULL", got)
+	}
+}
+
 func TestOneOpenSignal(t *testing.T) {
 	st := fresh(t)
 	st.exec(t, addDevice, 1)
@@ -266,6 +321,7 @@ func TestEnumerations(t *testing.T) {
 	st.exec(t, addDevice, 1)
 	st.exec(t, `INSERT INTO channel (id, name, url_enc) VALUES (1, 'c', x'00')`)
 	signalKinds := []string{SignalNewDestination, SignalBeacon, SignalNXBurst, SignalLookupData, SignalYoungDestination}
+	verdicts := []string{VerdictLikelyHarmless, VerdictUnclear, VerdictLikelyMalicious}
 	for _, tc := range []struct {
 		query  string
 		values []string
@@ -283,11 +339,16 @@ func TestEnumerations(t *testing.T) {
 		{`INSERT INTO normal (device_id, kind, source, created_at, last_seen) VALUES (1, ?, 'owner', 1, 1)`, signalKinds},
 		{`INSERT INTO normal (device_id, kind, subject, source, created_at, last_seen)
 			VALUES (1, 'beacon', ?1, ?1, 1, 1)`, []string{NormalLearned, NormalOwner}},
+		{`INSERT INTO signal (device_id, kind, subject, state, first_seen, last_seen, verdict)
+			VALUES (1, 'beacon', 'verdict ' || ?1, 'open', 1, 1, ?1)`, verdicts},
+		{`INSERT INTO verdict (kind, subject, device_kind, verdict, created_at)
+			VALUES ('beacon', ?1, '', ?1, 1)`, verdicts},
+		{`INSERT INTO device (kind, first_seen, last_seen) VALUES (?, 1, 1)`, append([]string{""}, DeviceKinds...)},
 	} {
 		for _, v := range tc.values {
 			st.exec(t, tc.query, v)
 		}
-		st.refused(t, sqlite3.CONSTRAINT_CHECK, tc.query, "other")
+		st.refused(t, sqlite3.CONSTRAINT_CHECK, tc.query, "unknown") // "other" is a device kind
 	}
 	for _, v := range []string{ResultAllowed, ResultAdBlocked, ResultThreatBlocked} {
 		st.exec(t, addQuery, 1, v)

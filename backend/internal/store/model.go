@@ -54,6 +54,37 @@ const (
 	SignalExpired   = "expired"
 )
 
+// Verdicts of the model on a signal. One it has not rated has none (NULL).
+const (
+	VerdictLikelyHarmless  = "likely_harmless"
+	VerdictUnclear         = "unclear"
+	VerdictLikelyMalicious = "likely_malicious"
+)
+
+// Kinds of a device, as the model guesses them. One without a guess has the empty kind.
+const (
+	DeviceKindPhone     = "phone"
+	DeviceKindTablet    = "tablet"
+	DeviceKindComputer  = "computer"
+	DeviceKindTV        = "tv"
+	DeviceKindSpeaker   = "speaker"
+	DeviceKindCamera    = "camera"
+	DeviceKindConsole   = "console"
+	DeviceKindPrinter   = "printer"
+	DeviceKindAppliance = "appliance"
+	DeviceKindNetwork   = "network"
+	DeviceKindWearable  = "wearable"
+	DeviceKindServer    = "server"
+	DeviceKindOther     = "other"
+)
+
+// DeviceKinds are all kinds the model can choose from.
+var DeviceKinds = []string{
+	DeviceKindPhone, DeviceKindTablet, DeviceKindComputer, DeviceKindTV, DeviceKindSpeaker, DeviceKindCamera,
+	DeviceKindConsole, DeviceKindPrinter, DeviceKindAppliance, DeviceKindNetwork, DeviceKindWearable, DeviceKindServer,
+	DeviceKindOther,
+}
+
 // Sources of what is normal for a device: its own learning, or the owner's word.
 const (
 	NormalLearned = "learned"
