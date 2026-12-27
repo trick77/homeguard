@@ -70,6 +70,7 @@ Go types:
 
 - `device.entry` (internal/device): entry is what the database is known to hold for an address.
 - `httpapi.deviceBody` (internal/httpapi): deviceBody is a device as the API lists it.
+- `httpapi.learningBody` (internal/httpapi): learningBody is how far a device's profile is.
 
 | Column | Type | Null | Default | PK |
 | --- | --- | --- | --- | --- |
@@ -108,6 +109,10 @@ Indexes:
 
 ## device_domain
 
+Go types:
+
+- `behaviour.known` (internal/behaviour): known is one domain of a device's profile.
+
 | Column | Type | Null | Default | PK |
 | --- | --- | --- | --- | --- |
 | `device_id` | INTEGER | no |  | 1 |
@@ -126,6 +131,10 @@ Indexes:
 - `device_domain_last_seen` (`last_seen`)
 
 ## domain_age
+
+Go types:
+
+- `behaviour.registration` (internal/behaviour): registration is what a registry said about a domain.
 
 | Column | Type | Null | Default | PK |
 | --- | --- | --- | --- | --- |
@@ -201,6 +210,11 @@ Checks:
 - `CHECK (stale_notified IN (0, 1))`
 
 ## normal
+
+Go types:
+
+- `behaviour.normalKey` (internal/behaviour): normalKey is what raises no signal on a device.
+- `httpapi.normalBody` (internal/httpapi): normalBody is what the owner declared normal for a device.
 
 | Column | Type | Null | Default | PK |
 | --- | --- | --- | --- | --- |
@@ -289,12 +303,22 @@ Checks:
 
 ## setting
 
+Go types:
+
+- `behaviour.Settings` (internal/behaviour): Settings is what the owner chose.
+
 | Column | Type | Null | Default | PK |
 | --- | --- | --- | --- | --- |
 | `key` | TEXT | no |  | 1 |
 | `value` | TEXT | no |  |  |
 
 ## signal
+
+Go types:
+
+- `behaviour.digestSignal` (internal/behaviour): digestSignal is an open signal no digest told of yet.
+- `behaviour.signal` (internal/behaviour): signal is one thing that stood out, as the engine passes it on.
+- `httpapi.signalBody` (internal/httpapi): signalBody is a signal with its device.
 
 | Column | Type | Null | Default | PK |
 | --- | --- | --- | --- | --- |
