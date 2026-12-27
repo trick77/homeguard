@@ -15,7 +15,8 @@ type listBody struct {
 	CatalogID   *string      `json:"catalogId"` // null: the user's own
 	Name        string       `json:"name"`
 	Description string       `json:"description"`
-	URL         string       `json:"url"`
+	URL         string       `json:"url"`    // "" for a pasted list
+	Pasted      bool         `json:"pasted"` // its content is at /content
 	Class       filter.Class `json:"class"`
 	Enabled     bool         `json:"enabled"`
 	Recommended bool         `json:"recommended"`
@@ -26,8 +27,8 @@ type listBody struct {
 
 func newListBody(l lists.List) listBody {
 	b := listBody{
-		ID: l.ID, Name: l.Name, Description: l.Description, URL: l.URL, Class: l.Class, Enabled: l.Enabled,
-		Recommended: l.Recommended, Rules: l.Rules, UpdatedAt: optional(l.UpdatedAt), Error: l.Error,
+		ID: l.ID, Name: l.Name, Description: l.Description, URL: l.URL, Pasted: l.Pasted, Class: l.Class,
+		Enabled: l.Enabled, Recommended: l.Recommended, Rules: l.Rules, UpdatedAt: optional(l.UpdatedAt), Error: l.Error,
 	}
 	if l.CatalogID != "" {
 		b.CatalogID = &l.CatalogID
@@ -52,16 +53,18 @@ func (a api) lists(w http.ResponseWriter, r *http.Request) error {
 }
 
 type addListBody struct {
-	URL   string       `json:"url"`
-	Class filter.Class `json:"class"`
+	URL     string       `json:"url"` // this or content
+	Content string       `json:"content"`
+	Name    string       `json:"name"` // "" for a derived one
+	Class   filter.Class `json:"class"`
 }
 
 func (a api) addList(w http.ResponseWriter, r *http.Request) error {
-	b, err := decode[addListBody](w, r)
+	b, err := decodeUpTo[addListBody](w, r, maxListBody)
 	if err != nil {
 		return err
 	}
-	l, err := a.Lists.Add(r.Context(), lists.NewList{URL: b.URL, Class: b.Class})
+	l, err := a.Lists.Add(r.Context(), lists.NewList(b))
 	if err != nil {
 		return err
 	}
@@ -69,12 +72,57 @@ func (a api) addList(w http.ResponseWriter, r *http.Request) error {
 	return nil
 }
 
-func (a api) switchList(w http.ResponseWriter, r *http.Request) error {
-	id, on, err := decodeSwitch(w, r)
+type changeListBody struct { // a missing one stays as it is
+	Enabled *bool   `json:"enabled"`
+	Name    *string `json:"name"`
+	Content *string `json:"content"`
+}
+
+func (a api) changeList(w http.ResponseWriter, r *http.Request) error {
+	id, err := pathID(r)
 	if err != nil {
 		return err
 	}
-	return done(w, a.Lists.SetEnabled(r.Context(), id, on))
+	b, err := decodeUpTo[changeListBody](w, r, maxListBody)
+	if err != nil {
+		return err
+	}
+	if b.Enabled == nil && b.Name == nil && b.Content == nil {
+		return badRequest("enabled, name or content is needed")
+	}
+	// One after the other, not in one transaction: the content first, it is refused most easily.
+	if b.Content != nil {
+		if err := a.Lists.SetContent(r.Context(), id, *b.Content); err != nil {
+			return err
+		}
+	}
+	if b.Name != nil {
+		if err := a.Lists.Rename(r.Context(), id, *b.Name); err != nil {
+			return err
+		}
+	}
+	if b.Enabled != nil {
+		if err := a.Lists.SetEnabled(r.Context(), id, *b.Enabled); err != nil {
+			return err
+		}
+	}
+	return done(w, nil)
+}
+
+type listContentBody struct {
+	Content string `json:"content"`
+}
+
+func (a api) listContent(w http.ResponseWriter, r *http.Request) error {
+	id, err := pathID(r)
+	if err != nil {
+		return err
+	}
+	content, err := a.Lists.Content(r.Context(), id)
+	if err != nil {
+		return err
+	}
+	return ok(w, listContentBody{Content: content})
 }
 
 func (a api) removeList(w http.ResponseWriter, r *http.Request) error {
@@ -116,6 +164,8 @@ type lookupBody struct {
 	Rule    string       `json:"rule"`
 	Source  string       `json:"source"` // "allow", "block" or the list's name
 	Class   filter.Class `json:"class"`  // "" unless a list blocked it
+	// Rewrite holds the owner's own answers, which come before all of the above.
+	Rewrite []string `json:"rewrite"`
 }
 
 func (a api) lookup(w http.ResponseWriter, r *http.Request) error {
@@ -124,7 +174,10 @@ func (a api) lookup(w http.ResponseWriter, r *http.Request) error {
 		return badRequest("not a domain")
 	}
 	v := a.Filter.Match(d)
-	b := lookupBody{Domain: d, Blocked: v.Blocked, Rule: v.Rule, Source: v.Source}
+	b := lookupBody{Domain: d, Blocked: v.Blocked, Rule: v.Rule, Source: v.Source, Rewrite: []string{}}
+	for _, rw := range a.Proxy.LookupRewrite(d) {
+		b.Rewrite = append(b.Rewrite, rw.Answer)
+	}
 	if v.Blocked {
 		b.Class = v.Class
 	}

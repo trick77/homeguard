@@ -233,7 +233,7 @@ func TestOverview_behaviour(t *testing.T) {
 	f.serveList(filter.Threat, "bad.example")
 	check := func(b overviewBody, names, behaviour checkBody) {
 		t.Helper()
-		if b.Checks[0] != names || b.Checks[3] != behaviour {
+		if b.check("names") != names || b.check("behaviour") != behaviour {
 			t.Errorf("checks = %+v, want %+v and %+v", b.Checks, names, behaviour)
 		}
 	}
@@ -295,9 +295,9 @@ func TestOverview_signalsThatDoNotCount(t *testing.T) {
 		t.Helper()
 		b := f.wantOverview(state)
 		if b.OpenSignalCount != open || b.SignalDeviceCount != open || b.DampedSignalCount != damped ||
-			b.Checks[3].Text != text {
+			b.check("behaviour").Text != text {
 			t.Errorf("%d signals on %d devices, %d damped, %q, want %d, %d and %q", b.OpenSignalCount,
-				b.SignalDeviceCount, b.DampedSignalCount, b.Checks[3].Text, open, damped, text)
+				b.SignalDeviceCount, b.DampedSignalCount, b.check("behaviour").Text, open, damped, text)
 		}
 		return b
 	}

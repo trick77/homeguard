@@ -576,10 +576,10 @@ func (e *Engine) readLog(ctx context.Context) (map[int64]*logged, error) {
 }
 
 // readLogChunk runs the rows behind a place, up to the id last, through the detectors. It returns the place of the last
-// one, after itself for none.
+// one, after itself for none. A row with a note is no habit: a list would have blocked it, or the owner answered it.
 func (e *Engine) readLogChunk(ctx context.Context, devices map[int64]*logged, th Thresholds, after logPlace, last int64) (logPlace, error) {
 	rows, err := e.opt.DB.QueryContext(ctx, `SELECT ts, id, device_id, name, rcode FROM query
-		WHERE (ts, id) > (?, ?) AND id <= ? AND result = ? AND device_id IS NOT NULL ORDER BY ts, id LIMIT ?`,
+		WHERE (ts, id) > (?, ?) AND id <= ? AND result = ? AND note = '' AND device_id IS NOT NULL ORDER BY ts, id LIMIT ?`,
 		after.ts, after.id, last, store.ResultAllowed, backfillRead)
 	if err != nil {
 		return after, err

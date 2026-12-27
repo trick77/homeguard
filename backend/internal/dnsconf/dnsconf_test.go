@@ -343,6 +343,7 @@ func TestAddRewrite_forms(t *testing.T) {
 		{"mapped.example", "::ffff:192.0.2.7", "mapped.example", "192.0.2.7"},
 		{"nas", "Host.Example.", "nas", "host.example"},
 		{"*.a.example", "a.example", "*.a.example", "a.example"},
+		{"1.2.digits.example", "4.nas3", "1.2.digits.example", "4.nas3"},
 	} {
 		r := f.add(c.domain, c.answer)
 		if r.ID == 0 {
@@ -372,6 +373,11 @@ func TestAddRewrite_refused(t *testing.T) {
 		{"*.*.example", "192.0.2.1", ErrInvalid},
 		{"a b.example", "192.0.2.1", ErrInvalid},
 		{"a.example", "", ErrInvalid},
+		{"a.example", "192.168.1.400", ErrInvalid}, // mistyped addresses
+		{"a.example", "192.168.1", ErrInvalid},
+		{"a.example", "42", ErrInvalid},
+		{"192.168.1.7", "192.0.2.1", ErrInvalid},
+		{"*.168.192", "192.0.2.1", ErrInvalid},
 		{"a.example", "*.example", ErrInvalid},
 		{"a.example", "0.0.0.0", ErrInvalid},
 		{"a.example", "::", ErrInvalid},

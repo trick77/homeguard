@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/trick77/homeguard/internal/dnsproxy"
 	"github.com/trick77/homeguard/internal/filter"
 	"github.com/trick77/homeguard/internal/lists"
 	"github.com/trick77/homeguard/internal/store"
@@ -31,6 +32,7 @@ const (
 // States of the overview, the worst one wins.
 const (
 	stateCalm     = "calm"
+	statePaused   = "paused"   // nothing is blocked, but detection goes on
 	stateDegraded = "degraded" // detection is blind in part, so calm would be a guess
 	stateNotice   = "notice"   // something looks unusual, but it is no incident
 	stateAlarm    = "alarm"
@@ -70,6 +72,7 @@ type listCounts struct {
 
 type overviewBody struct {
 	State             string         `json:"state"`
+	PausedUntil       *time.Time     `json:"pausedUntil"` // null: blocking is on
 	Checks            []checkBody    `json:"checks"`
 	Reasons           []string       `json:"reasons"`       // why detection is limited, in every state
 	OpenIncidents     []incidentBody `json:"openIncidents"` // the latest overviewIncidents
@@ -136,10 +139,20 @@ func (a api) overview(w http.ResponseWriter, r *http.Request) error {
 	if err := a.readBehaviour(ctx, &b, now); err != nil {
 		return err
 	}
+	until, err := a.DNSConf.Pause(ctx)
+	if err != nil {
+		return err
+	}
+	b.PausedUntil = optional(until)
 	b.State = overviewState(b)
+	stats := a.DNS()
+	limited, err := a.rateLimitCheck(ctx, stats)
+	if err != nil {
+		return err
+	}
 	b.Checks = []checkBody{
-		namesCheck(names, nameDevices), listsCheck(b.Lists), upstreamCheck(a.DNS().FailedLately),
-		behaviourCheck(b, unusual),
+		blockingCheck(b.PausedUntil != nil), namesCheck(names, nameDevices), listsCheck(b.Lists),
+		upstreamCheck(stats.FailedLately), limited, behaviourCheck(b, unusual),
 	}
 	if b.Summary, err = a.latestSummary(ctx, now); err != nil {
 		return err
@@ -212,6 +225,8 @@ func overviewState(b overviewBody) string {
 		return stateNotice
 	case len(b.Reasons) > 0:
 		return stateDegraded
+	case b.PausedUntil != nil:
+		return statePaused
 	}
 	return stateCalm
 }
@@ -258,6 +273,8 @@ func countLists(ls []lists.List) listCounts {
 		}
 		c.Total++
 		switch {
+		case l.Pasted: // no download that could fail
+			c.Current++
 		case l.Error != "":
 			c.Failed++
 		case !l.UpdatedAt.IsZero():
@@ -293,7 +310,7 @@ func blindSpots(ls []lists.List, logDropped, threatsDropped, behaviourDropped, u
 			continue
 		}
 		threatLists++
-		if l.UpdatedAt.IsZero() {
+		if l.UpdatedAt.IsZero() && !l.Pasted {
 			reasons = append(reasons, "The threat list "+l.Name+" has never loaded")
 		}
 	}
@@ -313,6 +330,13 @@ func blindSpots(ls []lists.List, logDropped, threatsDropped, behaviourDropped, u
 		reasons = append(reasons, "An upstream did not answer in the last 10 minutes")
 	}
 	return reasons
+}
+
+func blockingCheck(paused bool) checkBody {
+	if paused {
+		return checkBody{ID: "blocking", State: "warn", Text: "Blocking: paused"}
+	}
+	return checkBody{ID: "blocking", State: "ok", Text: "Blocking: on"}
 }
 
 func namesCheck(open, devices int) checkBody {
@@ -340,12 +364,34 @@ func upstreamCheck(n uint64) checkBody {
 	if n == 0 {
 		return checkBody{ID: "upstream", State: "ok", Text: "Upstream: answering"}
 	}
-	noun := "queries"
+	return checkBody{ID: "upstream", State: "warn", Text: "Upstream: " + countedQueries(n) +
+		" got no answer in the last 10 minutes"}
+}
+
+func countedQueries(n uint64) string {
 	if n == 1 {
-		noun = "query"
+		return "1 query"
 	}
-	return checkBody{ID: "upstream", State: "warn", Text: fmt.Sprintf(
-		"Upstream: %d %s got no answer in the last 10 minutes", n, noun)}
+	return fmt.Sprintf("%d queries", n)
+}
+
+// rateLimitCheck names the device slowed down last, by its address while it has no name.
+func (a api) rateLimitCheck(ctx context.Context, s dnsproxy.Stats) (checkBody, error) {
+	if s.LimitedLately == 0 {
+		return checkBody{ID: "rate_limit", State: "ok", Text: "Rate limit: nobody slowed down"}, nil
+	}
+	ip := s.LastLimited.Unmap().WithZone("").String() // as device_addr has it
+	var name string
+	err := a.DB.QueryRowContext(ctx, `SELECT d.name FROM device_addr a JOIN device d ON d.id = a.device_id
+		WHERE a.ip = ?`, ip).Scan(&name)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return checkBody{}, fmt.Errorf("name the device slowed down: %w", err)
+	}
+	if name == "" {
+		name = ip
+	}
+	return checkBody{ID: "rate_limit", State: "warn", Text: "Rate limit: " + name + " was slowed down, " +
+		countedQueries(s.LimitedLately) + " dropped in the last 10 minutes"}, nil
 }
 
 // behaviourCheck tells of the devices with an open behaviour incident, else of the open signals that count, and in any

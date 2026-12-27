@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"slices"
 	"testing"
 	"time"
@@ -43,12 +44,22 @@ func (f *fixture) wantOverview(state string, reasons ...string) overviewBody {
 	return b
 }
 
+func (b overviewBody) check(id string) checkBody {
+	i := slices.IndexFunc(b.Checks, func(c checkBody) bool { return c.ID == id })
+	if i < 0 {
+		return checkBody{}
+	}
+	return b.Checks[i]
+}
+
 func TestOverview_states(t *testing.T) {
 	f := signedIn(t)
 	b := f.wantOverview("degraded", "No threat list is switched on")
 	want := []checkBody{
+		{"blocking", "ok", "Blocking: on"},
 		{"names", "ok", "Names: no lookup of a known threat"}, {"lists", "warn", "Lists: none switched on"},
-		{"upstream", "ok", "Upstream: answering"}, {"behaviour", "ok", "Behaviour: no device seen yet"},
+		{"upstream", "ok", "Upstream: answering"}, {"rate_limit", "ok", "Rate limit: nobody slowed down"},
+		{"behaviour", "ok", "Behaviour: no device seen yet"},
 	}
 	if !slices.Equal(b.Checks, want) || b.LastThreatAt != nil {
 		t.Errorf("checks = %+v, last threat %v", b.Checks, b.LastThreatAt)
@@ -57,7 +68,7 @@ func TestOverview_states(t *testing.T) {
 	f.serveList(filter.Threat, "bad.example")
 	b = f.wantOverview("calm")
 	if b.Lists != (listCounts{Total: 1, Current: 1}) ||
-		b.Checks[1] != (checkBody{"lists", "ok", "Lists: 1 of 1 up to date"}) {
+		b.check("lists") != (checkBody{"lists", "ok", "Lists: 1 of 1 up to date"}) {
 		t.Errorf("lists = %+v, %+v", b.Lists, b.Checks)
 	}
 
@@ -78,7 +89,7 @@ func TestOverview_states(t *testing.T) {
 
 	f.household()
 	b = f.wantOverview("alarm", never)
-	if b.Checks[0] != (checkBody{"names", "bad", "Names: 1 open incident on 1 device"}) {
+	if b.check("names") != (checkBody{"names", "bad", "Names: 1 open incident on 1 device"}) {
 		t.Errorf("checks = %+v", b.Checks)
 	}
 	if len(b.OpenIncidents) != 1 || b.OpenIncidents[0].ID != 1 {
@@ -133,7 +144,7 @@ func TestOverview_upstream(t *testing.T) {
 	f.serveList(filter.Threat, "bad.example")
 	check := func(want checkBody) {
 		t.Helper()
-		if got := get[overviewBody](f, "overview").Checks[2]; got != want {
+		if got := get[overviewBody](f, "overview").check("upstream"); got != want {
 			t.Errorf("check = %+v, want %+v", got, want)
 		}
 	}
@@ -145,6 +156,72 @@ func TestOverview_upstream(t *testing.T) {
 	f.dns.FailedLately = 0
 	f.wantOverview("calm")
 	check(checkBody{"upstream", "ok", "Upstream: answering"})
+}
+
+func TestOverview_paused(t *testing.T) {
+	f := signedIn(t)
+	pause := func() { f.call("PUT", "pause", `{"minutes":5}`, 200) }
+	pause()
+	f.wantOverview("degraded", "No threat list is switched on")
+	f.serveList(filter.Threat, "bad.example")
+	b := f.wantOverview("paused")
+	if b.PausedUntil == nil || !b.PausedUntil.Equal(t0.Add(5*time.Minute)) ||
+		b.check("blocking") != (checkBody{"blocking", "warn", "Blocking: paused"}) {
+		t.Errorf("until %v, checks %+v", b.PausedUntil, b.Checks)
+	}
+	f.household()
+	f.signals()
+	f.wantOverview("alarm")
+	f.exec(`UPDATE incident SET state = 'resolved'`)
+	f.wantOverview("notice")
+	f.exec(`DELETE FROM signal`)
+	f.wantOverview("paused")
+
+	f.now = t0.Add(5 * time.Minute) // over by itself
+	if b := f.wantOverview("calm"); b.PausedUntil != nil || b.check("blocking").State != "ok" {
+		t.Errorf("until %v, checks %+v", b.PausedUntil, b.Checks)
+	}
+	pause()
+	f.wantOverview("paused")
+	f.call("DELETE", "pause", "", 200)
+	f.wantOverview("calm")
+}
+
+func TestOverview_rateLimit(t *testing.T) {
+	f := signedIn(t)
+	f.serveList(filter.Threat, "bad.example")
+	f.household()
+	f.call("POST", "incidents/1/resolve", "", 204)
+	for _, tc := range []struct {
+		ip    string
+		n     uint64
+		state string
+		text  string
+	}{
+		{"192.168.1.10", 12, "warn", "laptop was slowed down, 12 queries dropped in the last 10 minutes"},
+		{"2001:db8::10", 1, "warn", "laptop was slowed down, 1 query dropped in the last 10 minutes"},
+		{"192.168.1.20", 2, "warn", "192.168.1.20 was slowed down, 2 queries dropped in the last 10 minutes"}, // no name
+		{"192.168.1.99", 2, "warn", "192.168.1.99 was slowed down, 2 queries dropped in the last 10 minutes"}, // no device
+		{"192.168.1.10", 0, "ok", "nobody slowed down"},
+	} {
+		f.dns = dnsproxy.Stats{Limited: 40, LimitedLately: tc.n, LastLimited: netip.MustParseAddr(tc.ip), LastLimitedAt: t0}
+		want := checkBody{"rate_limit", tc.state, "Rate limit: " + tc.text}
+		if got := f.wantOverview("calm").check("rate_limit"); got != want {
+			t.Errorf("check = %+v, want %+v", got, want)
+		}
+	}
+}
+
+func TestOverview_pastedAndAllowLists(t *testing.T) {
+	f := signedIn(t)
+	f.call("POST", "lists", `{"content":"good.example","class":"allow"}`, 201)
+	f.wantOverview("degraded", "No threat list is switched on")
+	f.call("POST", "lists", `{"content":"bad.example","class":"threat"}`, 201)
+	b := f.wantOverview("calm")
+	if b.Lists != (listCounts{Total: 2, Current: 2}) ||
+		b.check("lists") != (checkBody{"lists", "ok", "Lists: 2 of 2 up to date"}) {
+		t.Errorf("lists = %+v, %+v", b.Lists, b.Checks)
+	}
 }
 
 func TestListsCheck(t *testing.T) {

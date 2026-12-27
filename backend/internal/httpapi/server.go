@@ -16,6 +16,7 @@ import (
 
 	"github.com/trick77/homeguard/internal/authn"
 	"github.com/trick77/homeguard/internal/behaviour"
+	"github.com/trick77/homeguard/internal/dnsconf"
 	"github.com/trick77/homeguard/internal/dnsproxy"
 	"github.com/trick77/homeguard/internal/filter"
 	"github.com/trick77/homeguard/internal/incident"
@@ -32,6 +33,8 @@ const (
 	maxBody = 16 << 10
 	// maxRulesBody is for all of the owner's domains, which are always sent together.
 	maxRulesBody = 1 << 20
+	// maxListBody is for a pasted list of 2 MiB and its escaped line breaks. Above it 413, not lists' own message.
+	maxListBody = 5 << 20
 )
 
 // Options is what the API reports on and changes.
@@ -44,6 +47,8 @@ type Options struct {
 	Lists     *lists.Manager
 	Incidents *incident.Tracker
 	Behaviour *behaviour.Engine
+	DNSConf   *dnsconf.Conf
+	Proxy     Proxy
 	Upstreams []dnsproxy.Upstream
 	DNS       func() dnsproxy.Stats
 	// Dropped is querylog.Log's: how many log entries were lost, and when the last one was.
@@ -109,8 +114,9 @@ func (a api) patterns() map[string]handler {
 		"POST /api/v1/devices/{id}/mute":      a.muteDevice,
 		"GET /api/v1/lists":                   a.lists,
 		"POST /api/v1/lists":                  a.addList,
-		"PUT /api/v1/lists/{id}":              a.switchList,
+		"PUT /api/v1/lists/{id}":              a.changeList,
 		"DELETE /api/v1/lists/{id}":           a.removeList,
+		"GET /api/v1/lists/{id}/content":      a.listContent,
 		"GET /api/v1/rules":                   a.rules,
 		"PUT /api/v1/rules":                   a.setRules,
 		"GET /api/v1/channels":                a.channels,
@@ -119,6 +125,15 @@ func (a api) patterns() map[string]handler {
 		"DELETE /api/v1/channels/{id}":        a.deleteChannel,
 		"POST /api/v1/channels/{id}/test":     a.testChannel,
 		"GET /api/v1/lookup":                  a.lookup,
+		"GET /api/v1/pause":                   a.pause,
+		"PUT /api/v1/pause":                   a.setPause,
+		"DELETE /api/v1/pause":                a.resume,
+		"GET /api/v1/dns":                     a.dns,
+		"PUT /api/v1/dns":                     a.setDNS,
+		"POST /api/v1/dns/cache/clear":        a.clearCache,
+		"GET /api/v1/rewrites":                a.rewrites,
+		"POST /api/v1/rewrites":               a.addRewrite,
+		"DELETE /api/v1/rewrites/{id}":        a.removeRewrite,
 	}
 }
 
@@ -145,13 +160,15 @@ func (h handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	switch {
 	case errors.Is(err, lists.ErrInvalid), errors.Is(err, incident.ErrInvalidChannel),
-		errors.Is(err, behaviour.ErrInvalid):
+		errors.Is(err, behaviour.ErrInvalid), errors.Is(err, dnsconf.ErrInvalid):
 		httpx.WriteError(w, http.StatusBadRequest, err.Error())
 	case errors.Is(err, lists.ErrNotFound), errors.Is(err, incident.ErrNotFound), errors.Is(err, behaviour.ErrNotFound),
-		errors.Is(err, sql.ErrNoRows):
+		errors.Is(err, dnsconf.ErrNotFound), errors.Is(err, sql.ErrNoRows):
 		httpx.WriteError(w, http.StatusNotFound, "not found")
 	case errors.Is(err, lists.ErrExists):
 		httpx.WriteError(w, http.StatusConflict, lists.ErrExists.Error())
+	case errors.Is(err, dnsconf.ErrExists):
+		httpx.WriteError(w, http.StatusConflict, dnsconf.ErrExists.Error())
 	case errors.Is(err, lists.ErrCatalogue):
 		httpx.WriteError(w, http.StatusConflict, lists.ErrCatalogue.Error())
 	case errors.Is(err, incident.ErrNameTaken):

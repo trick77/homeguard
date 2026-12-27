@@ -37,11 +37,11 @@ func (a api) queries(w http.ResponseWriter, r *http.Request) error {
 			qtype, rcode int
 		)
 		err := rows.Scan(&q.ID, &ts, &q.DeviceID, &q.DeviceName, &q.ClientIP, &q.Name, &qtype, &q.Result, &q.Cached,
-			&rcode, &list, &q.Rule, &q.AnswerIP, &q.DurationMS)
+			&rcode, &list, &q.Rule, &q.AnswerIP, &q.DurationMS, &q.Note)
 		q.TS, q.Qtype, q.Rcode, q.List = fromMillis(ts), qtypeName(qtype), rcodeName(rcode), names[list]
 		return q, err
 	}, `SELECT q.id, q.ts, coalesce(q.device_id, 0), coalesce(d.name, ''), q.client_ip, q.name, q.qtype, q.result,
-			q.cached, q.rcode, coalesce(q.list_id, 0), q.rule, q.answer_ip, q.duration_ms
+			q.cached, q.rcode, coalesce(q.list_id, 0), q.rule, q.answer_ip, q.duration_ms, q.note
 		FROM query q LEFT JOIN device d ON d.id = q.device_id`+where+` ORDER BY q.id DESC LIMIT ?`,
 		append(args, queriesPerPage+1)...)
 	if err != nil {

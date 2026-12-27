@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -240,6 +241,83 @@ func TestLists(t *testing.T) {
 	}
 }
 
+func TestLists_own(t *testing.T) {
+	f := signedIn(t)
+	exceptions := parse[listBody](t, f.call("POST", "lists",
+		`{"url":"https://own.example/ok.txt","class":"allow","name":"Exceptions"}`, 201))
+	if exceptions.Class != filter.Allow || exceptions.Name != "Exceptions" || exceptions.Pasted || !exceptions.Enabled {
+		t.Errorf("allow list = %+v", exceptions)
+	}
+	pasted := parse[listBody](t, f.call("POST", "lists", `{"content":"old.example\nads.example\n","class":"ads"}`, 201))
+	if !pasted.Pasted || pasted.URL != "" || pasted.Rules != 2 || pasted.UpdatedAt == nil ||
+		pasted.Name != fmt.Sprintf("Pasted list %d", pasted.ID) {
+		t.Errorf("pasted list = %+v", pasted)
+	}
+	path := fmt.Sprintf("lists/%d", pasted.ID)
+	content := func(want string) {
+		t.Helper()
+		if got := get[listContentBody](f, path+"/content").Content; got != want {
+			t.Errorf("content = %q, want %q", got, want)
+		}
+	}
+	content("old.example\nads.example")
+	f.call("GET", fmt.Sprintf("lists/%d/content", exceptions.ID), "", 400)
+
+	f.query(time.Minute, nil, "ads.example", "ad_blocked", "ads.example", pasted.ID)
+	f.query(time.Minute, nil, "x.example", "ad_blocked", "x.example", exceptions.ID)
+	names := func(want string) {
+		t.Helper()
+		qs := get[queriesBody](f, "queries").Queries
+		if qs[0].List != "Exceptions" || qs[1].List != want {
+			t.Errorf("queries of %q and %q, want Exceptions and %q", qs[0].List, qs[1].List, want)
+		}
+		if got := get[lookupBody](f, "lookup?domain=ads.example").Source; got != want {
+			t.Errorf("source = %q, want %q", got, want)
+		}
+	}
+	names(pasted.Name)
+	f.call("PUT", path, `{"name":"Mine"}`, 204)
+	names("Mine")
+
+	f.call("PUT", path, `{"content":"new.example","name":""}`, 204)
+	content("new.example")
+	if f.filter.Match("ads.example").Blocked || !f.filter.Match("new.example").Blocked {
+		t.Error("the filter does not have the new content")
+	}
+	f.call("PUT", path, `{"enabled":false,"name":"Off"}`, 204)
+	ls := get[listsBody](f, "lists").Lists
+	if l := ls[len(ls)-1]; l.ID != pasted.ID || l.Enabled || l.Name != "Off" || l.Rules != 1 {
+		t.Errorf("list = %+v", l)
+	}
+	f.call("PUT", path, `{}`, 400)
+	f.call("PUT", path, `{"content":""}`, 400)
+	content("new.example")
+
+	// As large as a list may be, every line break escaped.
+	line := "a.example\\n"
+	f.call("PUT", path, `{"content":"`+strings.Repeat(line, 209_000)+`"}`, 204)
+}
+
+func TestNotes(t *testing.T) {
+	f := signedIn(t)
+	f.household()
+	f.query(3*time.Minute, 1, "bad.example", "threat_blocked", "bad.example", 5)
+	f.query(2*time.Minute, 1, "bad.example", "allowed", "bad.example", 5)
+	f.query(time.Minute, 1, "bad.example", "allowed", "", nil)
+	f.exec(`UPDATE query SET note = CASE id WHEN 2 THEN 'paused' ELSE 'rewritten' END WHERE id > 1`)
+	want := []string{"rewritten", "paused", ""}
+	var log, lookups []string
+	for _, q := range get[queriesBody](f, "queries").Queries {
+		log = append(log, q.Note)
+	}
+	for _, l := range get[incidentDetail](f, "incidents/1").Lookups {
+		lookups = append(lookups, l.Note)
+	}
+	if !slices.Equal(log, want) || !slices.Equal(lookups, want) {
+		t.Errorf("notes = %q in the log, %q in the incident, want %q", log, lookups, want)
+	}
+}
+
 func TestRules(t *testing.T) {
 	f := signedIn(t)
 	f.call("PUT", "rules", `{"allow":["Good.example","both.example"],"block":["both.example","bad.example"]}`, 204)
@@ -302,16 +380,24 @@ func TestLookup(t *testing.T) {
 	f := signedIn(t)
 	f.serveList(filter.Threat, "bad.example")
 	f.ok(f.lists.SetRules(t.Context(), []string{"good.example"}, []string{"ads.example"}))
+	f.call("POST", "rewrites", `{"domain":"*.ads.example","answer":"2001:db8::1"}`, 201)
+	f.call("POST", "rewrites", `{"domain":"*.ads.example","answer":"192.0.2.1"}`, 201)
 	all, err := f.lists.Lists(t.Context())
 	f.ok(err)
 	source := all[len(all)-1].Name
 	for name, want := range map[string]lookupBody{
-		"X.Ads.example.": {Domain: "x.ads.example", Blocked: true, Rule: "ads.example", Source: "block"},
-		"bad.example":    {Domain: "bad.example", Blocked: true, Rule: "bad.example", Source: source, Class: filter.Threat},
-		"good.example":   {Domain: "good.example", Rule: "good.example", Source: "allow"},
-		"ok.example":     {Domain: "ok.example"},
+		"X.Ads.example.": {
+			Domain: "x.ads.example", Blocked: true, Rule: "ads.example", Source: "block",
+			Rewrite: []string{"192.0.2.1", "2001:db8::1"},
+		},
+		"bad.example":  {Domain: "bad.example", Blocked: true, Rule: "bad.example", Source: source, Class: filter.Threat},
+		"good.example": {Domain: "good.example", Rule: "good.example", Source: "allow"},
+		"ok.example":   {Domain: "ok.example"},
 	} {
-		if got := get[lookupBody](f, "lookup?domain="+name); got != want {
+		if want.Rewrite == nil {
+			want.Rewrite = []string{}
+		}
+		if got := get[lookupBody](f, "lookup?domain="+name); !reflect.DeepEqual(got, want) {
 			t.Errorf("lookup = %+v, want %+v", got, want)
 		}
 	}

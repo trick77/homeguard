@@ -69,6 +69,15 @@ func TestLoad_model(t *testing.T) {
 	}
 }
 
+func TestLoad_cacheSize(t *testing.T) {
+	for size, good := range map[string]bool{"-1": false, "0": true, "1000000": true, "1000001": false} {
+		_, err := load(map[string]string{"BACKEND_UPSTREAMS": "192.0.2.1", "BACKEND_CACHE_SIZE": size})
+		if good != (err == nil) || err != nil && !strings.Contains(err.Error(), "BACKEND_CACHE_SIZE: must be between") {
+			t.Errorf("%s: %v", size, err)
+		}
+	}
+}
+
 func TestLoad_everything(t *testing.T) {
 	c, err := load(map[string]string{
 		"BACKEND_UPSTREAMS":      "192.0.2.1",

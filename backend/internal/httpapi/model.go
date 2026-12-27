@@ -112,6 +112,7 @@ type lookupEntry struct {
 	Result   string    `json:"result"`
 	Cached   bool      `json:"cached"`
 	AnswerIP string    `json:"answerIp"`
+	Note     string    `json:"note"` // paused, rewritten or ""
 }
 
 // deliveryBody is what became of an incident's notification on one channel.
@@ -141,6 +142,7 @@ type queryBody struct {
 	Rule       string    `json:"rule"`
 	AnswerIP   string    `json:"answerIp"`
 	DurationMS int64     `json:"durationMs"`
+	Note       string    `json:"note"` // paused, rewritten or ""
 }
 
 // topDevice is one of the devices that ask most, counted from the query log.
