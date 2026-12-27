@@ -44,11 +44,27 @@ const (
 	Allow  Class = "allow" // a list of exceptions; it counts against ads lists, never against threat lists
 )
 
-// ListSpec is one configured blocklist.
+// ListSpec is one configured list. A pasted one has Content instead of a URL and is never downloaded or stored.
 type ListSpec struct {
-	ID    int64 // the caller's, handed back in Verdict and ListState
-	URL   string
-	Class Class
+	ID      int64 // the caller's, handed back in Verdict and ListState
+	URL     string
+	Content string
+	Pasted  bool
+	Class   Class
+}
+
+// key is what a list is recognized by in the next SetLists: its URL, or the caller's ID for a pasted one.
+type key struct {
+	url    string // "" for a pasted one
+	pasted bool
+	id     int64 // 0 for one with a URL
+}
+
+func (sp ListSpec) key() key {
+	if sp.Pasted {
+		return key{pasted: true, id: sp.ID}
+	}
+	return key{url: sp.URL}
 }
 
 // Options configures a Filter.
@@ -66,7 +82,7 @@ type Verdict struct {
 	Blocked bool
 	Allowed bool   // an allow rule matched; one of class Ads vouches for no more than that the name is no ad
 	Rule    string // the domain of the rule that decided, "" for none
-	Source  string // "allow", "block" or the list's ListState.URL
+	Source  string // "allow", "block" or the list's ListState.URL, so "" for a pasted one
 	Class   Class  // of the list that decided, "" for a configured rule
 	ListID  int64  // of the list that decided, 0 for a configured rule
 }
@@ -75,17 +91,19 @@ type Verdict struct {
 type ListState struct {
 	ID        int64
 	Class     Class
-	URL       string // shortened, see display: this goes to the UI and the log
+	URL       string // shortened, see display: this goes to the UI and the log; "" for a pasted list
 	Rules     int
 	Skipped   int
-	UpdatedAt time.Time // of the copy in use; zero while there is none
-	Error     string    // of the last download, "" after a good one
+	UpdatedAt time.Time // of the copy in use; zero while there is none, and always for a pasted list
+	Error     string    // of the last download, "" after a good one; of the content for a pasted list
 }
 
-// list lives as long as its URL stays configured. Its url never changes, due belongs to Run, Filter.mu guards the rest.
+// list lives as long as its key stays configured, a pasted one only as long as its content. key and sum never change,
+// due belongs to Run, Filter.mu guards the rest.
 type list struct {
-	url       string
-	due       time.Time // of the next download, zero for at once
+	key
+	sum       [sha256.Size]byte // of a pasted list's content
+	due       time.Time         // of the next download, zero for at once
 	set       *Set
 	state     ListState
 	collapsed bool               // the last download was refused with errCollapsed
@@ -122,29 +140,36 @@ func (f *Filter) SetRules(allow, block []string) {
 }
 
 // SetLists replaces the lists. One whose URL was configured before keeps its rules and state. A new one starts with
-// the last good copy from Dir, so a restart without a connection still blocks, and Run downloads it next. A URL given
-// twice counts once, with its first spec.
+// the last good copy from Dir, so a restart without a connection still blocks, and Run downloads it next. A pasted one
+// is recognized by its ID and parsed here when it is new or its content changed. A list given twice counts once, with
+// its first spec.
 func (f *Filter) SetLists(specs []ListSpec) {
 	f.setMu.Lock()
 	defer f.setMu.Unlock()
 
 	f.mu.RLock()
-	old := make(map[string]*list, len(f.lists))
+	old := make(map[key]*list, len(f.lists))
 	for _, l := range f.lists {
-		old[l.url] = l
+		old[l.key] = l
 	}
 	f.mu.RUnlock()
 
 	lists := make([]*list, 0, len(specs))
 	kept := make([]ListSpec, 0, len(specs)) // the spec of each of lists
-	seen := make(map[string]bool, len(specs))
+	seen := make(map[key]bool, len(specs))
 	for _, sp := range specs {
-		if seen[sp.URL] {
+		k := sp.key()
+		if seen[k] {
 			continue
 		}
-		seen[sp.URL] = true
-		l := old[sp.URL]
-		if l == nil {
+		seen[k] = true
+		l := old[k]
+		switch {
+		case sp.Pasted:
+			if sum := sha256.Sum256([]byte(sp.Content)); l == nil || l.sum != sum {
+				l = newPasted(k, sum, sp.Content)
+			}
+		case l == nil:
 			l = f.newList(sp.URL)
 		}
 		lists, kept = append(lists, l), append(kept, sp)
@@ -161,9 +186,9 @@ func (f *Filter) SetLists(specs []ListSpec) {
 			f.threats = append(f.threats, l)
 		}
 	}
-	for u, l := range old {
+	for k, l := range old {
 		// A removed list's slow download must not hold up the others.
-		if !seen[u] && l.cancel != nil {
+		if !seen[k] && l.cancel != nil {
 			l.cancel()
 		}
 	}
@@ -190,7 +215,7 @@ func (f *Filter) Forget(rawURL string) {
 func (f *Filter) configured(rawURL string) bool {
 	f.mu.RLock()
 	defer f.mu.RUnlock()
-	return slices.ContainsFunc(f.lists, func(l *list) bool { return l.url == rawURL })
+	return slices.ContainsFunc(f.lists, func(l *list) bool { return l.key == key{url: rawURL} })
 }
 
 // store keeps body as the last good copy, unless the list was removed meanwhile: its copy may be forgotten already.
@@ -204,13 +229,25 @@ func (f *Filter) store(rawURL string, body []byte) error {
 }
 
 func (f *Filter) newList(rawURL string) *list {
-	l := &list{url: rawURL, set: newSet(), state: ListState{URL: display(rawURL)}}
+	l := &list{key: key{url: rawURL}, set: newSet(), state: ListState{URL: display(rawURL)}}
 	set, at, err := f.load(rawURL)
 	if err == nil {
 		l.set = set
 		l.state.Rules, l.state.Skipped, l.state.UpdatedAt = set.Rules(), set.Skipped(), at
 	} else if !errors.Is(err, os.ErrNotExist) {
 		f.opt.Log.Warn("stored blocklist unreadable", "url", l.state.URL, logging.Err(err))
+	}
+	return l
+}
+
+// newPasted is in use whatever its content parses to: the caller refuses a useless one before.
+func newPasted(k key, sum [sha256.Size]byte, content string) *list {
+	set, err := Parse(strings.NewReader(content))
+	l := &list{key: k, sum: sum, set: set, state: ListState{Rules: set.Rules(), Skipped: set.Skipped()}}
+	if err != nil {
+		l.state.Error = err.Error()
+	} else if set.Rules() == 0 {
+		l.state.Error = "no usable rule in the list"
 	}
 	return l
 }
@@ -230,8 +267,9 @@ func display(rawURL string) string {
 
 // Match decides about a normalized name. The configured domains win over the lists, allow over block. A list's
 // exception counts for the other lists too, except against an important rule; one of an ads list never counts against
-// a threat list: it keeps a site working, it does not vouch for it. A name that the threat lists block is theirs,
-// whatever else blocks it: only a threat raises an alarm.
+// a threat list: it keeps a site working, it does not vouch for it. The rules of a list of class Allow count like an
+// ads list's exceptions, all of them. A name that the threat lists block is theirs, whatever else blocks it: only a
+// threat raises an alarm.
 func (f *Filter) Match(name string) Verdict {
 	f.mu.RLock()
 	defer f.mu.RUnlock()
@@ -259,20 +297,35 @@ func (l *list) verdict(blocked bool, rule string) Verdict {
 	}
 }
 
+// match returns the domain of l's rule that blocks name, or excepts it, "" for none. In a list of class Allow every
+// rule excepts. Asked per name, not folded into the set: the class of a list in use can change.
+func (l *list) match(name string, important, blocks bool) string {
+	block, allow := l.set.block, l.set.allow
+	if important {
+		block, allow = l.set.importantBlock, l.set.importantAllow
+	}
+	switch {
+	case l.state.Class == Allow && blocks:
+		return ""
+	case l.state.Class == Allow:
+		if r := allow.match(name); r != "" {
+			return r
+		}
+		return block.match(name)
+	case blocks:
+		return block.match(name)
+	}
+	return allow.match(name)
+}
+
 // decide is the verdict of these lists among themselves, the zero Verdict for none. The caller holds Filter.mu.
 func decide(lists []*list, name string) Verdict {
-	for _, step := range []struct {
-		of      func(*Set) rules
-		blocked bool
-	}{
-		{func(s *Set) rules { return s.importantAllow }, false},
-		{func(s *Set) rules { return s.importantBlock }, true},
-		{func(s *Set) rules { return s.allow }, false},
-		{func(s *Set) rules { return s.block }, true},
+	for _, step := range []struct{ important, blocks bool }{
+		{true, false}, {true, true}, {false, false}, {false, true},
 	} {
 		for _, l := range lists {
-			if r := step.of(l.set).match(name); r != "" {
-				return l.verdict(step.blocked, r)
+			if r := l.match(name, step.important, step.blocks); r != "" {
+				return l.verdict(step.blocks, r)
 			}
 		}
 	}
@@ -290,8 +343,8 @@ func (f *Filter) Lists() []ListState {
 	return out
 }
 
-// Run downloads every list now and then once per Refresh, a failed one alone sooner and a new one at once, until ctx
-// ends.
+// Run downloads every list with a URL now and then once per Refresh, a failed one alone sooner and a new one at once,
+// until ctx ends.
 func (f *Filter) Run(ctx context.Context) {
 	for ctx.Err() == nil {
 		// Asked anew after every download: the lists may have changed meanwhile.
@@ -319,7 +372,7 @@ func (f *Filter) nextDue() *list {
 	defer f.mu.RUnlock()
 	var next *list
 	for _, l := range f.lists {
-		if next == nil || l.due.Before(next.due) {
+		if !l.pasted && (next == nil || l.due.Before(next.due)) {
 			next = l
 		}
 	}
