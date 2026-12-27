@@ -265,6 +265,89 @@ func TestPrune(t *testing.T) {
 
 const day = 24 * time.Hour
 
+// prune does what Run does when a prune is due and nothing else is.
+func (l *Log) prune(ctx context.Context, now time.Time) {
+	for table := 0; table < len(pruned); {
+		table = l.pruneNext(ctx, table, now)
+	}
+}
+
+// backlog is a Log on a database with 100 rows of 20 days ago in each table, all within the retention, and chunks of
+// 10. onBatch is called by the writer for every batch.
+func backlog(t *testing.T, onBatch func()) (*Log, *sql.DB) {
+	t.Helper()
+	db := openDB(t)
+	// Two connections in each other's way sleep inside SQLite, on the bubble's clock.
+	db.SetMaxOpenConns(1)
+	old := time.Now().Add(-20 * day).Truncate(time.Hour)
+	const n = `WITH RECURSIVE n (i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 100) `
+	exec(t, db, n+`INSERT INTO query (ts, client_ip, name, qtype, result, cached, rcode, duration_ms)
+		SELECT ?, '192.0.2.1', 'old.example', 1, 'allowed', 0, 0, 1 FROM n`, old.UnixMilli())
+	exec(t, db, n+`INSERT INTO query_hour (hour, result, cached, count) SELECT ? - i * 3600000, 'allowed', 0, 1 FROM n`,
+		old.UnixMilli())
+	l := newLog(db, func(o *Options) {
+		o.Device = func(context.Context, netip.Addr, time.Time) (int64, error) {
+			onBatch()
+			return 1, nil
+		}
+	})
+	l.chunk = 10
+	return l, db
+}
+
+func (l *Log) recordBatch() {
+	for range batchSize {
+		l.Record(ev(time.Now(), event.Allowed, false))
+	}
+}
+
+// Whatever comes in while a backlog is deleted is written in between, chunk by chunk.
+func TestPrune_eventsGoOn(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const batches = 5
+		var l *Log
+		written := 0 // batches, the writer's own
+		l, db := backlog(t, func() {
+			if written++; written == 1 {
+				l.SetKeep(10*day, 10*day)
+			}
+			if written < batches {
+				l.recordBatch()
+			}
+		})
+		// How much of the backlog was left at each new row.
+		exec(t, db, `CREATE TABLE seen (n INTEGER)`)
+		exec(t, db, `CREATE TRIGGER see AFTER INSERT ON query BEGIN
+			INSERT INTO seen SELECT count(*) FROM query WHERE ts < NEW.ts - 86400000; END`)
+		l.recordBatch()
+		stop := start(t, l)
+		synctest.Wait() // the clock stands still until the writer is idle, so no flush was due
+		want(t, db, batches*batchSize, `SELECT count(*) FROM seen`)
+		// A chunk at most before each batch, and the deleting had begun by the last one.
+		if n := count(t, db, `SELECT min(n) FROM seen`); n < 100-batches*l.chunk || n == 100 {
+			t.Errorf("%d old rows left at the last batch", n)
+		}
+		want(t, db, 0, `SELECT count(*) FROM query WHERE name = 'old.example'`)
+		want(t, db, 1, `SELECT count(*) FROM query_hour`)
+		stop()
+	})
+}
+
+func TestPrune_shutdownDoesNotWait(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		var l *Log
+		l, db := backlog(t, func() {
+			l.SetKeep(10*day, 10*day)
+			cancel()
+		})
+		l.recordBatch()
+		l.Run(ctx)
+		want(t, db, 100, `SELECT count(*) FROM query WHERE name = 'old.example'`)
+		want(t, db, batchSize, `SELECT count(*) FROM query WHERE name = 'a.example'`)
+	})
+}
+
 // addOld writes one query and its hour counter for each age.
 func addOld(t *testing.T, l *Log, now time.Time, ages ...time.Duration) {
 	t.Helper()

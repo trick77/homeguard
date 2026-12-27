@@ -24,6 +24,7 @@ const incident = (change: Partial<Incident> = {}): Incident => ({
   count: 37,
   firstSeen: new Date(2026, 11, 27, 21, 14).toISOString(),
   lastSeen: new Date(2026, 11, 27, 21, 52).toISOString(),
+  passed: false,
   muted: false,
   ...change,
 });
@@ -235,6 +236,13 @@ test("the actions come first in the detail, the lookups last", async () => {
   const { DOCUMENT_POSITION_FOLLOWING: after } = Node;
   expect(action.compareDocumentPosition(notifications!) & after).toBeTruthy();
   expect(notifications!.compareDocumentPosition(lookups!) & after).toBeTruthy();
+});
+
+test("an incident that got through a pause does not pass for blocked", async () => {
+  stubBackend([incident({ passed: true })]);
+  render(<Incidents />);
+  expect(await screen.findByText("not blocked")).toHaveClass("bad");
+  expect(screen.queryByText("blocked")).not.toBeInTheDocument();
 });
 
 /** An incident with two signals. */

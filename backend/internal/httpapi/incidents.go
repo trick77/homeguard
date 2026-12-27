@@ -29,12 +29,12 @@ func (a api) readIncidents(ctx context.Context, limit int, cond string, args ...
 			muted       sql.NullInt64
 		)
 		err := rows.Scan(&i.ID, &i.Kind, &i.DeviceID, &i.DeviceName, &i.DeviceIP, &i.Indicator, &i.ListID, &i.Class, &i.State,
-			&i.Count, &first, &last, &muted)
+			&i.Count, &first, &last, &i.Passed, &muted)
 		i.FirstSeen, i.LastSeen, i.Muted = fromMillis(first), fromMillis(last), muted.Int64 > now
 		i.ListName = names[i.ListID]
 		return i, err
 	}, `SELECT i.id, i.kind, i.device_id, d.name, `+deviceIP+`, i.indicator, coalesce(i.list_id, 0), i.class,
-			i.state, i.count, i.first_seen, i.last_seen, d.muted_until
+			i.state, i.count, i.first_seen, i.last_seen, i.passed_at IS NOT NULL, d.muted_until
 		FROM incident i JOIN device d ON d.id = i.device_id
 		WHERE `+cond+` ORDER BY i.last_seen DESC, i.id DESC LIMIT ?`, append(args, limit)...)
 	if err != nil {

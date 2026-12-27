@@ -32,7 +32,9 @@ var (
 	cacheMinTTL = number{"cache_min_ttl", "the cache's minimum TTL in whole seconds", 0, 3600}
 	cacheMaxTTL = number{"cache_max_ttl", "the cache's maximum TTL in whole seconds", 60, 7 * 24 * 3600}
 	keepQueries = number{"keep_queries_days", "the query log's retention in whole days", 1, 365}
-	keepHistory = number{"keep_history_days", "the history's retention in whole days", 7, 730}
+	// Two weeks at least: the weekly summary reads the hourly counters of the whole past week, and one missed on Monday is
+	// made up as late as Sunday.
+	keepHistory = number{"keep_history_days", "the history's retention in whole days", 14, 730}
 )
 
 func (n number) invalid() error {

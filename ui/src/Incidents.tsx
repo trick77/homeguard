@@ -194,7 +194,11 @@ function IncidentRows({
             {incident.state === "open" ? (
               <Pill variant="bad" dot>
                 {/* Behaviour is only watched, its names were answered. */}
-                {behaviour ? "open" : "blocked"}
+                {behaviour
+                  ? "open"
+                  : incident.passed
+                    ? "not blocked"
+                    : "blocked"}
               </Pill>
             ) : (
               <Pill variant="muted">resolved</Pill>

@@ -25,6 +25,7 @@ const incident: Incident = {
   count: 1,
   firstSeen: new Date().toISOString(),
   lastSeen: new Date().toISOString(),
+  passed: false,
   muted: false,
 };
 

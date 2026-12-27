@@ -35,3 +35,8 @@ CREATE TABLE rewrite (
 
 -- paused: a rule would have blocked it, but blocking was paused. rewritten: answered from a rewrite.
 ALTER TABLE query ADD COLUMN note TEXT NOT NULL DEFAULT '' CHECK (note IN ('', 'paused', 'rewritten'));
+
+-- passed_at is when a hit last got through a pause, NULL for never. notified_passed: the last notification said "not
+-- blocked"; one that said "blocked" must not silence the first hit that passes.
+ALTER TABLE incident ADD COLUMN passed_at INTEGER;
+ALTER TABLE incident ADD COLUMN notified_passed INTEGER NOT NULL DEFAULT 0 CHECK (notified_passed IN (0, 1));

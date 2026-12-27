@@ -296,8 +296,12 @@ func (e *Engine) prune(ctx context.Context) {
 		{`UPDATE signal SET state = ?, closed_at = ? WHERE id IN
 			(SELECT id FROM signal WHERE state = ? AND last_seen < ? LIMIT ?)`,
 			[]any{store.SignalExpired, now.UnixMilli(), store.SignalOpen, now.Add(-expireAfter).UnixMilli()}},
-		{`DELETE FROM signal WHERE id IN (SELECT id FROM signal WHERE state <> ? AND closed_at < ? LIMIT ?)`,
-			[]any{store.SignalOpen, now.Add(-time.Duration(e.keepSignals.Load())).UnixMilli()}},
+		// An open incident keeps its signals, however old: they are all it tells.
+		{`DELETE FROM signal WHERE id IN (SELECT s.id FROM signal s WHERE s.state <> ? AND s.closed_at < ?
+			AND NOT EXISTS (SELECT 1 FROM incident i WHERE i.id = s.incident_id AND i.state = ?) LIMIT ?)`,
+			[]any{
+				store.SignalOpen, now.Add(-time.Duration(e.keepSignals.Load())).UnixMilli(), store.IncidentOpen,
+			}},
 		{`DELETE FROM normal WHERE id IN (SELECT id FROM normal WHERE source = ? AND last_seen < ? LIMIT ?)`,
 			[]any{store.NormalLearned, now.Add(-keepFor).UnixMilli()}},
 		{`DELETE FROM domain_age WHERE rowid IN (SELECT rowid FROM domain_age WHERE checked_at < ?

@@ -284,7 +284,11 @@ func TestDNSMigration(t *testing.T) {
 	old.exec(t, `INSERT INTO setting (key, value) VALUES ('last_list_id', '7')`)
 	old.exec(t, addDevice, 1)
 	old.exec(t, addQuery, 1, ResultAllowed)
+	old.exec(t, `INSERT INTO incident (id, device_id, indicator, list_id, class, state, count, first_seen, last_seen,
+		notified_at) VALUES (7, 1, 'bad.example', 2, 'threat', 'open', 2, 10, 11, 12)`)
 	queries := []string{
+		`SELECT id, device_id, indicator, list_id, class, state, count, first_seen, last_seen, notified_at, resolved_at
+			FROM incident`,
 		`SELECT id, catalog_id, url, class, enabled, rules, updated_at, error, stale_notified FROM list ORDER BY id`,
 		`SELECT * FROM setting`,
 		`SELECT id, ts, device_id, client_ip, name, qtype, result, cached, rcode, list_id, rule, answer_ip, duration_ms
@@ -307,11 +311,15 @@ func TestDNSMigration(t *testing.T) {
 	for query, want := range map[string][]string{
 		`SELECT name = '', content FROM list`: {"[1 <nil>]", "[1 <nil>]", "[1 <nil>]"},
 		`SELECT note = '' FROM query`:         {"[1]"},
+
+		`SELECT passed_at, notified_passed FROM incident`: {"[<nil> 0]"},
 	} {
 		if got := st.rows(t, query); !slices.Equal(got, want) {
 			t.Errorf("%s = %v, want %v", query, got, want)
 		}
 	}
+	st.exec(t, `UPDATE incident SET passed_at = 13, notified_passed = 1`)
+	st.refused(t, sqlite3.CONSTRAINT_CHECK, `UPDATE incident SET notified_passed = 2`)
 
 	const addList = `INSERT INTO list (url, content, class) VALUES (?, ?, ?)`
 	st.exec(t, addList, "https://lists.example/allow", nil, "allow")

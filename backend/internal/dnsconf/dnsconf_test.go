@@ -150,7 +150,7 @@ func TestSetSettings_roundTrip(t *testing.T) {
 		RateLimit:       7,
 		RateLimitExempt: prefixes("192.168.1.9/24", "::ffff:10.0.0.1/128", "fd00::1/8", "192.168.1.0/24"),
 		CacheSize:       12, CacheMinTTL: 90 * time.Second, CacheMaxTTL: 2 * time.Hour,
-		KeepQueries: 3 * day, KeepHistory: 8 * day,
+		KeepQueries: 3 * day, KeepHistory: 15 * day,
 	}
 	want := s
 	want.RateLimitExempt = prefixes("192.168.1.0/24", "10.0.0.1/32", "fd00::/8")
@@ -209,11 +209,11 @@ func TestSetSettings_ranges(t *testing.T) {
 		"queries below":         {func(s *Settings) { s.KeepQueries = 0 }, false},
 		"queries above":         {func(s *Settings) { s.KeepQueries = 366 * day }, false},
 		"queries broken day":    {func(s *Settings) { s.KeepQueries = 36 * time.Hour }, false},
-		"history lowest":        {func(s *Settings) { s.KeepHistory = 7 * day }, true},
+		"history lowest":        {func(s *Settings) { s.KeepHistory = 14 * day }, true},
 		"history highest":       {func(s *Settings) { s.KeepHistory = 730 * day }, true},
-		"history below":         {func(s *Settings) { s.KeepHistory = 6 * day }, false},
+		"history below":         {func(s *Settings) { s.KeepHistory = 13 * day }, false},
 		"history above":         {func(s *Settings) { s.KeepHistory = 731 * day }, false},
-		"history broken day":    {func(s *Settings) { s.KeepHistory = 10*day + time.Hour }, false},
+		"history broken day":    {func(s *Settings) { s.KeepHistory = 20*day + time.Hour }, false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f.ok(f.SetSettings(t.Context(), defaults()))
@@ -240,7 +240,7 @@ func TestSettings_unreadableValueIsDefault(t *testing.T) {
 	f := newFixture(t)
 	for key, value := range map[string]string{
 		"rate_limit": "many", "rate_limit_exempt": "10.0.0.0/8,router", "cache_size": "-4", "cache_min_ttl": "1m",
-		"cache_max_ttl": "", "cache_optimistic": "perhaps", "keep_queries_days": "9999", "keep_history_days": "x",
+		"cache_max_ttl": "", "cache_optimistic": "perhaps", "keep_queries_days": "9999", "keep_history_days": "13",
 	} {
 		t.Run(key, func(t *testing.T) {
 			f.exec(`DELETE FROM setting`)

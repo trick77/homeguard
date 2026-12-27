@@ -128,6 +128,8 @@ export interface Incident {
   count: number;
   firstSeen: string;
   lastSeen: string;
+  /** A pause let a lookup through; never for kind behaviour. */
+  passed: boolean;
   muted: boolean;
 }
 

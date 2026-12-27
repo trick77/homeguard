@@ -173,6 +173,8 @@ Go types:
 | `resolved_at` | INTEGER | yes |  |  |
 | `kind` | TEXT | no | `'list'` |  |
 | `explanation` | TEXT | yes |  |  |
+| `passed_at` | INTEGER | yes |  |  |
+| `notified_passed` | INTEGER | no | `0` |  |
 
 Foreign keys:
 
@@ -188,6 +190,7 @@ Checks:
 - `CHECK (class IN ('ads', 'threat'))`
 - `CHECK (state IN ('open', 'resolved'))`
 - `CHECK (kind IN ('list', 'behaviour'))`
+- `CHECK (notified_passed IN (0, 1))`
 
 ## list
 
@@ -548,6 +551,8 @@ erDiagram
         INTEGER resolved_at
         TEXT kind
         TEXT explanation
+        INTEGER passed_at
+        INTEGER notified_passed
     }
     list {
         INTEGER id PK

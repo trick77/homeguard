@@ -206,7 +206,12 @@ func TestOverview_rateLimit(t *testing.T) {
 	} {
 		f.dns = dnsproxy.Stats{Limited: 40, LimitedLately: tc.n, LastLimited: netip.MustParseAddr(tc.ip), LastLimitedAt: t0}
 		want := checkBody{"rate_limit", tc.state, "Rate limit: " + tc.text}
-		if got := f.wantOverview("calm").check("rate_limit"); got != want {
+		state, reasons := "calm", []string{}
+		if tc.n > 0 { // nobody looked at what was dropped
+			state = "degraded"
+			reasons = append(reasons, "The rate limit dropped "+countedQueries(tc.n)+" in the last 10 minutes, unseen")
+		}
+		if got := f.wantOverview(state, reasons...).check("rate_limit"); got != want {
 			t.Errorf("check = %+v, want %+v", got, want)
 		}
 	}

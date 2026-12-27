@@ -96,9 +96,11 @@ func Load(lookup func(string) string) (Config, error) {
 	}
 	c.Allow = domains(r, "BACKEND_ALLOW")
 	c.Block = domains(r, "BACKEND_BLOCK")
-	if c.CacheSize < 0 || c.CacheSize > maxCacheSize {
-		r.Fail("BACKEND_CACHE_SIZE: must be between 0 and %d", maxCacheSize)
+	if c.CacheSize < 0 {
+		r.Fail("BACKEND_CACHE_SIZE: must be at least 0")
 	}
+	// Not a fault: a server that does not start takes the home's DNS down.
+	c.CacheSize = min(c.CacheSize, maxCacheSize)
 	if c.Refresh < time.Hour {
 		r.Fail("BACKEND_BLOCKLIST_REFRESH: must be at least 1h")
 	}
