@@ -7,7 +7,7 @@ import {
   within,
 } from "@testing-library/react";
 
-import type { BlockList, DomainLookup, Rules } from "./api";
+import type { BlockList, DomainLookup, Rewrite, Rules } from "./api";
 import { Lists } from "./Lists";
 
 const list = (id: number, more: Partial<BlockList> = {}): BlockList => ({
@@ -16,6 +16,7 @@ const list = (id: number, more: Partial<BlockList> = {}): BlockList => ({
   name: `List ${id}`,
   description: "",
   url: `https://feeds.example/${id}.txt`,
+  pasted: false,
   class: "threat",
   enabled: false,
   recommended: false,
@@ -25,7 +26,23 @@ const list = (id: number, more: Partial<BlockList> = {}): BlockList => ({
   ...more,
 });
 
-const lookups: Record<string, Omit<DomainLookup, "domain">> = {
+const lookups: Record<
+  string,
+  Omit<DomainLookup, "domain" | "rewrite"> & { rewrite?: string[] }
+> = {
+  "fine.example": {
+    blocked: false,
+    rule: "fine.example",
+    source: "Known good",
+    class: "",
+  },
+  "nas.home.example": {
+    blocked: true,
+    rule: "home.example",
+    source: "Banners",
+    class: "ads",
+    rewrite: ["192.168.1.10", "fd00::10"],
+  },
   "evil.example": {
     blocked: true,
     rule: "evil.example",
@@ -59,6 +76,9 @@ function stubBackend(
   const backend = {
     lists,
     rules,
+    rewrites: [] as Rewrite[],
+    /** Of every pasted list. */
+    content: "ads.example",
     /** Calls that answer with an error. */
     failing: new Set<string>(),
     /** Calls that wait for this before they answer. */
@@ -79,8 +99,19 @@ function stubBackend(
         return Response.json({ error: `${call} failed` }, { status: 500 });
       const id = Number(/^\w+ lists\/(\d+)$/.exec(call)?.[1]);
       if (call.startsWith("PUT lists/")) {
+        const { content, name, ...part } = body;
+        if (content !== undefined) backend.content = content;
+        if (name !== undefined) part.name = name || "Derived name";
         backend.lists = backend.lists.map((l) =>
-          l.id === id ? { ...l, enabled: body.enabled } : l,
+          l.id === id ? { ...l, ...part } : l,
+        );
+        return none();
+      }
+      if (/^GET lists\/\d+\/content$/.test(call))
+        return Response.json({ content: backend.content });
+      if (call.startsWith("DELETE rewrites/")) {
+        backend.rewrites = backend.rewrites.filter(
+          (r) => call !== `DELETE rewrites/${r.id}`,
         );
         return none();
       }
@@ -92,6 +123,7 @@ function stubBackend(
         const domain = new URLSearchParams(call.split("?")[1]).get("domain")!;
         return Response.json({
           domain,
+          rewrite: [],
           ...(lookups[domain] ?? {
             blocked: false,
             rule: "",
@@ -106,8 +138,9 @@ function stubBackend(
         case "POST lists": {
           const added = list(99, {
             catalogId: null,
-            name: body.url.replace("https://", ""),
-            url: body.url,
+            name: body.name ?? body.url.replace("https://", ""),
+            url: body.url ?? "",
+            pasted: body.content !== undefined,
             class: body.class,
             enabled: true,
             rules: 0,
@@ -115,6 +148,13 @@ function stubBackend(
           });
           backend.lists = [...backend.lists, added];
           return Response.json(added);
+        }
+        case "GET rewrites":
+          return Response.json({ rewrites: backend.rewrites });
+        case "POST rewrites": {
+          const added = { id: backend.rewrites.length + 1, ...body };
+          backend.rewrites = [...backend.rewrites, added];
+          return Response.json(added, { status: 201 });
         }
         case "GET rules":
           return Response.json(backend.rules);
@@ -142,8 +182,9 @@ const title = (name: string | RegExp) =>
   screen.findByRole("heading", { level: 1, name });
 const section = (name: string) =>
   within(screen.getByRole("region", { name })).getAllByRole("listitem");
-const ownDomains = () =>
-  within(screen.getByRole("region", { name: "Own domains" }));
+const region = (name: string) => within(screen.getByRole("region", { name }));
+const ownDomains = () => region("Own domains");
+const nameToCheck = () => region("Check a name").getByLabelText("Name");
 
 test("lists stand in the section of their class, enabled ones count", async () => {
   stubBackend([
@@ -294,6 +335,203 @@ test("adds a list by URL", async () => {
   );
 });
 
+test("exceptions have their own section and block nothing by themselves", async () => {
+  stubBackend([
+    list(1, { recommended: true }),
+    list(2, { name: "Known good", class: "allow", enabled: true }),
+  ]);
+  render(<Lists />);
+  expect(await title("Only exceptions are on.")).toBeInTheDocument();
+  expect(
+    screen.getByRole("button", { name: "Enable recommended lists" }),
+  ).toBeInTheDocument();
+  expect(section("Exceptions")).toHaveLength(1);
+  expect(section("Threats")).toHaveLength(1);
+  expect(region("Ads & tracking").getByText("No list here yet.")).toBeVisible();
+  const heads = screen
+    .getAllByRole("heading", { level: 2 })
+    .map((head) => head.textContent);
+  expect(heads.indexOf("Exceptions")).toBe(heads.indexOf("Ads & tracking") + 1);
+});
+
+const pasteLabel = "List, one entry per line";
+/** A file whose size does not follow from its text. */
+const file = (text: string, size = text.length) =>
+  Object.defineProperties(new File([], "my.txt"), {
+    size: { value: size },
+    text: { value: async () => text },
+  });
+
+test("adds a pasted list of exceptions with a name", async () => {
+  const backend = stubBackend([list(1)]);
+  render(<Lists />);
+  await title("No list is on.");
+  press("Add list");
+  expect(screen.getByRole("alert")).toHaveTextContent("http://");
+  press("Paste or upload");
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  expect(screen.queryByLabelText("URL")).not.toBeInTheDocument();
+  press("Add list");
+  expect(screen.getByRole("alert")).toHaveTextContent("Paste the list");
+  const field = screen.getByLabelText(pasteLabel);
+  type(field, "é".repeat(1024 * 1024 + 1));
+  press("Add list");
+  expect(screen.getByRole("alert")).toHaveTextContent("larger than 2 MiB");
+
+  type(field, "shop.example\nbank.example\n");
+  type(screen.getByLabelText("Name (optional)"), " Known good ");
+  type(screen.getByLabelText("Class"), "allow");
+  expect(screen.getByLabelText("Class")).toHaveDisplayValue("Exceptions");
+  press("Add list");
+  await screen.findByRole("switch", { name: "Enable Known good" });
+  expect(backend.sent("POST lists")).toEqual([
+    {
+      content: "shop.example\nbank.example\n",
+      class: "allow",
+      name: "Known good",
+    },
+  ]);
+  const [row] = section("Exceptions");
+  expect(within(row!).getByText("Pasted")).toBeInTheDocument();
+  expect(row).not.toHaveTextContent("Not loaded yet");
+  expect(field).toHaveValue("");
+  expect(screen.getByLabelText("Name (optional)")).toHaveValue("");
+});
+
+test("reads a chosen file into the field, unless it is too large", async () => {
+  stubBackend([list(1)]);
+  render(<Lists />);
+  await title("No list is on.");
+  press("Paste or upload");
+  const picker = screen.getByLabelText("Choose file");
+  const field = screen.getByLabelText(pasteLabel);
+  fireEvent.change(picker, {
+    target: { files: [file("a.example", 2 * 1024 * 1024 + 1)] },
+  });
+  expect(screen.getByRole("alert")).toHaveTextContent("larger than 2 MiB");
+  expect(field).toHaveValue("");
+  fireEvent.change(picker, { target: { files: [file("a.example")] } });
+  await waitFor(() => expect(field).toHaveValue("a.example"));
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+});
+
+test("renames an own list, empty for the derived name", async () => {
+  const name = "my.example/list.txt";
+  const backend = stubBackend([
+    list(1),
+    list(2, { catalogId: null, name, url: `https://${name}` }),
+  ]);
+  render(<Lists />);
+  await title("No list is on.");
+  expect(
+    screen.queryByRole("button", { name: "Rename List 1" }),
+  ).not.toBeInTheDocument();
+  expect(
+    screen.queryByRole("button", { name: `Edit ${name}` }),
+  ).not.toBeInTheDocument();
+  const field = () => screen.getByLabelText(/^New name/);
+
+  // Unchanged: a derived name stays one.
+  press(`Rename ${name}`);
+  expect(field()).toHaveValue(name);
+  expect(field()).toHaveFocus();
+  press("Save");
+  expect(screen.queryByLabelText(/^New name/)).not.toBeInTheDocument();
+  expect(screen.getByRole("button", { name: `Rename ${name}` })).toHaveFocus();
+  expect(backend.sent("PUT lists/2")).toEqual([]);
+
+  press(`Rename ${name}`);
+  type(field(), " Mine ");
+  backend.failing.add("PUT lists/2");
+  press("Save");
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "PUT lists/2 failed",
+  );
+  backend.failing.clear();
+  press("Save");
+  // The host says what the name no longer does.
+  expect(await screen.findByText("my.example")).toBeInTheDocument();
+  press("Rename Mine");
+  type(field(), "");
+  press("Save");
+  await screen.findByRole("button", { name: "Rename Derived name" });
+  expect(backend.sent("PUT lists/2")).toEqual([
+    { name: "Mine" },
+    { name: "Mine" },
+    { name: "" },
+  ]);
+});
+
+test("edits the content of a pasted list", async () => {
+  const backend = stubBackend([
+    list(2, { catalogId: null, name: "Mine", url: "", pasted: true }),
+  ]);
+  render(<Lists />);
+  await title("No list is on.");
+  backend.failing.add("GET lists/2/content");
+  press("Edit Mine");
+  expect(await screen.findByRole("alert")).toHaveTextContent("content failed");
+  press("Edit Mine");
+  backend.failing.clear();
+  press("Edit Mine");
+  const field = await screen.findByLabelText(pasteLabel);
+  expect(field).toHaveValue("ads.example");
+  type(field, " ");
+  press("Save");
+  expect(screen.getByRole("alert")).toHaveTextContent("Paste the list");
+  type(field, "ads.example\nmore.example");
+  press("Save");
+  await waitFor(() => expect(field).not.toBeInTheDocument());
+  expect(backend.sent("PUT lists/2")).toEqual([
+    { content: "ads.example\nmore.example" },
+  ]);
+  press("Edit Mine");
+  expect(await screen.findByLabelText(pasteLabel)).toHaveValue(
+    "ads.example\nmore.example",
+  );
+  press("Cancel");
+  expect(screen.queryByLabelText(pasteLabel)).not.toBeInTheDocument();
+});
+
+test("adds and removes a rewrite", async () => {
+  const backend = stubBackend([list(1)]);
+  render(<Lists />);
+  const rewrites = region("Rewrites");
+  expect(await rewrites.findByText("No rewrite yet.")).toBeInTheDocument();
+  const name = rewrites.getByLabelText("Name");
+  const answer = rewrites.getByLabelText(/^Answer/);
+  type(name, "nas.home.example");
+  press("Add rewrite");
+  expect(rewrites.getByRole("alert")).toHaveTextContent("a name and an answer");
+  expect(backend.sent("POST rewrites")).toEqual([]);
+
+  type(answer, " 192.168.1.10 ");
+  backend.failing.add("POST rewrites");
+  press("Add rewrite");
+  await waitFor(() =>
+    expect(rewrites.getByRole("alert")).toHaveTextContent(
+      "POST rewrites failed",
+    ),
+  );
+  expect(name).toHaveValue("nas.home.example");
+  backend.failing.clear();
+  press("Add rewrite");
+  const row = await rewrites.findByRole("row", { name: /^nas\.home\.example/ });
+  expect(row).toHaveTextContent("192.168.1.10");
+  expect(name).toHaveValue("");
+  expect(answer).toHaveValue("");
+  expect(backend.sent("POST rewrites")[1]).toEqual({
+    domain: "nas.home.example",
+    answer: "192.168.1.10",
+  });
+
+  press("Remove nas.home.example to 192.168.1.10");
+  expect(rewrites.getByText("Remove this rewrite?")).toBeInTheDocument();
+  press("Yes");
+  expect(await rewrites.findByText("No rewrite yet.")).toBeInTheDocument();
+  expect(backend.sent("DELETE rewrites/1")).toHaveLength(1);
+});
+
 test("removes an own list after asking, never one of the catalogue", async () => {
   const name = "my.example/list.txt";
   const backend = stubBackend([
@@ -442,10 +680,20 @@ test.each([
   ],
   ["good.example", "good.example is always allowed.", ""],
   ["new.example", "new.example is not on any list.", ""],
+  [
+    "fine.example",
+    "fine.example is allowed by Known good (rule fine.example)",
+    "",
+  ],
+  [
+    "nas.home.example",
+    "nas.home.example is rewritten to 192.168.1.10, fd00::10. Lists do not apply.",
+    "",
+  ],
 ])("checks the name %s", async (name, sentence, pill) => {
   stubBackend([list(1)]);
   render(<Lists />);
-  type(screen.getByLabelText("Name"), name);
+  type(nameToCheck(), name);
   press("Check");
   // Exact: without a class there is no pill.
   const line = (await screen.findByText(sentence)).parentElement!;
@@ -458,7 +706,7 @@ test("a check without a name or an answer says so", async () => {
   press("Check");
   expect(screen.getByRole("alert")).toHaveTextContent("Enter a name");
   backend.failing.add("GET lookup?domain=x");
-  type(screen.getByLabelText("Name"), "x");
+  type(nameToCheck(), "x");
   press("Check");
   await waitFor(() =>
     expect(screen.getByRole("alert")).toHaveTextContent("lookup?domain=x"),

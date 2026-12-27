@@ -1,4 +1,4 @@
-import { type FormEvent, useState } from "react";
+import { type FormEvent, type ReactNode, useId, useState } from "react";
 
 import {
   addChannel,
@@ -6,18 +6,24 @@ import {
   changePassword,
   type Channel,
   type ChannelTest,
+  clearCache,
   deleteChannel,
+  type Dns,
+  type DnsSettings,
   errorMessage,
   getBehaviour,
   getChannels,
+  getDns,
   getModel,
   type ModelStatus,
   setBehaviour,
   setChannelEnabled,
+  setDns,
   testChannel,
 } from "./api";
-import { formatInteger, formatRelative } from "./format";
+import { counted, formatInteger, formatRelative } from "./format";
 import {
+  type Action,
   Button,
   Empty,
   ErrorBox,
@@ -30,6 +36,7 @@ import {
   Seg,
   stamped,
   Switch,
+  TextArea,
   TextField,
   useAction,
   usePoll,
@@ -57,6 +64,7 @@ const addressShapes = [
 ];
 
 export function Settings() {
+  const dns = useDns();
   return (
     <>
       <PageHead title="Settings" />
@@ -87,18 +95,385 @@ export function Settings() {
       >
         <Model />
       </Section>
+      <Section
+        title="DNS"
+        lead="How much a client may ask and how long answers are reused."
+      >
+        <DnsLoaded of={dns}>
+          {(stored) => (
+            <>
+              <DnsForm stored={stored} dns={dns} />
+              <ClearCache />
+            </>
+          )}
+        </DnsLoaded>
+      </Section>
       <Section title="Password">
         <ChangePassword />
       </Section>
       <Section title="Retention">
-        <Panel padded>
-          <p>
-            Queries are kept for 7 days, hourly counters and closed signals for
-            90 days. Incidents are kept.
-          </p>
-        </Panel>
+        <DnsLoaded of={dns}>
+          {(stored) => <Retention stored={stored} dns={dns} />}
+        </DnsLoaded>
       </Section>
     </>
+  );
+}
+
+interface DnsState {
+  /** The last good answer or, if that is newer, what was saved. */
+  stored: Dns | undefined;
+  error: Error | undefined;
+  /** One of the two forms is being saved. */
+  busy: boolean;
+  /** Sends all settings: the others as they are on the server now. */
+  save: (part: Partial<DnsSettings>) => Promise<void>;
+}
+
+/** One for both forms, DNS and retention: they are stored together. */
+function useDns(): DnsState {
+  const { data, error } = usePoll(
+    (signal) => stamped(getDns(signal)),
+    pollEvery,
+  );
+  const [saved, setSaved] = useState<{ value: Dns; at: number }>();
+  const [busy, setBusy] = useState(false);
+  return {
+    stored: saved && !(data && data.at > saved.at) ? saved.value : data?.value,
+    error,
+    busy,
+    save: async (part) => {
+      setBusy(true);
+      try {
+        const value = await setDns({ ...(await getDns()), ...part });
+        setSaved(await stamped(Promise.resolve(value)));
+      } finally {
+        setBusy(false);
+      }
+    },
+  };
+}
+
+function DnsLoaded({
+  of: { stored, error },
+  children,
+}: {
+  of: DnsState;
+  children: (stored: Dns) => ReactNode;
+}) {
+  const problem = error && <ErrorBox>{errorMessage(error)}</ErrorBox>;
+  if (!stored) return problem || <p className="text-muted">Loading …</p>;
+  return (
+    <div className="grid gap-4">
+      {problem}
+      {children(stored)}
+    </div>
+  );
+}
+
+type NumberSetting = {
+  [K in keyof DnsSettings]: DnsSettings[K] extends number ? K : never;
+}[keyof DnsSettings];
+
+/** The server's ranges, and what each is called when it is not kept. */
+const ranges: Record<NumberSetting, [name: string, lo: number, hi: number]> = {
+  rateLimit: ["The rate limit", 0, 10_000],
+  cacheSize: ["The cache size", 0, 1_000_000],
+  cacheMinTtl: ["The minimum TTL", 0, 3_600],
+  cacheMaxTtl: ["The maximum TTL", 60, 604_800],
+  keepQueriesDays: ["The days queries are kept", 1, 365],
+  keepHistoryDays: ["The days counters and signals are kept", 7, 730],
+};
+
+const maxExempt = 64;
+
+const isBetween = (text: string, lo: number, hi: number) =>
+  /^\d+$/.test(text.trim()) && Number(text) >= lo && Number(text) <= hi;
+
+/**
+ * A form for some of the settings. What is not edited follows the server;
+ * an edit stays until it is saved.
+ */
+function useDnsForm<T extends object>(
+  dns: DnsState,
+  values: T,
+  /** What to send, or what is wrong. */
+  read: (values: T) => Partial<DnsSettings> | string,
+) {
+  const action = useAction();
+  const [edits, setEdits] = useState<Partial<T>>({});
+  const [saved, setSaved] = useState(false);
+  const form = { ...values, ...edits };
+  return {
+    action,
+    saved,
+    form,
+    edit: (part: Partial<T>) => {
+      setSaved(false);
+      setEdits((before) => ({ ...before, ...part }));
+    },
+    submit: async (event: FormEvent) => {
+      event.preventDefault();
+      setSaved(false);
+      const part = read(form);
+      if (typeof part === "string") return action.fail(part);
+      if (!(await action.run(() => dns.save(part)))) return;
+      // What was typed meanwhile is not saved yet.
+      setEdits((now) => (now === edits ? {} : now));
+      setSaved(true);
+    },
+  };
+}
+
+/** Reads the fields that hold numbers, or says which one is wrong. */
+function readNumbers<K extends NumberSetting>(
+  form: Record<K, string>,
+  keys: readonly K[],
+): Record<K, number> | string {
+  for (const key of keys) {
+    const [name, lo, hi] = ranges[key];
+    if (!isBetween(form[key], lo, hi))
+      return `${name} must be a whole number from ${formatInteger(lo)} to ${formatInteger(hi)}.`;
+  }
+  return Object.fromEntries(
+    keys.map((key) => [key, Number(form[key])]),
+  ) as Record<K, number>;
+}
+
+function DnsForm({ stored, dns }: { stored: Dns; dns: DnsState }) {
+  const { action, saved, form, edit, submit } = useDnsForm(
+    dns,
+    {
+      rateLimit: String(stored.rateLimit),
+      rateLimitExempt: stored.rateLimitExempt.join("\n"),
+      cacheSize: String(stored.cacheSize),
+      cacheMinTtl: String(stored.cacheMinTtl),
+      cacheMaxTtl: String(stored.cacheMaxTtl),
+      cacheOptimistic: stored.cacheOptimistic,
+    },
+    ({ rateLimitExempt, cacheOptimistic, ...texts }) => {
+      const numbers = readNumbers(texts, [
+        "rateLimit",
+        "cacheSize",
+        "cacheMinTtl",
+        "cacheMaxTtl",
+      ]);
+      if (typeof numbers === "string") return numbers;
+      if (numbers.cacheMinTtl > numbers.cacheMaxTtl)
+        return "The minimum TTL must not be above the maximum TTL.";
+      const exempt = rateLimitExempt.split(/[\s,]+/).filter(Boolean);
+      if (exempt.length > maxExempt)
+        return `At most ${maxExempt} addresses or networks can be exempt.`;
+      return { ...numbers, rateLimitExempt: exempt, cacheOptimistic };
+    },
+  );
+
+  return (
+    <Panel>
+      <form noValidate onSubmit={(event) => void submit(event)}>
+        <ul className="rows">
+          <NumberRow
+            label="Rate limit per client"
+            hint="0 switches it off. Bursts up to three times that pass."
+            unit="queries per second"
+            value={form.rateLimit}
+            onChange={(rateLimit) => edit({ rateLimit })}
+          />
+          <li className="items-start">
+            <div className="min-w-0 flex-[1_1_220px]">
+              <label htmlFor="rate-limit-exempt">Never limited</label>
+              <p className="text-[13px] text-muted">
+                One address or network per line, for example 192.168.1.0/24.
+              </p>
+            </div>
+            <TextArea
+              id="rate-limit-exempt"
+              // As wide as a number with its unit.
+              className="w-[250px]"
+              rows={3}
+              value={form.rateLimitExempt}
+              onChange={(rateLimitExempt) => edit({ rateLimitExempt })}
+            />
+          </li>
+          <NumberRow
+            label="Cache size"
+            hint="0 switches the cache off."
+            unit="entries"
+            value={form.cacheSize}
+            onChange={(cacheSize) => edit({ cacheSize })}
+          />
+          <NumberRow
+            label="Minimum TTL"
+            hint="Answers are kept at least this long."
+            unit="seconds"
+            value={form.cacheMinTtl}
+            onChange={(cacheMinTtl) => edit({ cacheMinTtl })}
+          />
+          <NumberRow
+            label="Maximum TTL"
+            hint="Answers are kept at most this long."
+            unit="seconds"
+            value={form.cacheMaxTtl}
+            onChange={(cacheMaxTtl) => edit({ cacheMaxTtl })}
+          />
+          <li>
+            <div className="min-w-0 flex-[1_1_220px]">
+              <label htmlFor="cache-optimistic">
+                Serve expired answers while refreshing them
+              </label>
+              <p className="text-[13px] text-muted">
+                Names stay fast, and resolve during a short outage of the
+                upstream.
+              </p>
+            </div>
+            <input
+              id="cache-optimistic"
+              type="checkbox"
+              className="size-[18px] accent-accent"
+              checked={form.cacheOptimistic}
+              onChange={(event) =>
+                edit({ cacheOptimistic: event.target.checked })
+              }
+            />
+          </li>
+          <SaveRow busy={dns.busy} saved={saved} action={action} />
+        </ul>
+      </form>
+    </Panel>
+  );
+}
+
+function ClearCache() {
+  const action = useAction();
+  const [cleared, setCleared] = useState(false);
+
+  async function clear() {
+    setCleared(false);
+    setCleared(await action.run(clearCache));
+  }
+
+  return (
+    <Panel>
+      <div className="rows">
+        <div>
+          <div className="min-w-0 flex-[1_1_220px]">
+            <p>Stored answers</p>
+            <p className="text-[13px] text-muted">
+              Once cleared, every name is asked of the upstream again.
+            </p>
+          </div>
+          <div>
+            <span
+              role="status"
+              className="text-[13px] text-muted not-empty:mr-3"
+            >
+              {cleared && "Cache cleared."}
+            </span>
+            <Button disabled={action.busy} onClick={() => void clear()}>
+              Clear cache
+            </Button>
+          </div>
+          <Problem of={action} />
+        </div>
+      </div>
+    </Panel>
+  );
+}
+
+function Retention({ stored, dns }: { stored: Dns; dns: DnsState }) {
+  const { action, saved, form, edit, submit } = useDnsForm(
+    dns,
+    {
+      keepQueriesDays: String(stored.keepQueriesDays),
+      keepHistoryDays: String(stored.keepHistoryDays),
+    },
+    (texts) => readNumbers(texts, ["keepQueriesDays", "keepHistoryDays"]),
+  );
+  return (
+    <div>
+      <Panel>
+        <form noValidate onSubmit={(event) => void submit(event)}>
+          <ul className="rows">
+            <NumberRow
+              label="Keep queries for"
+              unit="days"
+              value={form.keepQueriesDays}
+              onChange={(keepQueriesDays) => edit({ keepQueriesDays })}
+            />
+            <NumberRow
+              label="Keep hourly counters and closed signals for"
+              unit="days"
+              value={form.keepHistoryDays}
+              onChange={(keepHistoryDays) => edit({ keepHistoryDays })}
+            />
+            <SaveRow busy={dns.busy} saved={saved} action={action} />
+          </ul>
+        </form>
+      </Panel>
+      <p className="note">
+        The query log holds about {counted(stored.queryRows, "row")}. Incidents
+        are kept.
+      </p>
+    </div>
+  );
+}
+
+function NumberRow({
+  label,
+  hint,
+  unit,
+  value,
+  onChange,
+}: {
+  label: string;
+  hint?: string;
+  unit: string;
+  value: string;
+  onChange: (value: string) => void;
+}) {
+  const id = useId();
+  return (
+    <li>
+      <div className="min-w-0 flex-[1_1_220px]">
+        <label htmlFor={id}>{label}</label>
+        {hint && <p className="text-[13px] text-muted">{hint}</p>}
+      </div>
+      {/* The units take the same width, so that the fields line up. */}
+      <div className="flex items-center gap-2.5">
+        <input
+          id={id}
+          type="text"
+          inputMode="numeric"
+          autoComplete="off"
+          className="field w-28 text-right tabular-nums"
+          value={value}
+          onChange={(event) => onChange(event.target.value)}
+        />
+        <span className="w-32 text-[13px] text-muted">{unit}</span>
+      </div>
+    </li>
+  );
+}
+
+function SaveRow({
+  busy,
+  saved,
+  action,
+}: {
+  busy: boolean;
+  saved: boolean;
+  action: Action;
+}) {
+  return (
+    <li className="justify-end">
+      <span role="status" className="text-[13px] text-muted">
+        {saved && "Saved."}
+      </span>
+      <Button type="submit" variant="primary" disabled={busy}>
+        Save
+      </Button>
+      <Problem of={action} />
+    </li>
   );
 }
 

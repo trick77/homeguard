@@ -373,7 +373,11 @@ function Lookups({ lookups }: { lookups: IncidentDetail["lookups"] }) {
             </td>
             <td>{lookup.qtype}</td>
             <td>
-              <ResultPill result={lookup.result} cached={lookup.cached} />
+              <ResultPill
+                result={lookup.result}
+                cached={lookup.cached}
+                note={lookup.note}
+              />
             </td>
             <td>
               <Answer ip={lookup.answerIp} />

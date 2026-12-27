@@ -11,6 +11,7 @@ import type {
   BehaviourSettings,
   Channel,
   ChannelTest,
+  DnsSettings,
   ModelState,
 } from "./api";
 import { Settings } from "./Settings";
@@ -47,6 +48,17 @@ function stubBackend(channels: Channel[]) {
       callsToday: 12,
       dailyCalls: 2_000,
     } as ModelState,
+    dns: {
+      rateLimit: 20,
+      rateLimitExempt: ["192.168.1.7"],
+      cacheSize: 10_000,
+      cacheMinTtl: 0,
+      cacheMaxTtl: 86_400,
+      cacheOptimistic: true,
+      keepQueriesDays: 30,
+      keepHistoryDays: 90,
+    } as DnsSettings,
+    queryRows: 1_234_567,
     /** Calls that answer with an error. */
     failing: new Set<string>(),
     calls: [] as { call: string; body: unknown }[],
@@ -95,6 +107,16 @@ function stubBackend(channels: Channel[]) {
         case "PUT behaviour":
           backend.behaviour = body;
           return Response.json(backend.behaviour);
+        case "PUT dns":
+          backend.dns = body;
+          return Response.json({ ...body, queryRows: backend.queryRows });
+        case "GET dns":
+          return Response.json({
+            ...backend.dns,
+            queryRows: backend.queryRows,
+          });
+        case "POST dns/cache/clear":
+          return none();
         case "GET model":
           return Response.json(backend.model);
         case "POST auth/password":
@@ -143,7 +165,7 @@ test("a channel shows how its last message went", async () => {
   expect(await row("Channel 4")).not.toHaveTextContent("old");
 });
 
-test("says when unusual behaviour is reported and how long it is kept", async () => {
+test("says when unusual behaviour is reported", async () => {
   stubBackend([]);
   render(<Settings />);
   await screen.findByLabelText("Daily summary");
@@ -151,7 +173,6 @@ test("says when unusual behaviour is reported and how long it is kept", async ()
     "Threats and unusual behaviour are reported to every channel that is on. Ads are never reported.",
     "Several unusual signals on one device, or one on a freshly registered domain: at once.",
     "A single unusual signal: once a day, in a summary.",
-    "Queries are kept for 7 days, hourly counters and closed signals for 90 days. Incidents are kept.",
   ])
     expect(screen.getByText(text)).toBeInTheDocument();
 });
@@ -399,6 +420,144 @@ test("says why the behaviour settings did not load", async () => {
     "GET behaviour failed",
   );
   expect(screen.queryByLabelText("Daily summary")).not.toBeInTheDocument();
+});
+
+/** The section, once its form is there. */
+const formOf = async (name: "DNS" | "Retention", label: string) => {
+  await screen.findByLabelText(label);
+  const section = within(screen.getByRole("region", { name }));
+  return {
+    ...section,
+    save: () => fireEvent.click(section.getByRole("button", { name: "Save" })),
+  };
+};
+
+test("saves the DNS settings with the retention as it is on the server", async () => {
+  const backend = stubBackend([]);
+  render(<Settings />);
+  const dns = await formOf("DNS", "Rate limit per client");
+  expect(dns.getByLabelText("Rate limit per client")).toHaveValue("20");
+  expect(dns.getByLabelText("Never limited")).toHaveValue("192.168.1.7");
+  expect(dns.getByLabelText("Cache size")).toHaveValue("10000");
+  type("Rate limit per client", " 50 ");
+  type("Never limited", "192.168.1.7\n\n fd00::/8 \n");
+  type("Cache size", "0");
+  type("Minimum TTL", "60");
+  type("Maximum TTL", "3600");
+  fireEvent.click(
+    dns.getByLabelText("Serve expired answers while refreshing them"),
+  );
+  // Changed elsewhere since this page asked.
+  backend.dns = { ...backend.dns, keepQueriesDays: 14 };
+  dns.save();
+  expect(await dns.findByText("Saved.")).toBeInTheDocument();
+  expect(backend.sent("PUT dns")).toEqual([
+    {
+      rateLimit: 50,
+      rateLimitExempt: ["192.168.1.7", "fd00::/8"],
+      cacheSize: 0,
+      cacheMinTtl: 60,
+      cacheMaxTtl: 3_600,
+      cacheOptimistic: false,
+      keepQueriesDays: 14,
+      keepHistoryDays: 90,
+    },
+  ]);
+  expect(dns.getByLabelText("Rate limit per client")).toHaveValue("50");
+  expect(dns.getByLabelText("Never limited")).toHaveValue(
+    "192.168.1.7\nfd00::/8",
+  );
+  expect(screen.getByLabelText("Keep queries for")).toHaveValue("14");
+  type("Cache size", "5");
+  expect(dns.queryByText("Saved.")).not.toBeInTheDocument();
+});
+
+test.each([
+  ["Rate limit per client", "10001", "The rate limit must be a whole"],
+  ["Rate limit per client", "", "from 0 to 10,000."],
+  ["Rate limit per client", "1.5", "The rate limit must be"],
+  ["Cache size", "1000001", "The cache size must be"],
+  ["Minimum TTL", "3601", "The minimum TTL must be"],
+  ["Maximum TTL", "59", "The maximum TTL must be"],
+  ["Never limited", "10.0.0.1\n".repeat(65), "At most 64"],
+])("refuses %s %j", async (label, value, problem) => {
+  const backend = stubBackend([]);
+  render(<Settings />);
+  const dns = await formOf("DNS", "Rate limit per client");
+  type(label, value);
+  dns.save();
+  expect(dns.getByRole("alert")).toHaveTextContent(problem);
+  expect(backend.sent("PUT dns")).toEqual([]);
+});
+
+test("refuses a minimum TTL above the maximum, and shows the server's no", async () => {
+  const backend = stubBackend([]);
+  render(<Settings />);
+  const dns = await formOf("DNS", "Rate limit per client");
+  type("Minimum TTL", "120");
+  type("Maximum TTL", "60");
+  dns.save();
+  expect(dns.getByRole("alert")).toHaveTextContent("must not be above");
+  expect(backend.sent("PUT dns")).toEqual([]);
+
+  type("Maximum TTL", "120");
+  backend.failing.add("PUT dns");
+  dns.save();
+  await waitFor(() =>
+    expect(dns.getByRole("alert")).toHaveTextContent("PUT dns failed"),
+  );
+  // What was typed stays, to be corrected.
+  expect(dns.getByLabelText("Minimum TTL")).toHaveValue("120");
+  expect(dns.queryByText("Saved.")).not.toBeInTheDocument();
+});
+
+test("changes how long queries and counters are kept", async () => {
+  const backend = stubBackend([]);
+  render(<Settings />);
+  const retention = await formOf("Retention", "Keep queries for");
+  expect(
+    retention.getByText(
+      "The query log holds about 1,234,567 rows. Incidents are kept.",
+    ),
+  ).toBeInTheDocument();
+  const history = "Keep hourly counters and closed signals for";
+  for (const [label, value, problem] of [
+    ["Keep queries for", "0", "from 1 to 365."],
+    [history, "6", "from 7 to 730."],
+  ] as const) {
+    const before = (retention.getByLabelText(label) as HTMLInputElement).value;
+    type(label, value);
+    retention.save();
+    expect(retention.getByRole("alert")).toHaveTextContent(problem);
+    type(label, before);
+  }
+  expect(backend.sent("PUT dns")).toEqual([]);
+
+  const { dns: before } = backend;
+  type("Keep queries for", "7");
+  type(history, "365");
+  // Not saved, so not sent with the other form.
+  type("Cache size", "77");
+  retention.save();
+  expect(await retention.findByText("Saved.")).toBeInTheDocument();
+  expect(backend.sent("PUT dns")).toEqual([
+    { ...before, keepQueriesDays: 7, keepHistoryDays: 365 },
+  ]);
+  expect(screen.getByLabelText("Cache size")).toHaveValue("77");
+});
+
+test("clears the cache and says so", async () => {
+  const backend = stubBackend([]);
+  render(<Settings />);
+  const dns = await formOf("DNS", "Rate limit per client");
+  backend.failing.add("POST dns/cache/clear");
+  press("Clear cache");
+  expect(await dns.findByRole("alert")).toHaveTextContent("clear failed");
+  expect(dns.queryByText("Cache cleared.")).not.toBeInTheDocument();
+  backend.failing.clear();
+  press("Clear cache");
+  expect(await dns.findByText("Cache cleared.")).toBeInTheDocument();
+  expect(dns.queryByRole("alert")).not.toBeInTheDocument();
 });
 
 test("changes the password", async () => {

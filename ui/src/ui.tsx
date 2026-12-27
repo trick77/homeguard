@@ -306,6 +306,18 @@ export function useSignalsChanged(onChange: () => void): void {
   useWindowEvent(signalsChanged, onChange);
 }
 
+const pauseChanged = "pause-changed";
+
+/** Says that blocking was paused or resumed, for whatever else shows it. */
+export function announcePauseChanged(): void {
+  window.dispatchEvent(new Event(pauseChanged));
+}
+
+/** Calls onChange, which has to stay the same function, on every such change. */
+export function usePauseChanged(onChange: () => void): void {
+  useWindowEvent(pauseChanged, onChange);
+}
+
 function useWindowEvent(name: string, onEvent: () => void): void {
   useEffect(() => {
     window.addEventListener(name, onEvent);
@@ -334,11 +346,13 @@ export function TextField({
   value,
   onChange,
   placeholder,
+  autoFocus,
 }: {
   label: string;
   value: string;
   onChange: (value: string) => void;
   placeholder?: string;
+  autoFocus?: boolean;
 }) {
   return (
     <label className="field-label grow">
@@ -350,10 +364,31 @@ export function TextField({
         autoCapitalize="none"
         spellCheck={false}
         placeholder={placeholder}
+        autoFocus={autoFocus}
         value={value}
         onChange={(event) => onChange(event.target.value)}
       />
     </label>
+  );
+}
+
+/** Several lines of names or addresses. */
+export function TextArea({
+  className,
+  onChange,
+  ...rest
+}: Omit<ComponentProps<"textarea">, "onChange"> & {
+  onChange: (value: string) => void;
+}) {
+  return (
+    <textarea
+      className={classes("field font-mono", className)}
+      autoComplete="off"
+      autoCapitalize="none"
+      spellCheck={false}
+      {...rest}
+      onChange={(event) => onChange(event.target.value)}
+    />
   );
 }
 
@@ -414,8 +449,8 @@ export function Remove({
 export interface Action {
   busy: boolean;
   problem: string | undefined;
-  /** Shows a problem found before anything was sent. */
-  fail: (problem: string) => void;
+  /** Shows a problem found before anything was sent; undefined takes it away. */
+  fail: (problem: string | undefined) => void;
   /** Resolves to whether fn went through; if not, problem says why. */
   run: (fn: () => Promise<unknown>) => Promise<boolean>;
 }
