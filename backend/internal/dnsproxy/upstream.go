@@ -33,15 +33,16 @@ type Upstream interface {
 }
 
 // ParseUpstream reads "192.0.2.1", "192.0.2.1:5353" (plain DNS) or "https://192.0.2.1/dns-query" (DNS over HTTPS).
-// Only IP addresses: resolving an upstream's name would need the DNS it is meant to provide.
+// Only IP addresses: resolving an upstream's name would need the DNS it is meant to provide. An error does not quote s,
+// which may hold an account's key.
 func ParseUpstream(s string) (Upstream, error) {
 	if strings.HasPrefix(s, "https://") {
 		u, err := url.Parse(s)
 		if err != nil {
-			return nil, err
+			return nil, errors.New("malformed https:// URL")
 		}
 		if _, err := netip.ParseAddr(u.Hostname()); err != nil {
-			return nil, fmt.Errorf("%q: the host must be an IP address", s)
+			return nil, errors.New("the host of an https:// URL must be an IP address")
 		}
 		return newHTTPS(u.String(), nil), nil
 	}
@@ -50,7 +51,7 @@ func ParseUpstream(s string) (Upstream, error) {
 	}
 	ap, err := netip.ParseAddrPort(s)
 	if err != nil {
-		return nil, fmt.Errorf("%q is neither an IP address nor an https:// URL", s)
+		return nil, errors.New("neither an IP address nor an https:// URL")
 	}
 	return plain{ap.String()}, nil
 }
@@ -89,7 +90,14 @@ func newHTTPS(u string, rt http.RoundTripper) https {
 	return https{url: u, client: &http.Client{Transport: rt}}
 }
 
-func (h https) String() string { return h.url }
+// String leaves out path and query, where an account's key may be.
+func (h https) String() string {
+	u, err := url.Parse(h.url)
+	if err != nil {
+		return "https"
+	}
+	return "https://" + u.Host
+}
 
 func (h https) Exchange(ctx context.Context, q *dns.Msg) (*dns.Msg, error) {
 	wire, err := q.Pack()
@@ -104,6 +112,10 @@ func (h https) Exchange(ctx context.Context, q *dns.Msg) (*dns.Msg, error) {
 	req.Header.Set("Accept", "application/dns-message")
 	resp, err := h.client.Do(req)
 	if err != nil {
+		// url.Error repeats the URL String cuts.
+		if ue, ok := errors.AsType[*url.Error](err); ok {
+			err = ue.Err
+		}
 		return nil, err
 	}
 	defer func() { _ = resp.Body.Close() }()
@@ -138,6 +150,7 @@ type pool struct {
 	first    int
 	until    time.Time // first counts until then
 	failures int       // of first, in a row
+	counted  time.Time // when the last of them was noted
 }
 
 func (p *pool) start() int {
@@ -159,13 +172,15 @@ func (p *pool) answered(first int) {
 	}
 }
 
-// failed notes that first did not answer with err, n did.
-func (p *pool) failed(first, n int, err error) {
+// failed notes that first did not answer a query begun at start with err, n did.
+func (p *pool) failed(first, n int, start time.Time, err error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.first != first { // a parallel query was faster
+	// Overlapping failures are one: a client asks for A, AAAA and HTTPS at once, and all three meet the same hiccup.
+	if p.first != first || !start.After(p.counted) {
 		return
 	}
+	p.counted = time.Now()
 	if p.failures++; p.failures < maxFailures {
 		return
 	}
@@ -188,7 +203,7 @@ func (p *pool) Exchange(ctx context.Context, q *dns.Msg) (*dns.Msg, error) {
 		firstErr error
 		refusal  *dns.Msg
 	)
-	first := p.start()
+	start, first := time.Now(), p.start()
 	for i := range p.ups {
 		n := (first + i) % len(p.ups)
 		r, err := p.attempt(ctx, p.ups[n], q)
@@ -210,7 +225,7 @@ func (p *pool) Exchange(ctx context.Context, q *dns.Msg) (*dns.Msg, error) {
 			continue
 		}
 		if firstErr != nil {
-			p.failed(first, n, firstErr)
+			p.failed(first, n, start, firstErr)
 		}
 		return r, nil
 	}

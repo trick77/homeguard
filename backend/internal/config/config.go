@@ -44,10 +44,10 @@ func Load(lookup func(string) string) (Config, error) {
 	if len(upstreams) == 0 {
 		r.Fail("BACKEND_UPSTREAMS is required")
 	}
-	for _, s := range upstreams {
+	for i, s := range upstreams {
 		u, err := dnsproxy.ParseUpstream(s)
 		if err != nil {
-			r.Fail("BACKEND_UPSTREAMS: %w", err)
+			r.Fail("BACKEND_UPSTREAMS: entry %d: %w", i+1, err)
 			continue
 		}
 		c.Upstreams = append(c.Upstreams, u)
