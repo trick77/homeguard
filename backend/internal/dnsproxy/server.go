@@ -46,6 +46,7 @@ type Options struct {
 	Matcher   Matcher
 	Recorder  event.Recorder // gets every query of a served client; nil: nothing is reported
 	Log       *slog.Logger
+	Now       func() time.Time // for the pause, the rate limit and the cache; nil: time.Now
 }
 
 // failedWindow is what Stats.FailedLately covers: long enough to be seen, and a single failure is over soon.
@@ -57,6 +58,11 @@ type Stats struct {
 	Queries, Blocked, Cached, Failed uint64
 	FailedLately                     uint64    // the part of Failed within the last 10 minutes
 	LastFailed                       time.Time // zero for never
+
+	Limited       uint64     // queries the rate limit dropped; not part of Queries
+	LimitedLately uint64     // the part of Limited within the last 10 minutes
+	LastLimited   netip.Addr // the client last dropped, the zero Addr for none
+	LastLimitedAt time.Time
 }
 
 // Server answers DNS queries.
@@ -65,6 +71,11 @@ type Server struct {
 	up    *pool
 	local *pool
 	cache *cache
+
+	limit       *limiter
+	background  *background
+	rewrites    atomic.Pointer[rewrites]
+	pausedUntil atomic.Pointer[time.Time]
 
 	queries, blocked, cached atomic.Uint64
 
@@ -76,24 +87,57 @@ type Server struct {
 
 // New returns a Server; Run serves it.
 func New(o Options) *Server {
+	if o.Now == nil {
+		o.Now = time.Now
+	}
 	s := &Server{
-		opt: o, up: &pool{ups: o.Upstreams, log: o.Log}, cache: newCache(o.CacheSize),
+		opt: o, up: &pool{ups: o.Upstreams, log: o.Log}, cache: newCache(o.CacheSize, o.Now),
+		limit: newLimiter(o.Now, o.Log), background: newBackground(),
 		failedLately: newRecent(failedWindow, time.Now()),
 	}
+	s.SetRewrites(nil)
+	s.SetPause(time.Time{})
 	if o.Local.Upstream != nil {
 		s.local = &pool{ups: []Upstream{o.Local.Upstream}, log: o.Log}
 	}
 	return s
 }
 
+// SetPause: until that time nothing is blocked; the zero time ends a pause.
+func (s *Server) SetPause(until time.Time) { s.pausedUntil.Store(&until) }
+
+func (s *Server) paused() bool { return s.opt.Now().Before(*s.pausedUntil.Load()) }
+
+// SetRateLimit lets each client address ask perSecond queries, 0 for no limit, and three times that at once. Clients
+// within exempt are never limited.
+func (s *Server) SetRateLimit(perSecond int, exempt []netip.Prefix) {
+	s.limit.configure(perSecond, exempt)
+}
+
+// SetCache changes the cache at once, also for the answers already in it.
+func (s *Server) SetCache(o CacheOptions) { s.cache.configure(o) }
+
+// ClearCache forgets every answer, also those still on their way.
+func (s *Server) ClearCache() { s.cache.clear() }
+
 // Stats returns the counters.
 func (s *Server) Stats() Stats {
 	s.failMu.Lock()
-	defer s.failMu.Unlock()
-	return Stats{
+	st := Stats{
 		Queries: s.queries.Load(), Blocked: s.blocked.Load(), Cached: s.cached.Load(),
 		Failed: s.failed, FailedLately: s.failedLately.count(time.Now()), LastFailed: s.lastFailed,
 	}
+	s.failMu.Unlock()
+	s.limit.stats(&st)
+	return st
+}
+
+// noteFailure notes that none of to answered.
+func (s *Server) noteFailure(to *pool, err error) {
+	if to == s.up {
+		s.countFailure()
+	}
+	s.opt.Log.Warn("no upstream answered", logging.Err(err))
 }
 
 func (s *Server) countFailure() {
@@ -105,8 +149,9 @@ func (s *Server) countFailure() {
 	s.lastFailed = now
 }
 
-// Run serves pc and l until ctx ends (nil) or one of them fails.
+// Run serves pc and l until ctx ends (nil) or one of them fails. It can be called once.
 func (s *Server) Run(ctx context.Context, pc net.PacketConn, l net.Listener) error {
+	defer s.background.stop()
 	servers := []*dns.Server{
 		{PacketConn: pc, Handler: s, UDPSize: dns.DefaultMsgSize},
 		{Listener: l, Handler: s},
@@ -135,6 +180,9 @@ func (s *Server) ServeDNS(w dns.ResponseWriter, req *dns.Msg) {
 		_ = w.WriteMsg(new(dns.Msg).SetRcode(req, dns.RcodeRefused))
 		return
 	}
+	if !s.limit.allow(client) {
+		return // an answer, even a refusal, would keep a client that asks in a loop going
+	}
 	s.queries.Add(1)
 	ctx, cancel := context.WithTimeout(context.Background(), queryTimeout)
 	defer cancel()
@@ -161,10 +209,12 @@ func (s *Server) ServeDNS(w dns.ResponseWriter, req *dns.Msg) {
 
 // decision is what resolve decided besides the message.
 type decision struct {
-	result event.Result
-	cached bool // the upstream's answer came from the cache, even if a block replaced it
-	listID int64
-	rule   string
+	result    event.Result
+	passed    event.Result // what blocking would have made of it, "" when it is not paused or had no objection
+	rewritten bool
+	cached    bool // the upstream's answer came from the cache, even if a block replaced it
+	listID    int64
+	rule      string
 }
 
 // blockedBy is the decision of a blocking verdict.
@@ -176,9 +226,19 @@ func blockedBy(v filter.Verdict, cached bool) decision {
 	return d
 }
 
+// passedBy is the decision of a blocking verdict while blocking is paused.
+func passedBy(v filter.Verdict, cached bool) decision {
+	d := blockedBy(v, cached)
+	d.result, d.passed = event.Allowed, d.result
+	return d
+}
+
 // newEvent describes the answer resp to req; who asked and when is left to the caller.
 func newEvent(req, resp *dns.Msg, d decision) event.Event {
-	e := event.Event{Result: d.result, Cached: d.cached, Rcode: resp.Rcode, ListID: d.listID, Rule: d.rule}
+	e := event.Event{
+		Result: d.result, Passed: d.passed, Rewritten: d.rewritten, Cached: d.cached, Rcode: resp.Rcode,
+		ListID: d.listID, Rule: d.rule,
+	}
 	if len(req.Question) > 0 {
 		e.Name, e.Qtype = filter.Normalize(req.Question[0].Name), req.Question[0].Qtype
 	}
@@ -284,6 +344,16 @@ func (s *Server) resolve(ctx context.Context, req *dns.Msg, by Matcher) (*dns.Ms
 		// Discovery of encrypted resolvers: the upstream's answer would send clients there directly (RFC 9462).
 		return status(req, dns.RcodeSuccess), allowed
 	}
+	// Before all else: the owner's own answer wins over every list and over the router's.
+	if rw := s.rewrites.Load().match(name); rw != nil {
+		return s.rewritten(ctx, req, name, rw, by)
+	}
+	return s.answer(ctx, req, name, by)
+}
+
+// answer is the answer to req, a question for name, without the owner's rewrites.
+func (s *Server) answer(ctx context.Context, req *dns.Msg, name string, by Matcher) (*dns.Msg, decision) {
+	allowed := decision{result: event.Allowed}
 	if privateReverse(name) || s.isLocal(name) {
 		if s.local == nil {
 			return status(req, dns.RcodeNameError), allowed
@@ -292,14 +362,22 @@ func (s *Server) resolve(ctx context.Context, req *dns.Msg, by Matcher) (*dns.Ms
 		allowed.cached = cached
 		return resp, allowed
 	}
-	v := by.Match(name)
-	if v.Blocked {
+	// The filter comes before the cache: a name blocked meanwhile never comes out of it.
+	v, paused := by.Match(name), s.paused()
+	if v.Blocked && !paused {
 		return s.block(req), blockedBy(v, false)
 	}
 	resp, cached := s.forward(ctx, s.up, req, name)
-	// The owner and a threat list vouch for all behind the name, an ads list's exception only says that it is no ad.
-	if !v.Allowed || v.Class == filter.Ads {
+	if v.Blocked {
+		return resp, passedBy(v, cached)
+	}
+	// The owner and a threat list vouch for all behind the name, the exception of an ads or allow list only says that
+	// it is no ad.
+	if !v.Allowed || v.Class == filter.Ads || v.Class == filter.Allow {
 		if alias := s.blockedAlias(resp); alias.Blocked && (!v.Allowed || alias.Class == filter.Threat) {
+			if paused {
+				return resp, passedBy(alias, cached)
+			}
 			return s.block(req), blockedBy(alias, cached)
 		}
 	}
@@ -334,29 +412,38 @@ func (s *Server) forward(ctx context.Context, to *pool, req *dns.Msg, name strin
 	if opt := req.IsEdns0(); opt != nil {
 		k.do = opt.Do()
 	}
-	if m := s.cache.get(k); m != nil {
-		s.cached.Add(1)
-		return m, true
+	f := s.cache.lookup(k)
+	if f.refresh {
+		s.refresh(to, k, f.generation)
 	}
-	// A message of our own: a client's EDNS options (its subnet, its cookie) stay in the house.
-	q := new(dns.Msg).SetQuestion(dns.Fqdn(name), k.qtype)
-	q.CheckingDisabled, q.AuthenticatedData = k.cd, k.ad
-	q.SetEdns0(ednsSize, k.do)
-	m, err := to.Exchange(ctx, q)
+	if f.msg != nil {
+		s.cached.Add(1)
+		return f.msg, true
+	}
+	m, err := to.Exchange(ctx, k.question())
 	if err != nil {
-		if to == s.up {
-			s.countFailure()
-		}
-		s.opt.Log.Warn("no upstream answered", logging.Err(err))
+		s.noteFailure(to, err)
 		return status(req, dns.RcodeServerFailure), false
 	}
-	s.cache.put(k, m)
+	s.cache.put(k, m, f.generation)
 	return m, false
 }
 
-// block answers with the unspecified address, which clients give up on at once; other types exist without data.
+// question is a message of our own: a client's EDNS options (its subnet, its cookie) stay in the house.
+func (k key) question() *dns.Msg {
+	q := new(dns.Msg).SetQuestion(dns.Fqdn(k.name), k.qtype)
+	q.CheckingDisabled, q.AuthenticatedData = k.cd, k.ad
+	q.SetEdns0(ednsSize, k.do)
+	return q
+}
+
 func (s *Server) block(req *dns.Msg) *dns.Msg {
 	s.blocked.Add(1)
+	return blockedAnswer(req)
+}
+
+// blockedAnswer is the unspecified address, which clients give up on at once; other types exist without data.
+func blockedAnswer(req *dns.Msg) *dns.Msg {
 	m := status(req, dns.RcodeSuccess)
 	q := req.Question[0]
 	h := dns.RR_Header{Name: q.Name, Rrtype: q.Qtype, Class: dns.ClassINET, Ttl: blockedTTL}

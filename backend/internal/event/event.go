@@ -32,6 +32,11 @@ type Event struct {
 	Name   string
 	Qtype  uint16
 	Result Result
+	// Passed is the result blocking would have had while it was paused, ""
+	// otherwise. Result is then Allowed; ListID and Rule name the rule.
+	Passed Result
+	// Rewritten is set when one of the owner's rewrites answered.
+	Rewritten bool
 	// Cached is set when the upstream's answer came from the cache. It is a
 	// trait and not a Result: a cached answer can be allowed or blocked.
 	Cached bool
