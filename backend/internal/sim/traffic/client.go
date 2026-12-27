@@ -4,9 +4,12 @@ package traffic
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"net/netip"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/miekg/dns"
@@ -17,11 +20,23 @@ import (
 const (
 	askTimeout = 5 * time.Second
 	udpSize    = 1232
+
+	// Without the breaks most of a flood would overflow the server's socket buffer and never reach the server.
+	floodSockets = 4
+	floodBurst   = 100 // questions of one socket
+	floodBreak   = time.Millisecond
 )
 
 // Asker sends one question from a device and returns the answer's rcode.
 type Asker interface {
 	Ask(ctx context.Context, from *world.Device, name string, qtype uint16, tcp bool) (rcode int, err error)
+}
+
+// Flooder is what an Asker may implement to ask faster than the answers come.
+type Flooder interface {
+	// Flood sends n questions from a device, for the addresses of name(0) to name(n-1) in any order, and waits for no
+	// answer: many may never reach the server. It returns early when ctx ends, which is no error.
+	Flood(ctx context.Context, from *world.Device, n int, name func(i int) string) (sent int, err error)
 }
 
 // asker is the Asker that sends over the network.
@@ -73,6 +88,50 @@ func (a *asker) Ask(
 		return 0, fmt.Errorf("ask from %s: %w", from.Addr, err)
 	}
 	return r.Rcode, nil
+}
+
+// Flood implements Flooder. The answers stay unread, the kernel drops them with the socket.
+func (a *asker) Flood(
+	ctx context.Context, from *world.Device, n int, name func(i int) string,
+) (sent int, err error) {
+	server := a.server4
+	if from.Addr.Is6() {
+		server = a.server6
+	}
+	d := net.Dialer{LocalAddr: net.UDPAddrFromAddrPort(netip.AddrPortFrom(from.Addr, 0)), Timeout: a.timeout}
+	var (
+		wg   sync.WaitGroup
+		errs [floodSockets]error
+		out  atomic.Int64
+	)
+	for worker := range floodSockets {
+		wg.Go(func() {
+			conn, err := d.DialContext(ctx, "udp", server)
+			if err != nil {
+				if ctx.Err() == nil {
+					errs[worker] = fmt.Errorf("dial from %s: %w", from.Addr, err)
+				}
+				return
+			}
+			defer func() { _ = conn.Close() }()
+			for i, asked := worker, 0; i < n; i, asked = i+floodSockets, asked+1 {
+				if asked%floodBurst == 0 && !pause(ctx, floodBreak) {
+					return
+				}
+				q, err := new(dns.Msg).SetQuestion(dns.Fqdn(name(i)), dns.TypeA).Pack()
+				if err == nil {
+					_, err = conn.Write(q)
+				}
+				if err != nil {
+					errs[worker] = fmt.Errorf("flood from %s: %w", from.Addr, err)
+					return
+				}
+				out.Add(1)
+			}
+		})
+	}
+	wg.Wait()
+	return int(out.Load()), errors.Join(errs[:]...)
 }
 
 // Probe reports whether this host lets a socket send from addr: nil when it does. Linux owns all of 127.0.0.0/8,
