@@ -10,7 +10,16 @@ import {
   formatRelative,
 } from "./format";
 import { Link } from "./router";
-import { Button, Empty, ErrorBox, PageHead, Panel, Pill, usePoll } from "./ui";
+import {
+  Button,
+  deviceKindLabel,
+  Empty,
+  ErrorBox,
+  PageHead,
+  Panel,
+  Pill,
+  usePoll,
+} from "./ui";
 
 const maxAddresses = 3;
 const learningDays = 7;
@@ -53,7 +62,7 @@ export function Devices() {
               </Empty>
             ) : (
               <div className="table-scroll">
-                <table className="t min-w-[1240px]">
+                <table className="t cards devices min-[820px]:min-w-[1240px]">
                   <thead>
                     <tr>
                       <th>Device</th>
@@ -129,13 +138,23 @@ function DeviceRow({
 }) {
   const name = deviceLabel(device.name, device.addresses[0]);
   const more = device.addresses.slice(maxAddresses);
-  const vendor = device.randomMac ? "Private address" : device.vendor;
+  const maker = [
+    device.randomMac ? "Private address" : device.vendor,
+    deviceKindLabel(device.kind),
+  ]
+    .filter(Boolean)
+    .join(", ");
   const muted =
     device.mutedUntil !== null && new Date(device.mutedUntil) > new Date();
   return (
+    // data-label: the column's title, for a card, which has no head.
     <tr>
-      <td className={device.name ? undefined : "text-muted"}>{name}</td>
-      <td>
+      <td
+        className={`wrap-break-word [grid-area:device] ${device.name ? "" : "text-muted"}`}
+      >
+        {name}
+      </td>
+      <td className="[grid-area:addresses]" data-label="Addresses">
         {device.addresses.slice(0, maxAddresses).map((address) => (
           <span key={address} className="mono block leading-[21px]">
             {address}
@@ -145,25 +164,38 @@ function DeviceRow({
           <small title={more.join(", ")}>+{more.length} more</small>
         )}
       </td>
-      <td>
+      <td className="[grid-area:mac]" data-label="MAC address">
         {device.mac ? (
           <span className="mono whitespace-nowrap">{device.mac}</span>
         ) : (
           <span className="text-muted">not visible</span>
         )}
         {/* A long name must not take the width from the other columns. */}
-        {vendor && <small className="max-w-[180px]">{vendor}</small>}
+        {maker && <small className="max-w-[180px]">{maker}</small>}
       </td>
-      <td className="whitespace-nowrap">{formatDateTime(device.firstSeen)}</td>
-      <td className="whitespace-nowrap" title={formatDateTime(device.lastSeen)}>
+      <td
+        className="whitespace-nowrap [grid-area:first]"
+        data-label="First seen"
+      >
+        {formatDateTime(device.firstSeen)}
+      </td>
+      <td
+        className="whitespace-nowrap [grid-area:last]"
+        data-label="Last lookup"
+        title={formatDateTime(device.lastSeen)}
+      >
         {formatRelative(device.lastSeen)}
       </td>
-      <td className="num">{formatInteger(device.queries)}</td>
-      <td className="num">{formatPercent(device.blocked, device.queries)}</td>
-      <td className="whitespace-nowrap">
+      <td className="num [grid-area:queries]" data-label="Queries">
+        {formatInteger(device.queries)}
+      </td>
+      <td className="num [grid-area:blocked]" data-label="Share blocked">
+        {formatPercent(device.blocked, device.queries)}
+      </td>
+      <td className="whitespace-nowrap [grid-area:behaviour]">
         <Behaviour device={device} />
       </td>
-      <td>
+      <td className="[grid-area:incidents]" data-label="Open incidents">
         {device.openIncidents > 0 ? (
           <Link to="/incidents">
             <Pill variant="bad" dot>
@@ -174,7 +206,7 @@ function DeviceRow({
           <span className="text-muted">none</span>
         )}
       </td>
-      <td>
+      <td className="[grid-area:notifications]" data-label="Notifications">
         <Button
           variant="plain"
           disabled={busy}

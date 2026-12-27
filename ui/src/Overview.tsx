@@ -6,6 +6,7 @@ import {
   getOverview,
   type Incident,
   type Overview as OverviewData,
+  type Summary,
   type TopBlocked,
   type TopDevice,
   type Totals,
@@ -85,6 +86,7 @@ export function Overview() {
           <MostBlocked names={data.topBlocked} />
         </div>
       </Section>
+      {data.summary && <LastWeek summary={data.summary} />}
       <Status data={data} />
     </>
   );
@@ -374,6 +376,58 @@ function MostBlocked({ names }: { names: TopBlocked[] }) {
         </div>
       )}
     </Panel>
+  );
+}
+
+/** ("2026-12-21", 6) → "27 Dec", the day that many days later */
+function weekday(monday: string, days: number): string {
+  // At noon: midnight does not exist on every day.
+  const date = new Date(`${monday}T12:00`);
+  date.setDate(date.getDate() + days);
+  return formatDateTime(date.toISOString()).slice(0, -" 12:00".length);
+}
+
+function LastWeek({ summary: { week, text, facts } }: { summary: Summary }) {
+  const figures: [label: string, count: number][] = [
+    ["Recorded lookups", facts.queries],
+    ["Ads blocked", facts.adBlocked],
+    ["Threats blocked", facts.threatBlocked],
+    ["New devices", facts.newDevices],
+    ["Incidents opened", facts.incidentsOpened],
+    ["Incidents resolved", facts.incidentsResolved],
+    ["Signals", facts.signals],
+    ["Signals rated likely harmless", facts.dampedSignals],
+  ];
+  return (
+    <Section
+      title="Last week"
+      lead={`${weekday(week, 0)} to ${weekday(week, 6)}`}
+    >
+      <Panel padded>
+        <dl className="grid grid-cols-2 gap-x-5 gap-y-3.5 lg:grid-cols-4">
+          {figures.map(([label, count]) => (
+            <div key={label} className="min-w-0">
+              <dt className="text-[13px] text-muted">{label}</dt>
+              <dd
+                className={
+                  count > 0 && label === "Threats blocked"
+                    ? "text-danger-ink"
+                    : undefined
+                }
+              >
+                {formatInteger(count)}
+              </dd>
+            </div>
+          ))}
+        </dl>
+        {text && (
+          <>
+            <p className="mt-4 max-w-[80ch]">{text}</p>
+            <p className="mt-1 text-xs text-muted">Written by a model</p>
+          </>
+        )}
+      </Panel>
+    </Section>
   );
 }
 

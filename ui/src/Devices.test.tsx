@@ -15,6 +15,7 @@ const device = (change: Partial<Device>): Device => ({
   openIncidents: 0,
   openSignals: 0,
   vendor: "",
+  kind: "",
   randomMac: false,
   learning: { state: "watching", activeDays: 7, learnedAt: null },
   mutedUntil: null,
@@ -101,6 +102,63 @@ test("names the vendor, or a private address, or nothing", async () => {
     /^02:00:00:00:00:52Private address$/,
   );
   expect(await mac(/^plug/)).toHaveTextContent(/^02:00:00:00:00:52$/);
+});
+
+test("puts the guessed kind beside the vendor", async () => {
+  stubBackend([
+    device({ name: "living-room", vendor: "Samsung", kind: "tv" }),
+    device({ id: 2, name: "hall", kind: "tv" }),
+    device({ id: 3, name: "mobile", randomMac: true, kind: "phone" }),
+    device({ id: 4, name: "gadget", vendor: "Samsung", kind: "other" }),
+  ]);
+  render(<Devices />);
+  const mac = async (name: RegExp) =>
+    within(await screen.findByRole("row", { name })).getAllByRole("cell")[2]
+      .lastChild;
+  expect(await mac(/^living-room/)).toHaveTextContent(
+    /^Samsung, probably a TV$/,
+  );
+  expect(await mac(/^hall/)).toHaveTextContent(/^probably a TV$/);
+  expect(await mac(/^mobile/)).toHaveTextContent(
+    /^Private address, probably a phone$/,
+  );
+  expect(await mac(/^gadget/)).toHaveTextContent(/^Samsung$/);
+});
+
+test("a phone gets cards: every cell has its area and its label", async () => {
+  stubBackend([device({})]);
+  render(<Devices />);
+  const table = await screen.findByRole("table");
+  expect(table).toHaveClass(
+    "t",
+    "cards",
+    "devices",
+    "min-[820px]:min-w-[1240px]",
+  );
+  expect(table).not.toHaveClass("min-w-[1240px]");
+  const titles = within(table)
+    .getAllByRole("columnheader")
+    .map((th) => th.textContent);
+  const cells = within(table).getAllByRole("cell");
+  expect(cells.map((td) => td.dataset.label)).toEqual(
+    titles.map((title) =>
+      title === "Device" || title === "Behaviour" ? undefined : title,
+    ),
+  );
+  expect(
+    cells.map((td) => /\[grid-area:(\w+)\]/.exec(td.className)?.[1]),
+  ).toEqual([
+    "device",
+    "addresses",
+    "mac",
+    "first",
+    "last",
+    "queries",
+    "blocked",
+    "behaviour",
+    "incidents",
+    "notifications",
+  ]);
 });
 
 test("shows how far the behaviour of each device is known", async () => {
