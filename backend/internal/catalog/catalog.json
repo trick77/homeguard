@@ -1,0 +1,66 @@
+[
+  {
+    "id": "hagezi-pro",
+    "name": "HaGeZi Multi PRO",
+    "description": "Blocks ads, trackers, metrics and telemetry across the web, apps and devices.",
+    "class": "ads",
+    "url": "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/adblock/pro.txt",
+    "recommended": true
+  },
+  {
+    "id": "oisd-big",
+    "name": "oisd big",
+    "description": "Blocks ads, trackers and telemetry with a focus on not breaking sites and apps.",
+    "class": "ads",
+    "url": "https://big.oisd.nl",
+    "recommended": true
+  },
+  {
+    "id": "stevenblack-hosts",
+    "name": "StevenBlack Unified Hosts",
+    "description": "Blocks ad, tracking and some malware hosts merged from several curated hosts files.",
+    "class": "ads",
+    "url": "https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts",
+    "recommended": false
+  },
+  {
+    "id": "peter-lowe",
+    "name": "Peter Lowe's Ad and tracking server list",
+    "description": "Blocks the best-known ad and tracking servers with a small, hand-kept list.",
+    "class": "ads",
+    "url": "https://pgl.yoyo.org/adservers/serverlist.php?hostformat=hosts&showintro=0&mimetype=plaintext",
+    "recommended": false
+  },
+  {
+    "id": "hagezi-tif-medium",
+    "name": "HaGeZi Threat Intelligence Feeds (medium)",
+    "description": "Blocks domains used for malware, phishing, scams and botnet command-and-control servers.",
+    "class": "threat",
+    "url": "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/adblock/tif.medium.txt",
+    "recommended": true
+  },
+  {
+    "id": "phishing-army-extended",
+    "name": "Phishing Army Extended",
+    "description": "Blocks phishing domains gathered from several public reporting services.",
+    "class": "threat",
+    "url": "https://phishing.army/download/phishing_army_blocklist_extended.txt",
+    "recommended": true
+  },
+  {
+    "id": "urlhaus-filter",
+    "name": "Malicious Hosts Blocklist (urlhaus-filter)",
+    "description": "Blocks hosts that distribute malware, as reported to URLhaus.",
+    "class": "threat",
+    "url": "https://malware-filter.gitlab.io/malware-filter/urlhaus-filter-hosts.txt",
+    "recommended": true
+  },
+  {
+    "id": "shadowwhisperer-malware",
+    "name": "ShadowWhisperer Malware",
+    "description": "Blocks malicious sites, browser hijackers and unwanted programs.",
+    "class": "threat",
+    "url": "https://raw.githubusercontent.com/ShadowWhisperer/BlockLists/master/Lists/Malware",
+    "recommended": false
+  }
+]

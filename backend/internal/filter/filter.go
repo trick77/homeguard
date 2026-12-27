@@ -14,13 +14,13 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/trick77/ship/kit/fsx"
 	"github.com/trick77/ship/kit/logging"
-	"github.com/trick77/ship/kit/run"
 )
 
 const (
@@ -34,15 +34,30 @@ const (
 
 var errCollapsed = errors.New("far fewer rules than before, kept the old ones until the next update")
 
+// Class says what a list protects from.
+type Class string
+
+// The classes of a list. A name on lists of both counts as a threat: that is the one worth an alarm.
+const (
+	Ads    Class = "ads"
+	Threat Class = "threat"
+)
+
+// ListSpec is one configured blocklist.
+type ListSpec struct {
+	ID    int64 // the caller's, handed back in Verdict and ListState
+	URL   string
+	Class Class
+}
+
 // Options configures a Filter.
 type Options struct {
-	Lists   []string // URLs
-	Allow   []string // domains never blocked, over every other rule
-	Block   []string // domains always blocked
-	Dir     string   // keeps the last good copy of every list
+	Dir     string // keeps the last good copy of every list
 	Refresh time.Duration
 	Client  *http.Client
 	Log     *slog.Logger
+	// OnUpdate, if set, gets a list's state after every download attempt. Run waits for it; it may call the Filter.
+	OnUpdate func(ListState)
 }
 
 // Verdict is the decision about one name.
@@ -51,10 +66,14 @@ type Verdict struct {
 	Allowed bool   // an allow rule matched: a blocked CNAME target does not count either
 	Rule    string // the domain of the rule that decided, "" for none
 	Source  string // "allow", "block" or the list's ListState.URL
+	Class   Class  // of the list that decided; Ads for a configured block rule, "" for a configured allow rule
+	ListID  int64  // of the list that decided, 0 for a configured rule
 }
 
 // ListState describes one blocklist.
 type ListState struct {
+	ID        int64
+	Class     Class
 	URL       string // shortened, see display: this goes to the UI and the log
 	Rules     int
 	Skipped   int
@@ -62,36 +81,109 @@ type ListState struct {
 	Error     string    // of the last download, "" after a good one
 }
 
+// list lives as long as its URL stays configured. Its url never changes, due belongs to Run, Filter.mu guards the rest.
 type list struct {
 	url       string
+	due       time.Time // of the next download, zero for at once
 	set       *Set
 	state     ListState
-	collapsed bool // the last download was refused with errCollapsed
+	collapsed bool               // the last download was refused with errCollapsed
+	cancel    context.CancelFunc // of the download in flight, nil for none
 }
 
 // Filter matches names against the configured domains and blocklists. Safe for concurrent use.
 type Filter struct {
-	opt          Options
-	allow, block rules
+	opt  Options
+	wake chan struct{} // tells Run that the lists changed
 
-	mu    sync.RWMutex
-	lists []list
+	setMu sync.Mutex // one SetLists at a time: it reads stored copies without holding mu, so Match goes on
+
+	mu           sync.RWMutex
+	allow, block rules
+	lists        []*list
+	threatFirst  []*list // lists in the order block rules are tried
 }
 
-// New returns a Filter with the last good copies from Dir loaded: a restart without a connection still blocks.
+// New returns a Filter without lists and rules, see SetLists and SetRules.
 func New(o Options) *Filter {
-	f := &Filter{opt: o, allow: domains(o.Allow), block: domains(o.Block)}
-	for _, u := range o.Lists {
-		l := list{url: u, set: newSet(), state: ListState{URL: display(u)}}
-		if set, at, err := f.load(u); err == nil {
-			l.set = set
-			l.state.Rules, l.state.Skipped, l.state.UpdatedAt = set.Rules(), set.Skipped(), at
-		} else if !errors.Is(err, os.ErrNotExist) {
-			o.Log.Warn("stored blocklist unreadable", "url", l.state.URL, logging.Err(err))
-		}
-		f.lists = append(f.lists, l)
+	return &Filter{opt: o, wake: make(chan struct{}, 1)}
+}
+
+// SetRules replaces the configured domains: allow is never blocked, over every other rule, block always. The names
+// have to be normalized.
+func (f *Filter) SetRules(allow, block []string) {
+	a, b := domains(allow), domains(block)
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.allow, f.block = a, b
+}
+
+// SetLists replaces the lists. One whose URL was configured before keeps its rules and state. A new one starts with
+// the last good copy from Dir, so a restart without a connection still blocks, and Run downloads it next. A URL given
+// twice counts once, with its first spec.
+func (f *Filter) SetLists(specs []ListSpec) {
+	f.setMu.Lock()
+	defer f.setMu.Unlock()
+
+	f.mu.RLock()
+	old := make(map[string]*list, len(f.lists))
+	for _, l := range f.lists {
+		old[l.url] = l
 	}
-	return f
+	f.mu.RUnlock()
+
+	lists := make([]*list, 0, len(specs))
+	kept := make([]ListSpec, 0, len(specs)) // the spec of each of lists
+	seen := make(map[string]bool, len(specs))
+	for _, sp := range specs {
+		if seen[sp.URL] {
+			continue
+		}
+		seen[sp.URL] = true
+		l := old[sp.URL]
+		if l == nil {
+			l = f.newList(sp.URL)
+		}
+		lists, kept = append(lists, l), append(kept, sp)
+	}
+
+	f.mu.Lock()
+	for i, l := range lists {
+		l.state.ID, l.state.Class = kept[i].ID, kept[i].Class
+	}
+	f.lists = lists
+	f.threatFirst = make([]*list, 0, len(lists))
+	for _, threat := range []bool{true, false} {
+		for _, l := range lists {
+			if (l.state.Class == Threat) == threat {
+				f.threatFirst = append(f.threatFirst, l)
+			}
+		}
+	}
+	for u, l := range old {
+		// A removed list's slow download must not hold up the others.
+		if !seen[u] && l.cancel != nil {
+			l.cancel()
+		}
+	}
+	f.mu.Unlock()
+
+	select {
+	case f.wake <- struct{}{}:
+	default: // Run has not seen the last change yet
+	}
+}
+
+func (f *Filter) newList(rawURL string) *list {
+	l := &list{url: rawURL, set: newSet(), state: ListState{URL: display(rawURL)}}
+	set, at, err := f.load(rawURL)
+	if err == nil {
+		l.set = set
+		l.state.Rules, l.state.Skipped, l.state.UpdatedAt = set.Rules(), set.Skipped(), at
+	} else if !errors.Is(err, os.ErrNotExist) {
+		f.opt.Log.Warn("stored blocklist unreadable", "url", l.state.URL, logging.Err(err))
+	}
+	return l
 }
 
 // display is rawURL without the places a paid list's key can be in: user info, query and all of the path but the file.
@@ -108,16 +200,17 @@ func display(rawURL string) string {
 }
 
 // Match decides about a normalized name. The configured domains win over the lists, allow over block; a list's
-// exception counts for all of them, except against an important rule.
+// exception counts for all of them, except against an important rule. A threat list's block rule is named before an
+// ads list's.
 func (f *Filter) Match(name string) Verdict {
+	f.mu.RLock()
+	defer f.mu.RUnlock()
 	if r := f.allow.match(name); r != "" {
 		return Verdict{Allowed: true, Rule: r, Source: "allow"}
 	}
 	if r := f.block.match(name); r != "" {
-		return Verdict{Blocked: true, Rule: r, Source: "block"}
+		return Verdict{Blocked: true, Rule: r, Source: "block", Class: Ads}
 	}
-	f.mu.RLock()
-	defer f.mu.RUnlock()
 	for _, step := range []struct {
 		of      func(*Set) rules
 		blocked bool
@@ -127,16 +220,23 @@ func (f *Filter) Match(name string) Verdict {
 		{func(s *Set) rules { return s.allow }, false},
 		{func(s *Set) rules { return s.block }, true},
 	} {
-		for _, l := range f.lists {
+		lists := f.lists
+		if step.blocked {
+			lists = f.threatFirst
+		}
+		for _, l := range lists {
 			if r := step.of(l.set).match(name); r != "" {
-				return Verdict{Blocked: step.blocked, Allowed: !step.blocked, Rule: r, Source: l.state.URL}
+				return Verdict{
+					Blocked: step.blocked, Allowed: !step.blocked, Rule: r,
+					Source: l.state.URL, Class: l.state.Class, ListID: l.state.ID,
+				}
 			}
 		}
 	}
 	return Verdict{}
 }
 
-// Lists is the state of every list, in configured order.
+// Lists is the state of every list, in the order of SetLists.
 func (f *Filter) Lists() []ListState {
 	f.mu.RLock()
 	defer f.mu.RUnlock()
@@ -147,37 +247,63 @@ func (f *Filter) Lists() []ListState {
 	return out
 }
 
-// Run downloads every list now and then once per Refresh, a failed one alone sooner, until ctx ends.
+// Run downloads every list now and then once per Refresh, a failed one alone sooner and a new one at once, until ctx
+// ends.
 func (f *Filter) Run(ctx context.Context) {
-	if len(f.opt.Lists) == 0 {
-		return
-	}
-	due := make([]time.Time, len(f.opt.Lists))
-	for {
-		var next time.Time
-		for i := range due {
-			if !time.Now().Before(due[i]) {
-				due[i] = time.Now().Add(f.update(ctx, i))
+	for ctx.Err() == nil {
+		// Asked anew after every download: the lists may have changed meanwhile.
+		l := f.nextDue()
+		var timer <-chan time.Time // without a list only wake ends the wait
+		if l != nil {
+			wait := time.Until(l.due)
+			if wait <= 0 {
+				l.due = time.Now().Add(f.update(ctx, l))
+				continue
 			}
-			if next.IsZero() || due[i].Before(next) {
-				next = due[i]
-			}
+			timer = time.After(wait)
 		}
-		if !run.Sleep(ctx, time.Until(next)) {
-			return
+		select {
+		case <-ctx.Done():
+		case <-f.wake:
+		case <-timer:
 		}
 	}
 }
 
-// update downloads list i and returns the wait until the next time. A failed one keeps its last good rules: stale
-// protection beats none.
-func (f *Filter) update(ctx context.Context, i int) time.Duration {
+// nextDue is the list to download next, nil for none.
+func (f *Filter) nextDue() *list {
 	f.mu.RLock()
-	l := f.lists[i]
-	f.mu.RUnlock()
+	defer f.mu.RUnlock()
+	var next *list
+	for _, l := range f.lists {
+		if next == nil || l.due.Before(next.due) {
+			next = l
+		}
+	}
+	return next
+}
+
+// update downloads l and returns the wait until the next time. A failed one keeps its last good rules: stale
+// protection beats none. The result for a list removed meanwhile is dropped.
+func (f *Filter) update(ctx context.Context, l *list) time.Duration {
 	wait := f.opt.Refresh
-	set, err := f.download(ctx, l)
-	if ctx.Err() != nil {
+	dctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	f.mu.Lock()
+	if !slices.Contains(f.lists, l) {
+		f.mu.Unlock()
+		return wait
+	}
+	l.cancel = cancel
+	before := *l
+	f.mu.Unlock()
+
+	set, err := f.download(dctx, before)
+
+	f.mu.Lock()
+	l.cancel = nil
+	if ctx.Err() != nil || !slices.Contains(f.lists, l) {
+		f.mu.Unlock()
 		return wait
 	}
 	l.collapsed = errors.Is(err, errCollapsed)
@@ -186,15 +312,22 @@ func (f *Filter) update(ctx context.Context, i int) time.Duration {
 			wait = min(wait, retryAfter)
 		}
 		l.state.Error = err.Error()
-		f.opt.Log.Warn("blocklist update failed", "url", l.state.URL, logging.Err(err))
 	} else {
 		l.set = set
-		l.state = ListState{URL: l.state.URL, Rules: set.Rules(), Skipped: set.Skipped(), UpdatedAt: time.Now()}
-		f.opt.Log.Info("blocklist updated", "url", l.state.URL, "rules", set.Rules(), "skipped", set.Skipped())
+		l.state.Rules, l.state.Skipped = set.Rules(), set.Skipped()
+		l.state.UpdatedAt, l.state.Error = time.Now(), ""
 	}
-	f.mu.Lock()
-	f.lists[i] = l
+	st := l.state
 	f.mu.Unlock()
+
+	if err != nil {
+		f.opt.Log.Warn("blocklist update failed", "url", st.URL, logging.Err(err))
+	} else {
+		f.opt.Log.Info("blocklist updated", "url", st.URL, "rules", st.Rules, "skipped", st.Skipped)
+	}
+	if f.opt.OnUpdate != nil {
+		f.opt.OnUpdate(st)
+	}
 	return wait
 }
 

@@ -2,16 +2,21 @@ package filter
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"github.com/trick77/ship/kit/waittest"
 )
 
 const sample = `# comment
@@ -101,16 +106,31 @@ func newServer(t *testing.T, body string) *server {
 	return s
 }
 
-func options(t *testing.T, urls ...string) Options {
+func options(t *testing.T) Options {
 	return Options{
-		Lists: urls, Dir: t.TempDir(), Refresh: time.Hour, Client: http.DefaultClient, Log: slog.New(slog.DiscardHandler),
+		Dir: t.TempDir(), Refresh: time.Hour, Client: http.DefaultClient, Log: slog.New(slog.DiscardHandler),
 	}
+}
+
+// ads is a spec of class Ads per URL, with the ids 1 and up.
+func ads(urls ...string) []ListSpec {
+	var out []ListSpec
+	for i, u := range urls {
+		out = append(out, ListSpec{ID: int64(i + 1), URL: u, Class: Ads})
+	}
+	return out
+}
+
+func newFilter(o Options, urls ...string) *Filter {
+	f := New(o)
+	f.SetLists(ads(urls...))
+	return f
 }
 
 // updateAll downloads every list once and reports whether all succeeded.
 func updateAll(t *testing.T, f *Filter) bool {
-	for i := range f.opt.Lists {
-		f.update(t.Context(), i)
+	for _, l := range f.lists {
+		f.update(t.Context(), l)
 	}
 	return !slices.ContainsFunc(f.Lists(), func(l ListState) bool { return l.Error != "" })
 }
@@ -118,7 +138,7 @@ func updateAll(t *testing.T, f *Filter) bool {
 func TestMatch_importantRules(t *testing.T) {
 	a := newServer(t, "||tracker.example^$important\n||ads.example^$important")
 	b := newServer(t, "@@||tracker.example^\n@@||ok.ads.example^$important")
-	f := New(options(t, a.URL, b.URL))
+	f := newFilter(options(t), a.URL, b.URL)
 	if !updateAll(t, f) {
 		t.Fatal("update failed")
 	}
@@ -136,12 +156,12 @@ func TestUpdate_refusesAListThatCollapsed(t *testing.T) {
 		fmt.Fprintf(&big, "||a%d.example^\n", i)
 	}
 	s := newServer(t, big.String())
-	f := New(options(t, s.URL))
+	f := newFilter(options(t), s.URL)
 	if !updateAll(t, f) {
 		t.Fatal("update failed")
 	}
 	s.body.Store("Sorry, back soon.\nlists.example\n")
-	if wait := f.update(t.Context(), 0); wait != f.opt.Refresh {
+	if wait := f.update(t.Context(), f.lists[0]); wait != f.opt.Refresh {
 		t.Errorf("next try after %v, want the normal refresh", wait)
 	}
 	if st := f.Lists()[0]; st.Rules != bigList || st.Error == "" {
@@ -158,7 +178,7 @@ func TestUpdate_aListSentAsHTML(t *testing.T) {
 		_, _ = w.Write([]byte("||ads.example^"))
 	}))
 	defer srv.Close()
-	if f := New(options(t, srv.URL)); !updateAll(t, f) {
+	if f := newFilter(options(t), srv.URL); !updateAll(t, f) {
 		t.Errorf("refused: %+v", f.Lists()[0])
 	}
 }
@@ -169,7 +189,7 @@ func TestSecretsInARedirectStayInside(t *testing.T) {
 		w.WriteHeader(http.StatusFound)
 	}))
 	defer srv.Close()
-	f := New(options(t, srv.URL))
+	f := newFilter(options(t), srv.URL)
 	if updateAll(t, f) || strings.Contains(f.Lists()[0].Error, "SECRET") {
 		t.Errorf("state = %+v", f.Lists()[0])
 	}
@@ -178,9 +198,9 @@ func TestSecretsInARedirectStayInside(t *testing.T) {
 func TestSecretsInAURLStayInside(t *testing.T) {
 	s := newServer(t, "||ads.example^")
 	var logged bytes.Buffer
-	o := options(t, strings.Replace(s.URL, "http://", "http://user:SECRET@", 1)+"/SECRET/pro.txt?token=SECRET")
+	o := options(t)
 	o.Log = slog.New(slog.NewTextHandler(&logged, nil))
-	f := New(o)
+	f := newFilter(o, strings.Replace(s.URL, "http://", "http://user:SECRET@", 1)+"/SECRET/pro.txt?token=SECRET")
 	if !updateAll(t, f) {
 		t.Fatal("update failed")
 	}
@@ -200,17 +220,16 @@ func TestSecretsInAURLStayInside(t *testing.T) {
 func TestMatch_precedence(t *testing.T) {
 	a := newServer(t, "||ads.example^\n||both.example^\n||forced.example^")
 	b := newServer(t, "@@||both.example^\n@@||forced.example^")
-	o := options(t, a.URL, b.URL)
-	o.Allow, o.Block = []string{"ok.ads.example"}, []string{"forced.example"}
-	f := New(o)
+	f := newFilter(options(t), a.URL, b.URL)
+	f.SetRules([]string{"ok.ads.example"}, []string{"forced.example"})
 	if !updateAll(t, f) {
 		t.Fatal("update failed")
 	}
 	for name, want := range map[string]Verdict{
-		"x.ads.example":    {Blocked: true, Rule: "ads.example", Source: a.URL},
+		"x.ads.example":    {Blocked: true, Rule: "ads.example", Source: a.URL, Class: Ads, ListID: 1},
 		"x.ok.ads.example": {Allowed: true, Rule: "ok.ads.example", Source: "allow"},
-		"both.example":     {Allowed: true, Rule: "both.example", Source: b.URL},
-		"forced.example":   {Blocked: true, Rule: "forced.example", Source: "block"},
+		"both.example":     {Allowed: true, Rule: "both.example", Source: b.URL, Class: Ads, ListID: 2},
+		"forced.example":   {Blocked: true, Rule: "forced.example", Source: "block", Class: Ads},
 		"free.example":     {},
 	} {
 		if got := f.Match(name); got != want {
@@ -221,7 +240,7 @@ func TestMatch_precedence(t *testing.T) {
 
 func TestUpdate_failureKeepsTheLastGoodRules(t *testing.T) {
 	s := newServer(t, "||ads.example^")
-	f := New(options(t, s.URL))
+	f := newFilter(options(t), s.URL)
 	if !updateAll(t, f) {
 		t.Fatal("update failed")
 	}
@@ -248,12 +267,12 @@ func TestUpdate_failureKeepsTheLastGoodRules(t *testing.T) {
 	}
 }
 
-func TestNew_startsWithTheStoredCopy(t *testing.T) {
+func TestSetLists_startsWithTheStoredCopy(t *testing.T) {
 	s := newServer(t, "||ads.example^")
-	o := options(t, s.URL)
-	updateAll(t, New(o))
+	o := options(t)
+	updateAll(t, newFilter(o, s.URL))
 	s.Close()
-	f := New(o)
+	f := newFilter(o, s.URL)
 	if !f.Match("ads.example").Blocked || f.Lists()[0].UpdatedAt.IsZero() {
 		t.Errorf("stored list not in use: %+v", f.Lists())
 	}
@@ -268,7 +287,7 @@ func TestRun_retriesSoonerAfterAFailure(t *testing.T) {
 		start := time.Now()
 		var at []time.Duration
 		healthy := 0
-		o := options(t, "http://lists.example/a", "http://lists.example/healthy")
+		o := options(t)
 		o.Client = &http.Client{Transport: roundTrip(func(r *http.Request) (*http.Response, error) {
 			rec := httptest.NewRecorder()
 			if r.URL.Path == "/healthy" {
@@ -279,7 +298,7 @@ func TestRun_retriesSoonerAfterAFailure(t *testing.T) {
 			_, _ = rec.WriteString("||ads.example^")
 			return rec.Result(), nil
 		})}
-		go New(o).Run(t.Context())
+		go newFilter(o, "http://lists.example/a", "http://lists.example/healthy").Run(t.Context())
 		time.Sleep(retryAfter + o.Refresh + time.Second)
 		synctest.Wait()
 		if len(at) != 3 || at[0] != 0 || at[1] != retryAfter || at[2] != retryAfter+o.Refresh {
@@ -291,6 +310,166 @@ func TestRun_retriesSoonerAfterAFailure(t *testing.T) {
 	})
 }
 
-func TestRun_withoutListsReturns(t *testing.T) {
-	New(options(t)).Run(t.Context())
+// running starts Run and returns the channel that gets every OnUpdate.
+func running(t *testing.T, o Options) (*Filter, <-chan ListState) {
+	updates := make(chan ListState, 100)
+	o.OnUpdate = func(st ListState) { updates <- st }
+	f := New(o)
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		f.Run(ctx)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		waittest.Done(t, "the end of Run", done)
+	})
+	return f, updates
+}
+
+func TestRun_listsChangeWhileItRuns(t *testing.T) {
+	a, b := newServer(t, "||a.example^"), newServer(t, "||b.example^")
+	f, updates := running(t, options(t))
+	f.SetLists(ads(a.URL))
+	if st := waittest.Recv(t, "the first list", updates); st.ID != 1 || st.Rules != 1 || !f.Match("a.example").Blocked {
+		t.Errorf("first list = %+v", st)
+	}
+	// Refresh is an hour: only the wake-up can bring the second one within the guard.
+	f.SetLists([]ListSpec{{ID: 7, URL: b.URL, Class: Threat}, {ID: 1, URL: a.URL, Class: Ads}})
+	if st := waittest.Recv(t, "the second list", updates); st.ID != 7 || st.Class != Threat || st.URL != b.URL {
+		t.Errorf("second list = %+v", st)
+	}
+	if st := f.Lists(); len(st) != 2 || st[0].ID != 7 || st[1].ID != 1 {
+		t.Errorf("lists = %+v, want the order of SetLists", st)
+	}
+	f.SetLists([]ListSpec{{ID: 7, URL: b.URL, Class: Threat}})
+	if f.Match("a.example").Blocked || !f.Match("b.example").Blocked || len(f.Lists()) != 1 {
+		t.Errorf("after the removal: %+v", f.Lists())
+	}
+}
+
+// The transport answers only once the download is cancelled, and then with a good list: the removal has to end the
+// download, or the next list waits for it, and its result must not come back.
+func TestRun_aListRemovedDuringItsDownload(t *testing.T) {
+	started := make(chan struct{})
+	o := options(t)
+	o.Client = &http.Client{Transport: roundTrip(func(r *http.Request) (*http.Response, error) {
+		rec := httptest.NewRecorder()
+		if r.URL.Path == "/slow" {
+			close(started)
+			<-r.Context().Done()
+		}
+		_, _ = rec.WriteString("||" + strings.TrimPrefix(r.URL.Path, "/") + ".example^")
+		return rec.Result(), nil
+	})}
+	f, updates := running(t, o)
+	f.SetLists(ads("http://lists.example/slow"))
+	waittest.Done(t, "the slow download", started)
+	f.SetLists(ads("http://lists.example/next"))
+	if st := waittest.Recv(t, "the next list", updates); st.URL != "http://lists.example/next" {
+		t.Errorf("update of %s, want only the next list's", st.URL)
+	}
+	if f.Match("slow.example").Blocked || !f.Match("next.example").Blocked || len(f.Lists()) != 1 {
+		t.Errorf("lists = %+v", f.Lists())
+	}
+}
+
+func TestSetLists_aKnownURLKeepsItsState(t *testing.T) {
+	s := newServer(t, "||ads.example^")
+	o := options(t)
+	f := newFilter(o, s.URL)
+	if !updateAll(t, f) {
+		t.Fatal("update failed")
+	}
+	want := f.Lists()[0]
+	want.ID, want.Class = 9, Threat
+	// Without the stored copy the state can only come from the list itself.
+	if err := os.Remove(f.path(s.URL)); err != nil {
+		t.Fatal(err)
+	}
+	f.SetLists([]ListSpec{{ID: 9, URL: s.URL, Class: Threat}, {ID: 10, URL: s.URL, Class: Ads}})
+	if got := f.Lists(); len(got) != 1 || got[0] != want {
+		t.Errorf("lists = %+v, want only %+v", got, want)
+	}
+	if v := f.Match("ads.example"); v.Class != Threat || v.ListID != 9 {
+		t.Errorf("verdict = %+v", v)
+	}
+	f.SetLists(nil)
+	f.SetLists(ads(s.URL))
+	if st := f.Lists()[0]; st.Rules != 0 || !st.UpdatedAt.IsZero() {
+		t.Errorf("a list added again kept its old state: %+v", st)
+	}
+}
+
+func TestMatch_threatBeatsAds(t *testing.T) {
+	a := newServer(t, "||both.example^\n||fine.example^")
+	b := newServer(t, "||both.example^\n||fine.example^\n||mine.example^")
+	f := New(options(t))
+	f.SetLists([]ListSpec{{ID: 1, URL: a.URL, Class: Ads}, {ID: 2, URL: b.URL, Class: Threat}})
+	f.SetRules([]string{"fine.example"}, nil)
+	if !updateAll(t, f) {
+		t.Fatal("update failed")
+	}
+	want := Verdict{Blocked: true, Rule: "both.example", Source: b.URL, Class: Threat, ListID: 2}
+	if got := f.Match("both.example"); got != want {
+		t.Errorf("both.example = %+v, want %+v", got, want)
+	}
+	if got := f.Match("fine.example"); !got.Allowed || got.Blocked {
+		t.Errorf("an allow rule lost to a threat list: %+v", got)
+	}
+}
+
+func TestSetRules_replaces(t *testing.T) {
+	f := New(options(t))
+	f.SetRules([]string{"a.example"}, []string{"b.example"})
+	f.SetRules([]string{"b.example"}, []string{"c.example"})
+	if f.Match("a.example").Allowed || !f.Match("b.example").Allowed || !f.Match("c.example").Blocked {
+		t.Error("the old rules are still in use")
+	}
+}
+
+func TestUpdate_reportsEveryAttempt(t *testing.T) {
+	s := newServer(t, "||ads.example^")
+	var got []ListState
+	o := options(t)
+	var f *Filter
+	o.OnUpdate = func(st ListState) {
+		if f.Lists()[0] != st { // deadlocks if called with the lock held
+			t.Errorf("reported %+v, in use %+v", st, f.Lists()[0])
+		}
+		got = append(got, st)
+	}
+	f = newFilter(o, s.URL)
+	updateAll(t, f)
+	s.status.Store(http.StatusBadGateway)
+	updateAll(t, f)
+	if len(got) != 2 || got[0].Error != "" || got[1].Error != "HTTP 502" || got[1].Rules != 1 ||
+		got[1].UpdatedAt != got[0].UpdatedAt {
+		t.Errorf("updates = %+v", got)
+	}
+}
+
+// For the race detector: every caller at once while Run downloads.
+func TestFilter_concurrentUse(t *testing.T) {
+	a, b := newServer(t, "||a.example^"), newServer(t, "||b.example^")
+	f, _ := running(t, options(t))
+	var wg sync.WaitGroup
+	for i := range 4 {
+		wg.Go(func() {
+			for n := range 20 {
+				if (n+i)%2 == 0 {
+					f.SetLists(ads(a.URL, b.URL))
+				} else {
+					f.SetLists([]ListSpec{{ID: 5, URL: b.URL, Class: Threat}})
+				}
+				f.SetRules([]string{"x.example"}, nil)
+				f.Match("b.example")
+				f.Lists()
+			}
+		})
+	}
+	wg.Wait()
+	f.SetLists(ads(b.URL))
+	waittest.For(t, "the list left over", func() bool { return f.Match("b.example").Blocked })
 }
