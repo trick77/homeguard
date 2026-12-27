@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -40,6 +41,12 @@ func newFixture(t *testing.T, entries ...catalog.Entry) *fixture {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = st.Close() })
+	return newFixtureOn(t, st, entries...)
+}
+
+// newFixtureOn is a start on the database of st, with a filter that has no stored copies.
+func newFixtureOn(t *testing.T, st *store.Store, entries ...catalog.Entry) *fixture {
+	t.Helper()
 	f := &fixture{t: t, st: st, dir: t.TempDir()}
 	log := slog.New(slog.NewTextHandler(&f.log, nil))
 	f.Manager = New(Options{DB: st.DB, Log: log, Filter: filter.New(filter.Options{
@@ -242,7 +249,7 @@ func TestUpdated_persistsFailure(t *testing.T) {
 	srv := listServer(t)
 	f := newFixture(t)
 	f.start(Seed{})
-	l, err := f.Add(t.Context(), srv.URL+"/broken", filter.Ads)
+	l, err := f.Add(t.Context(), NewList{URL: srv.URL + "/broken", Class: filter.Ads})
 	f.ok(err)
 	f.run()
 	waittest.For(t, "the error to be stored", func() bool {
@@ -279,7 +286,7 @@ func TestAddRemove(t *testing.T) {
 	f := newFixture(t, ads)
 	f.start(Seed{})
 	const secret = "https://me:pw@own.example/s3cret/x.txt?key=k3y"
-	l, err := f.Add(t.Context(), " "+secret+" ", filter.Threat)
+	l, err := f.Add(t.Context(), NewList{URL: " " + secret + " ", Class: filter.Threat})
 	f.ok(err)
 	if l.URL != "https://own.example/…/x.txt" || l.Name != "own.example/x.txt" || !l.Enabled || l.Class != filter.Threat {
 		t.Errorf("added %+v", l)
@@ -287,18 +294,18 @@ func TestAddRemove(t *testing.T) {
 	if ls := f.opt.Filter.Lists(); len(ls) != 1 || ls[0].ID != l.ID || ls[0].URL != l.URL {
 		t.Errorf("filter has %+v", ls)
 	}
-	if _, err := f.Add(t.Context(), secret, filter.Ads); !errors.Is(err, ErrExists) {
+	if _, err := f.Add(t.Context(), NewList{URL: secret, Class: filter.Ads}); !errors.Is(err, ErrExists) {
 		t.Errorf("same URL: %v", err)
 	}
 	for _, u := range []string{
 		"", "ftp://own.example/x", "own.example", "http://", "https://:80/s3cret", "http://%zz/s3cret",
 	} {
-		_, err := f.Add(t.Context(), u, filter.Ads)
+		_, err := f.Add(t.Context(), NewList{URL: u, Class: filter.Ads})
 		if !errors.Is(err, ErrInvalid) || strings.Contains(err.Error(), "s3cret") {
 			t.Errorf("%q: %v", u, err)
 		}
 	}
-	if _, err := f.Add(t.Context(), "https://own.example/y", "other"); !errors.Is(err, ErrInvalid) {
+	if _, err := f.Add(t.Context(), NewList{URL: "https://own.example/y", Class: "other"}); !errors.Is(err, ErrInvalid) {
 		t.Errorf("unknown class: %v", err)
 	}
 
@@ -312,10 +319,165 @@ func TestAddRemove(t *testing.T) {
 	if err := f.Remove(t.Context(), f.lists()[0].ID); !errors.Is(err, ErrCatalogue) {
 		t.Errorf("catalogue list: %v", err)
 	}
-	again, err := f.Add(t.Context(), secret, filter.Ads)
+	again, err := f.Add(t.Context(), NewList{URL: secret, Class: filter.Ads})
 	f.ok(err)
 	if again.ID <= l.ID {
 		t.Errorf("id %d of a removed list given again: its history would be the new one's", again.ID)
+	}
+}
+
+// addPasted adds a pasted list without a name.
+func (f *fixture) addPasted(content string, class filter.Class) List {
+	f.t.Helper()
+	l, err := f.Add(f.t.Context(), NewList{Content: content, Class: class})
+	f.ok(err)
+	return l
+}
+
+func TestAdd_validates(t *testing.T) {
+	f := newFixture(t)
+	f.start(Seed{})
+	const u = "https://own.example/s3cret.txt"
+	for what, n := range map[string]NewList{
+		"both":            {URL: u, Content: "s3cret.example", Class: filter.Ads},
+		"neither":         {URL: " ", Content: " \n", Class: filter.Ads},
+		"bad class":       {Content: "s3cret.example", Class: "other"},
+		"no class":        {URL: u},
+		"no rule":         {Content: "# s3cret\ns3cret line", Class: filter.Allow},
+		"too large":       {Content: "s3cret.example\n#" + strings.Repeat("x\n#", maxContentBytes/3), Class: filter.Ads},
+		"too long a line": {Content: "s3cret.example\n#" + strings.Repeat("x", 1<<20), Class: filter.Ads},
+		"long name":       {URL: u, Class: filter.Ads, Name: strings.Repeat("ü", maxNameRunes+1)},
+		"control in name": {URL: u, Class: filter.Ads, Name: "a\nb"},
+	} {
+		if _, err := f.Add(t.Context(), n); !errors.Is(err, ErrInvalid) || strings.Contains(err.Error(), "s3cret") {
+			t.Errorf("%s: %v", what, err)
+		}
+	}
+	f.want()
+	l, err := f.Add(t.Context(), NewList{URL: u, Class: filter.Allow, Name: " " + strings.Repeat("ü", maxNameRunes) + " "})
+	f.ok(err)
+	if l.Class != filter.Allow || l.Pasted || l.Name != strings.Repeat("ü", maxNameRunes) {
+		t.Errorf("added %+v", l)
+	}
+}
+
+func TestPasted(t *testing.T) {
+	f := newFixture(t, ads)
+	f.start(Seed{})
+	before := time.Now().Truncate(time.Millisecond) // stored in ms
+	one := f.addPasted(" ||one.example^\nother.example\n", filter.Ads)
+	two := f.addPasted("two.example", filter.Threat)
+	exc := f.addPasted("x.one.example\ntwo.example", filter.Allow)
+	if one.ID == two.ID || !one.Pasted || !one.Enabled || one.URL != "" || one.Rules != 2 || one.Error != "" ||
+		one.UpdatedAt.Before(before) {
+		t.Errorf("added %+v and %+v", one, two)
+	}
+	check := func(f *fixture) {
+		t.Helper()
+		match := f.opt.Filter.Match
+		if v := match("one.example"); !v.Blocked || v.ListID != one.ID {
+			t.Errorf("one.example = %+v", v)
+		}
+		if v := match("x.one.example"); !v.Allowed || v.Class != filter.Allow || v.ListID != exc.ID {
+			t.Errorf("x.one.example = %+v", v)
+		}
+		if v := match("two.example"); !v.Blocked || v.Class != filter.Threat || v.ListID != two.ID {
+			t.Errorf("two.example = %+v", v)
+		}
+		if got := f.byID(one.ID); got != one {
+			t.Errorf("list = %+v, want %+v", got, one)
+		}
+	}
+	check(f)
+
+	// A restart, with an entry new in the catalogue: a pasted row must not pass for an own list with its URL.
+	again := newFixtureOn(t, f.st, ads, threat, catalog.Entry{ID: "e", Class: filter.Ads})
+	again.start(Seed{})
+	check(again)
+	if len(again.lists()) != 6 {
+		t.Errorf("lists = %+v", again.lists())
+	}
+
+	f = again
+	f.ok(f.SetEnabled(t.Context(), one.ID, false))
+	if f.opt.Filter.Match("one.example").Blocked {
+		t.Error("a list switched off still blocks")
+	}
+	if got := f.byID(one.ID); got.Rules != 2 || !got.UpdatedAt.Equal(one.UpdatedAt) {
+		t.Errorf("a list switched off lost its state: %+v", got)
+	}
+	f.ok(f.Remove(t.Context(), two.ID))
+	if f.opt.Filter.Match("two.example").Blocked {
+		t.Error("a removed list still blocks")
+	}
+	if l := f.addPasted("three.example", filter.Ads); l.ID <= exc.ID {
+		t.Errorf("id %d given again", l.ID)
+	}
+}
+
+func TestSetContent(t *testing.T) {
+	f := newFixture(t, ads)
+	f.start(Seed{})
+	l := f.addPasted("old.example", filter.Ads)
+	// As if pasted long ago.
+	_, err := f.st.DB.ExecContext(t.Context(), `UPDATE list SET updated_at = 1 WHERE id = ?`, l.ID)
+	f.ok(err)
+	f.ok(f.SetContent(t.Context(), l.ID, "new.example\n||more.example^\n"))
+	match := f.opt.Filter.Match
+	if match("old.example").Blocked || !match("new.example").Blocked || !match("more.example").Blocked {
+		t.Error("the filter does not have the new content")
+	}
+	if got := f.byID(l.ID); got.Rules != 2 || got.UpdatedAt.UnixMilli() <= 1 {
+		t.Errorf("list = %+v", got)
+	}
+
+	for _, content := range []string{"", "s3cret line", "a.example\n" + strings.Repeat("#s3cret\n", maxContentBytes/8)} {
+		err := f.SetContent(t.Context(), l.ID, content)
+		if !errors.Is(err, ErrInvalid) || strings.Contains(err.Error(), "s3cret") {
+			t.Errorf("%d bytes: %v", len(content), err)
+		}
+	}
+	if err := f.SetContent(t.Context(), f.lists()[0].ID, "x.example"); !errors.Is(err, ErrInvalid) {
+		t.Errorf("a list with a URL: %v", err)
+	}
+	if err := f.SetContent(t.Context(), 99, "x.example"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("unknown list: %v", err)
+	}
+	if !match("new.example").Blocked {
+		t.Error("a refused change reached the list")
+	}
+}
+
+func TestRename(t *testing.T) {
+	f := newFixture(t, ads)
+	f.start(Seed{})
+	named, err := f.Add(t.Context(), NewList{URL: "https://own.example/x.txt", Class: filter.Ads, Name: "Mine"})
+	f.ok(err)
+	paste := f.addPasted("x.example", filter.Ads)
+	derived := fmt.Sprintf("Pasted list %d", paste.ID)
+	if named.Name != "Mine" || paste.Name != derived {
+		t.Errorf("names = %q, %q", named.Name, paste.Name)
+	}
+	for _, tc := range []struct {
+		id         int64
+		name, want string
+	}{
+		{named.ID, "", "own.example/x.txt"}, {named.ID, " Other ", "Other"},
+		{paste.ID, "Notes", "Notes"}, {paste.ID, "", derived},
+	} {
+		f.ok(f.Rename(t.Context(), tc.id, tc.name))
+		if got := f.byID(tc.id).Name; got != tc.want {
+			t.Errorf("renamed to %q: %q, want %q", tc.name, got, tc.want)
+		}
+	}
+	if err := f.Rename(t.Context(), f.lists()[0].ID, "x"); !errors.Is(err, ErrCatalogue) {
+		t.Errorf("catalogue list: %v", err)
+	}
+	if err := f.Rename(t.Context(), 99, "x"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("unknown list: %v", err)
+	}
+	if err := f.Rename(t.Context(), named.ID, "a\x00b"); !errors.Is(err, ErrInvalid) {
+		t.Errorf("control character: %v", err)
 	}
 }
 
@@ -324,7 +486,7 @@ func TestRemove_deletesTheStoredCopy(t *testing.T) {
 	srv := listServer(t)
 	f := newFixture(t)
 	f.start(Seed{})
-	l, err := f.Add(t.Context(), srv.URL+"/bad.example", filter.Ads)
+	l, err := f.Add(t.Context(), NewList{URL: srv.URL + "/bad.example", Class: filter.Ads})
 	f.ok(err)
 	f.run()
 	waittest.For(t, "the list to block", func() bool { return f.opt.Filter.Match("bad.example").Blocked })

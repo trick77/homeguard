@@ -474,6 +474,140 @@ func TestMatch_exceptionsAcrossClasses(t *testing.T) {
 	}
 }
 
+func pasted(id int64, class Class, content string) ListSpec {
+	return ListSpec{ID: id, Class: class, Content: content, Pasted: true}
+}
+
+// Every line of an allow list is an exception, against ads lists and nothing else.
+func TestMatch_allowList(t *testing.T) {
+	const listed = `||tree.example^
+||hosts.example^
+||plain.example^
+||marked.example^
+||strict.example^$important
+||loud.example^$important
+||bad.example^
+||own.example^
+`
+	f := New(options(t))
+	f.SetLists([]ListSpec{
+		pasted(1, Ads, listed),
+		pasted(2, Threat, "||bad.example^\n@@||vouched.example^"),
+		pasted(3, Allow, `||tree.example^
+0.0.0.0 hosts.example
+plain.example
+@@||marked.example^
+||strict.example^
+||loud.example^$important
+||bad.example^$important
+@@||bad.example^$important
+||own.example^
+||unlisted.example^
+||vouched.example^
+`),
+	})
+	f.SetRules(nil, []string{"own.example"})
+	allowed := func(rule string) Verdict { return Verdict{Allowed: true, Rule: rule, Class: Allow, ListID: 3} }
+	for name, want := range map[string]Verdict{
+		"x.tree.example":   allowed("tree.example"),
+		"hosts.example":    allowed("hosts.example"),
+		"x.hosts.example":  {Blocked: true, Rule: "hosts.example", Class: Ads, ListID: 1}, // a hosts line is the name alone
+		"plain.example":    allowed("plain.example"),
+		"marked.example":   allowed("marked.example"),
+		"loud.example":     allowed("loud.example"),
+		"unlisted.example": allowed("unlisted.example"),
+		// As with an ads list's exception: important beats plain, a threat list and the owner's own rule beat both.
+		"strict.example":  {Blocked: true, Rule: "strict.example", Class: Ads, ListID: 1},
+		"bad.example":     {Blocked: true, Rule: "bad.example", Class: Threat, ListID: 2},
+		"own.example":     {Blocked: true, Rule: "own.example", Source: "block"},
+		"vouched.example": {Allowed: true, Rule: "vouched.example", Class: Threat, ListID: 2},
+	} {
+		if got := f.Match(name); got != want {
+			t.Errorf("%s = %+v, want %+v", name, got, want)
+		}
+	}
+	if st := f.Lists()[2]; st.Rules != 11 || st.Class != Allow {
+		t.Errorf("state = %+v", st)
+	}
+}
+
+func TestSetLists_theClassOfAListInUseChanges(t *testing.T) {
+	s := newServer(t, "||ads.example^")
+	f := newFilter(options(t), s.URL)
+	if !updateAll(t, f) {
+		t.Fatal("update failed")
+	}
+	for _, class := range []Class{Allow, Threat, Allow, Ads} {
+		f.SetLists([]ListSpec{{ID: 1, URL: s.URL, Class: class}})
+		want := Verdict{
+			Blocked: class != Allow, Allowed: class == Allow, Rule: "ads.example", Source: s.URL, Class: class, ListID: 1,
+		}
+		if got := f.Match("ads.example"); got != want {
+			t.Errorf("as %s = %+v, want %+v", class, got, want)
+		}
+		if st := f.Lists()[0]; st.Rules != 1 || st.UpdatedAt.IsZero() {
+			t.Errorf("as %s: %+v", class, st)
+		}
+	}
+}
+
+func TestSetLists_pasted(t *testing.T) {
+	f := New(options(t))
+	f.SetLists([]ListSpec{pasted(1, Ads, "||one.example^\nno rule"), pasted(2, Threat, "two.example"), pasted(3, Ads, "")})
+	want := []ListState{
+		{ID: 1, Class: Ads, Rules: 1, Skipped: 1}, {ID: 2, Class: Threat, Rules: 1},
+		{ID: 3, Class: Ads, Error: "no usable rule in the list"},
+	}
+	if got := f.Lists(); !slices.Equal(got, want) {
+		t.Errorf("lists = %+v, want %+v", got, want)
+	}
+	if !f.Match("one.example").Blocked || f.Match("two.example").ListID != 2 {
+		t.Error("a pasted list does not block")
+	}
+
+	kept := f.lists[1]
+	f.SetLists([]ListSpec{pasted(1, Ads, "new.example"), pasted(2, Ads, "two.example")})
+	if f.Match("one.example").Blocked || !f.Match("new.example").Blocked {
+		t.Error("the old content is still in use")
+	}
+	if f.lists[1] != kept || f.Match("two.example").Class != Ads {
+		t.Error("the same content was parsed again, or kept its old class")
+	}
+	if files, err := os.ReadDir(f.opt.Dir); err != nil || len(files) > 0 {
+		t.Errorf("stored %v, %v", files, err)
+	}
+}
+
+func TestRun_neverDownloadsAPastedList(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var got []string
+		o := options(t)
+		o.Client = &http.Client{Transport: roundTrip(func(r *http.Request) (*http.Response, error) {
+			got = append(got, r.URL.String())
+			rec := httptest.NewRecorder()
+			_, _ = rec.WriteString("||ads.example^")
+			return rec.Result(), nil
+		})}
+		o.OnUpdate = func(st ListState) {
+			if st.ID != 2 {
+				t.Errorf("update of %+v", st)
+			}
+		}
+		f := New(o)
+		f.SetLists([]ListSpec{pasted(1, Ads, "one.example"), {ID: 2, URL: "http://lists.example/a", Class: Ads}})
+		go f.Run(t.Context())
+		time.Sleep(o.Refresh + time.Second)
+		synctest.Wait()
+		if len(got) != 2 || got[0] != "http://lists.example/a" || got[1] != got[0] {
+			t.Errorf("downloads = %q, want the other list's two", got)
+		}
+		f.SetLists([]ListSpec{pasted(1, Ads, "one.example")})
+		if l := f.nextDue(); l != nil {
+			t.Errorf("due: %+v", l.state)
+		}
+	})
+}
+
 func TestSetRules_replaces(t *testing.T) {
 	f := New(options(t))
 	f.SetRules([]string{"a.example"}, []string{"b.example"})

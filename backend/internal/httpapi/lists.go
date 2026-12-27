@@ -61,7 +61,7 @@ func (a api) addList(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	l, err := a.Lists.Add(r.Context(), b.URL, b.Class)
+	l, err := a.Lists.Add(r.Context(), lists.NewList{URL: b.URL, Class: b.Class})
 	if err != nil {
 		return err
 	}

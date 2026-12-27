@@ -13,6 +13,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/ncruces/go-sqlite3"
 	"github.com/trick77/ship/kit/logging"
@@ -29,6 +31,9 @@ const (
 	keyLastID = "last_list_id"
 
 	updateTimeout = 10 * time.Second // of storing one list's state
+
+	maxContentBytes = 2 << 20 // of a pasted list
+	maxNameRunes    = 80
 )
 
 var (
@@ -36,7 +41,7 @@ var (
 	ErrNotFound = errors.New("list not found")
 	// ErrExists is a new list whose URL is there already.
 	ErrExists = errors.New("a list with this URL exists")
-	// ErrCatalogue is the removal of a catalogue list.
+	// ErrCatalogue is the removal or renaming of a catalogue list.
 	ErrCatalogue = errors.New("a catalogue list can only be switched off")
 	// ErrInvalid wraps what is wrong with a new list or rule. The text is safe to show.
 	ErrInvalid = errors.New("invalid input")
@@ -61,19 +66,26 @@ type Manager struct {
 // Seed is what the environment configures. It counts on the very first start only.
 type Seed struct{ Lists, Allow, Block []string }
 
-// List is one blocklist with its state.
+// List is one list with its state.
 type List struct {
 	ID          int64
 	CatalogID   string // "" for the user's own
-	Name        string // of the catalogue, or shortName for an own list
+	Name        string // of the catalogue, or ownName for an own list
 	Description string
-	URL         string // shortened, see display
+	URL         string // shortened, see display; "" for a pasted one
+	Pasted      bool   // its content is in the database, it is never downloaded
 	Class       filter.Class
 	Enabled     bool
 	Recommended bool
 	Rules       int
-	UpdatedAt   time.Time // zero: never loaded
+	UpdatedAt   time.Time // zero: never loaded; of the last change for a pasted one
 	Error       string    // of the last download
+}
+
+// NewList is a list of the owner's own: URL or Content, never both.
+type NewList struct {
+	URL, Content, Name string
+	Class              filter.Class
 }
 
 // New returns a Manager; Start fills the filter.
@@ -109,9 +121,10 @@ type querier interface {
 	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
 }
 
+// readRows reads every list without the content of the pasted ones, which can be large.
 func readRows(ctx context.Context, db querier) ([]row, error) {
-	rows, err := db.QueryContext(ctx, `SELECT id, coalesce(catalog_id, ''), url, class, enabled, rules, updated_at, error
-		FROM list ORDER BY id`)
+	rows, err := db.QueryContext(ctx, `SELECT id, coalesce(catalog_id, ''), name, coalesce(url, ''),
+		content IS NOT NULL, class, enabled, rules, updated_at, error FROM list ORDER BY id`)
 	if err != nil {
 		return nil, fmt.Errorf("read lists: %w", err)
 	}
@@ -119,13 +132,36 @@ func readRows(ctx context.Context, db querier) ([]row, error) {
 	var out []row
 	for rows.Next() {
 		var r row
-		if err := rows.Scan(&r.id, &r.catalogID, &r.url, &r.class, &r.enabled, &r.rules, &r.updated, &r.err); err != nil {
+		if err := rows.Scan(&r.id, &r.catalogID, &r.name, &r.url, &r.pasted, &r.class, &r.enabled, &r.rules, &r.updated,
+			&r.err); err != nil {
 			return nil, fmt.Errorf("read lists: %w", err)
 		}
 		out = append(out, r)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("read lists: %w", err)
+	}
+	return out, nil
+}
+
+// readContents is the content of every pasted list in use, by id.
+func readContents(ctx context.Context, db querier) (map[int64]string, error) {
+	rows, err := db.QueryContext(ctx, `SELECT id, content FROM list WHERE enabled = 1 AND content IS NOT NULL`)
+	if err != nil {
+		return nil, fmt.Errorf("read pasted lists: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	out := make(map[int64]string)
+	for rows.Next() {
+		var id int64
+		var content string
+		if err := rows.Scan(&id, &content); err != nil {
+			return nil, fmt.Errorf("read pasted lists: %w", err)
+		}
+		out[id] = content
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read pasted lists: %w", err)
 	}
 	return out, nil
 }
@@ -146,6 +182,7 @@ func syncCatalogue(ctx context.Context, tx *sql.Tx, entries []catalog.Entry) err
 	for _, r := range rows {
 		e, ok := listed[r.catalogID]
 		switch {
+		case r.pasted: // no URL an entry could take over
 		case r.catalogID == "":
 			own[r.url] = r
 		case !ok && r.enabled:
@@ -193,20 +230,23 @@ func syncEntry(ctx context.Context, tx *sql.Tx, e catalog.Entry, known, own map[
 		_, err := tx.ExecContext(ctx, `UPDATE list SET catalog_id = ?, class = ? WHERE id = ?`, e.ID, e.Class, mine.id)
 		return err
 	}
-	_, err := insert(ctx, tx, e.ID, e.URL, e.Class, false)
+	_, err := insert(ctx, tx, row{catalogID: e.ID, url: e.URL, class: e.Class}, "")
 	return err
 }
 
-// insert adds a list under an id no list had before; catalogID "" is an own one.
-func insert(ctx context.Context, tx *sql.Tx, catalogID, rawURL string, class filter.Class, on bool) (int64, error) {
+// insert adds r under an id no list had before, whatever r.id says. content counts for a pasted one only.
+func insert(ctx context.Context, tx *sql.Tx, r row, content string) (int64, error) {
 	var id int64
 	if err := tx.QueryRowContext(ctx, `SELECT 1 + max(
 		coalesce((SELECT CAST(value AS INTEGER) FROM setting WHERE key = ?), 0),
 		coalesce((SELECT max(id) FROM list), 0))`, keyLastID).Scan(&id); err != nil {
 		return 0, err
 	}
-	if _, err := tx.ExecContext(ctx, `INSERT INTO list (id, catalog_id, url, class, enabled)
-		VALUES (?, nullif(?, ''), ?, ?, ?)`, id, catalogID, rawURL, class, on); err != nil {
+	if _, err := tx.ExecContext(ctx, `INSERT INTO list
+		(id, catalog_id, name, url, content, class, enabled, rules, updated_at)
+		VALUES (?, nullif(?, ''), ?, ?, ?, ?, ?, ?, ?)`,
+		id, r.catalogID, r.name, sql.NullString{String: r.url, Valid: !r.pasted},
+		sql.NullString{String: content, Valid: r.pasted}, r.class, r.enabled, r.rules, r.updated); err != nil {
 		return 0, err
 	}
 	return id, setSetting(ctx, tx, keyLastID, id)
@@ -231,14 +271,14 @@ func plant(ctx context.Context, tx *sql.Tx, seed Seed) error {
 			}
 			continue
 		}
-		if _, err := insert(ctx, tx, "", u, filter.Ads, true); err != nil {
+		if _, err := insert(ctx, tx, row{url: u, class: filter.Ads, enabled: true}, ""); err != nil {
 			return fmt.Errorf("seed lists: %w", err)
 		}
 	}
 	return writeRules(ctx, tx, seed.Allow, seed.Block)
 }
 
-// Updated stores a list's state after a download, it is filter.Options.OnUpdate.
+// Updated stores a list's state after a download, it is filter.Options.OnUpdate. A pasted list never gets here.
 func (m *Manager) Updated(s filter.ListState) {
 	ctx, cancel := context.WithTimeout(context.Background(), updateTimeout)
 	defer cancel()
@@ -264,14 +304,20 @@ func (m *Manager) Lists(ctx context.Context) ([]List, error) {
 	out := make([]List, 0, len(rows))
 	order := make(map[int64]int, len(rows))
 	for _, r := range rows {
-		l := List{ID: r.id, URL: display(r.url), Class: r.class, Enabled: r.enabled, Rules: r.rules, Error: r.err}
+		l := List{ID: r.id, Name: ownName(r), Pasted: r.pasted, Class: r.class, Enabled: r.enabled, Rules: r.rules,
+			Error: r.err}
+		if !r.pasted {
+			l.URL = display(r.url)
+		}
 		if r.updated != nil {
 			l.UpdatedAt = time.UnixMilli(*r.updated)
 		}
 		if s, ok := live[r.id]; ok && r.enabled {
-			l.Rules, l.UpdatedAt, l.Error = s.Rules, s.UpdatedAt, s.Error
+			l.Rules, l.Error = s.Rules, s.Error
+			if !r.pasted { // the filter does not know when it was pasted
+				l.UpdatedAt = s.UpdatedAt
+			}
 		}
-		l.Name = shortName(r.url)
 		order[r.id] = len(entries)
 		if i := slices.IndexFunc(entries, func(e catalog.Entry) bool { return e.ID == r.catalogID }); i >= 0 {
 			e := entries[i]
@@ -296,6 +342,17 @@ func display(rawURL string) string {
 		dir = "/…/"
 	}
 	return u.Scheme + "://" + u.Host + dir + file
+}
+
+// ownName is what a list goes by that is not in the catalogue.
+func ownName(r row) string {
+	switch {
+	case r.name != "":
+		return r.name
+	case r.pasted:
+		return fmt.Sprintf("Pasted list %d", r.id)
+	}
+	return shortName(r.url)
 }
 
 // shortName is what a list without a name goes by: the host and the file name of its URL.
@@ -324,20 +381,69 @@ func (m *Manager) SetEnabled(ctx context.Context, id int64, on bool) error {
 	})
 }
 
-// Add stores a list of the user's own and switches it on. Its errors never quote the URL, which may hold a key.
-func (m *Manager) Add(ctx context.Context, rawURL string, class filter.Class) (List, error) {
-	rawURL = strings.TrimSpace(rawURL)
-	u, err := url.Parse(rawURL)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" {
-		return List{}, fmt.Errorf("%w: not an http(s) URL", ErrInvalid)
+// checkContent returns pasted content as it is stored and the number of its rules.
+func checkContent(content string) (string, int, error) {
+	content = strings.TrimSpace(content)
+	if len(content) > maxContentBytes {
+		return "", 0, fmt.Errorf("%w: the list is larger than %d MiB", ErrInvalid, maxContentBytes>>20)
 	}
-	if class != filter.Ads && class != filter.Threat {
-		return List{}, fmt.Errorf("%w: the class is ads or threat", ErrInvalid)
+	set, err := filter.Parse(strings.NewReader(content))
+	if err != nil {
+		return "", 0, fmt.Errorf("%w: a line of the list is too long", ErrInvalid)
+	}
+	if set.Rules() == 0 {
+		return "", 0, fmt.Errorf("%w: no usable rule in the list", ErrInvalid)
+	}
+	return content, set.Rules(), nil
+}
+
+func checkName(name string) (string, error) {
+	name = strings.TrimSpace(name)
+	if utf8.RuneCountInString(name) > maxNameRunes {
+		return "", fmt.Errorf("%w: the name is longer than %d characters", ErrInvalid, maxNameRunes)
+	}
+	if strings.ContainsFunc(name, unicode.IsControl) {
+		return "", fmt.Errorf("%w: the name has a control character", ErrInvalid)
+	}
+	return name, nil
+}
+
+// checkNew returns n as it is stored, with its content.
+func checkNew(n NewList) (r row, content string, err error) {
+	r = row{url: strings.TrimSpace(n.URL), pasted: strings.TrimSpace(n.Content) != "", class: n.Class, enabled: true}
+	if r.pasted == (r.url != "") {
+		return row{}, "", fmt.Errorf("%w: a list has either a URL or content", ErrInvalid)
+	}
+	if n.Class != filter.Ads && n.Class != filter.Threat && n.Class != filter.Allow {
+		return row{}, "", fmt.Errorf("%w: the class is ads, threat or allow", ErrInvalid)
+	}
+	if r.name, err = checkName(n.Name); err != nil {
+		return row{}, "", err
+	}
+	if r.pasted {
+		now := time.Now().UnixMilli()
+		r.updated = &now
+		content, r.rules, err = checkContent(n.Content)
+		return r, content, err
+	}
+	u, err := url.Parse(r.url)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" {
+		return row{}, "", fmt.Errorf("%w: not an http(s) URL", ErrInvalid)
+	}
+	return r, "", nil
+}
+
+// Add stores a list of the user's own and switches it on. Its errors never quote the URL, which may hold a key, nor
+// the content.
+func (m *Manager) Add(ctx context.Context, n NewList) (List, error) {
+	r, content, err := checkNew(n)
+	if err != nil {
+		return List{}, err
 	}
 	var id int64
 	err = m.change(ctx, "add list", func(ctx context.Context, tx *sql.Tx) error {
 		var err error
-		id, err = insert(ctx, tx, "", rawURL, class, true)
+		id, err = insert(ctx, tx, r, content)
 		if errors.Is(err, sqlite3.CONSTRAINT_UNIQUE) {
 			return ErrExists
 		}
@@ -357,21 +463,67 @@ func (m *Manager) Add(ctx context.Context, rawURL string, class filter.Class) (L
 	return ls[i], nil
 }
 
-// Remove deletes one of the user's own lists and its stored copy.
-func (m *Manager) Remove(ctx context.Context, id int64) error {
+// ownURL is the URL of one of the user's own lists, "" for a pasted one.
+func ownURL(ctx context.Context, tx *sql.Tx, id int64) (string, error) {
+	var catalogued bool
 	var rawURL string
-	err := m.change(ctx, "remove list", func(ctx context.Context, tx *sql.Tx) error {
-		var catalogued bool
-		err := tx.QueryRowContext(ctx, `SELECT catalog_id IS NOT NULL, url FROM list WHERE id = ?`, id).
-			Scan(&catalogued, &rawURL)
+	err := tx.QueryRowContext(ctx, `SELECT catalog_id IS NOT NULL, coalesce(url, '') FROM list WHERE id = ?`, id).
+		Scan(&catalogued, &rawURL)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", ErrNotFound
+	}
+	if err == nil && catalogued {
+		return "", ErrCatalogue
+	}
+	return rawURL, err
+}
+
+// Rename names one of the user's own lists, "" gives it back the derived name.
+func (m *Manager) Rename(ctx context.Context, id int64, name string) error {
+	name, err := checkName(name)
+	if err != nil {
+		return err
+	}
+	return m.tx(ctx, "rename list", func(tx *sql.Tx) error { // the filter knows no names
+		if _, err := ownURL(ctx, tx, id); err != nil {
+			return err
+		}
+		_, err := tx.ExecContext(ctx, `UPDATE list SET name = ? WHERE id = ?`, name, id)
+		return err
+	})
+}
+
+// SetContent replaces what is in a pasted list. Its errors never quote the content.
+func (m *Manager) SetContent(ctx context.Context, id int64, content string) error {
+	content, rules, err := checkContent(content)
+	if err != nil {
+		return err
+	}
+	return m.change(ctx, "set list content", func(ctx context.Context, tx *sql.Tx) error {
+		var pasted bool
+		err := tx.QueryRowContext(ctx, `SELECT content IS NOT NULL FROM list WHERE id = ?`, id).Scan(&pasted)
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrNotFound
 		}
 		if err != nil {
 			return err
 		}
-		if catalogued {
-			return ErrCatalogue
+		if !pasted {
+			return fmt.Errorf("%w: not a pasted list", ErrInvalid)
+		}
+		_, err = tx.ExecContext(ctx, `UPDATE list SET content = ?, rules = ?, updated_at = ? WHERE id = ?`,
+			content, rules, time.Now().UnixMilli(), id)
+		return err
+	})
+}
+
+// Remove deletes one of the user's own lists and its stored copy.
+func (m *Manager) Remove(ctx context.Context, id int64) error {
+	var rawURL string
+	err := m.change(ctx, "remove list", func(ctx context.Context, tx *sql.Tx) error {
+		var err error
+		if rawURL, err = ownURL(ctx, tx, id); err != nil {
+			return err
 		}
 		_, err = tx.ExecContext(ctx, `DELETE FROM list WHERE id = ?`, id)
 		return err
@@ -379,7 +531,9 @@ func (m *Manager) Remove(ctx context.Context, id int64) error {
 	if err != nil {
 		return err
 	}
-	m.opt.Filter.Forget(rawURL)
+	if rawURL != "" { // a pasted list has no copy
+		m.opt.Filter.Forget(rawURL)
+	}
 	return nil
 }
 
@@ -462,14 +616,22 @@ func (m *Manager) Reload(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	contents, err := readContents(ctx, m.opt.DB)
+	if err != nil {
+		return err
+	}
 	allow, block, err := m.Rules(ctx)
 	if err != nil {
 		return err
 	}
 	var specs []filter.ListSpec
 	for _, r := range rows {
-		if r.enabled {
-			specs = append(specs, filter.ListSpec{ID: r.id, URL: r.url, Class: r.class})
+		content, inUse := contents[r.id]
+		// A pasted list without one was removed or switched off between the two reads; that change reloads too.
+		if r.enabled && (inUse || !r.pasted) {
+			specs = append(specs, filter.ListSpec{
+				ID: r.id, URL: r.url, Content: content, Pasted: r.pasted, Class: r.class,
+			})
 		}
 	}
 	m.opt.Filter.SetRules(allow, block)

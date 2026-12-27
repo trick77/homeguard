@@ -13,6 +13,7 @@ import (
 	"github.com/trick77/homeguard/internal/dnsproxy"
 	"github.com/trick77/homeguard/internal/event"
 	"github.com/trick77/homeguard/internal/filter"
+	"github.com/trick77/homeguard/internal/lists"
 )
 
 // serveList adds a list of class with one rule and runs the filter until it is loaded.
@@ -22,7 +23,7 @@ func (f *fixture) serveList(class filter.Class, rule string) int64 {
 		_, _ = w.Write([]byte(rule + "\n"))
 	}))
 	f.t.Cleanup(srv.Close)
-	l, err := f.lists.Add(f.t.Context(), srv.URL+"/list.txt", class)
+	l, err := f.lists.Add(f.t.Context(), lists.NewList{URL: srv.URL + "/list.txt", Class: class})
 	f.ok(err)
 	ctx, cancel := context.WithCancel(f.t.Context())
 	done := make(chan struct{})
@@ -67,7 +68,7 @@ func TestOverview_states(t *testing.T) {
 	f.dropped = 0
 	f.wantOverview("calm")
 
-	l, err := f.lists.Add(t.Context(), "https://never.example/x.txt", filter.Threat)
+	l, err := f.lists.Add(t.Context(), lists.NewList{URL: "https://never.example/x.txt", Class: filter.Threat})
 	f.ok(err)
 	never := "The threat list never.example/x.txt has never loaded"
 	b = f.wantOverview("degraded", never)
