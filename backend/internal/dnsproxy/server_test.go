@@ -184,6 +184,8 @@ func TestBlock_aliasOfAnAllowedName(t *testing.T) {
 	}{
 		{"ads exception, threat", filter.Verdict{Allowed: true, Class: filter.Ads}, filter.Threat, event.ThreatBlocked},
 		{"ads exception, ad", filter.Verdict{Allowed: true, Class: filter.Ads}, filter.Ads, event.Allowed},
+		{"allow list, threat", filter.Verdict{Allowed: true, Class: filter.Allow}, filter.Threat, event.ThreatBlocked},
+		{"allow list, ad", filter.Verdict{Allowed: true, Class: filter.Allow}, filter.Ads, event.Allowed},
 		{"threat exception", filter.Verdict{Allowed: true, Class: filter.Threat}, filter.Threat, event.Allowed},
 		{"owner", filter.Verdict{Allowed: true}, filter.Threat, event.Allowed},
 	} {
