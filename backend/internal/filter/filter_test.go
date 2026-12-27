@@ -1,6 +1,8 @@
 package filter
 
 import (
+	"bytes"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -27,6 +29,9 @@ Plain.Example
 /regex[0-9]+/
 page.example##.banner
 nodot
+||*.below.example^
+0.0.0.0 tab.example	# breaks login on shop.example
+plaintab.example	# note
 `
 
 func parse(t *testing.T, s string) *Set {
@@ -45,19 +50,23 @@ func TestParse(t *testing.T) {
 		"plain.example": true, "sub.plain.example": false,
 		"wild.example": true, "a.b.wild.example": true,
 		"tree.example": true, "a.tree.example": true, "nottree.example": false,
-		"important.example": true,
-		"rewrite.example":   false, "third.example": false, "page.example": false,
+		"below.example": false, "x.below.example": true, "a.x.below.example": true,
+		"tab.example": true, "shop.example": false, "plaintab.example": true,
+		"rewrite.example": false, "third.example": false, "page.example": false,
 		"localhost": false, "0.0.0.0": false, "example": false,
 	} {
-		if got := s.blocks(name) != ""; got != blocked {
+		if got := s.block.match(name) != ""; got != blocked {
 			t.Errorf("%s blocked = %v, want %v", name, got, blocked)
 		}
 	}
-	if s.allows("x.ok.tree.example") != "ok.tree.example" {
+	if s.importantBlock.match("x.important.example") != "important.example" {
+		t.Error("the important rule is missing")
+	}
+	if s.allow.match("x.ok.tree.example") != "ok.tree.example" {
 		t.Error("the exception is missing")
 	}
-	if s.Rules() != 7 || s.Skipped() != 5 {
-		t.Errorf("rules, skipped = %d, %d, want 7, 5", s.Rules(), s.Skipped())
+	if s.Rules() != 10 || s.Skipped() != 5 {
+		t.Errorf("rules, skipped = %d, %d, want 10, 5", s.Rules(), s.Skipped())
 	}
 }
 
@@ -97,13 +106,75 @@ func options(t *testing.T, urls ...string) Options {
 	}
 }
 
+// updateAll downloads every list once and reports whether all succeeded.
+func updateAll(t *testing.T, f *Filter) bool {
+	ok := true
+	for i := range f.opt.Lists {
+		ok = f.update(t.Context(), i) && ok
+	}
+	return ok
+}
+
+func TestMatch_importantRules(t *testing.T) {
+	a := newServer(t, "||tracker.example^$important\n||ads.example^$important")
+	b := newServer(t, "@@||tracker.example^\n@@||ok.ads.example^$important")
+	f := New(options(t, a.URL, b.URL))
+	if !updateAll(t, f) {
+		t.Fatal("update failed")
+	}
+	if !f.Match("tracker.example").Blocked {
+		t.Error("a plain exception beat an important rule")
+	}
+	if !f.Match("ok.ads.example").Allowed || !f.Match("ads.example").Blocked {
+		t.Error("an important exception must beat an important rule")
+	}
+}
+
+func TestUpdate_refusesAListThatCollapsed(t *testing.T) {
+	var big strings.Builder
+	for i := range bigList {
+		fmt.Fprintf(&big, "||a%d.example^\n", i)
+	}
+	s := newServer(t, big.String())
+	f := New(options(t, s.URL))
+	if !updateAll(t, f) {
+		t.Fatal("update failed")
+	}
+	s.body.Store("Sorry, back soon.\nlists.example\n")
+	if updateAll(t, f) || f.Lists()[0].Rules != bigList {
+		t.Errorf("state = %+v", f.Lists()[0])
+	}
+}
+
+func TestSecretsInAURLStayInside(t *testing.T) {
+	s := newServer(t, "||ads.example^")
+	var logged bytes.Buffer
+	o := options(t, strings.Replace(s.URL, "http://", "http://user:SECRET@", 1)+"/pro.txt?token=SECRET")
+	o.Log = slog.New(slog.NewTextHandler(&logged, nil))
+	f := New(o)
+	if !updateAll(t, f) {
+		t.Fatal("update failed")
+	}
+	s.Close()
+	if updateAll(t, f) {
+		t.Fatal("update of a closed server succeeded")
+	}
+	st := f.Lists()[0]
+	if st.URL != s.URL+"/pro.txt" || f.Match("ads.example").Source != st.URL {
+		t.Errorf("URL = %s", st.URL)
+	}
+	if strings.Contains(st.Error+logged.String(), "SECRET") || st.Error == "" {
+		t.Errorf("error %q, log %s", st.Error, &logged)
+	}
+}
+
 func TestMatch_precedence(t *testing.T) {
 	a := newServer(t, "||ads.example^\n||both.example^\n||forced.example^")
 	b := newServer(t, "@@||both.example^\n@@||forced.example^")
 	o := options(t, a.URL, b.URL)
 	o.Allow, o.Block = []string{"ok.ads.example"}, []string{"forced.example"}
 	f := New(o)
-	if !f.Update(t.Context()) {
+	if !updateAll(t, f) {
 		t.Fatal("update failed")
 	}
 	for name, want := range map[string]Verdict{
@@ -122,7 +193,7 @@ func TestMatch_precedence(t *testing.T) {
 func TestUpdate_failureKeepsTheLastGoodRules(t *testing.T) {
 	s := newServer(t, "||ads.example^")
 	f := New(options(t, s.URL))
-	if !f.Update(t.Context()) {
+	if !updateAll(t, f) {
 		t.Fatal("update failed")
 	}
 	good := f.Lists()[0]
@@ -132,7 +203,7 @@ func TestUpdate_failureKeepsTheLastGoodRules(t *testing.T) {
 	}{{http.StatusBadGateway, "||x.example^"}, {http.StatusOK, "<html>sign in</html>"}} {
 		s.status.Store(int64(tc.status))
 		s.body.Store(tc.body)
-		if f.Update(t.Context()) {
+		if updateAll(t, f) {
 			t.Errorf("%+v counted as a success", tc)
 		}
 		if !f.Match("ads.example").Blocked {
@@ -143,7 +214,7 @@ func TestUpdate_failureKeepsTheLastGoodRules(t *testing.T) {
 		}
 	}
 	s.body.Store("||new.example^")
-	if !f.Update(t.Context()) || f.Lists()[0].Error != "" {
+	if !updateAll(t, f) || f.Lists()[0].Error != "" {
 		t.Errorf("no recovery: %+v", f.Lists()[0])
 	}
 }
@@ -151,7 +222,7 @@ func TestUpdate_failureKeepsTheLastGoodRules(t *testing.T) {
 func TestNew_startsWithTheStoredCopy(t *testing.T) {
 	s := newServer(t, "||ads.example^")
 	o := options(t, s.URL)
-	New(o).Update(t.Context())
+	updateAll(t, New(o))
 	s.Close()
 	f := New(o)
 	if !f.Match("ads.example").Blocked || f.Lists()[0].UpdatedAt.IsZero() {
@@ -167,11 +238,13 @@ func TestRun_retriesSoonerAfterAFailure(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		start := time.Now()
 		var at []time.Duration
-		o := options(t, "http://lists.example/a")
-		o.Client = &http.Client{Transport: roundTrip(func(*http.Request) (*http.Response, error) {
-			at = append(at, time.Since(start))
+		healthy := 0
+		o := options(t, "http://lists.example/a", "http://lists.example/healthy")
+		o.Client = &http.Client{Transport: roundTrip(func(r *http.Request) (*http.Response, error) {
 			rec := httptest.NewRecorder()
-			if len(at) == 1 {
+			if r.URL.Path == "/healthy" {
+				healthy++
+			} else if at = append(at, time.Since(start)); len(at) == 1 {
 				rec.WriteHeader(http.StatusBadGateway)
 			}
 			_, _ = rec.WriteString("||ads.example^")
@@ -182,6 +255,9 @@ func TestRun_retriesSoonerAfterAFailure(t *testing.T) {
 		synctest.Wait()
 		if len(at) != 3 || at[0] != 0 || at[1] != retryAfter || at[2] != retryAfter+o.Refresh {
 			t.Errorf("downloads at %v", at)
+		}
+		if healthy != 2 {
+			t.Errorf("the healthy list was downloaded %d times, want 2", healthy)
 		}
 	})
 }

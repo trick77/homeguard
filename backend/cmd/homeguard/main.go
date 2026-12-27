@@ -66,9 +66,10 @@ func serve(log *slog.Logger) error {
 		return err
 	}
 
+	client := &http.Client{}
 	f := filter.New(filter.Options{
 		Lists: cfg.Lists, Allow: cfg.Allow, Block: cfg.Block, Dir: cfg.DataDir, Refresh: cfg.Refresh,
-		Client: listClient(l.Addr()), Log: log,
+		Client: client, Log: log,
 	})
 	if len(cfg.Lists) == 0 {
 		log.Warn("BACKEND_BLOCKLISTS is empty: only BACKEND_BLOCK is blocked")
@@ -77,6 +78,10 @@ func serve(log *slog.Logger) error {
 		Upstreams: cfg.Upstreams, Local: cfg.Local, Clients: cfg.Clients, CacheSize: cfg.CacheSize,
 		Matcher: f, Log: log,
 	})
+	// The lists' hosts are looked up through the proxy itself, which needs the filter first.
+	t := http.DefaultTransport.(*http.Transport).Clone()
+	t.DialContext = (&net.Dialer{Timeout: 10 * time.Second, Resolver: proxy.Resolver()}).DialContext
+	client.Transport = t
 	dnsErr := make(chan error, 1)
 	go func() {
 		// A server without its DNS side is down: stop, the container runtime starts it again.
@@ -96,20 +101,4 @@ func serve(log *slog.Logger) error {
 		return fmt.Errorf("dns: %w", err)
 	}
 	return nil
-}
-
-// listClient downloads the blocklists. It resolves names through this server's own DNS listener: the host's resolver
-// is often this very server, not up yet when the host boots.
-func listClient(dnsAddr net.Addr) *http.Client {
-	_, port, _ := net.SplitHostPort(dnsAddr.String())
-	resolver := &net.Resolver{
-		PreferGo: true,
-		Dial: func(ctx context.Context, network, _ string) (net.Conn, error) {
-			var d net.Dialer
-			return d.DialContext(ctx, network, net.JoinHostPort("127.0.0.1", port))
-		},
-	}
-	t := http.DefaultTransport.(*http.Transport).Clone()
-	t.DialContext = (&net.Dialer{Timeout: 10 * time.Second, Resolver: resolver}).DialContext
-	return &http.Client{Transport: t}
 }

@@ -153,35 +153,51 @@ func TestPool_standInUntilThePreferredOneIsDueAgain(t *testing.T) {
 				t.Fatalf("calls = %d, %d, want %d, %d", preferred.calls, second.calls, wantPreferred, wantSecond)
 			}
 		}
+		// Two failures and a success start the count over.
 		ask(1, 1)
-		ask(1, 2)
+		ask(2, 2)
+		preferred.fn = reply(dns.RcodeSuccess)
+		ask(3, 2)
+		preferred.fn = broken
+		ask(4, 3)
+		ask(5, 4)
+		if logged.Len() != 0 {
+			t.Errorf("logged too early: %s", &logged)
+		}
+		ask(6, 5)
+		ask(6, 6)
 		if n := strings.Count(logged.String(), "stands in"); n != 1 {
 			t.Errorf("%d log lines, want 1: %s", n, &logged)
 		}
 		time.Sleep(preferAgain)
-		ask(2, 3) // still down
-		ask(2, 4)
+		ask(7, 7) // still down
+		ask(7, 8)
 		preferred.fn = reply(dns.RcodeSuccess)
 		time.Sleep(preferAgain)
-		ask(3, 4)
-		ask(4, 4)
+		ask(8, 8)
+		ask(9, 8)
 	})
 }
 
-func TestPool_servfailKeepsTheOrder(t *testing.T) {
-	first, second := &fake{fn: reply(dns.RcodeServerFailure)}, &fake{fn: reply(dns.RcodeSuccess)}
-	p := newPool(first, second)
-	for range 2 {
-		if m, err := p.Exchange(t.Context(), query("a.example.")); err != nil || m.Rcode != dns.RcodeSuccess {
-			t.Fatalf("answer = %v, %v", m, err)
+func TestPool_anUnhelpfulAnswerAsksTheNextAndKeepsTheOrder(t *testing.T) {
+	for _, rcode := range []int{dns.RcodeServerFailure, dns.RcodeRefused, dns.RcodeNotImplemented, dns.RcodeFormatError} {
+		first, dead, last := &fake{fn: reply(rcode)}, &fake{fn: broken}, &fake{fn: reply(dns.RcodeSuccess)}
+		p := newPool(first, dead, last)
+		for range maxFailures + 1 {
+			if m, err := p.Exchange(t.Context(), query("a.example.")); err != nil || m.Rcode != dns.RcodeSuccess {
+				t.Fatalf("%s: answer = %v, %v", dns.RcodeToString[rcode], m, err)
+			}
 		}
-	}
-	if first.calls != 2 {
-		t.Errorf("calls = %d, want 2", first.calls)
+		if first.calls != maxFailures+1 {
+			t.Errorf("%s: calls = %d, want %d", dns.RcodeToString[rcode], first.calls, maxFailures+1)
+		}
 	}
 }
 
 func TestPool_failures(t *testing.T) {
+	if m, err := newPool().Exchange(t.Context(), query("a.example.")); err == nil {
+		t.Errorf("no upstream at all = %v, want an error", m)
+	}
 	servfail := &fake{fn: reply(dns.RcodeServerFailure)}
 	p := newPool(servfail, &fake{fn: broken})
 	if m, err := p.Exchange(t.Context(), query("a.example.")); err != nil || m.Rcode != dns.RcodeServerFailure {

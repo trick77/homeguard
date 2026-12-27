@@ -6,50 +6,26 @@ import (
 	"io"
 	"net/netip"
 	"strings"
+	"unicode"
 )
 
-// Set holds the rules of one list.
-type Set struct {
-	exact       map[string]struct{}
-	suffix      map[string]struct{} // the domain and everything below it
-	allowSuffix map[string]struct{}
-	skipped     int
-}
+// scope says which names a rule for a domain covers.
+type scope uint8
 
-func newSet() *Set {
-	return &Set{exact: map[string]struct{}{}, suffix: map[string]struct{}{}, allowSuffix: map[string]struct{}{}}
-}
+const (
+	self  scope = 1 << iota // the domain itself
+	under                   // everything below it
+)
 
-// Domains is a Set blocking every name in domains and everything below it.
-func Domains(domains []string) *Set {
-	s := newSet()
-	for _, d := range domains {
-		s.suffix[d] = struct{}{}
-	}
-	return s
-}
+type rules map[string]scope
 
-// Rules is the number of rules in use.
-func (s *Set) Rules() int { return len(s.exact) + len(s.suffix) + len(s.allowSuffix) }
-
-// Skipped is the number of lines that are no DNS rule: cosmetic filters, regular expressions, unknown modifiers.
-func (s *Set) Skipped() int { return s.skipped }
-
-// blocks returns the rule that blocks name, "" for none.
-func (s *Set) blocks(name string) string {
-	if _, ok := s.exact[name]; ok {
-		return name
-	}
-	return matchSuffix(s.suffix, name)
-}
-
-func (s *Set) allows(name string) string { return matchSuffix(s.allowSuffix, name) }
-
-func matchSuffix(m map[string]struct{}, name string) string {
-	for {
-		if _, ok := m[name]; ok {
+// match returns the domain of the rule covering name, "" for none.
+func (r rules) match(name string) string {
+	for want := self; ; want = under {
+		if r[name]&want != 0 {
 			return name
 		}
+		// The next label up; a parent's rule has to cover what is below it.
 		_, parent, ok := strings.Cut(name, ".")
 		if !ok {
 			return ""
@@ -58,9 +34,38 @@ func matchSuffix(m map[string]struct{}, name string) string {
 	}
 }
 
+// Set holds the rules of one list. The important ones win over every other list's exceptions.
+type Set struct {
+	block, allow                   rules
+	importantBlock, importantAllow rules
+	skipped                        int
+}
+
+func newSet() *Set {
+	return &Set{block: rules{}, allow: rules{}, importantBlock: rules{}, importantAllow: rules{}}
+}
+
+// domains covers every name in names and everything below it.
+func domains(names []string) rules {
+	r := rules{}
+	for _, d := range names {
+		r[d] = self | under
+	}
+	return r
+}
+
+// Rules is the number of rules in use.
+func (s *Set) Rules() int {
+	return len(s.block) + len(s.allow) + len(s.importantBlock) + len(s.importantAllow)
+}
+
+// Skipped is the number of lines that are no DNS rule: cosmetic filters, regular expressions, unknown modifiers.
+func (s *Set) Skipped() int { return s.skipped }
+
 // Parse reads a blocklist. Three formats, mixed freely: hosts lines ("0.0.0.0 a.example"), plain domains, and
-// "||a.example^" rules with "@@" exceptions. The first two match the name alone, the last and "*.a.example" also
-// everything below it. A line that needs more than a domain name to decide is skipped, never guessed at.
+// "||a.example^" rules with "@@" exceptions and "$important". The first two match the name alone, "||a.example^" and
+// "*.a.example" also everything below it, "||*.a.example^" only that. A line that needs more than a domain name to
+// decide is skipped, never guessed at.
 func Parse(r io.Reader) (*Set, error) {
 	s := newSet()
 	sc := bufio.NewScanner(r)
@@ -77,17 +82,14 @@ func (s *Set) add(line string) {
 		return
 	}
 	if rule, ok := strings.CutPrefix(line, "@@"); ok {
-		s.addRule(s.allowSuffix, rule)
+		s.addRule(s.allow, s.importantAllow, rule)
 		return
 	}
 	if strings.HasPrefix(line, "||") {
-		s.addRule(s.suffix, line)
+		s.addRule(s.block, s.importantBlock, line)
 		return
 	}
-	if i := strings.Index(line, " #"); i >= 0 {
-		line = line[:i]
-	}
-	fields := strings.Fields(line)
+	fields := strings.Fields(cutComment(line))
 	if ip, err := netip.ParseAddr(fields[0]); err == nil {
 		s.addHosts(ip, fields[1:])
 		return
@@ -97,21 +99,41 @@ func (s *Set) add(line string) {
 		return
 	}
 	if d, ok := strings.CutPrefix(fields[0], "*."); ok {
-		s.addName(s.suffix, d)
+		s.addName(s.block, d, self|under)
 		return
 	}
 	s.addExact(fields[0])
 }
 
+// cutComment ends line at the first # behind white space: words of a comment must not count as names.
+func cutComment(line string) string {
+	space := false
+	for i, c := range line {
+		if c == '#' && space {
+			return line[:i]
+		}
+		space = unicode.IsSpace(c)
+	}
+	return line
+}
+
 // addRule adds "||name^", with nothing or "$important" behind it.
-func (s *Set) addRule(to map[string]struct{}, rule string) {
+func (s *Set) addRule(normal, important rules, rule string) {
 	body, ok := strings.CutPrefix(rule, "||")
 	name, tail, found := strings.Cut(body, "^")
-	if !ok || !found || (tail != "" && tail != "|" && tail != "$important") {
+	to := normal
+	if tail == "$important" || tail == "|$important" {
+		to, tail = important, ""
+	}
+	if !ok || !found || (tail != "" && tail != "|") {
 		s.skipped++
 		return
 	}
-	s.addName(to, strings.TrimPrefix(name, "*."))
+	if d, ok := strings.CutPrefix(name, "*."); ok {
+		s.addName(to, d, under)
+		return
+	}
+	s.addName(to, name, self|under)
 }
 
 // addHosts adds a hosts line; one that points somewhere else is a rewrite, not a block.
@@ -134,16 +156,16 @@ func (s *Set) addExact(name string) {
 		s.skipped++
 		return
 	}
-	s.addName(s.exact, name)
+	s.addName(s.block, name, self)
 }
 
-func (s *Set) addName(to map[string]struct{}, name string) {
+func (s *Set) addName(to rules, name string, sc scope) {
 	name = Normalize(name)
 	if !ValidName(name) {
 		s.skipped++
 		return
 	}
-	to[name] = struct{}{}
+	to[name] |= sc
 }
 
 // Normalize is name in lower case without the root dot, the form every rule and lookup uses.

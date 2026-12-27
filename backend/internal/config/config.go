@@ -3,7 +3,7 @@ package config
 
 import (
 	"net/netip"
-	"strings"
+	"net/url"
 	"time"
 
 	"github.com/trick77/ship/kit/env"
@@ -40,8 +40,11 @@ func Load(lookup func(string) string) (Config, error) {
 		CacheSize: r.Int("BACKEND_CACHE_SIZE", 10_000),
 		Refresh:   r.Duration("BACKEND_BLOCKLIST_REFRESH", 24*time.Hour),
 	}
-	r.Required("BACKEND_UPSTREAMS")
-	for _, s := range r.List("BACKEND_UPSTREAMS", nil) {
+	upstreams := r.List("BACKEND_UPSTREAMS", nil)
+	if len(upstreams) == 0 {
+		r.Fail("BACKEND_UPSTREAMS is required")
+	}
+	for _, s := range upstreams {
 		u, err := dnsproxy.ParseUpstream(s)
 		if err != nil {
 			r.Fail("BACKEND_UPSTREAMS: %w", err)
@@ -58,9 +61,10 @@ func Load(lookup func(string) string) (Config, error) {
 		}
 		c.Clients = append(c.Clients, p.Masked())
 	}
-	for _, s := range r.List("BACKEND_BLOCKLISTS", nil) {
-		if !strings.HasPrefix(s, "https://") && !strings.HasPrefix(s, "http://") {
-			r.Fail("BACKEND_BLOCKLISTS: %q is not an http(s) URL", s)
+	for i, s := range r.List("BACKEND_BLOCKLISTS", nil) {
+		if u, err := url.Parse(s); err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
+			// By number: the URL may hold a key, and this goes to the log.
+			r.Fail("BACKEND_BLOCKLISTS: entry %d is not an http(s) URL", i+1)
 			continue
 		}
 		c.Lists = append(c.Lists, s)

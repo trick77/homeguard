@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net"
 	"net/netip"
+	"sync"
 	"testing"
 
 	"github.com/miekg/dns"
@@ -56,12 +57,43 @@ func records(t *testing.T, rrs ...string) *fake {
 	}}
 }
 
+type serialUpstream struct {
+	mu sync.Mutex
+	up Upstream
+}
+
+func serial(up Upstream) *serialUpstream { return &serialUpstream{up: up} }
+
+func (s *serialUpstream) String() string { return s.up.String() }
+
+func (s *serialUpstream) Exchange(ctx context.Context, q *dns.Msg) (*dns.Msg, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.up.Exchange(ctx, q)
+}
+
 func newTestServer(up Upstream, m matcher, change ...func(*Options)) *Server {
 	o := Options{Upstreams: []Upstream{up}, CacheSize: 100, Matcher: m, Log: slog.New(slog.DiscardHandler)}
 	for _, c := range change {
 		c(&o)
 	}
 	return New(o)
+}
+
+func TestResolver_ignoresTheBlocklists(t *testing.T) {
+	up := &fake{fn: func(q *dns.Msg) (*dns.Msg, error) {
+		m := new(dns.Msg).SetReply(q)
+		if q.Question[0].Qtype == dns.TypeA {
+			m.Answer = []dns.RR{rr(t, "lists.example. 60 IN A 192.0.2.1")}
+		}
+		return m, nil
+	}}
+	// One upstream call at a time: the resolver asks for A and AAAA in parallel.
+	s := newTestServer(serial(up), matcher{"lists.example": {Blocked: true}})
+	got, err := s.Resolver().LookupHost(waittest.Context(t), "lists.example.")
+	if err != nil || len(got) != 1 || got[0] != "192.0.2.1" {
+		t.Errorf("lookup = %v, %v", got, err)
+	}
 }
 
 func TestForward_answersFromTheCacheNextTime(t *testing.T) {
