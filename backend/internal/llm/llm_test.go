@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"io"
 	"log/slog"
 	"net/http"
 	"path/filepath"
@@ -188,7 +189,15 @@ func TestUnusable(t *testing.T) {
 			if st := r.state(); !strings.Contains(st.LastError, tc.err) || !st.LastOK.IsZero() {
 				t.Errorf("%s: state %+v", tc.name, st)
 			}
-			time.Sleep(time.Hour)
+			// It ends like the pause after a failed call, and the next unusable answer brings it back.
+			time.Sleep(pauseAfterFailure - time.Second)
+			r.wantStatus(StatusFailing, StatusOK)
+			time.Sleep(time.Second)
+			r.wantStatus(StatusOK, StatusOK)
+			if st := r.state(); st.LastError != "" || !st.LastOK.IsZero() {
+				t.Errorf("%s: state %+v", tc.name, st)
+			}
+			ask()
 			r.wantStatus(StatusFailing, StatusOK)
 
 			// A usable one ends it, and the count starts over.
@@ -203,6 +212,38 @@ func TestUnusable(t *testing.T) {
 			ask()
 			r.wantStatus(StatusOK, StatusOK)
 			r.srv.SetError(0, "")
+		}
+	})
+}
+
+// inBand answers every call with an error object inside a successful response.
+type inBand struct{}
+
+func (inBand) RoundTrip(req *http.Request) (*http.Response, error) {
+	return &http.Response{
+		StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"application/json"}}, Request: req,
+		Body: io.NopCloser(strings.NewReader(`{"error": {"code": "1301", "message": "unsafe content"}}`)),
+	}, nil
+}
+
+func TestUnusable_refusedInASuccessfulResponse(t *testing.T) {
+	inBubble(t, func(t *testing.T, r *rig) {
+		r.opt.Client = r.client(inBand{})
+		r.s = New(r.opt)
+		for n := range int64(maxUnusable) {
+			r.wantStatus(StatusOK, StatusOK)
+			_, err := r.s.Verdict(t.Context(), beacon)
+			r.wantErr(err, ErrUnusable)
+			if errors.Is(err, ErrUnavailable) {
+				t.Errorf("error %v", err)
+			}
+			if got := r.state().CallsToday; got != n+1 { // it is asked each time
+				t.Errorf("%d calls, want %d", got, n+1)
+			}
+		}
+		r.wantStatus(StatusFailing, StatusOK)
+		if st := r.state(); !strings.Contains(st.LastError, "unsafe content") {
+			t.Errorf("state %+v", st)
 		}
 	})
 }

@@ -61,8 +61,8 @@ var ErrUnusable = errors.New("the model's answer is not usable")
 const (
 	StatusOK      = "ok"
 	StatusMissing = "missing" // not set up
-	// StatusFailing is a model that is left alone after a failed call, or whose last answers were all unusable. The end of
-	// the pause ends the former: without a signal to rate nobody would call it, and it would fail for days.
+	// StatusFailing is a model that is left alone after a failed call, or whose last answers were all unusable. Either ends
+	// pauseAfterFailure later: without a signal to rate nobody would call it, and it would fail for days.
 	StatusFailing = "failing"
 	StatusBudget  = "budget" // the daily budget, which the models share, is used up
 )
@@ -94,11 +94,12 @@ type model struct {
 	id     string
 	format llmwire.ResponseFormatKind
 
-	mu       sync.Mutex
-	failedAt time.Time // of the last failed call, zero once it answered again
-	unusable int       // answers in a row
-	lastErr  string    // of the last failed call or unusable answer
-	lastOK   time.Time // of the last usable answer
+	mu         sync.Mutex
+	failedAt   time.Time // of the last failed call, zero once it answered again
+	unusable   int       // answers in a row
+	unusableAt time.Time // of the last of them
+	lastErr    string    // of the last failed call or unusable answer
+	lastOK     time.Time // of the last usable answer
 }
 
 // FromEnv builds the client of a model from llmwire's own variables (LLMWIRE_<PROVIDER>_API_KEY, LLMWIRE_LITELLM_*).
@@ -290,7 +291,10 @@ func (s *Service) State(ctx context.Context) (State, error) {
 func (s *Service) status(m *model, u usage) (status, lastErr string, lastOK time.Time) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	failing := m.unusable >= maxUnusable || m.paused(s.o.Now())
+	now := s.o.Now()
+	// An old streak is not shown, but it is not forgotten either: questions may be rare, and the next unusable answer
+	// makes the model a failing one again.
+	failing := m.paused(now) || m.unusable >= maxUnusable && now.Sub(m.unusableAt) < pauseAfterFailure
 	if failing {
 		lastErr = m.lastErr
 	}
@@ -444,6 +448,10 @@ func (s *Service) failed(ctx context.Context, m *model, start time.Time, err err
 			return fmt.Errorf("%w: %w", ErrUnusable, err)
 		}
 	}
+	// Some endpoints refuse with an error object inside a successful response, which llmwire takes for an upstream failure.
+	if api, ok := errors.AsType[*llmwire.APIError](err); ok && api.StatusCode == 0 {
+		return fmt.Errorf("%w: %w", ErrUnusable, err)
+	}
 	m.mu.Lock()
 	m.failedAt, m.lastErr = now, err.Error()
 	m.mu.Unlock()
@@ -459,7 +467,7 @@ func (m *model) note(now time.Time, err error) {
 		m.failedAt, m.unusable, m.lastErr, m.lastOK = time.Time{}, 0, "", now
 	case errors.Is(err, ErrUnusable):
 		m.unusable++
-		m.lastErr = err.Error()
+		m.unusableAt, m.lastErr = now, err.Error()
 	}
 }
 
