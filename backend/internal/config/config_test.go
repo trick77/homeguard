@@ -45,6 +45,28 @@ func TestLoad_defaults(t *testing.T) {
 	if len(c.Upstreams) != 2 || c.Upstreams[0].String() != "192.0.2.1:53" {
 		t.Errorf("upstreams = %v", c.Upstreams)
 	}
+	if c.LLMModel != "glm-5.3-flash" || c.LLMTextModel != "mimo-v2.6-pro" || c.LLMDailyCalls != 200 ||
+		c.LLMDailyTokens != 400_000 {
+		t.Errorf("model = %+v", c)
+	}
+}
+
+func TestLoad_model(t *testing.T) {
+	c, err := load(map[string]string{
+		"BACKEND_UPSTREAMS": "192.0.2.1", "BACKEND_LLM_MODEL": "a", "BACKEND_LLM_TEXT_MODEL": "b",
+		"BACKEND_LLM_DAILY_CALLS": "1", "BACKEND_LLM_DAILY_TOKENS": "2",
+	})
+	if err != nil || c.LLMModel != "a" || c.LLMTextModel != "b" || c.LLMDailyCalls != 1 || c.LLMDailyTokens != 2 {
+		t.Errorf("config = %+v, %v", c, err)
+	}
+	for _, name := range []string{"BACKEND_LLM_DAILY_CALLS", "BACKEND_LLM_DAILY_TOKENS"} {
+		for _, v := range []string{"0", "-1", "many"} {
+			_, err := load(map[string]string{"BACKEND_UPSTREAMS": "192.0.2.1", name: v})
+			if err == nil || !strings.Contains(err.Error(), name) {
+				t.Errorf("%s=%s: %v", name, v, err)
+			}
+		}
+	}
 }
 
 func TestLoad_everything(t *testing.T) {

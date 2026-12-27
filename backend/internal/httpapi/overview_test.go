@@ -184,6 +184,34 @@ func TestBehaviourCheck_learning(t *testing.T) {
 	}
 }
 
+func TestBehaviourCheck_damped(t *testing.T) {
+	for _, tc := range []struct {
+		body      overviewBody
+		incidents int
+		want      checkBody
+	}{
+		{
+			overviewBody{OpenSignalCount: 2, SignalDeviceCount: 1, DampedSignalCount: 3}, 0,
+			checkBody{"behaviour", "warn", "Behaviour: 2 signals on 1 device, 3 rated likely harmless"},
+		},
+		{
+			overviewBody{WatchedDevices: 9, LearningDevices: 3, DampedSignalCount: 3}, 0,
+			checkBody{
+				"behaviour", "ok",
+				"Behaviour: watching 9 devices, 3 still learning, 3 signals rated likely harmless",
+			},
+		},
+		{
+			overviewBody{DampedSignalCount: 1}, 2,
+			checkBody{"behaviour", "bad", "Behaviour: 2 devices show several signals, 1 signal rated likely harmless"},
+		},
+	} {
+		if got := behaviourCheck(tc.body, tc.incidents); got != tc.want {
+			t.Errorf("check = %+v, want %+v", got, tc.want)
+		}
+	}
+}
+
 func TestOverview_numbers(t *testing.T) {
 	f := signedIn(t)
 	f.household()

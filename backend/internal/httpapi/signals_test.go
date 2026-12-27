@@ -58,6 +58,22 @@ func TestSignals(t *testing.T) {
 	}
 }
 
+func TestSignals_verdict(t *testing.T) {
+	f := signedIn(t)
+	f.household()
+	f.signals()
+	f.exec(`UPDATE signal SET verdict = 'likely_harmless', damped = 1 WHERE id = 1`)
+	b := get[struct{ Signals []map[string]json.RawMessage }](f, "signals")
+	if len(b.Signals) != 2 { // a damped one stays in the list
+		t.Fatalf("signals = %v", b.Signals)
+	}
+	for i, want := range [][2]string{{`"likely_harmless"`, "true"}, {"null", "false"}} {
+		if s := b.Signals[i]; string(s["verdict"]) != want[0] || string(s["damped"]) != want[1] {
+			t.Errorf("signal %d: verdict %s, damped %s, want %v", i, s["verdict"], s["damped"], want)
+		}
+	}
+}
+
 func TestSignals_countsThoseCutOff(t *testing.T) {
 	f := signedIn(t)
 	f.household()
@@ -122,10 +138,10 @@ func TestBehaviourSettings(t *testing.T) {
 		}
 	}
 	read := func() []byte { return f.call("GET", "behaviour", "", 200).Body.Bytes() }
-	want(`{"sensitivity":"normal","digestHour":8,"rdap":true}`, read())
-	const changed = `{"sensitivity":"high","digestHour":0,"rdap":false}`
+	want(`{"sensitivity":"normal","digestHour":8,"rdap":true,"weeklySummary":true}`, read())
+	const changed = `{"sensitivity":"high","digestHour":0,"rdap":false,"weeklySummary":false}`
 	want(changed, f.call("PUT", "behaviour", changed, 200).Body.Bytes())
-	f.call("PUT", "behaviour", `{"sensitivity":"max","digestHour":1,"rdap":true}`, 400)
+	f.call("PUT", "behaviour", `{"sensitivity":"max","digestHour":1,"rdap":true,"weeklySummary":true}`, 400)
 	want(changed, read())
 }
 
@@ -143,12 +159,17 @@ func TestDevices_behaviour(t *testing.T) {
 	// Not seen for long, but the first still has something open.
 	f.exec(`INSERT INTO device (id, name, first_seen, last_seen) VALUES (3, 'odd', ?1, ?1), (4, 'gone', ?1, ?1)`,
 		at(8*24*time.Hour))
-	f.exec(`INSERT INTO signal (device_id, kind, subject, state, first_seen, last_seen) VALUES
-		(3, 'beacon', 'x.example', 'open', 1, 1), (4, 'beacon', 'x.example', 'dismissed', 1, 1)`)
+	f.exec(`INSERT INTO signal (device_id, kind, subject, state, first_seen, last_seen, counted_at, damped) VALUES
+		(3, 'beacon', 'x.example', 'open', 1, 1, 1, 0), (4, 'beacon', 'x.example', 'dismissed', 1, 1, 1, 0),
+		(2, 'beacon', 'damped.example', 'open', 1, 1, 1, 1), (2, 'beacon', 'waiting.example', 'open', 1, 1, NULL, 0)`)
+	f.exec(`UPDATE device SET kind = 'camera' WHERE id = 2`)
 
 	ds := get[devicesBody](f, "devices").Devices
 	if len(ds) != 3 || ds[0].ID != 1 || ds[1].ID != 2 || ds[2].ID != 3 {
 		t.Fatalf("devices = %+v", ds)
+	}
+	if ds[0].Kind != "" || ds[1].Kind != "camera" {
+		t.Errorf("kinds = %q and %q", ds[0].Kind, ds[1].Kind)
 	}
 	if d := ds[0]; d.Vendor != "" || !d.RandomMAC || d.OpenSignals != 2 || d.Learning != (learningBody{"learning", 3, nil}) {
 		t.Errorf("laptop = %+v", d)
@@ -177,6 +198,18 @@ func TestIncident_behaviour(t *testing.T) {
 	}
 	if l := get[incidentDetail](f, "incidents/1"); l.Kind != "list" || len(l.Signals) != 0 {
 		t.Errorf("list incident = %+v", l)
+	}
+
+	explanation := func() string {
+		t.Helper()
+		return string(get[map[string]json.RawMessage](f, "incidents/3")["explanation"])
+	}
+	if got := explanation(); got != "null" {
+		t.Errorf("explanation = %s, want null", got)
+	}
+	f.ok(f.tracker.SetExplanation(t.Context(), 3, "Could be a tunnel."))
+	if got := explanation(); got != `"Could be a tunnel."` {
+		t.Errorf("explanation = %s", got)
 	}
 
 	rec := f.call("POST", "incidents/3/allow", "", 409)
@@ -223,9 +256,9 @@ func TestOverview_behaviour(t *testing.T) {
 	}
 	f.wantOverview("degraded", lost)
 
-	f.exec(`INSERT INTO signal (id, device_id, kind, subject, state, first_seen, last_seen) VALUES
-		(1, 2, 'beacon', 'a.example', 'open', 1, ?1), (2, 2, 'beacon', 'b.example', 'open', 1, ?2),
-		(3, 3, 'beacon', 'c.example', 'dismissed', 1, ?3)`, at(time.Hour), at(time.Minute), at(0))
+	f.exec(`INSERT INTO signal (id, device_id, kind, subject, state, first_seen, last_seen, counted_at) VALUES
+		(1, 2, 'beacon', 'a.example', 'open', 1, ?1, 1), (2, 2, 'beacon', 'b.example', 'open', 1, ?2, 1),
+		(3, 3, 'beacon', 'c.example', 'dismissed', 1, ?3, 1)`, at(time.Hour), at(time.Minute), at(0))
 	b = f.wantOverview("notice", lost)
 	check(b, noNames, checkBody{"behaviour", "warn", "Behaviour: 2 signals on 1 device"})
 	if b.OpenSignalCount != 2 || b.SignalDeviceCount != 1 || b.LatestSignal == nil || b.LatestSignal.ID != 2 {
@@ -251,11 +284,54 @@ func TestOverview_behaviour(t *testing.T) {
 	}
 }
 
+func TestOverview_signalsThatDoNotCount(t *testing.T) {
+	f := signedIn(t)
+	f.serveList(filter.Threat, "bad.example")
+	f.exec(`INSERT INTO device (id, name, first_seen, last_seen, learned_at) VALUES (1, 'tv', ?1, ?1, ?1)`, at(0))
+	f.exec(`INSERT INTO signal (id, device_id, kind, subject, state, first_seen, last_seen, counted_at, damped) VALUES
+		(1, 1, 'beacon', 'a.example', 'open', 1, 1, 1, 0), (2, 1, 'beacon', 'b.example', 'open', 1, 2, 1, 1),
+		(3, 1, 'beacon', 'c.example', 'open', 1, 3, NULL, 0), (4, 1, 'beacon', 'd.example', 'dismissed', 1, 4, 1, 1)`)
+	want := func(state string, open, damped int, text string) overviewBody {
+		t.Helper()
+		b := f.wantOverview(state)
+		if b.OpenSignalCount != open || b.SignalDeviceCount != open || b.DampedSignalCount != damped ||
+			b.Checks[3].Text != text {
+			t.Errorf("%d signals on %d devices, %d damped, %q, want %d, %d and %q", b.OpenSignalCount,
+				b.SignalDeviceCount, b.DampedSignalCount, b.Checks[3].Text, open, damped, text)
+		}
+		return b
+	}
+	b := want("notice", 1, 1, "Behaviour: 1 signal on 1 device, 1 rated likely harmless")
+	if b.LatestSignal == nil || b.LatestSignal.ID != 1 {
+		t.Errorf("latest = %+v, want the one that counts", b.LatestSignal)
+	}
+	f.call("POST", "signals/1/dismiss", "", 204)
+	b = want("calm", 0, 1, "Behaviour: watching 1 device, 1 signal rated likely harmless")
+	if b.LatestSignal != nil {
+		t.Errorf("latest = %+v, want none", b.LatestSignal)
+	}
+}
+
+func TestOverview_summary(t *testing.T) {
+	f := signedIn(t)
+	f.exec(`INSERT INTO summary (week, facts, text, created_at) VALUES
+		(20260223, '{"queries":7,"adBlocked":2,"dampedSignals":1}', 'A quiet week.', 2), (20260216, '{}', 'Old.', 1)`)
+	want := summaryBody{
+		Week: "2026-02-23", Text: "A quiet week.",
+		Facts: behaviour.SummaryFacts{Queries: 7, AdBlocked: 2, DampedSignals: 1},
+	}
+	if got := get[overviewBody](f, "overview").Summary; got == nil || *got != want {
+		t.Errorf("summary = %+v, want %+v", got, want)
+	}
+}
+
 // The UI tells "nothing" by null.
-func TestOverview_latestSignalNull(t *testing.T) {
+func TestOverview_nulls(t *testing.T) {
 	f := signedIn(t)
 	b := get[map[string]json.RawMessage](f, "overview")
-	if got := string(b["latestSignal"]); got != "null" {
-		t.Errorf("latestSignal = %s, want null", got)
+	for _, k := range []string{"latestSignal", "summary"} {
+		if got := string(b[k]); got != "null" {
+			t.Errorf("%s = %s, want null", k, got)
+		}
 	}
 }

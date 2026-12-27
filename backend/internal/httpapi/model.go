@@ -1,6 +1,10 @@
 package httpapi
 
-import "time"
+import (
+	"time"
+
+	"github.com/trick77/homeguard/internal/behaviour"
+)
 
 // deviceBody is a device as the API lists it.
 // Table: device
@@ -10,13 +14,14 @@ type deviceBody struct {
 	MAC           string       `json:"mac"`       // "" for unknown
 	Vendor        string       `json:"vendor"`    // of the MAC, "" for unknown
 	RandomMAC     bool         `json:"randomMac"` // made up by the device, so it has no vendor
+	Kind          string       `json:"kind"`      // guessed by the model, "" for unknown
 	Addresses     []string     `json:"addresses"`
 	FirstSeen     time.Time    `json:"firstSeen"`
 	LastSeen      time.Time    `json:"lastSeen"`
 	Queries       int64        `json:"queries"`
 	Blocked       int64        `json:"blocked"`
 	OpenIncidents int          `json:"openIncidents"`
-	OpenSignals   int          `json:"openSignals"`
+	OpenSignals   int          `json:"openSignals"` // those that count
 	Learning      learningBody `json:"learning"`
 	MutedUntil    *time.Time   `json:"mutedUntil"` // null unless in the future
 }
@@ -45,6 +50,16 @@ type signalBody struct {
 	LastSeen     time.Time  `json:"lastSeen"`
 	IncidentID   *int64     `json:"incidentId"`   // null unless escalated
 	RegisteredAt *time.Time `json:"registeredAt"` // of the domain, null for unknown
+	Verdict      *string    `json:"verdict"`      // the model's, null while it has none
+	Damped       bool       `json:"damped"`       // rated likely harmless in time: it does not count
+}
+
+// summaryBody is what happened in a week.
+// Table: summary
+type summaryBody struct {
+	Week  string                 `json:"week"` // its Monday, YYYY-MM-DD
+	Text  string                 `json:"text"` // the model's paragraph, "" without one
+	Facts behaviour.SummaryFacts `json:"facts"`
 }
 
 // normalBody is what the owner declared normal for a device.

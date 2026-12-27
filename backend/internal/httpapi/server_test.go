@@ -22,6 +22,7 @@ import (
 	"github.com/trick77/homeguard/internal/filter"
 	"github.com/trick77/homeguard/internal/incident"
 	"github.com/trick77/homeguard/internal/lists"
+	"github.com/trick77/homeguard/internal/llm"
 	"github.com/trick77/homeguard/internal/store"
 )
 
@@ -43,6 +44,7 @@ type fixture struct {
 	now     time.Time // t0 unless a test moves it
 	dropped uint64
 	dns     dnsproxy.Stats
+	model   llm.State // answering unless a test changes it
 	sendErr error
 	bodies  bytes.Buffer // every answer so far
 }
@@ -55,7 +57,10 @@ func newFixture(t *testing.T) *fixture {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = st.Close() })
-	f := &fixture{t: t, st: st, log: &bytes.Buffer{}, now: t0}
+	f := &fixture{
+		t: t, st: st, log: &bytes.Buffer{}, now: t0,
+		model: llm.State{Status: llm.StatusOK, TextStatus: llm.StatusOK},
+	}
 	log := slog.New(slog.NewTextHandler(f.log, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	now := func() time.Time { return f.now }
 	f.filter = filter.New(filter.Options{
@@ -86,6 +91,7 @@ func newFixture(t *testing.T) *fixture {
 		Filter: f.filter, Lists: f.lists, Incidents: tracker, Behaviour: f.engine, Upstreams: ups,
 		DNS:     func() dnsproxy.Stats { return f.dns },
 		Dropped: func() (uint64, time.Time) { return f.dropped, t0 },
+		Model:   func(context.Context) (llm.State, error) { return f.model, nil },
 		Version: "v1", StartedAt: t0.Add(-time.Hour), Now: now,
 	})
 	return f
@@ -178,10 +184,10 @@ func (f *fixture) signals() {
 	f.exec(`INSERT INTO incident (id, device_id, kind, indicator, class, state, count, first_seen, last_seen) VALUES
 		(3, 2, 'behaviour', 'behaviour', 'threat', 'open', 1, ?1, ?1)`, at(10*time.Minute))
 	f.exec(`INSERT INTO signal (id, device_id, kind, subject, detail, state, count, first_seen, last_seen, closed_at,
-		incident_id) VALUES
-		(1, 1, 'new_destination', 'fresh.example', '{}', 'open', 2, ?1, ?2, NULL, NULL),
-		(2, 1, 'nx_burst', '', '{"count":47}', 'open', 1, ?3, ?3, NULL, NULL),
-		(3, 2, 'lookup_data', 'tunnel.example', '{"count":30}', 'escalated', 1, ?1, ?3, ?3, 3)`,
+		incident_id, counted_at) VALUES
+		(1, 1, 'new_destination', 'fresh.example', '{}', 'open', 2, ?1, ?2, NULL, NULL, ?1),
+		(2, 1, 'nx_burst', '', '{"count":47}', 'open', 1, ?3, ?3, NULL, NULL, ?3),
+		(3, 2, 'lookup_data', 'tunnel.example', '{"count":30}', 'escalated', 1, ?1, ?3, ?3, 3, ?1)`,
 		at(time.Hour), at(2*time.Minute), at(10*time.Minute))
 	f.exec(`INSERT INTO domain_age (domain, registered_at, checked_at) VALUES ('fresh.example', ?1, ?2),
 		('tunnel.example', NULL, ?2)`, at(48*time.Hour), at(time.Minute))
@@ -213,7 +219,8 @@ var dataRoutes = []struct {
 	{"GET", "normals", "", 200},
 	{"DELETE", "normals/1", "", 204},
 	{"GET", "behaviour", "", 200},
-	{"PUT", "behaviour", `{"sensitivity":"low","digestHour":0,"rdap":false}`, 200},
+	{"PUT", "behaviour", `{"sensitivity":"low","digestHour":0,"rdap":false,"weeklySummary":false}`, 200},
+	{"GET", "model", "", 200},
 	{"GET", "queries", "", 200},
 	{"GET", "devices", "", 200},
 	{"POST", "devices/1/mute", `{"hours":1}`, 204},
@@ -261,10 +268,11 @@ func TestDataRoutes_answerASession(t *testing.T) {
 // The UI maps over every array, so an empty one must not be null.
 func TestEmptyArrays(t *testing.T) {
 	f := signedIn(t)
+	f.serveList(filter.Threat, "bad.example") // without a threat list there is a reason
 	for path, keys := range map[string][]string{
-		"overview":  {"openIncidents", "topDevices", "topBlocked"},
+		"overview":  {"openIncidents", "topDevices", "topBlocked", "reasons"},
 		"incidents": {"incidents"}, "queries": {"queries"}, "devices": {"devices"}, "channels": {"channels"},
-		"rules": {"allow", "block"}, "signals": {"signals"}, "normals": {"normals"},
+		"rules": {"allow", "block"}, "signals": {"signals", "reasons"}, "normals": {"normals"},
 	} {
 		b := get[map[string]json.RawMessage](f, path)
 		for _, k := range keys {
@@ -331,11 +339,12 @@ func TestBadInput(t *testing.T) {
 		{"POST", "signals/x/dismiss", "", 404},
 		{"POST", "signals/99/normal", "", 404},
 		{"DELETE", "normals/99", "", 404},
-		{"PUT", "behaviour", `{"digestHour":8,"rdap":true}`, 400},
-		{"PUT", "behaviour", `{"sensitivity":"low","rdap":true}`, 400},
-		{"PUT", "behaviour", `{"sensitivity":"low","digestHour":8}`, 400},
-		{"PUT", "behaviour", `{"sensitivity":"max","digestHour":8,"rdap":true}`, 400},
-		{"PUT", "behaviour", `{"sensitivity":"low","digestHour":24,"rdap":true}`, 400},
+		{"PUT", "behaviour", `{"digestHour":8,"rdap":true,"weeklySummary":true}`, 400},
+		{"PUT", "behaviour", `{"sensitivity":"low","rdap":true,"weeklySummary":true}`, 400},
+		{"PUT", "behaviour", `{"sensitivity":"low","digestHour":8,"weeklySummary":true}`, 400},
+		{"PUT", "behaviour", `{"sensitivity":"low","digestHour":8,"rdap":true}`, 400},
+		{"PUT", "behaviour", `{"sensitivity":"max","digestHour":8,"rdap":true,"weeklySummary":true}`, 400},
+		{"PUT", "behaviour", `{"sensitivity":"low","digestHour":24,"rdap":true,"weeklySummary":true}`, 400},
 		{"GET", "queries?before=x", "", 400},
 		{"GET", "queries?device=x", "", 400},
 		{"GET", "queries?result=x", "", 400},

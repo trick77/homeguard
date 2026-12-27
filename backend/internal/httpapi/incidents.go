@@ -75,9 +75,10 @@ func (a api) incidents(w http.ResponseWriter, r *http.Request) error {
 
 type incidentDetail struct {
 	incidentBody
-	Lookups    []lookupEntry  `json:"lookups"` // [] for kind behaviour
-	Signals    []signalBody   `json:"signals"` // [] for kind list
-	Deliveries []deliveryBody `json:"deliveries"`
+	Lookups     []lookupEntry  `json:"lookups"`     // [] for kind behaviour
+	Signals     []signalBody   `json:"signals"`     // [] for kind list
+	Explanation *string        `json:"explanation"` // the model's, null without one and for kind list
+	Deliveries  []deliveryBody `json:"deliveries"`
 }
 
 func (a api) incident(w http.ResponseWriter, r *http.Request) error {
@@ -101,6 +102,10 @@ func (a api) incident(w http.ResponseWriter, r *http.Request) error {
 	}
 	if err != nil {
 		return err
+	}
+	if err := a.DB.QueryRowContext(ctx, `SELECT explanation FROM incident WHERE id = ?`, id).
+		Scan(&b.Explanation); err != nil {
+		return fmt.Errorf("read an incident's explanation: %w", err)
 	}
 	b.Deliveries, err = selectAll(ctx, a.DB, func(rows *sql.Rows) (deliveryBody, error) {
 		var (
