@@ -2,7 +2,7 @@
 
 # Database schema
 
-10 tables; the diagram is at the end. Go types are the `model.go` structs whose rows they hold.
+14 tables; the diagram is at the end. Go types are the `model.go` structs whose rows they hold.
 
 ## channel
 
@@ -61,7 +61,7 @@ Indexes:
 
 Checks:
 
-- `CHECK (kind IN ('incident', 'stale_list'))`
+- `CHECK (kind IN ('incident', 'stale_list', 'digest'))`
 - `CHECK (state IN ('pending', 'sent', 'failed'))`
 
 ## device
@@ -82,6 +82,9 @@ Go types:
 | `queries` | INTEGER | no | `0` |  |
 | `blocked` | INTEGER | no | `0` |  |
 | `muted_until` | INTEGER | yes |  |  |
+| `learned_at` | INTEGER | yes |  |  |
+| `active_days` | INTEGER | no | `0` |  |
+| `last_active_day` | INTEGER | yes |  |  |
 
 Indexes:
 
@@ -103,6 +106,34 @@ Indexes:
 
 - `device_addr_device` (`device_id`)
 
+## device_domain
+
+| Column | Type | Null | Default | PK |
+| --- | --- | --- | --- | --- |
+| `device_id` | INTEGER | no |  | 1 |
+| `domain` | TEXT | no |  | 2 |
+| `first_seen` | INTEGER | no |  |  |
+| `last_seen` | INTEGER | no |  |  |
+| `queries` | INTEGER | no | `0` |  |
+
+Foreign keys:
+
+- `device_id` → `device` (`id`), on delete CASCADE
+
+Indexes:
+
+- `device_domain_domain` (`domain`)
+- `device_domain_last_seen` (`last_seen`)
+
+## domain_age
+
+| Column | Type | Null | Default | PK |
+| --- | --- | --- | --- | --- |
+| `domain` | TEXT | no |  | 1 |
+| `registered_at` | INTEGER | yes |  |  |
+| `checked_at` | INTEGER | no |  |  |
+| `error` | TEXT | no | `''` |  |
+
 ## incident
 
 Go types:
@@ -122,6 +153,7 @@ Go types:
 | `last_seen` | INTEGER | no |  |  |
 | `notified_at` | INTEGER | yes |  |  |
 | `resolved_at` | INTEGER | yes |  |  |
+| `kind` | TEXT | no | `'list'` |  |
 
 Foreign keys:
 
@@ -136,6 +168,7 @@ Checks:
 
 - `CHECK (class IN ('ads', 'threat'))`
 - `CHECK (state IN ('open', 'resolved'))`
+- `CHECK (kind IN ('list', 'behaviour'))`
 
 ## list
 
@@ -166,6 +199,31 @@ Checks:
 - `CHECK (class IN ('ads', 'threat'))`
 - `CHECK (enabled IN (0, 1))`
 - `CHECK (stale_notified IN (0, 1))`
+
+## normal
+
+| Column | Type | Null | Default | PK |
+| --- | --- | --- | --- | --- |
+| `id` | INTEGER | no |  | 1 |
+| `device_id` | INTEGER | no |  |  |
+| `kind` | TEXT | no |  |  |
+| `subject` | TEXT | no | `''` |  |
+| `source` | TEXT | no |  |  |
+| `created_at` | INTEGER | no |  |  |
+| `last_seen` | INTEGER | no |  |  |
+
+Foreign keys:
+
+- `device_id` → `device` (`id`), on delete CASCADE
+
+Indexes:
+
+- `sqlite_autoindex_normal_1` (`device_id`, `kind`, `subject`) unique
+
+Checks:
+
+- `CHECK (kind IN ('new_destination', 'beacon', 'nx_burst', 'lookup_data', 'young_destination'))`
+- `CHECK (source IN ('learned', 'owner'))`
 
 ## query
 
@@ -236,6 +294,39 @@ Checks:
 | `key` | TEXT | no |  | 1 |
 | `value` | TEXT | no |  |  |
 
+## signal
+
+| Column | Type | Null | Default | PK |
+| --- | --- | --- | --- | --- |
+| `id` | INTEGER | no |  | 1 |
+| `device_id` | INTEGER | no |  |  |
+| `kind` | TEXT | no |  |  |
+| `subject` | TEXT | no | `''` |  |
+| `detail` | TEXT | no | `'{}'` |  |
+| `state` | TEXT | no |  |  |
+| `count` | INTEGER | no | `1` |  |
+| `first_seen` | INTEGER | no |  |  |
+| `last_seen` | INTEGER | no |  |  |
+| `digested_at` | INTEGER | yes |  |  |
+| `closed_at` | INTEGER | yes |  |  |
+| `incident_id` | INTEGER | yes |  |  |
+
+Foreign keys:
+
+- `incident_id` → `incident` (`id`), on delete SET NULL
+- `device_id` → `device` (`id`), on delete CASCADE
+
+Indexes:
+
+- `signal_incident` (`incident_id`)
+- `signal_open` (`device_id`, `kind`, `subject`) unique where `state = 'open'`
+- `signal_state` (`state`, `last_seen`)
+
+Checks:
+
+- `CHECK (kind IN ('new_destination', 'beacon', 'nx_burst', 'lookup_data', 'young_destination'))`
+- `CHECK (state IN ('open', 'dismissed', 'normal', 'escalated', 'expired'))`
+
 ## Types not stored as rows
 
 ### httpapi.topBlocked
@@ -297,11 +388,27 @@ erDiagram
         INTEGER queries
         INTEGER blocked
         INTEGER muted_until
+        INTEGER learned_at
+        INTEGER active_days
+        INTEGER last_active_day
     }
     device_addr {
         TEXT ip PK
         INTEGER device_id FK
         INTEGER last_seen
+    }
+    device_domain {
+        INTEGER device_id PK, FK
+        TEXT domain PK
+        INTEGER first_seen
+        INTEGER last_seen
+        INTEGER queries
+    }
+    domain_age {
+        TEXT domain PK
+        INTEGER registered_at
+        INTEGER checked_at
+        TEXT error
     }
     incident {
         INTEGER id PK
@@ -315,6 +422,7 @@ erDiagram
         INTEGER last_seen
         INTEGER notified_at
         INTEGER resolved_at
+        TEXT kind
     }
     list {
         INTEGER id PK
@@ -326,6 +434,15 @@ erDiagram
         INTEGER updated_at
         TEXT error
         INTEGER stale_notified
+    }
+    normal {
+        INTEGER id PK
+        INTEGER device_id FK
+        TEXT kind
+        TEXT subject
+        TEXT source
+        INTEGER created_at
+        INTEGER last_seen
     }
     query {
         INTEGER id PK
@@ -356,9 +473,27 @@ erDiagram
         TEXT key PK
         TEXT value
     }
+    signal {
+        INTEGER id PK
+        INTEGER device_id FK
+        TEXT kind
+        TEXT subject
+        TEXT detail
+        TEXT state
+        INTEGER count
+        INTEGER first_seen
+        INTEGER last_seen
+        INTEGER digested_at
+        INTEGER closed_at
+        INTEGER incident_id FK
+    }
     delivery }o--|| channel : "channel_id"
     delivery }o--o| incident : "incident_id"
     device_addr }o--|| device : "device_id"
+    device_domain }o--|| device : "device_id"
     incident }o--|| device : "device_id"
+    normal }o--|| device : "device_id"
     query }o--o| device : "device_id"
+    signal }o--o| incident : "incident_id"
+    signal }o--|| device : "device_id"
 ```

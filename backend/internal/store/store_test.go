@@ -1,12 +1,18 @@
 package store
 
 import (
+	"database/sql"
 	"errors"
+	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
+	"testing/fstest"
 
 	"github.com/ncruces/go-sqlite3"
+	"github.com/trick77/ship/kit/migrate"
 	"github.com/trick77/ship/kit/schemadoc"
 )
 
@@ -95,7 +101,150 @@ const (
 		VALUES (1, ?, '192.0.2.1', 'a.example', 1, ?, 0, 0, 1)`
 	addDelivery = `INSERT INTO delivery (incident_id, kind, channel_id, title, body, state, created_at, next_at)
 		VALUES (?, ?, 1, '', '', ?, 1, 1)`
+	addKindIncident = `INSERT INTO incident (device_id, indicator, kind, class, state, count, first_seen, last_seen)
+		VALUES (1, ?, ?, 'threat', 'open', 1, 1, 1)`
+	addSignal = `INSERT INTO signal (device_id, kind, subject, state, first_seen, last_seen)
+		VALUES (?, ?, ?, ?, 1, 1)`
+	addNormal = `INSERT INTO normal (device_id, kind, subject, source, created_at, last_seen)
+		VALUES (?, ?, ?, ?, 1, 1)`
 )
+
+// openAt opens a new database at path that has only the named migrations.
+func openAt(t *testing.T, path string, names ...string) *Store {
+	t.Helper()
+	files := fstest.MapFS{}
+	for _, name := range names {
+		b, err := fs.ReadFile(migrations(), name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		files[name] = &fstest.MapFile{Data: b}
+	}
+	db, err := sql.Open("sqlite3", dsn(path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	if _, err := migrate.Up(t.Context(), db, files, migrate.Options{Dialect: migrate.SQLite}); err != nil {
+		t.Fatal(err)
+	}
+	return &Store{DB: db}
+}
+
+// rows returns the query's rows, each printed.
+func (s *Store) rows(t *testing.T, query string) []string {
+	t.Helper()
+	rs, err := s.DB.QueryContext(t.Context(), query)
+	if err != nil {
+		t.Fatalf("%s: %v", query, err)
+	}
+	defer func() { _ = rs.Close() }()
+	cols, err := rs.Columns()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []string
+	for rs.Next() {
+		vals, ptrs := make([]any, len(cols)), make([]any, len(cols))
+		for i := range vals {
+			ptrs[i] = &vals[i]
+		}
+		if err := rs.Scan(ptrs...); err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, fmt.Sprintf("%v", vals))
+	}
+	if err := rs.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+// 0002 rebuilds delivery and extends device and incident: what 0001 held stays as it was.
+func TestBehaviourMigration(t *testing.T) {
+	path := filepath.Join(t.TempDir(), FileName)
+	old := openAt(t, path, "0001_init.sql")
+	old.exec(t, `INSERT INTO device (id, mac, name, first_seen, last_seen, queries, blocked)
+		VALUES (1, '02:00:00:00:00:01', 'tv', 1, 2, 3, 4)`)
+	old.exec(t, `INSERT INTO channel (id, name, url_enc, last_result, last_at) VALUES (1, 'c', x'0102', 'sent', 5)`)
+	old.exec(t, `INSERT INTO incident (id, device_id, indicator, list_id, class, state, count, first_seen, last_seen,
+		notified_at, resolved_at) VALUES (7, 1, 'bad.example', 3, 'threat', 'resolved', 2, 10, 11, 12, 13)`)
+	old.exec(t, `INSERT INTO delivery (id, incident_id, kind, channel_id, title, body, state, attempts, created_at,
+		next_at, sent_at, error) VALUES
+		(4, 7, 'incident', 1, 't1', 'b1', 'sent', 2, 20, 21, 22, 'e1'),
+		(9, NULL, 'stale_list', 1, 't2', 'b2', 'pending', 1, 30, 31, NULL, 'e2')`)
+	queries := []string{
+		`SELECT id, mac, name, name_checked_at, first_seen, last_seen, queries, blocked, muted_until FROM device`,
+		`SELECT * FROM channel`,
+		`SELECT id, device_id, indicator, list_id, class, state, count, first_seen, last_seen, notified_at, resolved_at
+			FROM incident`,
+		`SELECT * FROM delivery ORDER BY id`,
+	}
+	var before [][]string
+	for _, q := range queries {
+		before = append(before, old.rows(t, q))
+	}
+	if err := old.DB.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	st := open(t, path)
+	for i, q := range queries {
+		if got := st.rows(t, q); len(got) == 0 || !slices.Equal(got, before[i]) {
+			t.Errorf("%s\n got %v\nwant %v", q, got, before[i])
+		}
+	}
+	for query, want := range map[string]string{
+		`SELECT learned_at, active_days, last_active_day FROM device`: "[<nil> 0 <nil>]",
+		`SELECT kind FROM incident`:                                   "[" + IncidentKindList + "]",
+	} {
+		if got := st.rows(t, query); !slices.Equal(got, []string{want}) {
+			t.Errorf("%s = %v, want %s", query, got, want)
+		}
+	}
+	st.exec(t, addDelivery, nil, DeliveryDigest, DeliveryPending)
+	st.exec(t, addKindIncident, BehaviourIndicator, IncidentKindBehaviour)
+	st.refused(t, sqlite3.CONSTRAINT_UNIQUE, addKindIncident, BehaviourIndicator, IncidentKindBehaviour)
+	// The rebuilt table's foreign keys still hold and still cascade.
+	st.refused(t, sqlite3.CONSTRAINT_FOREIGNKEY, addDelivery, 99, DeliveryIncident, DeliveryPending)
+	st.exec(t, `DELETE FROM incident WHERE id = 7`)
+	if got := st.rows(t, `SELECT id FROM delivery WHERE id IN (4, 9)`); !slices.Equal(got, []string{"[9]"}) {
+		t.Errorf("deliveries after deleting the incident = %v, want [9]", got)
+	}
+	st.exec(t, `DELETE FROM channel`)
+	if got := st.rows(t, `SELECT id FROM delivery`); len(got) != 0 {
+		t.Errorf("deliveries after deleting the channel = %v, want none", got)
+	}
+}
+
+func TestOneOpenSignal(t *testing.T) {
+	st := fresh(t)
+	st.exec(t, addDevice, 1)
+	st.exec(t, addDevice, 2)
+	st.exec(t, addSignal, 1, SignalBeacon, "a.example", SignalOpen)
+	st.refused(t, sqlite3.CONSTRAINT_UNIQUE, addSignal, 1, SignalBeacon, "a.example", SignalOpen)
+	st.exec(t, addSignal, 1, SignalBeacon, "b.example", SignalOpen)
+	st.exec(t, addSignal, 1, SignalNewDestination, "a.example", SignalOpen)
+	st.exec(t, addSignal, 2, SignalBeacon, "a.example", SignalOpen)
+	for range 2 { // any number of closed ones
+		st.exec(t, addSignal, 1, SignalBeacon, "a.example", SignalDismissed)
+	}
+	st.exec(t, addNormal, 1, SignalBeacon, "a.example", NormalLearned)
+	st.refused(t, sqlite3.CONSTRAINT_UNIQUE, addNormal, 1, SignalBeacon, "a.example", NormalOwner)
+}
+
+// A signal outlives the incident it was escalated to.
+func TestDeleteSignalIncident(t *testing.T) {
+	st := fresh(t)
+	st.exec(t, addDevice, 1)
+	st.exec(t, addKindIncident, BehaviourIndicator, IncidentKindBehaviour)
+	st.exec(t, addSignal, 1, SignalBeacon, "a.example", SignalEscalated)
+	st.exec(t, `UPDATE signal SET incident_id = (SELECT id FROM incident)`)
+	st.exec(t, `DELETE FROM incident`)
+	if got := st.rows(t, `SELECT incident_id FROM signal`); !slices.Equal(got, []string{"[<nil>]"}) {
+		t.Errorf("signals = %v, want one without an incident", got)
+	}
+}
 
 func TestOneOpenIncident(t *testing.T) {
 	st := fresh(t)
@@ -116,6 +265,7 @@ func TestEnumerations(t *testing.T) {
 	st := fresh(t)
 	st.exec(t, addDevice, 1)
 	st.exec(t, `INSERT INTO channel (id, name, url_enc) VALUES (1, 'c', x'00')`)
+	signalKinds := []string{SignalNewDestination, SignalBeacon, SignalNXBurst, SignalLookupData, SignalYoungDestination}
 	for _, tc := range []struct {
 		query  string
 		values []string
@@ -124,6 +274,15 @@ func TestEnumerations(t *testing.T) {
 		{`INSERT INTO rule (domain, action) VALUES (?1, ?1)`, []string{ActionAllow, ActionBlock}},
 		{`INSERT INTO query_hour (hour, result, cached, count) VALUES (1, ?, 0, 1)`,
 			[]string{ResultAllowed, ResultAdBlocked, ResultThreatBlocked}},
+		{`INSERT INTO incident (device_id, indicator, kind, class, state, count, first_seen, last_seen)
+			VALUES (1, 'kind ' || ?1, ?1, 'threat', 'open', 1, 1, 1)`, []string{IncidentKindList, IncidentKindBehaviour}},
+		{`INSERT INTO signal (device_id, kind, state, first_seen, last_seen) VALUES (1, ?, 'open', 1, 1)`, signalKinds},
+		{`INSERT INTO signal (device_id, kind, subject, state, first_seen, last_seen)
+			VALUES (1, 'beacon', 'state.example', ?, 1, 1)`,
+			[]string{SignalOpen, SignalDismissed, SignalNormal, SignalEscalated, SignalExpired}},
+		{`INSERT INTO normal (device_id, kind, source, created_at, last_seen) VALUES (1, ?, 'owner', 1, 1)`, signalKinds},
+		{`INSERT INTO normal (device_id, kind, subject, source, created_at, last_seen)
+			VALUES (1, 'beacon', ?1, ?1, 1, 1)`, []string{NormalLearned, NormalOwner}},
 	} {
 		for _, v := range tc.values {
 			st.exec(t, tc.query, v)
@@ -143,12 +302,14 @@ func TestEnumerations(t *testing.T) {
 	for _, v := range []string{DeliveryPending, DeliverySent, DeliveryFailed} {
 		st.exec(t, addDelivery, nil, DeliveryIncident, v)
 		st.exec(t, addDelivery, nil, DeliveryStaleList, v)
+		st.exec(t, addDelivery, nil, DeliveryDigest, v)
 	}
 	st.refused(t, sqlite3.CONSTRAINT_CHECK, addDelivery, nil, "other", DeliveryPending)
 	st.refused(t, sqlite3.CONSTRAINT_CHECK, addDelivery, nil, DeliveryIncident, "other")
 }
 
-// A deleted device takes its addresses, incidents and their deliveries along; its queries stay, without it.
+// A deleted device takes its addresses, incidents, their deliveries and all it learned along; its queries stay, without
+// it.
 func TestDeleteDevice(t *testing.T) {
 	st := fresh(t)
 	st.exec(t, addDevice, 1)
@@ -158,8 +319,14 @@ func TestDeleteDevice(t *testing.T) {
 	st.exec(t, `INSERT INTO delivery (incident_id, kind, channel_id, title, body, state, created_at, next_at)
 		SELECT id, 'incident', 1, '', '', 'pending', 1, 1 FROM incident`)
 	st.exec(t, addQuery, 1, ResultAllowed)
+	st.exec(t, `INSERT INTO device_domain (device_id, domain, first_seen, last_seen) VALUES (1, 'a.example', 1, 1)`)
+	st.exec(t, addSignal, 1, SignalBeacon, "a.example", SignalOpen)
+	st.exec(t, addNormal, 1, SignalBeacon, "a.example", NormalOwner)
 	st.exec(t, `DELETE FROM device`)
 	for query, want := range map[string]int{
+		`SELECT count(*) FROM device_domain`:                 0,
+		`SELECT count(*) FROM signal`:                        0,
+		`SELECT count(*) FROM normal`:                        0,
 		`SELECT count(*) FROM device_addr`:                   0,
 		`SELECT count(*) FROM incident`:                      0,
 		`SELECT count(*) FROM delivery`:                      0,

@@ -27,10 +27,44 @@ const (
 	IncidentResolved = "resolved"
 )
 
+// Kinds of an incident: a listed indicator was asked for, or the device's behaviour stood out.
+const (
+	IncidentKindList      = "list"
+	IncidentKindBehaviour = "behaviour"
+)
+
+// BehaviourIndicator is the indicator of every behaviour incident, which has no name to show.
+const BehaviourIndicator = "behaviour"
+
+// Kinds of a signal, and of what is normal for a device.
+const (
+	SignalNewDestination   = "new_destination"
+	SignalBeacon           = "beacon"
+	SignalNXBurst          = "nx_burst"
+	SignalLookupData       = "lookup_data"
+	SignalYoungDestination = "young_destination"
+)
+
+// States of a signal.
+const (
+	SignalOpen      = "open"
+	SignalDismissed = "dismissed"
+	SignalNormal    = "normal"
+	SignalEscalated = "escalated"
+	SignalExpired   = "expired"
+)
+
+// Sources of what is normal for a device: its own learning, or the owner's word.
+const (
+	NormalLearned = "learned"
+	NormalOwner   = "owner"
+)
+
 // Kinds of a delivery: what the notification is about.
 const (
 	DeliveryIncident  = "incident"
 	DeliveryStaleList = "stale_list"
+	DeliveryDigest    = "digest"
 )
 
 // States of a delivery.
