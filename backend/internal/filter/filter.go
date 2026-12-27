@@ -96,7 +96,9 @@ type Filter struct {
 	opt  Options
 	wake chan struct{} // tells Run that the lists changed
 
-	setMu sync.Mutex // one SetLists at a time: it reads stored copies without holding mu, so Match goes on
+	// setMu guards the stored copies and which lists there are, without holding mu for a file, so Match goes on.
+	// Taken before mu.
+	setMu sync.Mutex
 
 	mu           sync.RWMutex
 	allow, block rules
@@ -172,6 +174,34 @@ func (f *Filter) SetLists(specs []ListSpec) {
 	case f.wake <- struct{}{}:
 	default: // Run has not seen the last change yet
 	}
+}
+
+// Forget deletes the stored copy of a URL that is not configured, and does nothing for one that is.
+func (f *Filter) Forget(rawURL string) {
+	f.setMu.Lock()
+	defer f.setMu.Unlock()
+	if f.configured(rawURL) {
+		return
+	}
+	if err := os.Remove(f.path(rawURL)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		f.opt.Log.Warn("copy of a removed blocklist not deleted", "url", display(rawURL), logging.Err(err))
+	}
+}
+
+func (f *Filter) configured(rawURL string) bool {
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+	return slices.ContainsFunc(f.lists, func(l *list) bool { return l.url == rawURL })
+}
+
+// store keeps body as the last good copy, unless the list was removed meanwhile: its copy may be forgotten already.
+func (f *Filter) store(rawURL string, body []byte) error {
+	f.setMu.Lock()
+	defer f.setMu.Unlock()
+	if !f.configured(rawURL) {
+		return nil
+	}
+	return fsx.WriteFileAtomic(f.path(rawURL), body, 0o600)
 }
 
 func (f *Filter) newList(rawURL string) *list {
@@ -351,7 +381,7 @@ func (f *Filter) download(ctx context.Context, l list) (*Set, error) {
 	if inUse := l.set.Rules(); inUse >= bigList && set.Rules() < inUse/10 && !l.collapsed {
 		return nil, errCollapsed
 	}
-	if err := fsx.WriteFileAtomic(f.path(l.url), body, 0o600); err != nil {
+	if err := f.store(l.url, body); err != nil {
 		f.opt.Log.Warn("blocklist not stored, a restart starts without it", "url", l.state.URL, logging.Err(err))
 	}
 	return set, nil

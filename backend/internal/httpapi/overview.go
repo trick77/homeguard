@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/trick77/homeguard/internal/filter"
@@ -17,6 +18,9 @@ const (
 	overviewHours     = 24
 	overviewIncidents = 20
 	overviewTop       = 8
+	// topsFor is how long the top lists are kept: they take a scan of a day's queries (0.5 s at 700k rows), and the UI
+	// polls every 5 s.
+	topsFor = time.Minute
 	// droppedFor is how long lost log entries count: then the last hour's picture is whole again.
 	droppedFor = time.Hour
 )
@@ -47,20 +51,6 @@ type totalsBody struct {
 	AdBlocked     int64 `json:"adBlocked"`
 	ThreatBlocked int64 `json:"threatBlocked"`
 	Cached        int64 `json:"cached"`
-}
-
-type topDevice struct {
-	ID      int64  `json:"id"`
-	Name    string `json:"name"`
-	IP      string `json:"ip"`
-	Queries int64  `json:"queries"`
-	Blocked int64  `json:"blocked"`
-}
-
-type topBlocked struct {
-	Name  string `json:"name"`
-	Class string `json:"class"`
-	Count int64  `json:"count"`
 }
 
 type upstreamBody struct {
@@ -133,14 +123,41 @@ func (a api) overview(w http.ResponseWriter, r *http.Request) error {
 	if b.Hours, b.Totals, err = a.hours(ctx, now); err != nil {
 		return err
 	}
-	since := now.Add(-overviewHours * time.Hour).UnixMilli()
-	if b.TopDevices, err = a.topDevices(ctx, since); err != nil {
-		return err
-	}
-	if b.TopBlocked, err = a.topBlocked(ctx, since); err != nil {
+	if b.TopDevices, b.TopBlocked, err = a.tops(ctx, now); err != nil {
 		return err
 	}
 	return ok(w, b)
+}
+
+// topLists is the last answer of tops.
+type topLists struct {
+	mu      sync.Mutex
+	at      time.Time // zero before the first one
+	devices []topDevice
+	blocked []topBlocked
+}
+
+// tops returns the top lists of the last 24 hours, up to topsFor old. The lock is held over the queries, so that
+// requests at the same time run them once.
+func (a api) tops(ctx context.Context, now time.Time) ([]topDevice, []topBlocked, error) {
+	t := a.topLists
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	// Abs: after the clock was set back, a time in the future must not keep the lists until then.
+	if now.Sub(t.at).Abs() < topsFor {
+		return t.devices, t.blocked, nil
+	}
+	since := now.Add(-overviewHours * time.Hour).UnixMilli()
+	devices, err := a.topDevices(ctx, since)
+	if err != nil {
+		return nil, nil, err
+	}
+	blocked, err := a.topBlocked(ctx, since)
+	if err != nil {
+		return nil, nil, err
+	}
+	t.at, t.devices, t.blocked = now, devices, blocked
+	return devices, blocked, nil
 }
 
 func countLists(ls []lists.List) listCounts {

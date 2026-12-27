@@ -29,6 +29,7 @@ type fixture struct {
 	*Manager
 	t   *testing.T
 	st  *store.Store
+	dir string // the filter's
 	log bytes.Buffer
 }
 
@@ -39,10 +40,10 @@ func newFixture(t *testing.T, entries ...catalog.Entry) *fixture {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = st.Close() })
-	f := &fixture{t: t, st: st}
+	f := &fixture{t: t, st: st, dir: t.TempDir()}
 	log := slog.New(slog.NewTextHandler(&f.log, nil))
 	f.Manager = New(Options{DB: st.DB, Log: log, Filter: filter.New(filter.Options{
-		Dir: t.TempDir(), Refresh: time.Hour, Client: http.DefaultClient, Log: slog.New(slog.DiscardHandler),
+		Dir: f.dir, Refresh: time.Hour, Client: http.DefaultClient, Log: slog.New(slog.DiscardHandler),
 		OnUpdate: func(s filter.ListState) { f.Updated(s) },
 	})})
 	f.catalogue(entries...)
@@ -83,7 +84,7 @@ func (f *fixture) summary() []string {
 		if r.enabled {
 			on = "on"
 		}
-		out = append(out, strings.Join([]string{r.catalogID.String, r.url, string(r.class), on}, "|"))
+		out = append(out, strings.Join([]string{r.catalogID, r.url, string(r.class), on}, "|"))
 	}
 	return out
 }
@@ -222,7 +223,7 @@ func TestSwitching_reachesTheFilter(t *testing.T) {
 	// Stored after it blocks.
 	waittest.For(t, "the state to be stored", func() bool {
 		rows, err := readRows(t.Context(), f.st.DB)
-		return err == nil && rows[0].updated.Valid && rows[0].rules == 1
+		return err == nil && rows[0].updated != nil && rows[0].rules == 1
 	})
 
 	f.ok(f.SetEnabled(t.Context(), id, false))
@@ -246,7 +247,7 @@ func TestUpdated_persistsFailure(t *testing.T) {
 	f.run()
 	waittest.For(t, "the error to be stored", func() bool {
 		rows, err := readRows(t.Context(), f.st.DB)
-		return err == nil && rows[0].err == "HTTP 500" && !rows[0].updated.Valid
+		return err == nil && rows[0].err == "HTTP 500" && rows[0].updated == nil
 	})
 	if got := f.byID(l.ID); got.Error != "HTTP 500" || !got.UpdatedAt.IsZero() {
 		t.Errorf("list = %+v", got)
@@ -302,6 +303,28 @@ func TestAddRemove(t *testing.T) {
 	if again.ID <= l.ID {
 		t.Errorf("id %d of a removed list given again: its history would be the new one's", again.ID)
 	}
+}
+
+// Switched off, a list keeps its copy for the next time; removed, nothing needs it any more.
+func TestRemove_deletesTheStoredCopy(t *testing.T) {
+	srv := listServer(t)
+	f := newFixture(t)
+	f.start(Seed{})
+	l, err := f.Add(t.Context(), srv.URL+"/bad.example", filter.Ads)
+	f.ok(err)
+	f.run()
+	waittest.For(t, "the list to block", func() bool { return f.opt.Filter.Match("bad.example").Blocked })
+	copies := func(want int) {
+		t.Helper()
+		got, err := filepath.Glob(filepath.Join(f.dir, "list-*.txt"))
+		if err != nil || len(got) != want {
+			t.Errorf("stored copies = %q, %v, want %d", got, err, want)
+		}
+	}
+	f.ok(f.SetEnabled(t.Context(), l.ID, false))
+	copies(1)
+	f.ok(f.Remove(t.Context(), l.ID))
+	copies(0)
 }
 
 func TestSetRules(t *testing.T) {

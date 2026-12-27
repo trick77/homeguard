@@ -6,6 +6,10 @@
 
 ## channel
 
+Go types:
+
+- `incident.Channel` (internal/incident): Channel is one place notifications go to. Its URL holds credentials and never leaves the package.
+
 | Column | Type | Null | Default | PK |
 | --- | --- | --- | --- | --- |
 | `id` | INTEGER | no |  | 1 |
@@ -25,6 +29,11 @@ Checks:
 - `CHECK (enabled IN (0, 1))`
 
 ## delivery
+
+Go types:
+
+- `httpapi.deliveryBody` (internal/httpapi): deliveryBody is what became of an incident's notification on one channel.
+- `incident.delivery` (internal/incident): delivery is one message to one channel.
 
 | Column | Type | Null | Default | PK |
 | --- | --- | --- | --- | --- |
@@ -56,6 +65,11 @@ Checks:
 - `CHECK (state IN ('pending', 'sent', 'failed'))`
 
 ## device
+
+Go types:
+
+- `device.entry` (internal/device): entry is what the database is known to hold for an address.
+- `httpapi.deviceBody` (internal/httpapi): deviceBody is a device as the API lists it.
 
 | Column | Type | Null | Default | PK |
 | --- | --- | --- | --- | --- |
@@ -91,6 +105,10 @@ Indexes:
 
 ## incident
 
+Go types:
+
+- `httpapi.incidentBody` (internal/httpapi): incidentBody is an incident with its device.
+
 | Column | Type | Null | Default | PK |
 | --- | --- | --- | --- | --- |
 | `id` | INTEGER | no |  | 1 |
@@ -121,6 +139,11 @@ Checks:
 
 ## list
 
+Go types:
+
+- `incident.staleList` (internal/incident): staleList is a list that stopped updating.
+- `lists.row` (internal/lists): row is a list as it is stored.
+
 | Column | Type | Null | Default | PK |
 | --- | --- | --- | --- | --- |
 | `id` | INTEGER | no |  | 1 |
@@ -145,6 +168,11 @@ Checks:
 - `CHECK (stale_notified IN (0, 1))`
 
 ## query
+
+Go types:
+
+- `httpapi.lookupEntry` (internal/httpapi): lookupEntry is a query that belongs to an incident.
+- `httpapi.queryBody` (internal/httpapi): queryBody is one entry of the query log.
 
 | Column | Type | Null | Default | PK |
 | --- | --- | --- | --- | --- |
@@ -207,6 +235,30 @@ Checks:
 | --- | --- | --- | --- | --- |
 | `key` | TEXT | no |  | 1 |
 | `value` | TEXT | no |  |  |
+
+## Types not stored as rows
+
+### httpapi.topBlocked
+
+In `internal/httpapi`. topBlocked is one of the names blocked most, counted from the query log.
+
+| Field | Type | Doc |
+| --- | --- | --- |
+| `Name` | `string` |  |
+| `Class` | `string` |  |
+| `Count` | `int64` |  |
+
+### httpapi.topDevice
+
+In `internal/httpapi`. topDevice is one of the devices that ask most, counted from the query log.
+
+| Field | Type | Doc |
+| --- | --- | --- |
+| `ID` | `int64` |  |
+| `Name` | `string` |  |
+| `IP` | `string` |  |
+| `Queries` | `int64` |  |
+| `Blocked` | `int64` |  |
 
 ## Diagram
 

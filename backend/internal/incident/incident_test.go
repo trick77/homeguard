@@ -215,7 +215,7 @@ func TestThreatNotifiesEveryChannelOnce(t *testing.T) {
 	}
 	f.count(1, `SELECT count(*) FROM incident WHERE device_id = 1 AND indicator = 'bad.example' AND list_id = 3
 		AND class = 'threat' AND state = 'open' AND count = 1 AND notified_at = ?`, t0.UnixMilli())
-	f.count(2, `SELECT count(*) FROM delivery WHERE state = 'sent' AND sent_at = ?`, t0.UnixMilli())
+	f.count(2, `SELECT count(*) FROM delivery WHERE state = 'sent' AND attempts = 1 AND sent_at = ?`, t0.UnixMilli())
 
 	// A device without a name goes by its address, an event without a rule by the asked name.
 	f.Record(event.Event{Client: tv, Name: "worse.example", Result: event.ThreatBlocked})
@@ -280,6 +280,7 @@ func TestFailingChannelIsRetriedAlone(t *testing.T) {
 	delete(f.fail, urlB)
 	f.deliver()
 	f.wantSent(1, 1)
+	f.count(1, `SELECT count(*) FROM delivery WHERE channel_id = ? AND state = 'sent' AND attempts = 2`, b.ID)
 	f.count(1, `SELECT count(*) FROM channel WHERE id = ? AND last_result = 'ok' AND last_error = '' AND last_at = ?`,
 		b.ID, f.now.UnixMilli())
 	f.now = t0.Add(48 * time.Hour)

@@ -266,11 +266,6 @@ func (t *Tracker) checkStale(ctx context.Context, now time.Time) error {
 	return err
 }
 
-type staleList struct {
-	id, updated int64
-	url         string
-}
-
 func staleLists(ctx context.Context, tx *sql.Tx, cutoff int64) ([]staleList, error) {
 	rows, err := tx.QueryContext(ctx, `SELECT id, url, updated_at FROM list
 		WHERE enabled = 1 AND stale_notified = 0 AND updated_at < ? ORDER BY id`, cutoff)

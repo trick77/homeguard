@@ -7,7 +7,6 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/miekg/dns"
 
@@ -15,23 +14,6 @@ import (
 )
 
 const queriesPerPage = 100
-
-type queryBody struct {
-	ID         int64     `json:"id"`
-	TS         time.Time `json:"ts"`
-	DeviceID   int64     `json:"deviceId"` // 0 for unknown
-	DeviceName string    `json:"deviceName"`
-	ClientIP   string    `json:"clientIp"`
-	Name       string    `json:"name"`
-	Qtype      string    `json:"qtype"`
-	Result     string    `json:"result"`
-	Cached     bool      `json:"cached"`
-	Rcode      string    `json:"rcode"`
-	List       string    `json:"list"`
-	Rule       string    `json:"rule"`
-	AnswerIP   string    `json:"answerIp"`
-	DurationMS int64     `json:"durationMs"`
-}
 
 type queriesBody struct {
 	Queries []queryBody `json:"queries"`

@@ -32,7 +32,9 @@ func newBox(key []byte) (box, error) {
 }
 
 // seal returns nonce||ciphertext.
-func (b box) seal(s string) []byte { return b.aead.Seal(nil, nil, []byte(s), nil) }
+func (b box) seal(s string) []byte {
+	return b.aead.Seal(nil, nil, []byte(s), nil) //nolint:gosec // no fixed nonce: this AEAD draws a random one itself
+}
 
 func (b box) open(enc []byte) (string, error) {
 	plain, err := b.aead.Open(nil, nil, enc, nil)

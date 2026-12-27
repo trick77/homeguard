@@ -473,3 +473,69 @@ func TestFilter_concurrentUse(t *testing.T) {
 	f.SetLists(ads(b.URL))
 	waittest.For(t, "the list left over", func() bool { return f.Match("b.example").Blocked })
 }
+
+func stored(t *testing.T, f *Filter, url string) bool {
+	t.Helper()
+	_, err := os.Stat(f.path(url))
+	if err != nil && !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+	return err == nil
+}
+
+func TestForget(t *testing.T) {
+	s := newServer(t, "||ads.example^")
+	var logged bytes.Buffer
+	o := options(t)
+	o.Log = slog.New(slog.NewTextHandler(&logged, nil))
+	f := newFilter(o, s.URL+"/gone", s.URL+"/kept")
+	if !updateAll(t, f) {
+		t.Fatal("update failed")
+	}
+	f.Forget(s.URL + "/gone")
+	if !stored(t, f, s.URL+"/gone") {
+		t.Fatal("the copy of a list in use is deleted")
+	}
+	f.SetLists(ads(s.URL + "/kept"))
+	logged.Reset()
+	for range 2 { // the second finds nothing to delete
+		f.Forget(s.URL + "/gone")
+	}
+	if stored(t, f, s.URL+"/gone") || !stored(t, f, s.URL+"/kept") {
+		t.Error("want only the removed list's copy deleted")
+	}
+	if logged.Len() > 0 {
+		t.Errorf("logged %s", &logged)
+	}
+
+	// A directory that is not empty cannot be removed like a file.
+	if err := os.MkdirAll(f.path(s.URL+"/SECRET/x.txt")+"/x", 0o750); err != nil {
+		t.Fatal(err)
+	}
+	f.Forget(s.URL + "/SECRET/x.txt")
+	if !strings.Contains(logged.String(), "not deleted") || strings.Contains(logged.String(), "SECRET") {
+		t.Errorf("logged %q", &logged)
+	}
+}
+
+// The list goes while its download is on the way, which then still ends well: the copy must not come back.
+func TestForget_duringTheDownload(t *testing.T) {
+	const url = "http://lists.example/a"
+	var f *Filter
+	o := options(t)
+	o.Client = &http.Client{Transport: roundTrip(func(*http.Request) (*http.Response, error) {
+		f.SetLists(nil)
+		f.Forget(url)
+		rec := httptest.NewRecorder()
+		_, _ = rec.WriteString("||ads.example^")
+		return rec.Result(), nil
+	})}
+	f = newFilter(o, url)
+	l := f.lists[0]
+	if set, err := f.download(t.Context(), *l); err != nil || set.Rules() != 1 {
+		t.Fatalf("download = %v, %v", set, err)
+	}
+	if stored(t, f, url) {
+		t.Error("the copy of a removed list came back")
+	}
+}
