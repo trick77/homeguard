@@ -220,6 +220,10 @@ Checks:
 
 ## model_usage
 
+Go types:
+
+- `llm.usage` (internal/llm): usage is what the models used on a day, both together.
+
 | Column | Type | Null | Default | PK |
 | --- | --- | --- | --- | --- |
 | `day` | INTEGER | no |  | 1 |
@@ -377,6 +381,10 @@ Checks:
 
 ## summary
 
+Go types:
+
+- `httpapi.summaryBody` (internal/httpapi): summaryBody is what happened in a week.
+
 | Column | Type | Null | Default | PK |
 | --- | --- | --- | --- | --- |
 | `week` | INTEGER | no |  | 1 |
@@ -385,6 +393,10 @@ Checks:
 | `created_at` | INTEGER | no |  |  |
 
 ## verdict
+
+Go types:
+
+- `llm.cached` (internal/llm): cached is a verdict given before.
 
 | Column | Type | Null | Default | PK |
 | --- | --- | --- | --- | --- |
