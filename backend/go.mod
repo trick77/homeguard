@@ -8,6 +8,7 @@ require (
 	github.com/trick77/ship/kit v0.28.4
 	github.com/trick77/ship/kit/auth v0.4.10
 	github.com/trick77/toolkit v0.22.2
+	golang.org/x/net v0.65.0
 )
 
 require (
@@ -19,7 +20,6 @@ require (
 	github.com/ncruces/julianday v1.0.0 // indirect
 	github.com/nicholas-fedor/shoutrrr v0.27.0 // indirect
 	golang.org/x/crypto v0.62.0 // indirect
-	golang.org/x/net v0.65.0 // indirect
 	golang.org/x/oauth2 v0.38.0 // indirect
 	golang.org/x/sys v0.51.0 // indirect
 	golang.org/x/term v0.49.0 // indirect

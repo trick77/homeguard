@@ -1,0 +1,251 @@
+// Package behaviour notices when a device does what it never did before.
+package behaviour
+
+import (
+	"container/list"
+	"math"
+	"slices"
+	"time"
+	"unicode/utf8"
+)
+
+// How far back the detectors look.
+const (
+	NXBurstWindow    = 10 * time.Minute
+	LookupDataWindow = time.Hour
+	EscalationWindow = 24 * time.Hour
+)
+
+// windowCap bounds the keys a Window holds, far above every threshold.
+const windowCap = 4096
+
+// Level is how readily a signal is raised.
+type Level string
+
+// The levels, from the fewest signals to the most.
+const (
+	Low    Level = "low"
+	Normal Level = "normal"
+	High   Level = "high"
+)
+
+// ParseLevel returns the level named s, false for an unknown one.
+func ParseLevel(s string) (Level, bool) {
+	l := Level(s)
+	return l, l == Low || l == Normal || l == High
+}
+
+// Thresholds holds the limits of every detector at one level. All of them are inclusive but YoungAge.
+type Thresholds struct {
+	// QuietPerDay is the most new domains on any day a quiet device has.
+	QuietPerDay int
+
+	BeaconQueries     int
+	BeaconVariation   float64 // most coefficient of variation of the intervals
+	BeaconSpan        time.Duration
+	BeaconMinInterval time.Duration // of the median
+	BeaconMaxInterval time.Duration
+	BeaconMerge       time.Duration // queries this close to the previous kept one are the same call
+
+	NXDomains   int // distinct domains within NXBurstWindow
+	LookupNames int // distinct names within LookupDataWindow
+
+	// YoungAge is the age from which a domain is no longer young.
+	YoungAge time.Duration
+
+	EscalateSignals  int
+	EscalateDistinct bool // count kinds, not signals
+}
+
+// For returns the thresholds of a level, those of Normal for an unknown one.
+func For(l Level) Thresholds {
+	const day = 24 * time.Hour
+	t := Thresholds{
+		QuietPerDay:       3,
+		BeaconQueries:     12,
+		BeaconVariation:   0.10,
+		BeaconSpan:        2 * time.Hour,
+		BeaconMinInterval: 30 * time.Second,
+		BeaconMaxInterval: time.Hour,
+		BeaconMerge:       2 * time.Second,
+		NXDomains:         30,
+		LookupNames:       40,
+		YoungAge:          30 * day,
+		EscalateSignals:   2,
+		EscalateDistinct:  true,
+	}
+	switch l {
+	case Low:
+		t.QuietPerDay = 1
+		t.BeaconQueries, t.BeaconVariation = 24, 0.05
+		t.NXDomains, t.LookupNames = 60, 100
+		t.YoungAge = 14 * day
+		t.EscalateSignals = 3
+	case High:
+		t.QuietPerDay = 8
+		t.BeaconQueries, t.BeaconVariation = 8, 0.20
+		t.NXDomains, t.LookupNames = 15, 15
+		t.YoungAge = 90 * day
+		t.EscalateDistinct = false
+	}
+	return t
+}
+
+// Quiet says whether a device rarely asks for something new, given its number of new domains on each recent day. Only
+// then is a new destination worth a signal: on a busy device it is everyday life.
+func Quiet(newPerDay []int, t Thresholds) bool {
+	for _, n := range newPerDay {
+		if n > t.QuietPerDay {
+			return false
+		}
+	}
+	return true
+}
+
+// BeaconResult describes a regular call to one domain.
+type BeaconResult struct {
+	Count    int           // calls, merged queries counted once
+	Interval time.Duration // median
+	Span     time.Duration // first call to last
+}
+
+// Beacon says whether queries for one domain come at nearly equal intervals, as a program calling home does. The times
+// need no order and are left as they are.
+func Beacon(times []time.Time, t Thresholds) (BeaconResult, bool) {
+	sorted := slices.SortedFunc(slices.Values(times), time.Time.Compare)
+	var calls []time.Time
+	for _, at := range sorted {
+		if len(calls) == 0 || at.Sub(calls[len(calls)-1]) > t.BeaconMerge {
+			calls = append(calls, at)
+		}
+	}
+	if len(calls) < max(t.BeaconQueries, 2) {
+		return BeaconResult{}, false
+	}
+	span := calls[len(calls)-1].Sub(calls[0])
+	intervals := make([]time.Duration, len(calls)-1)
+	for i := range intervals {
+		intervals[i] = calls[i+1].Sub(calls[i])
+	}
+	mean := span.Seconds() / float64(len(intervals))
+	var squares float64
+	for _, d := range intervals {
+		off := d.Seconds() - mean
+		squares += off * off
+	}
+	variation := math.Sqrt(squares/float64(len(intervals))) / mean
+
+	slices.Sort(intervals)
+	mid := len(intervals) / 2
+	median := intervals[mid]
+	if len(intervals)%2 == 0 {
+		median = (intervals[mid-1] + intervals[mid]) / 2
+	}
+	if span < t.BeaconSpan || variation > t.BeaconVariation ||
+		median < t.BeaconMinInterval || median > t.BeaconMaxInterval {
+		return BeaconResult{}, false
+	}
+	return BeaconResult{Count: len(calls), Interval: median, Span: span}, true
+}
+
+// NXBurst says whether that many distinct domains that do not exist, asked for within NXBurstWindow, are a burst.
+func NXBurst(distinct int, t Thresholds) bool { return distinct >= t.NXDomains }
+
+// LookupData says whether that many distinct names under one domain that pass DataLabel, asked for within
+// LookupDataWindow, carry data out.
+func LookupData(distinct int, t Thresholds) bool { return distinct >= t.LookupNames }
+
+// DataLabel says whether the part of name before its registrable domain is long and random enough to be encoded data.
+// Long readable names pass as well: only many distinct ones mean something.
+func DataLabel(name, registrable string) bool {
+	const (
+		minLength  = 24
+		minEntropy = 3.5
+	)
+	p := Prefix(name, registrable)
+	return utf8.RuneCountInString(p) >= minLength && Entropy(p) >= minEntropy
+}
+
+// Young says whether a domain was registered only recently. A date in the future is a mistake, not a young domain.
+func Young(registered, now time.Time, t Thresholds) bool {
+	return !registered.After(now) && now.Sub(registered) < t.YoungAge
+}
+
+// Escalates says whether the signals of one device within EscalationWindow, one kind per signal, add up to an incident.
+func Escalates(kinds []string, t Thresholds) bool {
+	if !t.EscalateDistinct {
+		return len(kinds) >= t.EscalateSignals
+	}
+	distinct := map[string]struct{}{}
+	for _, k := range kinds {
+		distinct[k] = struct{}{}
+	}
+	return len(distinct) >= t.EscalateSignals
+}
+
+// Window counts the distinct keys seen within a duration, measured back from the newest event. It holds at most
+// windowCap keys: beyond that the oldest goes, and the count stays at the cap. Not safe for concurrent use.
+type Window struct {
+	d     time.Duration
+	order *list.List // of seen, oldest first
+	byKey map[string]*list.Element
+}
+
+type seen struct {
+	key string
+	at  time.Time
+}
+
+// NewWindow returns an empty window of the given length.
+func NewWindow(d time.Duration) *Window {
+	return &Window{d: d, order: list.New(), byKey: map[string]*list.Element{}}
+}
+
+// Add records key and returns how many distinct keys the window holds now. Events may come late; one older than the
+// window changes nothing.
+func (w *Window) Add(key string, at time.Time) (distinct int) {
+	if old, ok := w.byKey[key]; ok {
+		if !at.After(old.Value.(seen).at) {
+			return w.order.Len()
+		}
+		w.order.Remove(old)
+	}
+	// Late events are only slightly late, so the place is near the end.
+	after := w.order.Back()
+	for after != nil && after.Value.(seen).at.After(at) {
+		after = after.Prev()
+	}
+	if after == nil {
+		w.byKey[key] = w.order.PushFront(seen{key, at})
+	} else {
+		w.byKey[key] = w.order.InsertAfter(seen{key, at}, after)
+	}
+	newest := w.Newest()
+	for {
+		front := w.order.Front()
+		oldest := front.Value.(seen)
+		if w.order.Len() <= windowCap && newest.Sub(oldest.at) <= w.d {
+			return w.order.Len()
+		}
+		w.order.Remove(front)
+		delete(w.byKey, oldest.key)
+	}
+}
+
+// Newest returns the time of the newest event, zero for an empty window. One older than the window's length holds
+// nothing of use and can be dropped.
+func (w *Window) Newest() time.Time {
+	if back := w.order.Back(); back != nil {
+		return back.Value.(seen).at
+	}
+	return time.Time{}
+}
+
+// Recent returns up to n keys, the newest first.
+func (w *Window) Recent(n int) []string {
+	var keys []string
+	for e := w.order.Back(); e != nil && len(keys) < n; e = e.Prev() {
+		keys = append(keys, e.Value.(seen).key)
+	}
+	return keys
+}
