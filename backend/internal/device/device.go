@@ -246,8 +246,10 @@ func merge(ctx context.Context, tx *sql.Tx, from, to int64) (merged bool, err er
 			FROM device_domain f WHERE device_domain.device_id = ?2 AND f.device_id = ?1
 			AND f.domain = device_domain.domain`,
 		`UPDATE OR IGNORE device_domain SET device_id = ?2 WHERE device_id = ?1`,
+		// digested_at too, or the next digest tells of the signal again.
 		`UPDATE signal SET count = signal.count + f.count, first_seen = min(signal.first_seen, f.first_seen),
-			last_seen = max(signal.last_seen, f.last_seen)
+			last_seen = max(signal.last_seen, f.last_seen),
+			digested_at = nullif(max(coalesce(signal.digested_at, 0), coalesce(f.digested_at, 0)), 0)
 			FROM signal f WHERE signal.device_id = ?2 AND signal.state = 'open'
 			AND f.device_id = ?1 AND f.state = 'open' AND f.kind = signal.kind AND f.subject = signal.subject`,
 		`UPDATE OR IGNORE signal SET device_id = ?2 WHERE device_id = ?1`,

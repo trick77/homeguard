@@ -68,6 +68,7 @@ Checks:
 
 Go types:
 
+- `behaviour.learningRow` (internal/behaviour): learningRow is how far a device's profile is, as stored.
 - `device.entry` (internal/device): entry is what the database is known to hold for an address.
 - `httpapi.deviceBody` (internal/httpapi): deviceBody is a device as the API lists it.
 - `httpapi.learningBody` (internal/httpapi): learningBody is how far a device's profile is.

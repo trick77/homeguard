@@ -110,7 +110,8 @@ func (a api) overview(w http.ResponseWriter, r *http.Request) error {
 		unanswered > 0)
 
 	var (
-		names, nameDevices int // open incidents of kind list, and their devices
+		open, openDevices  int // open incidents, and their devices
+		names, nameDevices int // those of kind list
 		unusual            int // devices with an open incident of kind behaviour
 		lastThreat         sql.NullInt64
 	)
@@ -121,10 +122,10 @@ func (a api) overview(w http.ResponseWriter, r *http.Request) error {
 		count(DISTINCT device_id) FILTER (WHERE state = ?1 AND kind = ?2),
 		count(DISTINCT device_id) FILTER (WHERE state = ?1 AND kind = ?3), max(last_seen) FROM incident`,
 		store.IncidentOpen, store.IncidentKindList, store.IncidentKindBehaviour).
-		Scan(&b.OpenIncidentCount, &b.OpenDeviceCount, &names, &nameDevices, &unusual, &lastThreat); err != nil {
+		Scan(&open, &openDevices, &names, &nameDevices, &unusual, &lastThreat); err != nil {
 		return fmt.Errorf("count incidents: %w", err)
 	}
-	b.LastThreatAt = nullTime(lastThreat)
+	b.OpenIncidentCount, b.OpenDeviceCount, b.LastThreatAt = open, openDevices, nullTime(lastThreat)
 	if err := a.readBehaviour(ctx, &b, now); err != nil {
 		return err
 	}
@@ -146,10 +147,12 @@ func (a api) overview(w http.ResponseWriter, r *http.Request) error {
 
 // readBehaviour fills in the open signals and how many devices are watched.
 func (a api) readBehaviour(ctx context.Context, b *overviewBody, now time.Time) error {
+	var signals, signalDevices, learning, watched int
 	if err := a.DB.QueryRowContext(ctx, `SELECT count(*), count(DISTINCT device_id) FROM signal WHERE state = ?`,
-		store.SignalOpen).Scan(&b.OpenSignalCount, &b.SignalDeviceCount); err != nil {
+		store.SignalOpen).Scan(&signals, &signalDevices); err != nil {
 		return fmt.Errorf("count signals: %w", err)
 	}
+	b.OpenSignalCount, b.SignalDeviceCount = signals, signalDevices
 	latest, err := a.readSignals(ctx, 1, "s.state = ?", store.SignalOpen)
 	if err != nil {
 		return err
@@ -158,9 +161,10 @@ func (a api) readBehaviour(ctx context.Context, b *overviewBody, now time.Time) 
 		b.LatestSignal = &latest[0]
 	}
 	if err := a.DB.QueryRowContext(ctx, `SELECT count(*) - count(learned_at), count(learned_at) FROM device
-		WHERE last_seen >= ?`, now.Add(-deviceAge).UnixMilli()).Scan(&b.LearningDevices, &b.WatchedDevices); err != nil {
+		WHERE last_seen >= ?`, now.Add(-deviceAge).UnixMilli()).Scan(&learning, &watched); err != nil {
 		return fmt.Errorf("count devices: %w", err)
 	}
+	b.LearningDevices, b.WatchedDevices = learning, watched
 	return nil
 }
 
@@ -304,6 +308,8 @@ func behaviourCheck(b overviewBody, incidentDevices int) checkBody {
 			counted(b.SignalDeviceCount, "device")
 	case b.WatchedDevices+b.LearningDevices == 0:
 		c.State, c.Text = "ok", "Behaviour: no device seen yet"
+	case b.WatchedDevices == 0:
+		c.State, c.Text = "ok", "Behaviour: "+counted(b.LearningDevices, "device")+" still learning"
 	default:
 		c.State, c.Text = "ok", "Behaviour: watching "+counted(b.WatchedDevices, "device")
 		if b.LearningDevices > 0 {

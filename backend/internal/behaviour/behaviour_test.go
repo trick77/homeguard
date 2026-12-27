@@ -259,7 +259,7 @@ func (r *rig) knows(device int, first time.Time, domains ...string) {
 }
 
 func TestLearning(t *testing.T) {
-	inBubble(t, func(t *testing.T, r *rig) {
+	inBubble(t, func(_ *testing.T, r *rig) {
 		r.start()
 		today := time.Now()
 		for d := range 7 {
@@ -324,7 +324,7 @@ func TestSignals(t *testing.T) {
 			})
 		})
 		t.Run(c.name+" not looked at", func(t *testing.T) {
-			inBubble(t, func(t *testing.T, r *rig) {
+			inBubble(t, func(_ *testing.T, r *rig) {
 				r.start()
 				for _, ev := range c.events(time.Now()) {
 					blocked, local := ev, ev
@@ -358,7 +358,7 @@ func TestReason(t *testing.T) {
 }
 
 func TestNewDestination_onlyForQuietDevices(t *testing.T) {
-	inBubble(t, func(t *testing.T, r *rig) {
+	inBubble(t, func(_ *testing.T, r *rig) {
 		now := time.Now()
 		r.knows(1, now.Add(-7*day), "a.com", "b.com", "c.com", "d.com") // four on one day
 		r.knows(2, now.Add(-8*day), "e.com", "f.com", "g.com", "h.com") // too long ago to matter
@@ -373,7 +373,7 @@ func TestNewDestination_onlyForQuietDevices(t *testing.T) {
 }
 
 func TestBeacon_onlyForNewDomains(t *testing.T) {
-	inBubble(t, func(t *testing.T, r *rig) {
+	inBubble(t, func(_ *testing.T, r *rig) {
 		now := time.Now()
 		r.knows(1, now.Add(-8*day), "old.com")
 		r.knows(1, now.Add(-day), "shared.com")
@@ -407,7 +407,7 @@ func TestMemoryIsBounded(t *testing.T) {
 }
 
 func TestBackfill(t *testing.T) {
-	inBubble(t, func(t *testing.T, r *rig) {
+	inBubble(t, func(_ *testing.T, r *rig) {
 		r.exec(`DELETE FROM setting`)
 		r.exec(`UPDATE device SET learned_at = NULL, active_days = 0`)
 		now := time.Now()
@@ -444,7 +444,7 @@ func TestBackfill(t *testing.T) {
 }
 
 func TestBackfill_chunks(t *testing.T) {
-	inBubble(t, func(t *testing.T, r *rig) {
+	inBubble(t, func(_ *testing.T, r *rig) {
 		r.exec(`DELETE FROM setting`)
 		r.exec(`WITH RECURSIVE n (i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?)
 			INSERT INTO query (ts, device_id, client_ip, name, qtype, result, cached, rcode, duration_ms)
@@ -862,7 +862,7 @@ func TestUnknownDevice(t *testing.T) {
 }
 
 func TestPrune(t *testing.T) {
-	inBubble(t, func(t *testing.T, r *rig) {
+	inBubble(t, func(_ *testing.T, r *rig) {
 		now := time.Now()
 		ago := func(d time.Duration) int64 { return now.Add(-d).UnixMilli() }
 		r.exec(`INSERT INTO signal (id, device_id, kind, subject, state, first_seen, last_seen, closed_at) VALUES

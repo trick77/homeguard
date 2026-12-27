@@ -253,6 +253,35 @@ func TestMergeKeepsTheLearningState(t *testing.T) {
 	}
 }
 
+func TestMergeKeepsTheDigest(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		known, ghost any // digested_at
+		want         string
+	}{
+		{"neither", nil, nil, "-"},
+		{"known", 5, nil, "5"},
+		{"ghost", nil, 5, "5"},
+		{"known later", 7, 5, "7"},
+		{"ghost later", 5, 7, "7"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t)
+			f.macs[ip1] = macA
+			known, ghost := f.resolve(ip1, t0), f.resolve(ip2, t0)
+			f.exec(`INSERT INTO signal (device_id, kind, subject, state, count, first_seen, last_seen, digested_at) VALUES
+				(?1, 'beacon', 'both.example', 'open', 1, 1, 1, ?3),
+				(?2, 'beacon', 'both.example', 'open', 1, 1, 1, ?4)`, known, ghost, tc.known, tc.ghost)
+			f.macs[ip2] = macA
+			f.resolve(ip2, t0)
+			f.wantDevices(1)
+			if got := query[string](f, `SELECT group_concat(coalesce(digested_at, '-'), ', ') FROM signal`); got != tc.want {
+				t.Errorf("digested_at = %s, want %s", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestMergedIsTold(t *testing.T) {
 	f := newFixture(t)
 	var told [][2]int64
