@@ -1,5 +1,5 @@
-// Package incident turns threat-blocked queries into incidents, one per device and name, and notifies the configured
-// channels about them. Ads never raise one.
+// Package incident turns threat-blocked queries into incidents, one per device and name, and a device's suspicious
+// behaviour into one per device, and notifies the configured channels about them. Ads never raise one.
 package incident
 
 import (
@@ -44,6 +44,9 @@ var retryPauses = []time.Duration{250 * time.Millisecond, time.Second, 3 * time.
 
 // ErrNotFound is an incident, device or channel that does not exist.
 var ErrNotFound = errors.New("not found")
+
+// ErrNoIndicator is the answer to allowing a behaviour incident: it is about no name that a rule could allow.
+var ErrNoIndicator = errors.New("incident has no name to allow")
 
 // Options configures a Tracker.
 type Options struct {
@@ -243,51 +246,75 @@ func (t *Tracker) handle(ctx context.Context, e event.Event, now time.Time) erro
 			indicator, store.ActionAllow).Scan(&allowed); err != nil || allowed {
 			return err
 		}
-		var id int64
-		if err := tx.QueryRowContext(ctx, `INSERT INTO incident (device_id, indicator, list_id, class, state, count, first_seen, last_seen)
-			VALUES (?1, ?2, ?3, ?4, ?5, 1, ?6, ?6)
-			ON CONFLICT (device_id, indicator) WHERE state = 'open'
-			DO UPDATE SET count = count + 1, last_seen = max(last_seen, excluded.last_seen)
-			RETURNING id`,
-			deviceID, indicator, sql.NullInt64{Int64: e.ListID, Valid: e.ListID != 0}, store.ClassThreat,
-			store.IncidentOpen, at.UnixMilli()).Scan(&id); err != nil {
-			return err
-		}
-		var (
-			name            string
-			muted, notified sql.NullInt64
-		)
-		if err := tx.QueryRowContext(ctx, `SELECT name, muted_until,
-			(SELECT max(notified_at) FROM incident WHERE device_id = device.id AND indicator = ?)
-			FROM device WHERE id = ?`, indicator, deviceID).Scan(&name, &muted, &notified); err != nil {
-			return err
-		}
-		if muted.Valid && muted.Int64 > now.UnixMilli() {
-			return nil
-		}
-		// Abs: after the clock was set back, a time far in the future must not silence the device until then.
-		if notified.Valid && now.Sub(time.UnixMilli(notified.Int64)).Abs() < renotifyAfter {
-			return nil
-		}
-		// Devices choose their names themselves, and the asked name is the attacker's.
-		device := notify.Plain(name, maxDeviceText)
-		if device == "" {
-			device = e.Client.String()
-		}
-		queued, err = queueDeliveries(ctx, tx, store.DeliveryIncident, id,
-			"Threat blocked on "+device,
-			fmt.Sprintf("%s asked for %s at %s. The name is on a threat list and was blocked.",
-				device, notify.Plain(e.Name, maxNameText), at.Local().Format(timeFormat)), now)
-		if err != nil || queued == 0 {
-			return err
-		}
-		_, err = tx.ExecContext(ctx, `UPDATE incident SET notified_at = ? WHERE id = ?`, now.UnixMilli(), id)
+		_, queued, err = trackHit(ctx, tx, hit{
+			deviceID: deviceID, kind: store.IncidentKindList, indicator: indicator, listID: e.ListID, at: at,
+		}, now, func(name string) (string, string) {
+			// Devices choose their names themselves, and the asked name is the attacker's.
+			device := notify.Plain(name, maxDeviceText)
+			if device == "" {
+				device = e.Client.String()
+			}
+			return "Threat blocked on " + device,
+				fmt.Sprintf("%s asked for %s at %s. The name is on a threat list and was blocked.",
+					device, notify.Plain(e.Name, maxNameText), at.Local().Format(timeFormat))
+		})
 		return err
 	})
 	if err == nil && queued > 0 {
 		t.wakeDelivery()
 	}
 	return err
+}
+
+// hit is one thing to count on an incident.
+type hit struct {
+	deviceID        int64
+	kind, indicator string
+	listID          int64 // 0 is none
+	at              time.Time
+}
+
+// trackHit counts h on the open incident of its device and indicator, or opens one, and queues the notification that
+// message makes from the device's stored name, unless the device is muted or was notified about the indicator lately.
+// It returns the incident and the number of queued deliveries: the caller wakes the delivery loop after the commit.
+func trackHit(ctx context.Context, tx *sql.Tx, h hit, now time.Time, message func(name string) (title, body string)) (id, queued int64, err error) {
+	var (
+		name            string
+		muted, notified sql.NullInt64
+	)
+	err = tx.QueryRowContext(ctx, `SELECT name, muted_until,
+		(SELECT max(notified_at) FROM incident WHERE device_id = device.id AND indicator = ?)
+		FROM device WHERE id = ?`, h.indicator, h.deviceID).Scan(&name, &muted, &notified)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, 0, ErrNotFound
+	}
+	if err != nil {
+		return 0, 0, err
+	}
+	if err := tx.QueryRowContext(ctx, `INSERT INTO incident
+		(device_id, kind, indicator, list_id, class, state, count, first_seen, last_seen)
+		VALUES (?1, ?2, ?3, ?4, ?5, ?6, 1, ?7, ?7)
+		ON CONFLICT (device_id, indicator) WHERE state = 'open'
+		DO UPDATE SET count = count + 1, last_seen = max(last_seen, excluded.last_seen)
+		RETURNING id`,
+		h.deviceID, h.kind, h.indicator, sql.NullInt64{Int64: h.listID, Valid: h.listID != 0}, store.ClassThreat,
+		store.IncidentOpen, h.at.UnixMilli()).Scan(&id); err != nil {
+		return 0, 0, err
+	}
+	if muted.Valid && muted.Int64 > now.UnixMilli() {
+		return id, 0, nil
+	}
+	// Abs: after the clock was set back, a time far in the future must not silence the device until then.
+	if notified.Valid && now.Sub(time.UnixMilli(notified.Int64)).Abs() < renotifyAfter {
+		return id, 0, nil
+	}
+	title, body := message(name)
+	queued, err = queueDeliveries(ctx, tx, store.DeliveryIncident, id, title, body, now)
+	if err != nil || queued == 0 {
+		return id, 0, err
+	}
+	_, err = tx.ExecContext(ctx, `UPDATE incident SET notified_at = ? WHERE id = ?`, now.UnixMilli(), id)
+	return id, queued, err
 }
 
 // staleAge is the age at which a list counts as stale: with a day to spare after the next download was due.
@@ -380,16 +407,20 @@ func dropDeliveries(ctx context.Context, tx *sql.Tx, why string, id, indicator, 
 	return err
 }
 
-// Allow writes an allow rule for an incident's indicator and closes the open incidents about it on every device.
+// Allow writes an allow rule for an incident's indicator and closes the open incidents about it on every device. A
+// behaviour incident is ErrNoIndicator.
 func (t *Tracker) Allow(ctx context.Context, id int64) error {
 	err := t.tx(ctx, "allow incident", func(tx *sql.Tx) error {
-		var indicator string
-		err := tx.QueryRowContext(ctx, `SELECT indicator FROM incident WHERE id = ?`, id).Scan(&indicator)
+		var kind, indicator string
+		err := tx.QueryRowContext(ctx, `SELECT kind, indicator FROM incident WHERE id = ?`, id).Scan(&kind, &indicator)
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrNotFound
 		}
 		if err != nil {
 			return err
+		}
+		if kind == store.IncidentKindBehaviour {
+			return ErrNoIndicator
 		}
 		if _, err := tx.ExecContext(ctx, `INSERT INTO rule (domain, action) VALUES (?, ?)
 			ON CONFLICT (domain) DO UPDATE SET action = excluded.action`, indicator, store.ActionAllow); err != nil {

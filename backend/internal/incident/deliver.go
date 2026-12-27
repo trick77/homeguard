@@ -110,7 +110,7 @@ func (t *Tracker) deliverNext(ctx context.Context, now time.Time) (bool, error) 
 		return false, fmt.Errorf("read due delivery: %w", err)
 	}
 	severity := notify.High
-	if d.kind == store.DeliveryStaleList {
+	if d.kind == store.DeliveryStaleList || d.kind == store.DeliveryDigest {
 		severity = notify.Normal
 	}
 	err = t.send(ctx, d.enc, notify.Message{Title: d.title, Body: d.body, Severity: severity})
