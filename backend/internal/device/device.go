@@ -221,10 +221,13 @@ func merge(ctx context.Context, tx *sql.Tx, from, to int64) (merged bool, err er
 	}
 	for _, q := range []string{
 		// Only one incident per name may be open: the older device's takes in the other. notified_at too, or the next
-		// hit sends the same message again.
+		// hit sends the same message again; notified_passed tells what that message said, so it comes from the same side.
 		`UPDATE incident SET count = incident.count + f.count, first_seen = min(incident.first_seen, f.first_seen),
 			last_seen = max(incident.last_seen, f.last_seen),
+			passed_at = nullif(max(coalesce(incident.passed_at, 0), coalesce(f.passed_at, 0)), 0),
 			notified_at = nullif(max(coalesce(incident.notified_at, 0), coalesce(f.notified_at, 0)), 0),
+			notified_passed = iif(coalesce(f.notified_at, 0) > coalesce(incident.notified_at, 0),
+				f.notified_passed, incident.notified_passed),
 			explanation = coalesce(incident.explanation, f.explanation)
 			FROM incident f WHERE incident.device_id = ?2 AND incident.state = 'open'
 			AND f.device_id = ?1 AND f.state = 'open' AND f.indicator = incident.indicator`,

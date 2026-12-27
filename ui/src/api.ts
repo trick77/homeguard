@@ -400,6 +400,11 @@ export interface DomainLookup {
   class: "" | ListClass;
   /** The owner's answers, which come before all of the above; [] for none. */
   rewrite: string[];
+  /** The verdict on the name in rewrite; null when it holds addresses or nothing. */
+  rewriteTarget: Pick<
+    DomainLookup,
+    "blocked" | "rule" | "source" | "class"
+  > | null;
 }
 
 /** An answer other than 2xx, with the server's message. */

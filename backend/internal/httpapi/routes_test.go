@@ -402,10 +402,24 @@ func TestLookup(t *testing.T) {
 	f.ok(f.lists.SetRules(t.Context(), []string{"good.example"}, []string{"ads.example"}))
 	f.call("POST", "rewrites", `{"domain":"*.ads.example","answer":"2001:db8::1"}`, 201)
 	f.call("POST", "rewrites", `{"domain":"*.ads.example","answer":"192.0.2.1"}`, 201)
+	f.call("POST", "rewrites", `{"domain":"to-bad.example","answer":"bad.example"}`, 201)
+	f.call("POST", "rewrites", `{"domain":"to-own.example","answer":"ads.example"}`, 201)
+	f.call("POST", "rewrites", `{"domain":"to-ok.example","answer":"ok.example"}`, 201)
 	all, err := f.lists.Lists(t.Context())
 	f.ok(err)
 	source := all[len(all)-1].Name
 	for name, want := range map[string]lookupBody{
+		"to-bad.example": {
+			Domain: "to-bad.example", Rewrite: []string{"bad.example"},
+			RewriteTarget: &targetBody{Blocked: true, Rule: "bad.example", Source: source, Class: filter.Threat},
+		},
+		"to-own.example": {
+			Domain: "to-own.example", Rewrite: []string{"ads.example"},
+			RewriteTarget: &targetBody{Blocked: true, Rule: "ads.example", Source: "block"},
+		},
+		"to-ok.example": {
+			Domain: "to-ok.example", Rewrite: []string{"ok.example"}, RewriteTarget: &targetBody{},
+		},
 		"X.Ads.example.": {
 			Domain: "x.ads.example", Blocked: true, Rule: "ads.example", Source: "block",
 			Rewrite: []string{"192.0.2.1", "2001:db8::1"},
@@ -418,7 +432,7 @@ func TestLookup(t *testing.T) {
 			want.Rewrite = []string{}
 		}
 		if got := get[lookupBody](f, "lookup?domain="+name); !reflect.DeepEqual(got, want) {
-			t.Errorf("lookup = %+v, want %+v", got, want)
+			t.Errorf("lookup = %+v with target %+v, want %+v with %+v", got, got.RewriteTarget, want, want.RewriteTarget)
 		}
 	}
 }

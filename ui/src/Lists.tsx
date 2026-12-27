@@ -815,6 +815,7 @@ function AddRewrite({ onDone }: { onDone: () => void }) {
       <Problem of={action} />
       <p className="note">
         A rewritten name answers only what is set here; it wins over every list.
+        A name as the answer is still checked against the lists.
       </p>
     </Panel>
   );
@@ -873,14 +874,18 @@ function verdict({
   rule,
   source,
   rewrite,
+  rewriteTarget,
 }: DomainLookup): string {
-  if (rewrite.length)
-    return `${domain} is rewritten to ${rewrite.join(", ")}. Lists do not apply.`;
-  if (blocked) {
-    // The backend calls the owner's own rules "block".
-    const by = source === "block" ? "your own domains" : source;
-    return `${domain} is blocked by ${by} (rule ${rule})`;
+  // The backend calls the owner's own rules "block".
+  const by = (from: string) => (from === "block" ? "your own domains" : from);
+  if (rewrite.length) {
+    const rewritten = `${domain} is rewritten to ${rewrite.join(", ")}`;
+    if (!rewriteTarget) return `${rewritten}. Lists do not apply.`;
+    return rewriteTarget.blocked
+      ? `${rewritten}, which is blocked by ${by(rewriteTarget.source)} (rule ${rewriteTarget.rule}).`
+      : `${rewritten}, which is not blocked.`;
   }
+  if (blocked) return `${domain} is blocked by ${by(source)} (rule ${rule})`;
   if (!rule) return `${domain} is not on any list.`;
   // An exception of a list; "allow" are the owner's own.
   return source === "allow"

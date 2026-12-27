@@ -379,6 +379,44 @@ func TestMergeKeepsTheExplanation(t *testing.T) {
 	}
 }
 
+func TestMergeKeepsWhatPassedAPause(t *testing.T) {
+	type side struct {
+		passedAt, notifiedAt any
+		notifiedPassed       int
+	}
+	for _, tc := range []struct {
+		name         string
+		known, ghost side
+		want         string // passed_at, notified_at, notified_passed
+	}{
+		{"neither", side{nil, nil, 0}, side{nil, nil, 0}, "- - 0"},
+		{"only known", side{10, 20, 1}, side{nil, nil, 0}, "10 20 1"},
+		{"only ghost", side{nil, nil, 0}, side{10, 20, 1}, "10 20 1"},
+		{"known passed later, ghost told later", side{30, 20, 0}, side{10, 40, 1}, "30 40 1"},
+		{"ghost passed later, known told later", side{10, 40, 1}, side{30, 20, 0}, "30 40 1"},
+		{"known told later that it is blocked", side{10, 40, 0}, side{30, 20, 1}, "30 40 0"},
+		{"ghost told later that it is blocked", side{30, 20, 1}, side{10, 40, 0}, "30 40 0"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t)
+			f.macs[ip1] = macA
+			known, ghost := f.resolve(ip1, t0), f.resolve(ip2, t0)
+			for id, s := range map[int64]side{known: tc.known, ghost: tc.ghost} {
+				f.exec(`INSERT INTO incident (device_id, indicator, class, state, count, first_seen, last_seen,
+					passed_at, notified_at, notified_passed) VALUES (?, 'bad.example', 'threat', 'open', 1, 1, 1, ?, ?, ?)`,
+					id, s.passedAt, s.notifiedAt, s.notifiedPassed)
+			}
+			f.macs[ip2] = macA
+			f.resolve(ip2, t0)
+			f.wantDevices(1)
+			if got := query[string](f, `SELECT group_concat(coalesce(passed_at, '-') || ' ' || coalesce(notified_at, '-')
+				|| ' ' || notified_passed, ', ') FROM incident`); got != tc.want {
+				t.Errorf("incident = %s, want %s", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestMergedIsTold(t *testing.T) {
 	f := newFixture(t)
 	var told [][2]int64

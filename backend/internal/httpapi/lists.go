@@ -1,7 +1,9 @@
 package httpapi
 
 import (
+	"context"
 	"net/http"
+	"net/netip"
 	"time"
 
 	"github.com/trick77/ship/kit/httpx"
@@ -166,6 +168,15 @@ type lookupBody struct {
 	Class   filter.Class `json:"class"`  // "" unless a list blocked it
 	// Rewrite holds the owner's own answers, which come before all of the above.
 	Rewrite []string `json:"rewrite"`
+	// RewriteTarget is the verdict on the name in Rewrite, which the lists still apply to; null without one.
+	RewriteTarget *targetBody `json:"rewriteTarget"`
+}
+
+type targetBody struct { // as in lookupBody
+	Blocked bool         `json:"blocked"`
+	Rule    string       `json:"rule"`
+	Source  string       `json:"source"`
+	Class   filter.Class `json:"class"`
 }
 
 func (a api) lookup(w http.ResponseWriter, r *http.Request) error {
@@ -173,22 +184,42 @@ func (a api) lookup(w http.ResponseWriter, r *http.Request) error {
 	if !filter.ValidName(d) {
 		return badRequest("not a domain")
 	}
-	v := a.Filter.Match(d)
-	b := lookupBody{Domain: d, Blocked: v.Blocked, Rule: v.Rule, Source: v.Source, Rewrite: []string{}}
+	v, err := a.verdict(r.Context(), d)
+	if err != nil {
+		return err
+	}
+	b := lookupBody{
+		Domain: d, Blocked: v.Blocked, Rule: v.Rule, Source: v.Source, Class: v.Class, Rewrite: []string{},
+	}
 	for _, rw := range a.Proxy.LookupRewrite(d) {
 		b.Rewrite = append(b.Rewrite, rw.Answer)
+		if _, err := netip.ParseAddr(rw.Answer); err == nil {
+			continue
+		}
+		t, err := a.verdict(r.Context(), rw.Answer)
+		if err != nil {
+			return err
+		}
+		b.RewriteTarget = &t
 	}
+	return ok(w, b)
+}
+
+// verdict is what the filter says about a normalized name.
+func (a api) verdict(ctx context.Context, name string) (targetBody, error) {
+	v := a.Filter.Match(name)
+	b := targetBody{Blocked: v.Blocked, Rule: v.Rule, Source: v.Source}
 	if v.Blocked {
 		b.Class = v.Class
 	}
 	if v.ListID != 0 {
-		names, err := a.listNames(r.Context())
+		names, err := a.listNames(ctx)
 		if err != nil {
-			return err
+			return targetBody{}, err
 		}
 		if n, known := names[v.ListID]; known { // removed meanwhile: its URL has to do
 			b.Source = n
 		}
 	}
-	return ok(w, b)
+	return b, nil
 }
