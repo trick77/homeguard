@@ -1,0 +1,508 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"maps"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/trick77/ship/kit/httpx"
+	"github.com/trick77/ship/kit/waittest"
+
+	"github.com/trick77/homeguard/internal/sim/traffic"
+	"github.com/trick77/homeguard/internal/sim/world"
+	"github.com/trick77/homeguard/internal/store"
+)
+
+// childMode makes the test binary play homeguard: it ends at once or waits for SIGTERM.
+const childMode = "SIM_TEST_CHILD"
+
+func TestMain(m *testing.M) {
+	switch os.Getenv(childMode) {
+	case "":
+		os.Exit(m.Run())
+	case "exit":
+		fmt.Print("first\nlast without an end")
+		os.Exit(3)
+	case "wait":
+		ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM)
+		fmt.Println("ready")
+		<-ctx.Done()
+		stop()
+		fmt.Println("stopped")
+	}
+}
+
+func parse(t *testing.T, args ...string) config {
+	t.Helper()
+	cfg, err := parseFlags(args, t.Output())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return cfg
+}
+
+func TestParseFlags(t *testing.T) {
+	cfg := parse(t)
+	if cfg.dnsPort != "5354" || cfg.http != "127.0.0.1:8080" || cfg.lists != "127.0.0.1:8081" ||
+		!slices.Equal(cfg.scenarios, traffic.DefaultScenarios()) {
+		t.Errorf("defaults: %+v", cfg)
+	}
+	if cfg := parse(t, "-scenarios", "threat,flood", "-dns", ":99"); cfg.dnsPort != "99" ||
+		!slices.Equal(cfg.scenarios, []string{traffic.Threat, traffic.Flood}) {
+		t.Errorf("chosen: %+v", cfg)
+	}
+	for _, args := range [][]string{
+		{"-scenarios", "threat,nonsense"},
+		{"-dns", "127.0.0.1:5354"},
+		{"-dns", ":0"},
+		{"-dns", "5354"},
+		{"-http", "127.0.0.1"},
+		{"-lists", "127.0.0.1:0"},
+		{"-rate", "0"},
+		{"-duration", "-1s"},
+		{"extra"},
+	} {
+		if _, err := parseFlags(args, t.Output()); err == nil {
+			t.Errorf("%q: no error", args)
+		}
+	}
+}
+
+func TestParseFlags_help(t *testing.T) {
+	var help bytes.Buffer
+	if _, err := parseFlags([]string{"-h"}, &help); !errors.Is(err, flag.ErrHelp) {
+		t.Fatalf("error %v, want flag.ErrHelp", err)
+	}
+	all, err := traffic.ParseScenarios("all")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range append(all, "-keep", "-duration") {
+		if !strings.Contains(help.String(), "  "+want) {
+			t.Errorf("the usage lacks %s", want)
+		}
+	}
+}
+
+func TestChildEnv(t *testing.T) {
+	t.Setenv("LLMWIRE_ZAI_API_KEY", "x")
+	t.Setenv("BACKEND_BLOCKLISTS", "https://lists.example/a.txt")
+	t.Setenv("BACKEND_LLM_MODEL", "x")
+	t.Setenv("TZ", "Europe/Zurich")
+	const upstream = "127.0.0.1:41234"
+	cfg := parse(t, "-http", "127.0.0.1:18080", "-dns", ":15354")
+	want := []string{
+		"BACKEND_ADDR=127.0.0.1:18080",
+		"BACKEND_DNS_ADDR=:15354",
+		"BACKEND_DATA_DIR=/data",
+		"BACKEND_SECRET_KEY=key",
+		"BACKEND_UPSTREAMS=" + upstream,
+		"BACKEND_LOCAL_UPSTREAM=" + upstream,
+		"BACKEND_LOG_LEVEL=info",
+	}
+	if got := childEnv(cfg, "/data", "key", upstream); !slices.Equal(got, append(slices.Clone(want), "TZ=Europe/Zurich")) {
+		t.Errorf("with TZ: %q", got)
+	}
+	if err := os.Unsetenv("TZ"); err != nil { // t.Setenv puts it back
+		t.Fatal(err)
+	}
+	if got := childEnv(cfg, "/data", "key", upstream); !slices.Equal(got, want) {
+		t.Errorf("without TZ: %q", got)
+	}
+}
+
+func newWorld(t *testing.T) *world.World {
+	t.Helper()
+	w, err := world.New(1, 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return w
+}
+
+func prepare(t *testing.T, dir string, keep bool) string {
+	t.Helper()
+	key, err := prepareData(t.Context(), dir, keep, newWorld(t), time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return key
+}
+
+func write(t *testing.T, path, text string) {
+	t.Helper()
+	if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func read(t *testing.T, path string) string {
+	t.Helper()
+	b, err := os.ReadFile(path) //nolint:gosec // a file of the test
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+// checkSeeded fails unless dir holds the marker with key and a database with the devices.
+func checkSeeded(t *testing.T, dir, key string) {
+	t.Helper()
+	if len(key) != 64 || read(t, filepath.Join(dir, markerName)) != key {
+		t.Errorf("the marker does not hold the key %q", key)
+	}
+	for path, want := range map[string]os.FileMode{dir: 0o750, filepath.Join(dir, markerName): 0o600} {
+		info, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := info.Mode().Perm(); got&^want != 0 {
+			t.Errorf("%s has mode %o, want %o", path, got, want)
+		}
+	}
+	st, err := store.Open(t.Context(), filepath.Join(dir, store.FileName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = st.Close() }()
+	var devices int
+	if err := st.DB.QueryRowContext(t.Context(), `SELECT count(*) FROM device`).Scan(&devices); err != nil {
+		t.Fatal(err)
+	}
+	if want := len(newWorld(t).All()); devices != want {
+		t.Errorf("%d devices in the database, want %d", devices, want)
+	}
+}
+
+func TestPrepareData_fresh(t *testing.T) {
+	for _, keep := range []bool{false, true} {
+		t.Run(fmt.Sprintf("missing, keep %v", keep), func(t *testing.T) {
+			dir := filepath.Join(t.TempDir(), "data", "sim")
+			checkSeeded(t, dir, prepare(t, dir, keep))
+		})
+		t.Run(fmt.Sprintf("empty, keep %v", keep), func(t *testing.T) {
+			dir := t.TempDir()
+			checkSeeded(t, dir, prepare(t, dir, keep))
+		})
+	}
+	t.Run("marker without database, keep", func(t *testing.T) {
+		dir := t.TempDir()
+		write(t, filepath.Join(dir, markerName), "old")
+		checkSeeded(t, dir, prepare(t, dir, true))
+	})
+}
+
+func TestPrepareData_wipesItsOwn(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "sim")
+	old := prepare(t, dir, false)
+	stray := filepath.Join(dir, "stray")
+	write(t, stray, "x")
+	key := prepare(t, dir, false)
+	if key == old {
+		t.Error("the key is the old one")
+	}
+	if _, err := os.Stat(stray); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the stray file is still there: %v", err)
+	}
+	checkSeeded(t, dir, key)
+}
+
+func TestPrepareData_refusesOthers(t *testing.T) {
+	for _, keep := range []bool{false, true} {
+		dir := t.TempDir()
+		files := []string{filepath.Join(dir, "letter.txt"), filepath.Join(dir, store.FileName)}
+		for _, f := range files {
+			write(t, f, "mine")
+		}
+		_, err := prepareData(t.Context(), dir, keep, newWorld(t), time.Now())
+		if want := "refusing to delete " + dir + ": not a simulator directory"; err == nil || err.Error() != want {
+			t.Errorf("keep %v: error %v, want %s", keep, err, want)
+		}
+		for _, f := range files {
+			if read(t, f) != "mine" {
+				t.Errorf("keep %v: %s changed", keep, f)
+			}
+		}
+	}
+}
+
+func TestPrepareData_keeps(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "sim")
+	database := filepath.Join(dir, store.FileName)
+	key := prepare(t, dir, false)
+	before := read(t, database)
+	if got := prepare(t, dir, true); got != key {
+		t.Errorf("key %q, want %q", got, key)
+	}
+	if read(t, database) != before {
+		t.Error("the database changed")
+	}
+}
+
+// A database without its history must not be there for a later -keep.
+func TestPrepareData_interrupted(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "sim")
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := prepareData(ctx, dir, false, newWorld(t), time.Now()); !errors.Is(err, context.Canceled) {
+		t.Errorf("error %v, want context.Canceled", err)
+	}
+	if _, err := os.Stat(dir); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the directory is still there: %v", err)
+	}
+}
+
+func TestRun_noBinary(t *testing.T) {
+	if err := traffic.Probe(newWorld(t).Devices[0].Addr); err != nil {
+		t.Skip(err)
+	}
+	dir := t.TempDir()
+	cfg := parse(t, "-homeguard", filepath.Join(dir, "missing"), "-data", filepath.Join(dir, "sim"))
+	err := run(t.Context(), cfg, t.Output(), t.Output())
+	if err == nil || !strings.Contains(err.Error(), "make build") {
+		t.Errorf("error %v, want one that names make build", err)
+	}
+	if _, err := os.Stat(cfg.data); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the data directory was touched: %v", err)
+	}
+}
+
+func TestStartHomeguard_exits(t *testing.T) {
+	var log bytes.Buffer
+	exited := make(chan error, 1)
+	stop, err := startHomeguard(t.Context(), os.Args[0], []string{childMode + "=exit"}, &log,
+		func(err error) { exited <- err })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := waittest.Recv(t, "the end of the child", exited); err == nil || !strings.Contains(err.Error(), "status 3") {
+		t.Errorf("error %v, want exit status 3", err)
+	}
+	stop()
+	if got, want := log.String(), "homeguard | first\nhomeguard | last without an end\n"; got != want {
+		t.Errorf("log %q, want %q", got, want)
+	}
+}
+
+// signalWriter hands every write to a channel.
+type signalWriter chan string
+
+func (w signalWriter) Write(p []byte) (int, error) {
+	w <- string(p)
+	return len(p), nil
+}
+
+func TestStartHomeguard_stops(t *testing.T) {
+	log := make(signalWriter, 10)
+	exited := make(chan error, 1)
+	ctx, cancel := context.WithCancel(t.Context())
+	stop, err := startHomeguard(ctx, os.Args[0], []string{childMode + "=wait"}, log, func(err error) { exited <- err })
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stop()
+	if got := waittest.Recv(t, "the start of the child", log); got != "homeguard | ready\n" {
+		t.Errorf("log %q", got)
+	}
+	cancel() // does not end it, or its last line would not be there yet
+	stop()
+	if got := waittest.Recv(t, "the last line of the child", log); got != "homeguard | stopped\n" {
+		t.Errorf("log %q", got)
+	}
+	waittest.Recv(t, "the end of the child", exited)
+}
+
+// fakeAPI is the part of homeguard's API the setup uses.
+type fakeAPI struct {
+	mu            sync.Mutex
+	unready       int // so many health checks fail
+	loadAfter     int // a list is loaded once it was asked for so often
+	refuseChannel bool
+	password      string
+	lists         []map[string]any
+	channels      []map[string]string
+	behaviour     map[string]any
+	posts         map[string]int
+	polls         int
+}
+
+func startAPI(t *testing.T, a *fakeAPI) *httptest.Server {
+	t.Helper()
+	a.posts = map[string]int{}
+	a.behaviour = map[string]any{"sensitivity": "high", "digestHour": 7.0, "rdap": true, "weeklySummary": true}
+	s := httptest.NewServer(a)
+	t.Cleanup(s.Close)
+	return s
+}
+
+func (a *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if r.Method == http.MethodPost {
+		a.posts[r.URL.Path]++
+	}
+	open := r.URL.Path == "/healthz" || strings.HasPrefix(r.URL.Path, "/api/v1/auth/")
+	if _, err := r.Cookie("session"); err != nil && !open {
+		httpx.WriteError(w, http.StatusUnauthorized, "not signed in")
+		return
+	}
+	switch r.Method + " " + r.URL.Path {
+	case "GET /healthz":
+		if a.unready > 0 {
+			a.unready--
+			w.WriteHeader(http.StatusServiceUnavailable)
+		}
+	case "GET /api/v1/auth/state":
+		httpx.WriteJSON(w, http.StatusOK, map[string]bool{"setup": a.password != "", "signedIn": false})
+	case "POST /api/v1/auth/setup", "POST /api/v1/auth/login":
+		a.signIn(w, r)
+	case "GET /api/v1/lists":
+		a.polls++
+		for _, l := range a.lists {
+			if a.polls >= a.loadAfter {
+				l["rules"], l["updatedAt"] = 10, "2026-06-17T12:00:00Z"
+			}
+		}
+		httpx.WriteJSON(w, http.StatusOK, map[string]any{"lists": a.lists})
+	case "POST /api/v1/lists":
+		b := body[map[string]any](r)
+		b["enabled"], b["rules"], b["updatedAt"], b["error"] = true, 0, nil, ""
+		a.lists = append(a.lists, b)
+		w.WriteHeader(http.StatusCreated)
+	case "GET /api/v1/channels":
+		httpx.WriteJSON(w, http.StatusOK, map[string]any{"channels": a.channels})
+	case "POST /api/v1/channels":
+		if a.refuseChannel {
+			httpx.WriteError(w, http.StatusBadRequest, "no such service")
+			return
+		}
+		a.channels = append(a.channels, body[map[string]string](r))
+		w.WriteHeader(http.StatusCreated)
+	case "PUT /api/v1/behaviour":
+		a.behaviour = body[map[string]any](r)
+		fallthrough
+	case "GET /api/v1/behaviour":
+		httpx.WriteJSON(w, http.StatusOK, a.behaviour)
+	default:
+		http.NotFound(w, r)
+	}
+}
+
+// signIn takes any first password, later only that one.
+func (a *fakeAPI) signIn(w http.ResponseWriter, r *http.Request) {
+	password := body[map[string]string](r)["password"]
+	switch login := strings.HasSuffix(r.URL.Path, "/login"); {
+	case login != (a.password != ""):
+		httpx.WriteError(w, http.StatusConflict, "wrong way in")
+		return
+	case login && password != a.password:
+		httpx.WriteError(w, http.StatusUnauthorized, "wrong password")
+		return
+	}
+	a.password = password
+	http.SetCookie(w, &http.Cookie{Name: "session", Value: "x", Path: "/", HttpOnly: true})
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// body reads a request's JSON; what is none gives the zero value, which no test expects.
+func body[T any](r *http.Request) (v T) {
+	_ = json.NewDecoder(r.Body).Decode(&v)
+	return v
+}
+
+const listServer = "http://127.0.0.1:8081/"
+
+// setUp runs the setup against s and returns what it printed.
+func setUp(t *testing.T, s *httptest.Server, password string) (string, error) {
+	t.Helper()
+	c, err := newClient(s.URL + "/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.http.CloseIdleConnections()
+	c.healthPoll, c.listPoll = time.Millisecond, time.Millisecond
+	var out bytes.Buffer
+	err = c.setUpWhenReady(waittest.Context(t), password, listServer, (&printer{w: &out}).printf)
+	return out.String(), err
+}
+
+func TestSetUp_idempotent(t *testing.T) {
+	a := &fakeAPI{unready: 3, loadAfter: 5}
+	s := startAPI(t, a)
+	for pass, posts := range []map[string]int{
+		{"/api/v1/auth/setup": 1, "/api/v1/lists": 2, "/api/v1/channels": 1},
+		{"/api/v1/auth/setup": 1, "/api/v1/lists": 2, "/api/v1/channels": 1, "/api/v1/auth/login": 1},
+	} {
+		if out, err := setUp(t, s, "simulator-password"); err != nil || out != "" {
+			t.Fatalf("pass %d: %v, printed %q", pass, err, out)
+		}
+		if !maps.Equal(a.posts, posts) {
+			t.Errorf("pass %d: posts %v, want %v", pass, a.posts, posts)
+		}
+	}
+	classes := map[any]any{}
+	for _, l := range a.lists {
+		classes[l["url"]] = l["class"]
+	}
+	if want := (map[any]any{
+		"http://127.0.0.1:8081/ads.txt": "ads", "http://127.0.0.1:8081/threat.txt": "threat",
+	}); !maps.Equal(classes, want) {
+		t.Errorf("lists %v, want %v", classes, want)
+	}
+	if want := map[string]string{
+		"name": "simulator", "url": "generic+http://127.0.0.1:8081/notify",
+	}; !maps.Equal(a.channels[0], want) {
+		t.Errorf("channel %v, want %v", a.channels[0], want)
+	}
+	if want := (map[string]any{
+		"sensitivity": "high", "digestHour": 7.0, "rdap": false, "weeklySummary": true,
+	}); !maps.Equal(a.behaviour, want) {
+		t.Errorf("behaviour %v, want %v", a.behaviour, want)
+	}
+}
+
+func TestSetUp_waitsForLists(t *testing.T) {
+	a := &fakeAPI{loadAfter: 6}
+	if _, err := setUp(t, startAPI(t, a), "simulator-password"); err != nil {
+		t.Fatal(err)
+	}
+	if a.polls != a.loadAfter {
+		t.Errorf("done after %d looks at the lists, want %d", a.polls, a.loadAfter)
+	}
+}
+
+func TestSetUp_channelRefused(t *testing.T) {
+	a := &fakeAPI{refuseChannel: true}
+	out, err := setUp(t, startAPI(t, a), "simulator-password")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(out, "no notification channel: ") || !strings.Contains(out, "no such service") {
+		t.Errorf("printed %q", out)
+	}
+	if len(a.lists) != 2 || a.behaviour["rdap"] != false {
+		t.Errorf("the setup did not go on: %v, %v", a.lists, a.behaviour)
+	}
+}
+
+func TestSetUp_wrongPassword(t *testing.T) {
+	_, err := setUp(t, startAPI(t, &fakeAPI{password: "another-password"}), "simulator-password")
+	if err == nil || !strings.Contains(err.Error(), "-password") || !strings.Contains(err.Error(), "-keep") {
+		t.Errorf("error %v, want one that names -password and -keep", err)
+	}
+}

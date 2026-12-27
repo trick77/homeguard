@@ -92,7 +92,7 @@ type Scenarios struct {
 // safe for concurrent use.
 type World struct {
 	Devices     []*Device // the IPv4 devices; the first four are laptop, phone, TV and sensor
-	V6          *Device   // one more device, at ::1; to be ignored when the host has no IPv6 loopback
+	V6          *Device   // one more device, at ::1; nil when the caller dropped it for a host without IPv6 loopback
 	AdNames     []string  // host names on the ads list, under domains of their own
 	ThreatNames []string  // host names on the threat list, under domains of their own
 	Scenarios   Scenarios
@@ -162,11 +162,14 @@ func (w *World) TV() *Device { return w.Devices[2] }
 // Sensor returns the device that asks for the scenarios' NewDestination.
 func (w *World) Sensor() *Device { return w.Devices[3] }
 
-// All returns Devices followed by V6, in a slice of its own.
+// All returns Devices followed by V6 unless that is nil, in a slice of its own.
 func (w *World) All() []*Device {
 	all := make([]*Device, 0, len(w.Devices)+1)
 	all = append(all, w.Devices...)
-	return append(all, w.V6)
+	if w.V6 != nil {
+		all = append(all, w.V6)
+	}
+	return all
 }
 
 // Exists reports whether the fake internet has name (normalized): true for every name at or below a registrable domain
