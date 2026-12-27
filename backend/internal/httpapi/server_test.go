@@ -17,6 +17,7 @@ import (
 	"github.com/trick77/toolkit/notify"
 
 	"github.com/trick77/homeguard/internal/authn"
+	"github.com/trick77/homeguard/internal/behaviour"
 	"github.com/trick77/homeguard/internal/dnsproxy"
 	"github.com/trick77/homeguard/internal/filter"
 	"github.com/trick77/homeguard/internal/incident"
@@ -34,6 +35,7 @@ type fixture struct {
 	filter  *filter.Filter
 	lists   *lists.Manager
 	tracker *incident.Tracker
+	engine  *behaviour.Engine // never runs: what a test records stays queued
 	h       http.Handler
 	session *http.Cookie
 	log     *bytes.Buffer
@@ -70,6 +72,7 @@ func newFixture(t *testing.T) *fixture {
 	})
 	f.ok(err)
 	f.tracker = tracker
+	f.engine = behaviour.New(behaviour.Options{DB: st.DB, Log: log, Now: now, Buffer: 1})
 	auth, err := authn.New(t.Context(), authn.Options{Store: st, Secret: strings.Repeat("s", 32), Log: log})
 	f.ok(err)
 	var ups []dnsproxy.Upstream
@@ -80,7 +83,7 @@ func newFixture(t *testing.T) *fixture {
 	}
 	f.h = New(Options{
 		Log: log, Dist: fstest.MapFS{"index.html": {Data: []byte("INDEX")}}, DB: st.DB, Auth: auth,
-		Filter: f.filter, Lists: f.lists, Incidents: tracker, Upstreams: ups,
+		Filter: f.filter, Lists: f.lists, Incidents: tracker, Behaviour: f.engine, Upstreams: ups,
 		DNS:     func() dnsproxy.Stats { return f.dns },
 		Dropped: func() (uint64, time.Time) { return f.dropped, t0 },
 		Version: "v1", StartedAt: t0.Add(-time.Hour), Now: now,
@@ -168,6 +171,25 @@ func (f *fixture) household() {
 		(2, 1, 'old.example', 999, 'threat', 'resolved', 1, ?1, ?1)`, at(2*time.Hour), at(time.Minute))
 }
 
+// signals adds to household two open signals of the laptop and one that went into a behaviour incident of the other
+// device, and a normal entry of each source.
+func (f *fixture) signals() {
+	f.t.Helper()
+	f.exec(`INSERT INTO incident (id, device_id, kind, indicator, class, state, count, first_seen, last_seen) VALUES
+		(3, 2, 'behaviour', 'behaviour', 'threat', 'open', 1, ?1, ?1)`, at(10*time.Minute))
+	f.exec(`INSERT INTO signal (id, device_id, kind, subject, detail, state, count, first_seen, last_seen, closed_at,
+		incident_id) VALUES
+		(1, 1, 'new_destination', 'fresh.example', '{}', 'open', 2, ?1, ?2, NULL, NULL),
+		(2, 1, 'nx_burst', '', '{"count":47}', 'open', 1, ?3, ?3, NULL, NULL),
+		(3, 2, 'lookup_data', 'tunnel.example', '{"count":30}', 'escalated', 1, ?1, ?3, ?3, 3)`,
+		at(time.Hour), at(2*time.Minute), at(10*time.Minute))
+	f.exec(`INSERT INTO domain_age (domain, registered_at, checked_at) VALUES ('fresh.example', ?1, ?2),
+		('tunnel.example', NULL, ?2)`, at(48*time.Hour), at(time.Minute))
+	f.exec(`INSERT INTO normal (id, device_id, kind, subject, source, created_at, last_seen) VALUES
+		(1, 1, 'beacon', 'update.example', 'owner', ?1, ?1), (2, 1, 'beacon', 'own.example', 'learned', ?2, ?2)`,
+		at(time.Hour), at(time.Minute))
+}
+
 // query adds one row of the query log.
 func (f *fixture) query(age time.Duration, device any, name, result, rule string, listID any) {
 	f.t.Helper()
@@ -178,13 +200,20 @@ func (f *fixture) query(age time.Duration, device any, name, result, rule string
 
 var dataRoutes = []struct {
 	method, path, body string
-	want               int // with a session, in this order, on household
+	want               int // with a session, in this order, on household and signals
 }{
 	{"GET", "overview", "", 200},
 	{"GET", "incidents", "", 200},
 	{"GET", "incidents/1", "", 200},
 	{"POST", "incidents/1/resolve", "", 204},
 	{"POST", "incidents/1/allow", "", 204},
+	{"GET", "signals", "", 200},
+	{"POST", "signals/1/dismiss", "", 204},
+	{"POST", "signals/2/normal", "", 204},
+	{"GET", "normals", "", 200},
+	{"DELETE", "normals/1", "", 204},
+	{"GET", "behaviour", "", 200},
+	{"PUT", "behaviour", `{"sensitivity":"low","digestHour":0,"rdap":false}`, 200},
 	{"GET", "queries", "", 200},
 	{"GET", "devices", "", 200},
 	{"POST", "devices/1/mute", `{"hours":1}`, 204},
@@ -205,6 +234,7 @@ var dataRoutes = []struct {
 func TestDataRoutes_needASession(t *testing.T) {
 	f := newFixture(t)
 	f.household()
+	f.signals()
 	for _, setup := range []bool{false, true} {
 		if setup { // signed out, not just never set up
 			f.call("POST", "auth/setup", `{"password":"correct horse"}`, http.StatusNoContent)
@@ -222,6 +252,7 @@ func TestDataRoutes_needASession(t *testing.T) {
 func TestDataRoutes_answerASession(t *testing.T) {
 	f := signedIn(t)
 	f.household()
+	f.signals()
 	for _, r := range dataRoutes {
 		f.call(r.method, r.path, r.body, r.want)
 	}
@@ -233,7 +264,7 @@ func TestEmptyArrays(t *testing.T) {
 	for path, keys := range map[string][]string{
 		"overview":  {"openIncidents", "topDevices", "topBlocked"},
 		"incidents": {"incidents"}, "queries": {"queries"}, "devices": {"devices"}, "channels": {"channels"},
-		"rules": {"allow", "block"},
+		"rules": {"allow", "block"}, "signals": {"signals"}, "normals": {"normals"},
 	} {
 		b := get[map[string]json.RawMessage](f, path)
 		for _, k := range keys {
@@ -244,7 +275,7 @@ func TestEmptyArrays(t *testing.T) {
 	}
 	f.household()
 	b := get[map[string]json.RawMessage](f, "incidents/2")
-	if string(b["lookups"]) != "[]" || string(b["deliveries"]) != "[]" {
+	if string(b["lookups"]) != "[]" || string(b["signals"]) != "[]" || string(b["deliveries"]) != "[]" {
 		t.Errorf("incident = %s", b)
 	}
 }
@@ -294,6 +325,17 @@ func TestBadInput(t *testing.T) {
 		{"GET", "incidents/x", "", 404},
 		{"POST", "incidents/99/resolve", "", 404},
 		{"POST", "incidents/99/allow", "", 404},
+		{"GET", "signals?state=escalated", "", 400},
+		{"GET", "signals?device=x", "", 400},
+		{"POST", "signals/99/dismiss", "", 404},
+		{"POST", "signals/x/dismiss", "", 404},
+		{"POST", "signals/99/normal", "", 404},
+		{"DELETE", "normals/99", "", 404},
+		{"PUT", "behaviour", `{"digestHour":8,"rdap":true}`, 400},
+		{"PUT", "behaviour", `{"sensitivity":"low","rdap":true}`, 400},
+		{"PUT", "behaviour", `{"sensitivity":"low","digestHour":8}`, 400},
+		{"PUT", "behaviour", `{"sensitivity":"max","digestHour":8,"rdap":true}`, 400},
+		{"PUT", "behaviour", `{"sensitivity":"low","digestHour":24,"rdap":true}`, 400},
 		{"GET", "queries?before=x", "", 400},
 		{"GET", "queries?device=x", "", 400},
 		{"GET", "queries?result=x", "", 400},

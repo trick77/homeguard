@@ -5,22 +5,65 @@ import "time"
 // deviceBody is a device as the API lists it.
 // Table: device
 type deviceBody struct {
-	ID            int64      `json:"id"`
-	Name          string     `json:"name"`
-	MAC           string     `json:"mac"` // "" for unknown
-	Addresses     []string   `json:"addresses"`
-	FirstSeen     time.Time  `json:"firstSeen"`
-	LastSeen      time.Time  `json:"lastSeen"`
-	Queries       int64      `json:"queries"`
-	Blocked       int64      `json:"blocked"`
-	OpenIncidents int        `json:"openIncidents"`
-	MutedUntil    *time.Time `json:"mutedUntil"` // null unless in the future
+	ID            int64        `json:"id"`
+	Name          string       `json:"name"`
+	MAC           string       `json:"mac"`       // "" for unknown
+	Vendor        string       `json:"vendor"`    // of the MAC, "" for unknown
+	RandomMAC     bool         `json:"randomMac"` // made up by the device, so it has no vendor
+	Addresses     []string     `json:"addresses"`
+	FirstSeen     time.Time    `json:"firstSeen"`
+	LastSeen      time.Time    `json:"lastSeen"`
+	Queries       int64        `json:"queries"`
+	Blocked       int64        `json:"blocked"`
+	OpenIncidents int          `json:"openIncidents"`
+	OpenSignals   int          `json:"openSignals"`
+	Learning      learningBody `json:"learning"`
+	MutedUntil    *time.Time   `json:"mutedUntil"` // null unless in the future
+}
+
+// learningBody is how far a device's profile is.
+// Table: device
+type learningBody struct {
+	State      string     `json:"state"`      // learning or watching
+	ActiveDays int        `json:"activeDays"` // on which it asked for something
+	LearnedAt  *time.Time `json:"learnedAt"`  // null while learning
+}
+
+// signalBody is a signal with its device.
+// Table: signal
+type signalBody struct {
+	ID           int64      `json:"id"`
+	DeviceID     int64      `json:"deviceId"`
+	DeviceName   string     `json:"deviceName"`
+	DeviceIP     string     `json:"deviceIp"`
+	Kind         string     `json:"kind"`
+	Subject      string     `json:"subject"` // the domain, "" for a burst of names that do not exist
+	Reason       string     `json:"reason"`
+	State        string     `json:"state"`
+	Count        int64      `json:"count"`
+	FirstSeen    time.Time  `json:"firstSeen"`
+	LastSeen     time.Time  `json:"lastSeen"`
+	IncidentID   *int64     `json:"incidentId"`   // null unless escalated
+	RegisteredAt *time.Time `json:"registeredAt"` // of the domain, null for unknown
+}
+
+// normalBody is what the owner declared normal for a device.
+// Table: normal
+type normalBody struct {
+	ID         int64     `json:"id"`
+	DeviceID   int64     `json:"deviceId"`
+	DeviceName string    `json:"deviceName"`
+	DeviceIP   string    `json:"deviceIp"`
+	Kind       string    `json:"kind"`
+	Subject    string    `json:"subject"`
+	CreatedAt  time.Time `json:"createdAt"`
 }
 
 // incidentBody is an incident with its device.
 // Table: incident
 type incidentBody struct {
 	ID         int64     `json:"id"`
+	Kind       string    `json:"kind"` // list or behaviour, which has no list
 	DeviceID   int64     `json:"deviceId"`
 	DeviceName string    `json:"deviceName"`
 	DeviceIP   string    `json:"deviceIp"`
