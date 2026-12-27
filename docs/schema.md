@@ -2,7 +2,7 @@
 
 # Database schema
 
-17 tables; the diagram is at the end. Go types are the `model.go` structs whose rows they hold.
+18 tables; the diagram is at the end. Go types are the `model.go` structs whose rows they hold.
 
 ## channel
 
@@ -200,7 +200,9 @@ Go types:
 | --- | --- | --- | --- | --- |
 | `id` | INTEGER | no |  | 1 |
 | `catalog_id` | TEXT | yes |  |  |
-| `url` | TEXT | no |  |  |
+| `name` | TEXT | no | `''` |  |
+| `url` | TEXT | yes |  |  |
+| `content` | TEXT | yes |  |  |
 | `class` | TEXT | no |  |  |
 | `enabled` | INTEGER | no | `0` |  |
 | `rules` | INTEGER | no | `0` |  |
@@ -215,9 +217,10 @@ Indexes:
 
 Checks:
 
-- `CHECK (class IN ('ads', 'threat'))`
+- `CHECK (class IN ('ads', 'threat', 'allow'))`
 - `CHECK (enabled IN (0, 1))`
 - `CHECK (stale_notified IN (0, 1))`
+- `CHECK ((url IS NULL) <> (content IS NULL))`
 
 ## model_usage
 
@@ -284,6 +287,7 @@ Go types:
 | `rule` | TEXT | no | `''` |  |
 | `answer_ip` | TEXT | no | `''` |  |
 | `duration_ms` | INTEGER | no |  |  |
+| `note` | TEXT | no | `''` |  |
 
 Foreign keys:
 
@@ -298,6 +302,7 @@ Checks:
 
 - `CHECK (result IN ('allowed', 'ad_blocked', 'threat_blocked'))`
 - `CHECK (cached IN (0, 1))`
+- `CHECK (note IN ('', 'paused', 'rewritten'))`
 
 ## query_hour
 
@@ -312,6 +317,22 @@ Checks:
 
 - `CHECK (result IN ('allowed', 'ad_blocked', 'threat_blocked'))`
 - `CHECK (cached IN (0, 1))`
+
+## rewrite
+
+Go types:
+
+- `dnsconf.Rewrite` (internal/dnsconf): Rewrite is one answer of the owner's own for a name.
+
+| Column | Type | Null | Default | PK |
+| --- | --- | --- | --- | --- |
+| `id` | INTEGER | no |  | 1 |
+| `domain` | TEXT | no |  |  |
+| `answer` | TEXT | no |  |  |
+
+Indexes:
+
+- `sqlite_autoindex_rewrite_1` (`domain`, `answer`) unique
 
 ## rule
 
@@ -531,7 +552,9 @@ erDiagram
     list {
         INTEGER id PK
         TEXT catalog_id
+        TEXT name
         TEXT url
+        TEXT content
         TEXT class
         INTEGER enabled
         INTEGER rules
@@ -567,12 +590,18 @@ erDiagram
         TEXT rule
         TEXT answer_ip
         INTEGER duration_ms
+        TEXT note
     }
     query_hour {
         INTEGER hour PK
         TEXT result PK
         INTEGER cached PK
         INTEGER count
+    }
+    rewrite {
+        INTEGER id PK
+        TEXT domain
+        TEXT answer
     }
     rule {
         TEXT domain PK

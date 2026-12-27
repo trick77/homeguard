@@ -41,6 +41,7 @@ type Class string
 const (
 	Ads    Class = "ads"
 	Threat Class = "threat"
+	Allow  Class = "allow" // a list of exceptions; it counts against ads lists, never against threat lists
 )
 
 // ListSpec is one configured blocklist.
