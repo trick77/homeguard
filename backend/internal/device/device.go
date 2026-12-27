@@ -267,7 +267,9 @@ func merge(ctx context.Context, tx *sql.Tx, from, to int64) (merged bool, err er
 			muted_until = nullif(max(coalesce(device.muted_until, 0), coalesce(f.muted_until, 0)), 0),
 			learned_at = coalesce(min(device.learned_at, f.learned_at), device.learned_at, f.learned_at),
 			active_days = max(device.active_days, f.active_days),
-			last_active_day = nullif(max(coalesce(device.last_active_day, 0), coalesce(f.last_active_day, 0)), 0)
+			last_active_day = nullif(max(coalesce(device.last_active_day, 0), coalesce(f.last_active_day, 0)), 0),
+			kind = iif(device.kind = '', f.kind, device.kind),
+			kind_at = iif(device.kind = '', f.kind_at, device.kind_at)
 			FROM device f WHERE device.id = ?2 AND f.id = ?1`,
 	} {
 		if _, err := tx.ExecContext(ctx, q, from, to); err != nil {
