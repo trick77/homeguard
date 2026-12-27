@@ -1,0 +1,72 @@
+// Package store opens the SQLite database (ncruces driver, no cgo), applies the embedded migrations and holds the
+// settings. Other packages run their own queries on Store.DB.
+package store
+
+import (
+	"context"
+	"database/sql"
+	"embed"
+	"fmt"
+	"io/fs"
+
+	"github.com/trick77/ship/kit/migrate"
+	"github.com/trick77/ship/kit/sqlitex"
+
+	// registers the "sqlite3" database/sql driver; the SQLite build comes with it.
+	_ "github.com/ncruces/go-sqlite3/driver"
+)
+
+// FileName is the database's file in the data directory. Never the product's name: a rename would start a
+// deployment on an empty database next to its data.
+const FileName = "app.db"
+
+//go:embed migrations/*.sql
+var migrationsFS embed.FS
+
+// migrations is the embedded migrations directory, files at its root as kit's runner reads them.
+func migrations() fs.FS {
+	sub, err := fs.Sub(migrationsFS, "migrations")
+	if err != nil {
+		panic(err) // embedded at build time; a programmer error
+	}
+	return sub
+}
+
+// Store is the database.
+type Store struct {
+	DB *sql.DB
+}
+
+// Open opens (creating if needed) the database at path, applies pending migrations and returns the store.
+func Open(ctx context.Context, path string) (*Store, error) {
+	// Migrations run on a pool of their own, closed before the app's opens: a failed migration must not hand its
+	// connection state to the app.
+	mdb, err := sql.Open("sqlite3", dsn(path))
+	if err != nil {
+		return nil, fmt.Errorf("open sqlite: %w", err)
+	}
+	_, err = migrate.Up(ctx, mdb, migrations(), migrate.Options{Dialect: migrate.SQLite})
+	_ = mdb.Close()
+	if err != nil {
+		return nil, fmt.Errorf("migrate: %w", err)
+	}
+	db, err := sql.Open("sqlite3", dsn(path))
+	if err != nil {
+		return nil, fmt.Errorf("open sqlite: %w", err)
+	}
+	if err := db.PingContext(ctx); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("ping sqlite: %w", err)
+	}
+	return &Store{DB: db}, nil
+}
+
+// Close closes the pool.
+func (s *Store) Close() error { return s.DB.Close() }
+
+// dsn is kit's DSN plus _txlock=immediate (a write transaction takes the lock at BEGIN, so writers queue on the busy
+// timeout instead of failing on upgrade) and temp_store in memory: a GROUP BY that spills its sorter to a temp file
+// would fail in a container with a read-only root.
+func dsn(path string) string {
+	return sqlitex.DSN(path, "_pragma=temp_store(memory)", "_txlock=immediate")
+}
