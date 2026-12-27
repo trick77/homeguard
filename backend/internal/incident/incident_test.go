@@ -776,6 +776,149 @@ func TestStaleListWithALongRefresh(t *testing.T) {
 	}
 }
 
+// behaviour opens or counts up device's behaviour incident and sends what is due.
+func (f *fixture) behaviour(device int64) (id int64) {
+	f.t.Helper()
+	id, err := f.OpenBehaviour(f.t.Context(), device, "Unusual behaviour", "Two signals at once.", f.now)
+	f.ok(err)
+	f.deliver()
+	return id
+}
+
+// wantWoken checks that the delivery loop was told, which does not run here.
+func (f *fixture) wantWoken(want bool) {
+	f.t.Helper()
+	got := false
+	select {
+	case <-f.wake:
+		got = true
+	default:
+	}
+	if got != want {
+		f.t.Errorf("delivery loop woken = %v, want %v", got, want)
+	}
+}
+
+func TestOpenBehaviour(t *testing.T) {
+	f := newFixture(t)
+	f.channel("a", urlA)
+	f.channel("b", urlB)
+	off := f.channel("off", "ntfy://ntfy.example/switched-off")
+	f.ok(f.SetChannelEnabled(t.Context(), off.ID, false))
+	id := f.behaviour(1)
+	f.wantWoken(true)
+	f.wantSent(1, 1)
+	if len(f.sent) != 2 {
+		t.Fatalf("sent %d messages, want 2", len(f.sent))
+	}
+	if m := f.sent[0]; m.Title != "Unusual behaviour" || m.Body != "Two signals at once." || m.Severity != notify.High {
+		t.Errorf("message = %+v", m)
+	}
+	f.count(1, `SELECT count(*) FROM incident WHERE id = ? AND device_id = 1 AND kind = 'behaviour'
+		AND indicator = 'behaviour' AND list_id IS NULL AND class = 'threat' AND state = 'open' AND count = 1
+		AND notified_at = ?`, id, t0.UnixMilli())
+	f.count(2, `SELECT count(*) FROM delivery WHERE kind = 'incident' AND incident_id = ?`, id)
+
+	f.now = t0.Add(renotifyAfter - time.Minute)
+	if again := f.behaviour(1); again != id {
+		t.Errorf("second call counted on incident %d, want %d", again, id)
+	}
+	f.wantWoken(false)
+	f.count(1, `SELECT count(*) FROM incident WHERE count = 2 AND first_seen = ? AND last_seen = ?`,
+		t0.UnixMilli(), f.now.UnixMilli())
+	f.wantSent(1, 1)
+
+	// Resolved in between: the next one is new, but its device was notified lately all the same.
+	f.ok(f.Resolve(t.Context(), id))
+	next := f.behaviour(1)
+	if next == id {
+		t.Error("counted on a resolved incident")
+	}
+	f.wantSent(1, 1)
+
+	f.now = t0.Add(renotifyAfter)
+	f.behaviour(1)
+	f.count(1, `SELECT count(*) FROM incident WHERE id = ? AND count = 2 AND notified_at = ?`, next, f.now.UnixMilli())
+	f.wantSent(2, 2)
+}
+
+func TestOpenBehaviourOfAnUnknownDevice(t *testing.T) {
+	f := newFixture(t)
+	f.channel("a", urlA)
+	if id, err := f.OpenBehaviour(t.Context(), 99, "t", "b", t0); !errors.Is(err, ErrNotFound) || id != 0 {
+		t.Errorf("incident %d, err = %v", id, err)
+	}
+	f.count(0, `SELECT count(*) FROM incident`)
+	f.count(0, `SELECT count(*) FROM delivery`)
+}
+
+func TestOpenBehaviourWhileMuted(t *testing.T) {
+	f := newFixture(t)
+	f.channel("a", urlA)
+	f.ok(f.Mute(t.Context(), 1, time.Hour))
+	f.behaviour(1)
+	f.behaviour(1)
+	f.count(1, `SELECT count(*) FROM incident WHERE count = 2 AND notified_at IS NULL`)
+	f.count(0, `SELECT count(*) FROM delivery`)
+	f.behaviour(2)
+	f.wantSent(1, 0) // the other device's
+	f.now = t0.Add(time.Hour)
+	f.behaviour(1)
+	f.wantSent(2, 0)
+}
+
+func TestBehaviourBesideAList(t *testing.T) {
+	f := newFixture(t)
+	f.channel("a", urlA)
+	f.hit(laptop4, "bad.example")
+	f.behaviour(1)
+	f.count(1, `SELECT count(*) FROM incident WHERE device_id = 1 AND state = 'open' AND kind = 'list'
+		AND indicator = 'bad.example' AND count = 1`)
+	f.count(1, `SELECT count(*) FROM incident WHERE device_id = 1 AND state = 'open' AND kind = 'behaviour' AND count = 1`)
+	f.wantSent(2, 0) // the threat's message does not silence the other
+}
+
+func TestAllowBehaviour(t *testing.T) {
+	f := newFixture(t)
+	id := f.behaviour(1)
+	if err := f.Allow(t.Context(), id); !errors.Is(err, ErrNoIndicator) {
+		t.Errorf("err = %v", err)
+	}
+	f.count(0, `SELECT count(*) FROM rule`)
+	f.count(1, `SELECT count(*) FROM incident WHERE id = ? AND state = 'open'`, id)
+	if f.rulesChanged != 0 {
+		t.Errorf("RulesChanged called %d times, want 0", f.rulesChanged)
+	}
+}
+
+func TestDigest(t *testing.T) {
+	f := newFixture(t)
+	digest := func(want int) {
+		t.Helper()
+		if n, err := f.Digest(t.Context(), "3 signals", "What stood out today."); err != nil || n != want {
+			t.Errorf("queued %d, %v, want %d", n, err, want)
+		}
+		f.wantWoken(want > 0)
+		f.deliver()
+	}
+	off := f.channel("off", "ntfy://ntfy.example/switched-off")
+	f.ok(f.SetChannelEnabled(t.Context(), off.ID, false))
+	digest(0)
+	f.count(0, `SELECT count(*) FROM delivery`)
+	f.channel("a", urlA)
+	f.channel("b", urlB)
+	digest(2)
+	f.wantSent(1, 1)
+	if len(f.sent) != 2 {
+		t.Fatalf("sent %d messages, want 2", len(f.sent))
+	}
+	if m := f.sent[0]; m.Title != "3 signals" || m.Body != "What stood out today." || m.Severity != notify.Normal {
+		t.Errorf("message = %+v", m)
+	}
+	f.count(2, `SELECT count(*) FROM delivery WHERE kind = 'digest' AND incident_id IS NULL AND state = 'sent'`)
+	f.count(0, `SELECT count(*) FROM incident`)
+}
+
 func TestSendNotifyHidesURL(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel() // so that nothing goes out
