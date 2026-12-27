@@ -1,0 +1,155 @@
+import { act, fireEvent, render, screen } from "@testing-library/react";
+
+import {
+  Button,
+  Empty,
+  PageHead,
+  Panel,
+  Pill,
+  Section,
+  Seg,
+  Switch,
+  usePoll,
+} from "./ui";
+
+test("head, section and panel name their content", () => {
+  render(
+    <>
+      <PageHead title="All calm." sub="Checked just now" state="ok" />
+      <Section title="Lists" lead="All of them" more={<a href="/lists">All</a>}>
+        <Panel title="Threats" note="last 24 hours" padded>
+          <Pill variant="bad" dot>
+            Threat
+          </Pill>
+        </Panel>
+        <Panel>
+          <Empty>None.</Empty>
+        </Panel>
+      </Section>
+    </>,
+  );
+  expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent(
+    "All calm.",
+  );
+  expect(screen.getByRole("region", { name: "Lists" })).toHaveTextContent(
+    "None.",
+  );
+  expect(screen.getByRole("heading", { level: 3 })).toHaveTextContent(
+    "Threats",
+  );
+  expect(screen.getByText("Threat")).toHaveClass("pill", "bad", "with-dot");
+});
+
+test("controls report the new value", () => {
+  const chosen = vi.fn();
+  const switched = vi.fn();
+  render(
+    <>
+      <Seg
+        label="State"
+        options={[
+          { value: "open", label: "Open" },
+          { value: "all", label: "All" },
+        ]}
+        value="open"
+        onChange={chosen}
+      />
+      <Switch label="Ad networks" checked onChange={switched} />
+      <Button variant="plain">Remove</Button>
+    </>,
+  );
+  expect(screen.getByRole("button", { name: "Open", pressed: true })).toBe(
+    screen.getByText("Open"),
+  );
+  fireEvent.click(screen.getByRole("button", { name: "All" }));
+  expect(chosen).toHaveBeenCalledWith("all");
+  fireEvent.click(screen.getByRole("switch", { checked: true }));
+  expect(switched).toHaveBeenCalledWith(false);
+  expect(screen.getByRole("button", { name: "Remove" })).toHaveAttribute(
+    "type",
+    "button",
+  );
+});
+
+describe("usePoll", () => {
+  type Round = {
+    signal: AbortSignal;
+    answer: (value: string) => void;
+    fail: (error: Error) => void;
+  };
+  let rounds: Round[];
+  const fetcher = (signal: AbortSignal) =>
+    new Promise<string>((answer, fail) => {
+      rounds.push({ signal, answer, fail });
+    });
+
+  function Probe({ filter = "" }: { filter?: string }) {
+    const { data, error, reload } = usePoll(
+      (signal) => fetcher(signal),
+      5_000,
+      filter,
+    );
+    return (
+      <>
+        <output>{`${data ?? "none"}, ${error?.message ?? "fine"}`}</output>
+        <button onClick={reload}>Reload</button>
+      </>
+    );
+  }
+  const shows = (text: string) =>
+    expect(screen.getByRole("status")).toHaveTextContent(text);
+  const wait = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
+
+  beforeEach(() => {
+    rounds = [];
+    vi.useFakeTimers();
+  });
+  afterEach(() => vi.useRealTimers());
+
+  test("starts a round only after the last ended, and survives an error", async () => {
+    render(<Probe />);
+    await wait(20_000);
+    expect(rounds).toHaveLength(1);
+    await act(async () => rounds[0].answer("one"));
+    shows("one, fine");
+    await wait(5_000);
+    expect(rounds).toHaveLength(2);
+    await act(async () => rounds[1].fail(new Error("down")));
+    shows("one, down");
+    await wait(5_000);
+    expect(rounds).toHaveLength(3);
+    await act(async () => rounds[2].answer("two"));
+    shows("two, fine");
+  });
+
+  test("reload drops the round under way", async () => {
+    render(<Probe />);
+    fireEvent.click(screen.getByRole("button"));
+    expect(rounds).toHaveLength(2);
+    expect(rounds[0].signal.aborted).toBe(true);
+    await act(async () => rounds[1].answer("new"));
+    await act(async () => rounds[0].answer("old"));
+    shows("new, fine");
+  });
+
+  test("a new key drops the old data", async () => {
+    const { rerender } = render(<Probe filter="a" />);
+    await act(async () => rounds[0].answer("of a"));
+    rerender(<Probe filter="b" />);
+    shows("none, fine");
+    expect(rounds).toHaveLength(2);
+    await act(async () => rounds[1].fail(new Error("down")));
+    shows("none, down");
+  });
+
+  test("ends with its component", async () => {
+    const { unmount } = render(<Probe />);
+    await act(async () => rounds[0].answer("one"));
+    await wait(5_000);
+    expect(rounds).toHaveLength(2);
+    unmount();
+    expect(rounds[1].signal.aborted).toBe(true);
+    await wait(20_000);
+    expect(rounds).toHaveLength(2);
+  });
+});
