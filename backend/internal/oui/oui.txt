@@ -1,0 +1,3 @@
+00000C	Cisco Systems, Inc
+000393	Apple, Inc.
+B827EB	Raspberry Pi Foundation
