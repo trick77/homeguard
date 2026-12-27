@@ -224,7 +224,8 @@ func merge(ctx context.Context, tx *sql.Tx, from, to int64) (merged bool, err er
 		// hit sends the same message again.
 		`UPDATE incident SET count = incident.count + f.count, first_seen = min(incident.first_seen, f.first_seen),
 			last_seen = max(incident.last_seen, f.last_seen),
-			notified_at = nullif(max(coalesce(incident.notified_at, 0), coalesce(f.notified_at, 0)), 0)
+			notified_at = nullif(max(coalesce(incident.notified_at, 0), coalesce(f.notified_at, 0)), 0),
+			explanation = coalesce(incident.explanation, f.explanation)
 			FROM incident f WHERE incident.device_id = ?2 AND incident.state = 'open'
 			AND f.device_id = ?1 AND f.state = 'open' AND f.indicator = incident.indicator`,
 		// A notification still on its way would go down with its incident.
@@ -246,10 +247,14 @@ func merge(ctx context.Context, tx *sql.Tx, from, to int64) (merged bool, err er
 			FROM device_domain f WHERE device_domain.device_id = ?2 AND f.device_id = ?1
 			AND f.domain = device_domain.domain`,
 		`UPDATE OR IGNORE device_domain SET device_id = ?2 WHERE device_id = ?1`,
-		// digested_at too, or the next digest tells of the signal again.
+		// digested_at too, or the next digest tells of the signal again. One that counts on either side still counts.
 		`UPDATE signal SET count = signal.count + f.count, first_seen = min(signal.first_seen, f.first_seen),
 			last_seen = max(signal.last_seen, f.last_seen),
-			digested_at = nullif(max(coalesce(signal.digested_at, 0), coalesce(f.digested_at, 0)), 0)
+			digested_at = nullif(max(coalesce(signal.digested_at, 0), coalesce(f.digested_at, 0)), 0),
+			damped = min(signal.damped, f.damped),
+			counted_at = coalesce(min(signal.counted_at, f.counted_at), signal.counted_at, f.counted_at),
+			verdict = coalesce(signal.verdict, f.verdict),
+			verdict_at = iif(signal.verdict IS NULL, f.verdict_at, signal.verdict_at)
 			FROM signal f WHERE signal.device_id = ?2 AND signal.state = 'open'
 			AND f.device_id = ?1 AND f.state = 'open' AND f.kind = signal.kind AND f.subject = signal.subject`,
 		`UPDATE OR IGNORE signal SET device_id = ?2 WHERE device_id = ?1`,

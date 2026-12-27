@@ -21,6 +21,9 @@ const (
 	candidateBuffer = 256
 	askEvery        = 5 * time.Second
 	asksPerDay      = 200
+	// keyAgeAsks is the setting that counts a day's questions: "yyyymmdd n". The answers cannot tell, they hold only the
+	// last question of each domain.
+	keyAgeAsks = "behaviour_age_asks"
 	// ageStandsFor is how long a known registration date stands: a domain can lapse and be registered anew.
 	ageStandsFor = 90 * day
 	// requeueEvery is how often the open signals are looked through for a domain of unknown age.
@@ -462,12 +465,9 @@ func (e *Engine) registration(ctx context.Context, domain string) (registration,
 		}
 	}
 	now := e.opt.Now()
-	y, m, d := now.In(e.opt.Location).Date()
-	var asked int
-	// A domain that failed was asked for more than once today, at most four times.
-	if err := e.opt.DB.QueryRowContext(ctx, `SELECT coalesce(sum(max(1, min(failures, 4))), 0) FROM domain_age
-		WHERE checked_at >= ?`,
-		time.Date(y, m, d, 0, 0, 0, 0, e.opt.Location).UnixMilli()).Scan(&asked); err != nil {
+	today := e.date(now, 0)
+	asked, err := e.ageAsks(ctx, today)
+	if err != nil {
 		return registration{}, err
 	}
 	if asked >= asksPerDay {
@@ -485,14 +485,33 @@ func (e *Engine) registration(ctx context.Context, domain string) (registration,
 	if askErr != nil {
 		text, failures = notify.Plain(askErr.Error(), maxErrorText), 1
 	}
-	if _, err := e.write(ctx, `INSERT INTO domain_age (domain, registered_at, checked_at, error, failures)
-		VALUES (?, ?, ?, ?, ?) ON CONFLICT (domain) DO UPDATE SET registered_at = excluded.registered_at,
-		checked_at = excluded.checked_at, error = excluded.error,
-		failures = iif(excluded.failures = 0, 0, domain_age.failures + 1)`, domain,
-		sql.NullInt64{Int64: at.UnixMilli(), Valid: reg.known}, now.UnixMilli(), text, failures); err != nil {
-		return reg, errors.Join(askErr, err)
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	err = e.tx(ctx, "store a registration date", func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO domain_age (domain, registered_at, checked_at, error, failures)
+			VALUES (?, ?, ?, ?, ?) ON CONFLICT (domain) DO UPDATE SET registered_at = excluded.registered_at,
+			checked_at = excluded.checked_at, error = excluded.error,
+			failures = iif(excluded.failures = 0, 0, domain_age.failures + 1)`, domain,
+			sql.NullInt64{Int64: at.UnixMilli(), Valid: reg.known}, now.UnixMilli(), text, failures); err != nil {
+			return err
+		}
+		return setSetting(ctx, tx, keyAgeAsks, fmt.Sprintf("%d %d", today, asked+1))
+	})
+	return reg, errors.Join(askErr, err)
+}
+
+// ageAsks returns how many registration dates were asked for on a day, yyyymmdd.
+func (e *Engine) ageAsks(ctx context.Context, day int) (int, error) {
+	value, err := e.setting(ctx, keyAgeAsks)
+	if err != nil {
+		return 0, fmt.Errorf("read the day's questions: %w", err)
 	}
-	return reg, askErr
+	var on, n int
+	_, _ = fmt.Sscanf(value, "%d %d", &on, &n) // nothing there: another day
+	if on != day {
+		return 0, nil
+	}
+	return n, nil
 }
 
 // wantsAge says whether the age of a domain still matters and may be asked for.

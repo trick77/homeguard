@@ -257,6 +257,31 @@ func TestOverview_numbers(t *testing.T) {
 	}
 }
 
+// An older one would pass for last week's.
+func TestOverview_onlyLastWeeksSummary(t *testing.T) {
+	f := signedIn(t)
+	f.exec(`INSERT INTO summary (week, facts, text, created_at) VALUES (20260216, '{}', 'Quiet.', 1), (20251229, '{}', '', 1)`)
+	for _, tc := range []struct {
+		now  time.Time
+		want string // "" for none
+	}{
+		{time.Date(2026, 2, 22, 23, 59, 0, 0, time.Local), ""}, // the week itself, its Sunday
+		{time.Date(2026, 2, 23, 0, 0, 0, 0, time.Local), "2026-02-16"},
+		{time.Date(2026, 3, 1, 23, 59, 0, 0, time.Local), "2026-02-16"},
+		{time.Date(2026, 3, 2, 0, 0, 0, 0, time.Local), ""},
+		{time.Date(2026, 1, 7, 12, 0, 0, 0, time.Local), "2025-12-29"},
+	} {
+		f.now = tc.now
+		got := ""
+		if s := get[overviewBody](f, "overview").Summary; s != nil {
+			got = s.Week
+		}
+		if got != tc.want {
+			t.Errorf("%v: summary of %q, want %q", tc.now, got, tc.want)
+		}
+	}
+}
+
 // Right after the start the chart has a bar and the lists next to it must have the query too.
 func TestOverview_keepsNoEmptyTopLists(t *testing.T) {
 	f := signedIn(t)

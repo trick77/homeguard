@@ -117,8 +117,9 @@ type BeaconResult struct {
 }
 
 // Beacon says whether the queries for one domain come at nearly equal intervals, as a program calling home does. A long
-// silence parts them into runs. Those with the rhythm of the latest one count together and the silences not at all: a
-// device asleep at night would otherwise hide a slow beacon for good. The times need no order and are left as they are.
+// silence parts them into runs. The latest one is enough when it is a beacon by itself; earlier ones that are regular
+// too and have its rhythm count with it, and the silences not at all: a device asleep at night would otherwise hide a
+// slow beacon for good. The times need no order and are left as they are.
 func Beacon(times []time.Time, t Thresholds) (BeaconResult, bool) {
 	sorted := slices.SortedFunc(slices.Values(times), time.Time.Compare)
 	var calls []time.Time
@@ -131,38 +132,46 @@ func Beacon(times []time.Time, t Thresholds) (BeaconResult, bool) {
 	if len(runs) == 0 {
 		return BeaconResult{}, false
 	}
-	rhythm := median(runs[len(runs)-1])
-	var intervals []time.Duration // of all runs with that rhythm
-	var span time.Duration
-	count := 0
-	for _, run := range runs {
-		if (median(run) - rhythm).Abs().Seconds() > t.BeaconVariation*rhythm.Seconds() {
-			continue
-		}
-		count += len(run) + 1
-		intervals = append(intervals, run...)
-		for _, d := range run {
-			span += d
-		}
+	latest := runs[len(runs)-1:]
+	rhythm := median(latest[0])
+	alike := slices.DeleteFunc(slices.Clone(runs[:len(runs)-1]), func(run []time.Duration) bool {
+		return (median(run)-rhythm).Abs().Seconds() > t.BeaconVariation*rhythm.Seconds() ||
+			variation(run) > t.BeaconVariation
+	})
+	// All together first, only for the figures of the result: they tell more. An earlier run never hides the latest one.
+	if b, ok := beaconOf(append(alike, latest[0]), t); ok {
+		return b, true
 	}
-	if count < t.BeaconQueries {
+	return beaconOf(latest, t)
+}
+
+// beaconOf judges runs as one.
+func beaconOf(runs [][]time.Duration, t Thresholds) (BeaconResult, bool) {
+	intervals := slices.Concat(runs...)
+	slices.Sort(intervals)
+	b := BeaconResult{Count: len(intervals) + len(runs), Interval: median(intervals)}
+	for _, d := range intervals {
+		b.Span += d
+	}
+	if b.Count < t.BeaconQueries || b.Span < t.BeaconSpan || variation(intervals) > t.BeaconVariation ||
+		b.Interval < t.BeaconMinInterval || b.Interval > t.BeaconMaxInterval {
 		return BeaconResult{}, false
 	}
-	slices.Sort(intervals)
-	mean := span.Seconds() / float64(len(intervals))
-	var squares float64
+	return b, true
+}
+
+// variation returns the coefficient of variation of durations, at least one.
+func variation(intervals []time.Duration) float64 {
+	var sum, squares float64
+	for _, d := range intervals {
+		sum += d.Seconds()
+	}
+	mean := sum / float64(len(intervals))
 	for _, d := range intervals {
 		off := d.Seconds() - mean
 		squares += off * off
 	}
-	variation := math.Sqrt(squares/float64(len(intervals))) / mean
-
-	usual := median(intervals)
-	if span < t.BeaconSpan || variation > t.BeaconVariation ||
-		usual < t.BeaconMinInterval || usual > t.BeaconMaxInterval {
-		return BeaconResult{}, false
-	}
-	return BeaconResult{Count: count, Interval: usual, Span: span}, true
+	return math.Sqrt(squares/float64(len(intervals))) / mean
 }
 
 // beaconRuns parts ordered calls at the long silences and returns the intervals of each run, sorted. A call with a long

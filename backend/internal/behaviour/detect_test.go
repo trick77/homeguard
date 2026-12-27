@@ -204,6 +204,41 @@ func TestBeacon_rhythm(t *testing.T) {
 	}
 }
 
+func TestBeacon_irregularRunBefore(t *testing.T) {
+	const m = time.Minute
+	// 15 calls every 10 minutes, but for two intervals of 25.
+	intervals := slices.Repeat([]time.Duration{10 * m}, 14)
+	intervals[4], intervals[9] = 25*m, 25*m
+	irregular := calls(15, intervals...)
+	// then returns the times and n more calls every 10 minutes, after 9 silent hours.
+	then := func(times []time.Time, n int) []time.Time {
+		at := times[len(times)-1].Add(9 * time.Hour)
+		times = slices.Clone(times)
+		for i := range n {
+			times = append(times, at.Add(time.Duration(i)*10*m))
+		}
+		return times
+	}
+	// 12 calls take only 110 minutes, the 13th completes 2 h.
+	for n := 1; n <= 30; n++ {
+		got, ok := Beacon(then(irregular, n), For(Normal))
+		if ok != (n >= 13) || ok && got.Count != n {
+			t.Errorf("%d calls: got %+v, %v", n, got, ok)
+		}
+	}
+	// Too few by themselves: only a regular run helps out.
+	if got, ok := Beacon(then(then(calls(8, 10*m), 8), 8), For(Normal)); !ok || got.Count != 24 {
+		t.Errorf("after regular runs: got %+v, %v", got, ok)
+	}
+	if got, ok := Beacon(then(irregular, 8), For(Normal)); ok {
+		t.Errorf("after an irregular run: got %+v", got)
+	}
+	mixed := then(irregular, 8)
+	if got, ok := Beacon(then(mixed, 8), For(Normal)); !ok || got.Count != 16 {
+		t.Errorf("after both: got %+v, %v", got, ok)
+	}
+}
+
 func TestBeacon_merge(t *testing.T) {
 	regular := calls(13, 10*time.Minute)
 	with := func(offsets ...time.Duration) []time.Time {

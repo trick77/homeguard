@@ -314,6 +314,69 @@ func TestMergeKeepsTheDigest(t *testing.T) {
 	}
 }
 
+func TestMergeKeepsTheVerdict(t *testing.T) {
+	type row struct{ damped, counted, verdict, at any }
+	waiting := row{0, nil, nil, nil}
+	for _, tc := range []struct {
+		name         string
+		known, ghost row
+		want         string // damped, counted_at, verdict, verdict_at
+	}{
+		{"both waiting", waiting, waiting, "0 - - -"},
+		{"known waiting", waiting, row{0, 7, "unclear", 7}, "0 7 unclear 7"},
+		{"ghost waiting", row{0, 7, nil, nil}, waiting, "0 7 - -"},
+		{"known damped", row{1, 5, "likely_harmless", 5}, row{0, 7, "unclear", 7}, "0 5 likely_harmless 5"},
+		{"ghost damped", row{0, 7, nil, nil}, row{1, 5, "likely_harmless", 5}, "0 5 likely_harmless 5"},
+		{"both damped", row{1, 7, "likely_harmless", 7}, row{1, 5, "likely_harmless", 5}, "1 5 likely_harmless 7"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t)
+			f.macs[ip1] = macA
+			known, ghost := f.resolve(ip1, t0), f.resolve(ip2, t0)
+			for id, r := range map[int64]row{known: tc.known, ghost: tc.ghost} {
+				f.exec(`INSERT INTO signal (device_id, kind, subject, state, count, first_seen, last_seen, damped, counted_at,
+					verdict, verdict_at) VALUES (?, 'beacon', 'both.example', 'open', 1, 1, 1, ?, ?, ?, ?)`,
+					id, r.damped, r.counted, r.verdict, r.at)
+			}
+			f.macs[ip2] = macA
+			f.resolve(ip2, t0)
+			f.wantDevices(1)
+			if got := query[string](f, `SELECT group_concat(concat_ws(' ', damped, coalesce(counted_at, '-'),
+				coalesce(verdict, '-'), coalesce(verdict_at, '-')), ', ') FROM signal`); got != tc.want {
+				t.Errorf("signal = %s, want %s", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestMergeKeepsTheExplanation(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		known, ghost any
+		want         string
+	}{
+		{"neither", nil, nil, "-"},
+		{"known", "a", nil, "a"},
+		{"ghost", nil, "b", "b"},
+		{"both", "a", "b", "a"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t)
+			f.macs[ip1] = macA
+			known, ghost := f.resolve(ip1, t0), f.resolve(ip2, t0)
+			f.exec(`INSERT INTO incident (device_id, indicator, class, kind, state, count, first_seen, last_seen, explanation)
+				VALUES (?1, 'behaviour', 'threat', 'behaviour', 'open', 1, 1, 1, ?3),
+				(?2, 'behaviour', 'threat', 'behaviour', 'open', 1, 1, 1, ?4)`, known, ghost, tc.known, tc.ghost)
+			f.macs[ip2] = macA
+			f.resolve(ip2, t0)
+			f.wantDevices(1)
+			if got := query[string](f, `SELECT group_concat(coalesce(explanation, '-'), ', ') FROM incident`); got != tc.want {
+				t.Errorf("explanation = %s, want %s", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestMergedIsTold(t *testing.T) {
 	f := newFixture(t)
 	var told [][2]int64
