@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -33,6 +34,8 @@ const (
 	fairWait = 30 * time.Second
 	// pauseAfterFailure is how long a model is left alone after a failed call.
 	pauseAfterFailure = 10 * time.Minute
+	// maxUnusable is how many unusable answers in a row make a model a failing one.
+	maxUnusable = 3
 	// verdictValid is how long a stored verdict is used again.
 	verdictValid = 30 * 24 * time.Hour
 	// bookTimeout bounds the write that follows a call, which happens even when the caller is gone.
@@ -50,15 +53,18 @@ const (
 // failed, on this call or less than ten minutes ago.
 var ErrUnavailable = errors.New("the model is not available")
 
-// ErrUnusable means that the model answered, but outside the choice or with a text that must not be shown.
+// ErrUnusable means that this one question got no answer to use: the model refused it, or answered outside the choice or
+// with a text that must not be shown. It says nothing about the next question.
 var ErrUnusable = errors.New("the model's answer is not usable")
 
 // Statuses of a model.
 const (
 	StatusOK      = "ok"
 	StatusMissing = "missing" // not set up
-	StatusFailing = "failing" // from its first failed call until it answers again
-	StatusBudget  = "budget"  // the daily budget, which the models share, is used up
+	// StatusFailing is a model that is left alone after a failed call, or whose last answers were all unusable. The end of
+	// the pause ends the former: without a signal to rate nobody would call it, and it would fail for days.
+	StatusFailing = "failing"
+	StatusBudget  = "budget" // the daily budget, which the models share, is used up
 )
 
 // Options configures a Service.
@@ -90,8 +96,9 @@ type model struct {
 
 	mu       sync.Mutex
 	failedAt time.Time // of the last failed call, zero once it answered again
-	lastErr  string
-	lastOK   time.Time
+	unusable int       // answers in a row
+	lastErr  string    // of the last failed call or unusable answer
+	lastOK   time.Time // of the last usable answer
 }
 
 // FromEnv builds the client of a model from llmwire's own variables (LLMWIRE_<PROVIDER>_API_KEY, LLMWIRE_LITELLM_*).
@@ -219,14 +226,16 @@ func (s *Service) Explain(ctx context.Context, in ExplainInput) (string, error) 
 		Verdict string `json:"verdict,omitempty"`
 	}
 	signals := make([]signal, 0, len(in.Signals))
+	names := make([]string, 0, len(in.Signals))
 	for _, sig := range head(in.Signals) {
 		signals = append(signals, signal{sig.Kind, sig.Subject, sig.Verdict})
+		names = append(names, sig.Subject)
 	}
 	return s.write(ctx, explainPrompt, struct {
 		Vendor     string   `json:"device_vendor,omitempty"`
 		DeviceKind string   `json:"device_kind,omitempty"`
 		Signals    []signal `json:"signals"`
-	}{in.Vendor, in.DeviceKind, signals})
+	}{in.Vendor, in.DeviceKind, signals}, names...)
 }
 
 // SummaryFacts is what was counted over a week.
@@ -281,45 +290,61 @@ func (s *Service) State(ctx context.Context) (State, error) {
 func (s *Service) status(m *model, u usage) (status, lastErr string, lastOK time.Time) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	failing := m.unusable >= maxUnusable || m.paused(s.o.Now())
+	if failing {
+		lastErr = m.lastErr
+	}
 	switch {
 	case m.client == nil:
 		status = StatusMissing
 	case s.spent(u):
 		status = StatusBudget
-	case !m.failedAt.IsZero():
+	case failing:
 		status = StatusFailing
 	default:
 		status = StatusOK
 	}
-	return status, m.lastErr, m.lastOK
+	return status, lastErr, m.lastOK
 }
 
 // choose has the verdict model pick one of choices, which prompt spells out.
 func (s *Service) choose(ctx context.Context, field, prompt string, data any, choices []string) (string, error) {
 	answer, err := s.ask(ctx, s.verdict, field, map[string]any{"type": "string", "enum": choices}, prompt, data, choiceTokens)
-	if err != nil {
-		return "", err
+	if err == nil && !slices.Contains(choices, answer) {
+		answer, err = "", fmt.Errorf("%w: %s is none of the choices", ErrUnusable, field)
 	}
-	if !slices.Contains(choices, answer) {
-		return "", fmt.Errorf("%w: %s is none of the choices", ErrUnusable, field)
-	}
-	return answer, nil
+	s.verdict.note(s.o.Now(), err)
+	return answer, err
 }
 
-// write has the text model write a paragraph.
-func (s *Service) write(ctx context.Context, prompt string, data any) (string, error) {
+// write has the text model write a paragraph that repeats none of names, the domains in data.
+func (s *Service) write(ctx context.Context, prompt string, data any, names ...string) (string, error) {
 	answer, err := s.ask(ctx, s.text, "text", map[string]any{"type": "string"}, prompt, data, textTokens)
 	if err != nil {
+		s.text.note(s.o.Now(), err)
 		return "", err
 	}
-	return plainText(answer)
+	text, err := plainText(answer, names)
+	if err != nil {
+		return "", err // the model works, and where it rates signals too, a bad text says nothing about that
+	}
+	s.text.note(s.o.Now(), nil)
+	return text, nil
 }
 
+// domainShape is a label, a dot, also one of those a browser takes for it, and a top-level domain. "e.g." is none.
+var domainShape = regexp.MustCompile(`[\p{L}\p{N}_-][.。．｡]\p{L}{2,}`)
+
 // plainText returns a text of the model on one line, or ErrUnusable: every figure shown is counted here, never by the
-// model, and a link could be an attacker's.
-func plainText(text string) (string, error) {
+// model, and a link or a name could be an attacker's.
+func plainText(text string, names []string) (string, error) {
 	text = strings.Join(strings.Fields(text), " ")
+	lower := strings.ToLower(text)
 	switch {
+	case domainShape.MatchString(text), slices.ContainsFunc(names, func(name string) bool {
+		return name != "" && strings.Contains(lower, strings.ToLower(name))
+	}):
+		return "", fmt.Errorf("%w: the text holds a domain name", ErrUnusable)
 	case text == "":
 		return "", fmt.Errorf("%w: the text is empty", ErrUnusable)
 	case utf8.RuneCountInString(text) > maxText:
@@ -332,7 +357,7 @@ func plainText(text string) (string, error) {
 	return text, nil
 }
 
-// ask makes one call and returns the string the model put into field.
+// ask makes one call and returns the string the model put into field. The caller notes whether that is of use.
 func (s *Service) ask(ctx context.Context, m *model, field string, schema map[string]any, prompt string, data any,
 	tokens int) (string, error) {
 	if err := s.available(ctx, m); err != nil {
@@ -367,7 +392,6 @@ func (s *Service) ask(ctx context.Context, m *model, field string, schema map[st
 	if err != nil {
 		return "", s.failed(ctx, m, start, err)
 	}
-	m.answered(s.o.Now())
 
 	object, ok := llmwire.JSONObject(resp.Content)
 	if !ok {
@@ -390,7 +414,10 @@ func (s *Service) available(ctx context.Context, m *model) error {
 	if m.client == nil {
 		return fmt.Errorf("%w: it is not set up", ErrUnavailable)
 	}
-	if m.paused(s.o.Now()) {
+	m.mu.Lock()
+	paused := m.paused(s.o.Now())
+	m.mu.Unlock()
+	if paused {
 		return fmt.Errorf("%w: it failed a short while ago", ErrUnavailable)
 	}
 	u, err := s.used(ctx, s.day())
@@ -404,28 +431,40 @@ func (s *Service) available(ctx context.Context, m *model) error {
 }
 
 // failed notes a failed call that began at start and returns what to tell the caller. A caller that gave up early says
-// nothing about the model.
+// nothing about the model. Nor does a refused request pause it: an attacker could pick a name that trips a content
+// filter, and no other signal would be rated for a while.
 func (s *Service) failed(ctx context.Context, m *model, start time.Time, err error) error {
 	now := s.o.Now()
 	if cause := ctx.Err(); cause != nil && (!errors.Is(cause, context.DeadlineExceeded) || now.Sub(start) < fairWait) {
 		return fmt.Errorf("asking the model: %w", err)
 	}
+	s.o.Log.Warn("a call to the model failed", "model", m.id, logging.Err(err))
+	for _, refused := range []error{llmwire.ErrBadRequest, llmwire.ErrResponseShape, llmwire.ErrSchemaEnforcement} {
+		if errors.Is(err, refused) {
+			return fmt.Errorf("%w: %w", ErrUnusable, err)
+		}
+	}
 	m.mu.Lock()
 	m.failedAt, m.lastErr = now, err.Error()
 	m.mu.Unlock()
-	s.o.Log.Warn("a call to the model failed", "model", m.id, logging.Err(err))
 	return fmt.Errorf("%w: %w", ErrUnavailable, err)
 }
 
-func (m *model) answered(now time.Time) {
+// note keeps how the model did on a question: err is nil for a usable answer. Failed calls are noted by failed.
+func (m *model) note(now time.Time, err error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.failedAt, m.lastErr, m.lastOK = time.Time{}, "", now
+	switch {
+	case err == nil:
+		m.failedAt, m.unusable, m.lastErr, m.lastOK = time.Time{}, 0, "", now
+	case errors.Is(err, ErrUnusable):
+		m.unusable++
+		m.lastErr = err.Error()
+	}
 }
 
+// paused says whether the model is left alone after a failed call. The caller holds mu.
 func (m *model) paused(now time.Time) bool {
-	m.mu.Lock()
-	defer m.mu.Unlock()
 	return !m.failedAt.IsZero() && now.Sub(m.failedAt) < pauseAfterFailure
 }
 

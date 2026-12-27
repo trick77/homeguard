@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -23,9 +24,11 @@ const (
 	verdictWait = 2 * time.Minute
 	// countRetry is the wait after the waiting signals could not be read or written.
 	countRetry = 10 * time.Second
-	// rateAgainEvery is how often the open signals without a verdict are asked about again.
+	// rateAgainEvery is how often the signals without a verdict are looked through for one to ask about again.
 	rateAgainEvery = 10 * time.Minute
-	topDomains     = 20 // of a device, told to the model
+	// maxTried bounds the signals whose failed tries are remembered.
+	maxTried   = 4096
+	topDomains = 20 // of a device, told to the model
 
 	// modelTimeout bounds the calls no signal waits for.
 	modelTimeout = 2 * time.Minute
@@ -40,6 +43,11 @@ const (
 	// explainSignals bounds what is told of one incident.
 	explainSignals = 20
 )
+
+// rateAgainAfter is the wait after each failed try to get a signal rated, the last failure is the end of it. A signal
+// the model can never rate would use up the daily calls otherwise. Together longer than a day: a used up budget is no
+// reason to give up.
+var rateAgainAfter = [...]time.Duration{10 * time.Minute, time.Hour, 6 * time.Hour, day}
 
 // VerdictInput is all the model gets to see of a signal: no address, no name of a device, no time.
 type VerdictInput struct {
@@ -174,19 +182,36 @@ func (e *Engine) verdictLoop(ctx, wctx context.Context) {
 		backlog []int64
 		after   int64 // where the backlog starts next time
 		failed  bool  // one of it did, so after is set
+		tried   = tries{}
 	)
 	load := func() {
-		var err error
-		if backlog, err = e.backlog(ctx, after); err != nil && ctx.Err() == nil {
+		ids, err := e.backlog(ctx, after)
+		if err == nil {
+			tried.keep(ids)
+			ids = slices.DeleteFunc(ids, func(id int64) bool { return !tried.due(id) })
+		} else if ctx.Err() == nil {
 			e.opt.Log.Warn("looking for signals without a verdict failed", logging.Err(err))
 		}
-		failed = false
+		backlog, failed = ids[:min(len(ids), verdictBuffer)], false
+	}
+	rate := func(id int64) bool {
+		ok := e.rate(ctx, wctx, id)
+		if ok {
+			delete(tried, id)
+		} else {
+			tried.failed(id)
+		}
+		return ok
+	}
+	rateNew := func(id int64) {
+		delete(tried, id) // of a deleted signal, whose id SQLite gave again
+		rate(id)
 	}
 	load()
 	for ctx.Err() == nil {
 		select {
 		case id := <-e.unrated:
-			e.rate(ctx, wctx, id)
+			rateNew(id)
 			continue
 		default:
 		}
@@ -194,8 +219,9 @@ func (e *Engine) verdictLoop(ctx, wctx context.Context) {
 			id := backlog[0]
 			backlog = backlog[1:]
 			// After a failure the model may refuse everything for a while. The next round starts behind the signal it
-			// failed on, or one it can never rate would keep all others from their turn.
-			if !e.rate(ctx, wctx, id) && !failed {
+			// failed on, or one it can never rate would keep all others from their turn. One that failed as a new signal
+			// meanwhile is not due any more.
+			if tried.due(id) && !rate(id) && !failed {
 				after, failed = id, true
 			}
 			continue
@@ -203,19 +229,59 @@ func (e *Engine) verdictLoop(ctx, wctx context.Context) {
 		select {
 		case <-ctx.Done():
 		case id := <-e.unrated:
-			e.rate(ctx, wctx, id)
+			rateNew(id)
 		case <-again.C:
 			load()
 		}
 	}
 }
 
-// backlog returns the open signals without a verdict: first those that still wait to count, then those behind after.
+// tries holds the signals that got no verdict so far, by id. It is the verdict loop's own.
+type tries map[int64]try
+
+type try struct {
+	failures int
+	again    time.Time // not before
+}
+
+func (t tries) failed(id int64) {
+	last, ok := t[id]
+	if !ok && len(t) >= maxTried {
+		return // due says that it is not asked about again
+	}
+	if last.failures < len(rateAgainAfter) {
+		last.again = time.Now().Add(rateAgainAfter[last.failures])
+	}
+	last.failures++
+	t[id] = last
+}
+
+// due says whether a signal may be asked about. With no room left to remember another one, only those known are.
+func (t tries) due(id int64) bool {
+	last, ok := t[id]
+	if !ok {
+		return len(t) < maxTried
+	}
+	return last.failures <= len(rateAgainAfter) && !time.Now().Before(last.again)
+}
+
+// keep forgets all signals but these, the ones still without a verdict.
+func (t tries) keep(ids []int64) {
+	unrated := make(map[int64]struct{}, len(ids))
+	for _, id := range ids {
+		unrated[id] = struct{}{}
+	}
+	maps.DeleteFunc(t, func(id int64, _ try) bool { _, ok := unrated[id]; return !ok })
+}
+
+// backlog returns the signals without a verdict that are open or part of an open incident: first those that still wait
+// to count, then those behind after.
 func (e *Engine) backlog(ctx context.Context, after int64) ([]int64, error) {
 	return selectAll(ctx, e.opt.DB, func(rows *sql.Rows) (id int64, err error) { return id, rows.Scan(&id) },
-		`SELECT id FROM signal WHERE state = ? AND verdict IS NULL AND kind <> ?
-		ORDER BY counted_at IS NOT NULL, id <= ?, id LIMIT ?`,
-		store.SignalOpen, store.SignalYoungDestination, after, verdictBuffer)
+		`SELECT id FROM signal s WHERE verdict IS NULL AND kind <> ? AND (state = ? OR state = ?
+			AND EXISTS (SELECT 1 FROM incident i WHERE i.id = s.incident_id AND i.state = ?))
+		ORDER BY counted_at IS NOT NULL, id <= ?, id`,
+		store.SignalYoungDestination, store.SignalOpen, store.SignalEscalated, store.IncidentOpen, after)
 }
 
 // rate asks the model about one signal. It is false when that led to no verdict; the signal then counts at once.
@@ -341,6 +407,10 @@ func (e *Engine) rated(ctx context.Context, s signal, verdict string) error {
 func (e *Engine) storeVerdict(ctx context.Context, s *signal, verdict string) (counts bool, err error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	settings, err := e.currentLocked(ctx)
+	if err != nil {
+		return false, err
+	}
 	err = e.tx(ctx, "rate signal", func(tx *sql.Tx) error {
 		// SQLite reuses the id of a deleted signal. A new one is never first seen before the one the model was asked
 		// about, a merged one never after.
@@ -354,11 +424,17 @@ func (e *Engine) storeVerdict(ctx context.Context, s *signal, verdict string) (c
 			return err
 		}
 		if !now.counted && verdict == store.VerdictLikelyHarmless && damps(now.kind) && e.verdictLeft(now.first) > 0 {
+			// The date as well: where a young domain is normal or was dismissed there is no signal of it.
 			var young bool
-			if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM signal WHERE kind = ? AND subject = ?
-				AND state IN (?, ?))`, store.SignalYoungDestination, now.subject, store.SignalOpen, store.SignalEscalated).
-				Scan(&young); err != nil {
+			var registered sql.NullInt64
+			if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM signal WHERE kind = ?1 AND subject = ?2
+				AND state IN (?3, ?4)), (SELECT registered_at FROM domain_age WHERE domain = ?2)`,
+				store.SignalYoungDestination, now.subject, store.SignalOpen, store.SignalEscalated).
+				Scan(&young, &registered); err != nil {
 				return err
+			}
+			if registered.Valid && Young(time.UnixMilli(registered.Int64), e.opt.Now(), For(settings.Sensitivity)) {
+				young = true
 			}
 			now.damped = !young
 		}

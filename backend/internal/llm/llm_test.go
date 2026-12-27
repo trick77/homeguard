@@ -149,12 +149,76 @@ func TestVerdict_choices(t *testing.T) {
 				t.Errorf("reply %q: verdict %q, error %v, want ErrUnusable", reply, v, err)
 			}
 		}
-		// The model did answer, so it is asked again at once, and nothing unusable was stored.
-		r.wantStatus(StatusOK, StatusOK)
+		// It is asked again at once, and nothing unusable was stored.
 		r.srv.SetReply(harmless)
 		if got := r.verdict(beacon); got != store.VerdictLikelyHarmless {
 			t.Errorf("verdict %q", got)
 		}
+	})
+}
+
+func TestUnusable(t *testing.T) {
+	inBubble(t, func(t *testing.T, r *rig) {
+		for _, tc := range []struct {
+			name string
+			fail func()
+			err  string
+		}{
+			{"outside the choice", func() { r.srv.SetReply(`{"verdict": "harmless"}`) }, "none of the choices"},
+			{"refused", func() { r.srv.SetError(http.StatusBadRequest, "content_filter") }, "llmwiretest error"},
+		} {
+			r.s = New(r.opt)
+			ask := func() {
+				_, err := r.s.Verdict(t.Context(), VerdictInput{Kind: store.SignalNXBurst})
+				r.wantErr(err, ErrUnusable) // never ErrUnavailable: it is asked each time
+				if errors.Is(err, ErrUnavailable) {
+					t.Errorf("%s: error %v", tc.name, err)
+				}
+			}
+			tc.fail()
+			for range maxUnusable - 1 {
+				ask()
+				r.wantStatus(StatusOK, StatusOK)
+			}
+			if st := r.state(); st.LastError != "" || !st.LastOK.IsZero() {
+				t.Errorf("%s: state %+v", tc.name, st)
+			}
+			ask()
+			r.wantStatus(StatusFailing, StatusOK)
+			if st := r.state(); !strings.Contains(st.LastError, tc.err) || !st.LastOK.IsZero() {
+				t.Errorf("%s: state %+v", tc.name, st)
+			}
+			time.Sleep(time.Hour)
+			r.wantStatus(StatusFailing, StatusOK)
+
+			// A usable one ends it, and the count starts over.
+			r.srv.SetError(0, "")
+			r.srv.SetReply(harmless)
+			r.verdict(VerdictInput{Kind: store.SignalNXBurst})
+			r.wantStatus(StatusOK, StatusOK)
+			if st := r.state(); st.LastError != "" || !st.LastOK.Equal(time.Now()) {
+				t.Errorf("%s: state %+v", tc.name, st)
+			}
+			tc.fail()
+			ask()
+			r.wantStatus(StatusOK, StatusOK)
+			r.srv.SetError(0, "")
+		}
+	})
+}
+
+// A bad text is thrown away, but the model rates signals all the same.
+func TestUnusable_textOfASharedModel(t *testing.T) {
+	inBubble(t, func(t *testing.T, r *rig) {
+		r.opt.TextModel, r.opt.TextClient = r.opt.Model, r.opt.Client
+		r.s = New(r.opt)
+		r.replyText("There were 3 signals.")
+		for range maxUnusable {
+			_, err := r.s.Explain(t.Context(), ExplainInput{})
+			r.wantErr(err, ErrUnusable)
+		}
+		r.wantRequests(maxUnusable)
+		r.wantStatus(StatusOK, StatusOK)
 	})
 }
 
@@ -372,9 +436,21 @@ func TestTexts_filter(t *testing.T) {
 			{"See https://help.example for more.", false},
 			{" \n", false},
 			{"", false},
+			{"It may be an update, e.g. of an app. That is common.", true},
+			{"Call evil.example now.", false},
+			{"Call Evil.Example.", false},
+			{"Call пример.рф now.", false},
+			{"Call evil。example now.", false},
+			{"Trust the odd name c-two, it is fine.", false}, // the signal's, though no domain by its looks
 		} {
 			r.replyText(tc.text)
-			explained, err1 := r.s.Explain(t.Context(), ExplainInput{})
+			explained, err1 := r.s.Explain(t.Context(), ExplainInput{Signals: []ExplainSignal{
+				{Kind: store.SignalNXBurst}, {Kind: store.SignalBeacon, Subject: "C-Two"},
+			}})
+			if strings.Contains(tc.text, "c-two") {
+				r.wantErr(err1, ErrUnusable)
+				continue // a summary knows no names
+			}
 			summary, err2 := r.s.Summarise(t.Context(), SummaryFacts{})
 			if tc.ok {
 				if err1 != nil || err2 != nil || explained != tc.text || summary != tc.text {
@@ -433,11 +509,22 @@ func TestFailure_pausesTheModel(t *testing.T) {
 		r.wantErr(err, ErrUnavailable)
 		r.wantRequests(1)
 
-		// The pause is over, but only an answer ends the failure.
-		time.Sleep(time.Second)
+		// The end of the pause ends the failure, until the next call fails.
 		r.wantStatus(StatusFailing, StatusOK)
-		r.verdict(beacon)
+		time.Sleep(time.Second)
+		r.wantStatus(StatusOK, StatusOK)
+		if st := r.state(); st.LastError != "" {
+			t.Errorf("state %+v", st)
+		}
+		r.srv.SetError(http.StatusTooManyRequests, "slow down")
+		_, err = r.s.Verdict(t.Context(), beacon)
+		r.wantErr(err, ErrUnavailable)
 		r.wantRequests(2)
+		r.wantStatus(StatusFailing, StatusOK)
+		r.srv.SetError(0, "")
+		time.Sleep(10 * time.Minute)
+		r.verdict(beacon)
+		r.wantRequests(3)
 		r.wantStatus(StatusOK, StatusOK)
 		if st := r.state(); st.LastError != "" || !st.LastOK.Equal(time.Now()) {
 			t.Errorf("state %+v", st)

@@ -827,8 +827,7 @@ func TestYoungDestination_joinsAnOpenIncident(t *testing.T) {
 
 func TestYoungDestination_asksWhenTheDailyLimitIsOver(t *testing.T) {
 	inBubble(t, func(t *testing.T, r *rig) {
-		r.exec(`WITH RECURSIVE n (i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?)
-			INSERT INTO domain_age (domain, checked_at) SELECT 'd' || i, ? FROM n`, asksPerDay, time.Now().UnixMilli())
+		r.exec(`INSERT INTO setting (key, value) VALUES (?, ?)`, keyAgeAsks, fmt.Sprintf("20000101 %d", asksPerDay))
 		r.start()
 		r.record(query(1, "a.com", time.Now()))
 		time.Sleep(12*time.Hour - time.Second)
@@ -916,16 +915,31 @@ func TestYoungDestination_limits(t *testing.T) {
 			r.names.add(domain)
 			return time.Time{}, false, errors.New("no\nanswer")
 		}
-		r.exec(`WITH RECURSIVE n (i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?)
-			INSERT INTO domain_age (domain, checked_at) SELECT 'd' || i, ? FROM n`, asksPerDay-1, time.Now().UnixMilli())
+		r.exec(`INSERT INTO setting (key, value) VALUES (?, ?)`, keyAgeAsks, fmt.Sprintf("20000101 %d", asksPerDay-3))
 		r.start()
 		r.record(query(1, "a.com", time.Now()), query(1, "b.com", time.Now()))
-		time.Sleep(2 * askEvery)
+		// Twice about one domain are two questions.
+		time.Sleep(6 * time.Hour)
 		synctest.Wait()
+		if want := []string{"a.com", "b.com", "a.com"}; !slices.Equal(r.names.all(), want) {
+			t.Errorf("asked = %q, want %q", r.names.all(), want)
+		}
+		r.want(1, `SELECT count(*) FROM domain_age WHERE domain = 'a.com' AND registered_at IS NULL AND error = 'no answer'`)
+	})
+}
+
+// Each was asked for once today, however often before.
+func TestYoungDestination_limitWithOldFailures(t *testing.T) {
+	inBubble(t, func(t *testing.T, r *rig) {
+		r.exec(`WITH RECURSIVE n (i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 50)
+			INSERT INTO domain_age (domain, checked_at, failures) SELECT 'd' || i, ?, 10 FROM n`, time.Now().UnixMilli())
+		r.exec(`INSERT INTO setting (key, value) VALUES (?, '20000101 50')`, keyAgeAsks)
+		r.start()
+		r.record(query(1, "a.com", time.Now()))
 		if !slices.Equal(r.names.all(), []string{"a.com"}) {
 			t.Errorf("asked = %q", r.names.all())
 		}
-		r.want(1, `SELECT count(*) FROM domain_age WHERE domain = 'a.com' AND registered_at IS NULL AND error = 'no answer'`)
+		r.want(1, `SELECT count(*) FROM setting WHERE key = ? AND value = '20000101 51'`, keyAgeAsks)
 	})
 }
 
@@ -1613,6 +1627,25 @@ func TestVerdict_youngDomainWhileItWaits(t *testing.T) {
 	})
 }
 
+func TestVerdict_youngByItsDate(t *testing.T) {
+	for level, damped := range map[Level]int64{Low: 1, Normal: 0} { // 20 days are young only at Normal
+		t.Run(string(level), func(t *testing.T) {
+			inBubble(t, func(t *testing.T, r *rig) {
+				r.opt.Registered = nil // so there is never a signal of its age
+				r.opt.Verdict = says(store.VerdictLikelyHarmless)
+				now := time.Now()
+				r.exec(`INSERT INTO domain_age (domain, registered_at, checked_at) VALUES ('young.com', ?, ?)`,
+					now.Add(-20*day).UnixMilli(), now.UnixMilli())
+				r.start()
+				r.must(r.e.SetSettings(t.Context(), Settings{level, 8, true, false}))
+				r.record(query(1, "young.com", now))
+				r.want(1, `SELECT count(*) FROM signal WHERE verdict = 'likely_harmless' AND counted_at IS NOT NULL`)
+				r.want(damped, `SELECT count(*) FROM signal WHERE damped = 1`)
+			})
+		})
+	}
+}
+
 // The same day with every model that damps nothing: what it says changes neither an incident nor a message.
 func TestVerdict_raisesNothing(t *testing.T) {
 	type outcome struct {
@@ -1833,6 +1866,80 @@ func TestVerdict_asksAgain(t *testing.T) {
 		// The worker goes on.
 		r.record(query(1, "new.com", time.Now()))
 		r.want(1, `SELECT count(*) FROM signal WHERE damped = 1 AND subject = 'new.com'`)
+	})
+}
+
+// The model has only so many calls a day.
+func TestVerdict_givesUp(t *testing.T) {
+	inBubble(t, func(t *testing.T, r *rig) {
+		r.opt.Registered = nil
+		start := time.Now()
+		var minutes notes[int] // of the calls about never.com
+		r.opt.Verdict = func(_ context.Context, in VerdictInput) (string, error) {
+			if in.Subject == "good.com" {
+				return store.VerdictUnclear, nil
+			}
+			if in.Subject == "never.com" {
+				minutes.add(int(time.Since(start).Minutes()))
+			}
+			return "", errors.New("no")
+		}
+		r.start()
+		r.record(query(1, "never.com", start), query(2, "neither.com", start))
+		time.Sleep(5 * day)
+		r.exec(`INSERT INTO signal (device_id, kind, subject, state, first_seen, last_seen, counted_at) VALUES
+			(1, 'beacon', 'good.com', 'open', ?1, ?1, ?1)`, time.Now().UnixMilli())
+		time.Sleep(rateAgainEvery)
+		synctest.Wait()
+		r.want(1, `SELECT count(*) FROM signal WHERE verdict = 'unclear'`) // it does look for them all the while
+		if want := []int{0, 10, 70, 430, 1870}; !slices.Equal(minutes.all(), want) {
+			t.Errorf("asked after minutes %v, want %v", minutes.all(), want)
+		}
+	})
+}
+
+func TestTries(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		tried := tries{}
+		for id := range int64(maxTried + 1) {
+			tried.failed(id)
+		}
+		time.Sleep(rateAgainAfter[0])
+		if len(tried) != maxTried || !tried.due(0) || tried.due(maxTried) {
+			t.Errorf("%d remembered, due: %v and %v", len(tried), tried.due(0), tried.due(maxTried))
+		}
+		tried.keep([]int64{1, maxTried})
+		if _, ok := tried[1]; len(tried) != 1 || !ok || !tried.due(maxTried) {
+			t.Errorf("kept %v", tried)
+		}
+	})
+}
+
+func TestVerdict_ofAnIncidentAfterAnOutage(t *testing.T) {
+	inBubble(t, func(_ *testing.T, r *rig) {
+		r.opt.Registered = nil
+		var up atomic.Bool
+		r.opt.Verdict = func(context.Context, VerdictInput) (string, error) {
+			if !up.Load() {
+				return "", errors.New("no")
+			}
+			return store.VerdictLikelyHarmless, nil
+		}
+		now := time.Now()
+		r.exec(`INSERT INTO incident (id, device_id, indicator, kind, class, state, count, first_seen, last_seen)
+			VALUES (5, 2, 'behaviour', 'behaviour', 'threat', 'resolved', 1, 1, 1)`)
+		r.exec(`INSERT INTO signal (device_id, kind, subject, state, first_seen, last_seen, counted_at, incident_id)
+			VALUES (2, 'beacon', 'old.com', 'escalated', ?1, ?1, ?1, 5)`, now.UnixMilli())
+		r.start()
+		r.record(query(1, "a.com", now))
+		r.record(burst(1, now)...)
+		r.wantSignals(1, "new_destination a.com escalated 1", "nx_burst  escalated 1")
+		r.want(0, `SELECT count(*) FROM signal WHERE verdict IS NOT NULL`)
+		up.Store(true)
+		time.Sleep(rateAgainEvery)
+		synctest.Wait()
+		r.want(2, `SELECT count(*) FROM signal WHERE device_id = 1 AND verdict = 'likely_harmless' AND damped = 0`)
+		r.want(1, `SELECT count(*) FROM signal WHERE device_id = 2 AND verdict IS NULL`)
 	})
 }
 

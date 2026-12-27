@@ -82,7 +82,7 @@ type overviewBody struct {
 	SignalDeviceCount int            `json:"signalDeviceCount"`
 	LatestSignal      *signalBody    `json:"latestSignal"`      // null for none open
 	DampedSignalCount int            `json:"dampedSignalCount"` // open as well
-	Summary           *summaryBody   `json:"summary"`           // the newest, null before the first
+	Summary           *summaryBody   `json:"summary"`           // of the last full week, null without one
 	LearningDevices   int            `json:"learningDevices"`   // of those seen within deviceAge
 	WatchedDevices    int            `json:"watchedDevices"`    // the others of them
 	Hours             []hourBody     `json:"hours"`
@@ -141,7 +141,7 @@ func (a api) overview(w http.ResponseWriter, r *http.Request) error {
 		namesCheck(names, nameDevices), listsCheck(b.Lists), upstreamCheck(a.DNS().FailedLately),
 		behaviourCheck(b, unusual),
 	}
-	if b.Summary, err = a.latestSummary(ctx); err != nil {
+	if b.Summary, err = a.latestSummary(ctx, now); err != nil {
 		return err
 	}
 	if b.OpenIncidents, err = a.readIncidents(ctx, overviewIncidents, "i.state = ?", store.IncidentOpen); err != nil {
@@ -180,15 +180,18 @@ func (a api) readBehaviour(ctx context.Context, b *overviewBody, now time.Time) 
 	return nil
 }
 
-// latestSummary returns the newest weekly summary, nil before the first one.
-func (a api) latestSummary(ctx context.Context) (*summaryBody, error) {
-	var (
-		b     summaryBody
-		week  int
-		facts string
-	)
-	err := a.DB.QueryRowContext(ctx, `SELECT week, facts, text FROM summary ORDER BY week DESC LIMIT 1`).
-		Scan(&week, &facts, &b.Text)
+// latestSummary returns the summary of the last full week, nil without one: the UI calls it last week, an older one
+// would pass for it.
+func (a api) latestSummary(ctx context.Context, now time.Time) (*summaryBody, error) {
+	now = now.In(time.Local) // as the engine counts its weeks
+	y, m, d := now.Date()
+	// Noon exists on every day, midnight does not.
+	monday := time.Date(y, m, d-(int(now.Weekday())+6)%7-7, 12, 0, 0, 0, time.Local)
+	y, m, d = monday.Date()
+	var facts string
+	b := summaryBody{Week: monday.Format(time.DateOnly)}
+	err := a.DB.QueryRowContext(ctx, `SELECT facts, text FROM summary WHERE week = ?`, y*10000+int(m)*100+d).
+		Scan(&facts, &b.Text)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -198,7 +201,6 @@ func (a api) latestSummary(ctx context.Context) (*summaryBody, error) {
 	if err != nil {
 		return nil, fmt.Errorf("read the weekly summary: %w", err)
 	}
-	b.Week = fmt.Sprintf("%04d-%02d-%02d", week/10000, week/100%100, week%100)
 	return &b, nil
 }
 
