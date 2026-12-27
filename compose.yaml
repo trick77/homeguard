@@ -1,0 +1,39 @@
+# The released image. Start, in this directory:
+#
+#   1. cp .env.example .env     (then fill it in, every line is explained there)
+#   2. mkdir -p data && sudo chown 65532:65532 data
+#   3. docker compose pull && docker compose up -d
+#
+# DNS is on BIND_IP:53, the UI on http://BIND_IP:8080. The UI has no sign-in: home network only.
+services:
+  homeguard:
+    image: ghcr.io/trick77/homeguard:latest
+    # The Containerfile copies ui/ and backend/, so the context is the repository root.
+    build:
+      context: .
+      dockerfile: backend/Containerfile
+    # distroless nonroot's own uid, never 1000 (the host's first user). Host ./data must belong to it.
+    user: "65532:65532"
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    env_file: .env
+    environment:
+      TZ: ${TZ:-Europe/Zurich}
+      BACKEND_ADDR: ":8080"
+      BACKEND_DNS_ADDR: ":5353"
+      BACKEND_DATA_DIR: /data
+    ports:
+      - "${BIND_IP:?set BIND_IP in .env, this host's address in the home network}:53:5353/udp"
+      - "${BIND_IP}:53:5353/tcp"
+      - "${BIND_IP}:8080:8080/tcp"
+    volumes:
+      - ./data:/data
+    healthcheck:
+      test: ["CMD", "/homeguard", "healthcheck"]
+      interval: 60s
+      timeout: 5s
+      start_period: 30s
+      start_interval: 5s
+      retries: 3

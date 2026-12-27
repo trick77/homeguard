@@ -1,0 +1,282 @@
+package dnsproxy
+
+import (
+	"context"
+	"fmt"
+	"log/slog"
+	"net"
+	"net/netip"
+	"testing"
+
+	"github.com/miekg/dns"
+
+	"github.com/trick77/ship/kit/waittest"
+
+	"github.com/trick77/homeguard/internal/filter"
+)
+
+type matcher map[string]filter.Verdict
+
+func (m matcher) Match(name string) filter.Verdict { return m[name] }
+
+// recorder is a ResponseWriter for a client at addr.
+type recorder struct {
+	dns.ResponseWriter
+	addr net.Addr
+	msg  *dns.Msg
+}
+
+func (r *recorder) RemoteAddr() net.Addr { return r.addr }
+
+func (r *recorder) WriteMsg(m *dns.Msg) error {
+	r.msg = m
+	_, err := m.Pack()
+	return err
+}
+
+func udp(ip string) net.Addr {
+	return net.UDPAddrFromAddrPort(netip.AddrPortFrom(netip.MustParseAddr(ip), 4000))
+}
+
+func ask(s *Server, q *dns.Msg) *dns.Msg {
+	r := &recorder{addr: udp("192.168.1.20")}
+	s.ServeDNS(r, q)
+	return r.msg
+}
+
+// records is an upstream that answers every question with the given records.
+func records(t *testing.T, rrs ...string) *fake {
+	return &fake{fn: func(q *dns.Msg) (*dns.Msg, error) {
+		m := new(dns.Msg).SetReply(q)
+		for _, s := range rrs {
+			m.Answer = append(m.Answer, rr(t, s))
+		}
+		m.SetEdns0(ednsSize, false)
+		return m, nil
+	}}
+}
+
+func newTestServer(up Upstream, m matcher, change ...func(*Options)) *Server {
+	o := Options{Upstreams: []Upstream{up}, CacheSize: 100, Matcher: m, Log: slog.New(slog.DiscardHandler)}
+	for _, c := range change {
+		c(&o)
+	}
+	return New(o)
+}
+
+func TestForward_answersFromTheCacheNextTime(t *testing.T) {
+	up := records(t, "a.example. 60 IN A 192.0.2.1")
+	s := newTestServer(up, nil)
+	for i, name := range []string{"a.example.", "A.Example."} {
+		q := query(name)
+		m := ask(s, q)
+		if m.Id != q.Id || m.Question[0].Name != name || len(m.Answer) != 1 || !m.RecursionAvailable || len(m.Extra) != 0 {
+			t.Errorf("answer %d = %v", i, m)
+		}
+	}
+	if up.calls != 1 {
+		t.Errorf("upstream calls = %d, want 1", up.calls)
+	}
+	if got, want := s.Stats(), (Stats{Queries: 2, Cached: 1}); got != want {
+		t.Errorf("stats = %+v, want %+v", got, want)
+	}
+}
+
+func TestForward_keepsTheClientsOptionsInTheHouse(t *testing.T) {
+	var got *dns.Msg
+	s := newTestServer(&fake{fn: func(q *dns.Msg) (*dns.Msg, error) {
+		got = q
+		return new(dns.Msg).SetReply(q), nil
+	}}, nil)
+	q := query("a.example.")
+	q.SetEdns0(4096, true)
+	q.IsEdns0().Option = []dns.EDNS0{&dns.EDNS0_COOKIE{Code: dns.EDNS0COOKIE, Cookie: "0011223344556677"}}
+	m := ask(s, q)
+	opt := got.IsEdns0()
+	if opt == nil || !opt.Do() || len(opt.Option) != 0 {
+		t.Errorf("upstream got %v", got)
+	}
+	if o := m.IsEdns0(); o == nil || !o.Do() {
+		t.Errorf("client got %v", m)
+	}
+}
+
+func TestBlock(t *testing.T) {
+	up := records(t)
+	s := newTestServer(up, matcher{"ads.example": {Blocked: true}})
+	for qtype, want := range map[uint16]string{dns.TypeA: "0.0.0.0", dns.TypeAAAA: "::", dns.TypeHTTPS: ""} {
+		m := ask(s, new(dns.Msg).SetQuestion("Ads.example.", qtype))
+		var got string
+		for _, r := range m.Answer {
+			switch r := r.(type) {
+			case *dns.A:
+				got = r.A.String()
+			case *dns.AAAA:
+				got = r.AAAA.String()
+			}
+		}
+		if m.Rcode != dns.RcodeSuccess || got != want {
+			t.Errorf("%s = %q (%d), want %q", dns.TypeToString[qtype], got, m.Rcode, want)
+		}
+	}
+	if up.calls != 0 || s.Stats().Blocked != 3 {
+		t.Errorf("calls = %d, stats = %+v", up.calls, s.Stats())
+	}
+}
+
+func TestBlock_aliasOfABlockedName(t *testing.T) {
+	chain := []string{"a.shop.example. 60 IN CNAME t.tracker.example.", "t.tracker.example. 60 IN A 192.0.2.1"}
+	blocked := matcher{"t.tracker.example": {Blocked: true}}
+	s := newTestServer(records(t, chain...), blocked)
+	for range 2 { // the second time from the cache
+		if m := ask(s, query("a.shop.example.")); len(m.Answer) != 1 || m.Answer[0].(*dns.A).A.String() != "0.0.0.0" {
+			t.Errorf("answer = %v", m)
+		}
+	}
+	blocked["a.shop.example"] = filter.Verdict{Allowed: true}
+	if m := ask(s, query("a.shop.example.")); len(m.Answer) != 2 {
+		t.Errorf("allowed name = %v", m)
+	}
+}
+
+func TestLocalNames(t *testing.T) {
+	const ptr = "20.1.168.192.in-addr.arpa."
+	up := records(t)
+	s := newTestServer(up, nil)
+	if m := ask(s, new(dns.Msg).SetQuestion(ptr, dns.TypePTR)); m.Rcode != dns.RcodeNameError {
+		t.Errorf("private reverse without a local upstream = %v", m)
+	}
+	local := records(t)
+	s = newTestServer(up, matcher{"nas.home.arpa": {Blocked: true}}, func(o *Options) {
+		o.Local = Local{Domains: []string{"home.arpa"}, Upstream: local}
+	})
+	ask(s, new(dns.Msg).SetQuestion(ptr, dns.TypePTR))
+	ask(s, query("nas.home.arpa."))
+	if local.calls != 2 || up.calls != 0 {
+		t.Errorf("calls local, upstream = %d, %d, want 2, 0", local.calls, up.calls)
+	}
+	ask(s, query("nothome.arpa."))
+	if up.calls != 1 {
+		t.Error("nothome.arpa is not below home.arpa")
+	}
+}
+
+func TestAnsweredHere(t *testing.T) {
+	up := records(t)
+	s := newTestServer(up, nil)
+	chaos := query("version.bind.")
+	chaos.Question[0].Qclass = dns.ClassCHAOS
+	notify := query("a.example.")
+	notify.Opcode = dns.OpcodeNotify
+	for name, tc := range map[string]struct {
+		q    *dns.Msg
+		want int
+	}{
+		"any":       {new(dns.Msg).SetQuestion("a.example.", dns.TypeANY), dns.RcodeNotImplemented},
+		"transfer":  {new(dns.Msg).SetQuestion("a.example.", dns.TypeAXFR), dns.RcodeNotImplemented},
+		"class":     {chaos, dns.RcodeNotImplemented},
+		"opcode":    {notify, dns.RcodeNotImplemented},
+		"empty":     {new(dns.Msg), dns.RcodeFormatError},
+		"canary":    {query("use-application-dns.net."), dns.RcodeNameError},
+		"discovery": {new(dns.Msg).SetQuestion("_dns.resolver.arpa.", dns.TypeSVCB), dns.RcodeSuccess},
+	} {
+		if m := ask(s, tc.q); m.Rcode != tc.want || len(m.Answer) != 0 {
+			t.Errorf("%s = %v, want rcode %d", name, m, tc.want)
+		}
+	}
+	if up.calls != 0 {
+		t.Errorf("upstream calls = %d", up.calls)
+	}
+}
+
+func TestClients(t *testing.T) {
+	s := newTestServer(records(t), nil, func(o *Options) {
+		o.Clients = []netip.Prefix{netip.MustParsePrefix("2001:db8::/56")}
+	})
+	for ip, want := range map[string]int{
+		"127.0.0.1": dns.RcodeSuccess, "10.0.0.5": dns.RcodeSuccess, "::ffff:192.168.1.2": dns.RcodeSuccess,
+		"fe80::1%en0": dns.RcodeSuccess, "fd00::1": dns.RcodeSuccess, "2001:db8::7": dns.RcodeSuccess,
+		"203.0.113.9": dns.RcodeRefused, "2001:db8:1::7": dns.RcodeRefused,
+	} {
+		r := &recorder{addr: udp(ip)}
+		s.ServeDNS(r, query("a.example."))
+		if r.msg.Rcode != want {
+			t.Errorf("%s = %s, want %s", ip, dns.RcodeToString[r.msg.Rcode], dns.RcodeToString[want])
+		}
+	}
+	if got := s.Stats().Queries; got != 6 {
+		t.Errorf("queries = %d, want the served 6", got)
+	}
+}
+
+func TestNoUpstream(t *testing.T) {
+	s := newTestServer(&fake{fn: broken}, nil)
+	if m := ask(s, query("a.example.")); m.Rcode != dns.RcodeServerFailure {
+		t.Errorf("answer = %v", m)
+	}
+	if s.Stats().Failed != 1 {
+		t.Errorf("stats = %+v", s.Stats())
+	}
+}
+
+func TestExtendedRcodeBecomesServfail(t *testing.T) {
+	s := newTestServer(&fake{fn: reply(dns.RcodeBadVers)}, nil)
+	if m := ask(s, query("a.example.")); m.Rcode != dns.RcodeServerFailure {
+		t.Errorf("rcode = %d", m.Rcode)
+	}
+}
+
+func TestRun_truncatesUDPAndAnswersInFullOverTCP(t *testing.T) {
+	var big []string
+	for i := range 100 {
+		big = append(big, fmt.Sprintf("a.example. 60 IN A 192.0.2.%d", i))
+	}
+	s := newTestServer(records(t, big...), nil)
+	pc, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- s.Run(ctx, pc, l) }()
+
+	exchange := func(network, addr string) *dns.Msg {
+		c := &dns.Client{Net: network, Timeout: waittest.HangGuard}
+		m, _, err := c.Exchange(query("a.example."), addr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		m.Compress = true // Len as it was on the wire
+		return m
+	}
+	if m := exchange("udp", pc.LocalAddr().String()); !m.Truncated || m.Len() > dns.MinMsgSize {
+		t.Errorf("udp: truncated %v, %d bytes", m.Truncated, m.Len())
+	}
+	if m := exchange("tcp", l.Addr().String()); m.Truncated || len(m.Answer) != 100 {
+		t.Errorf("tcp: truncated %v, %d records", m.Truncated, len(m.Answer))
+	}
+	cancel()
+	if err := waittest.Recv(t, "Run to return", done); err != nil {
+		t.Errorf("Run = %v after its context ended", err)
+	}
+}
+
+func TestRun_reportsADeadSocket(t *testing.T) {
+	pc, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = l.Close()
+	if err := newTestServer(records(t), nil).Run(t.Context(), pc, l); err == nil {
+		t.Error("no error")
+	}
+}

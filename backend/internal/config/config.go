@@ -1,0 +1,108 @@
+// Package config reads the server's settings from BACKEND_* variables.
+package config
+
+import (
+	"net/netip"
+	"strings"
+	"time"
+
+	"github.com/trick77/ship/kit/env"
+
+	"github.com/trick77/homeguard/internal/dnsproxy"
+	"github.com/trick77/homeguard/internal/filter"
+)
+
+// DefaultAddr is where the API and the UI listen.
+const DefaultAddr = ":8080"
+
+// Config is the server's configuration.
+type Config struct {
+	Addr      string // API and UI
+	DNSAddr   string // DNS, UDP and TCP
+	DataDir   string // last good copy of every blocklist
+	Upstreams []dnsproxy.Upstream
+	Local     dnsproxy.Local
+	Clients   []netip.Prefix // served besides loopback and private ranges
+	CacheSize int
+	Lists     []string
+	Refresh   time.Duration
+	Allow     []string
+	Block     []string
+}
+
+// Load reads the configuration through lookup and reports every fault at once.
+func Load(lookup func(string) string) (Config, error) {
+	r := env.New(lookup)
+	c := Config{
+		Addr:      r.String("BACKEND_ADDR", DefaultAddr),
+		DNSAddr:   r.String("BACKEND_DNS_ADDR", ":5353"),
+		DataDir:   r.String("BACKEND_DATA_DIR", "./data"),
+		CacheSize: r.Int("BACKEND_CACHE_SIZE", 10_000),
+		Refresh:   r.Duration("BACKEND_BLOCKLIST_REFRESH", 24*time.Hour),
+	}
+	r.Required("BACKEND_UPSTREAMS")
+	for _, s := range r.List("BACKEND_UPSTREAMS", nil) {
+		u, err := dnsproxy.ParseUpstream(s)
+		if err != nil {
+			r.Fail("BACKEND_UPSTREAMS: %w", err)
+			continue
+		}
+		c.Upstreams = append(c.Upstreams, u)
+	}
+	c.Local = loadLocal(r)
+	for _, s := range r.List("BACKEND_CLIENTS", nil) {
+		p, err := netip.ParsePrefix(s)
+		if err != nil {
+			r.Fail("BACKEND_CLIENTS: %q is not a network such as 2001:db8::/56", s)
+			continue
+		}
+		c.Clients = append(c.Clients, p.Masked())
+	}
+	for _, s := range r.List("BACKEND_BLOCKLISTS", nil) {
+		if !strings.HasPrefix(s, "https://") && !strings.HasPrefix(s, "http://") {
+			r.Fail("BACKEND_BLOCKLISTS: %q is not an http(s) URL", s)
+			continue
+		}
+		c.Lists = append(c.Lists, s)
+	}
+	c.Allow = domains(r, "BACKEND_ALLOW")
+	c.Block = domains(r, "BACKEND_BLOCK")
+	if c.CacheSize < 0 {
+		r.Fail("BACKEND_CACHE_SIZE: must not be negative")
+	}
+	if c.Refresh < time.Hour {
+		r.Fail("BACKEND_BLOCKLIST_REFRESH: must be at least 1h")
+	}
+	return c, r.Err()
+}
+
+func loadLocal(r *env.Reader) dnsproxy.Local {
+	l := dnsproxy.Local{Domains: domains(r, "BACKEND_LOCAL_DOMAINS")}
+	s := r.String("BACKEND_LOCAL_UPSTREAM", "")
+	if s == "" {
+		if len(l.Domains) > 0 {
+			r.Fail("BACKEND_LOCAL_DOMAINS needs BACKEND_LOCAL_UPSTREAM")
+		}
+		return l
+	}
+	u, err := dnsproxy.ParseUpstream(s)
+	if err != nil {
+		r.Fail("BACKEND_LOCAL_UPSTREAM: %w", err)
+		return l
+	}
+	l.Upstream = u
+	return l
+}
+
+func domains(r *env.Reader, name string) []string {
+	var out []string
+	for _, s := range r.List(name, nil) {
+		d := filter.Normalize(s)
+		if !filter.ValidName(d) {
+			r.Fail("%s: %q is not a domain", name, s)
+			continue
+		}
+		out = append(out, d)
+	}
+	return out
+}

@@ -1,0 +1,8 @@
+# The gate (ship check, the pre-push hook) and the release, see github.com/trick77/ship.
+go:
+  dir: backend
+ui:
+  embed: backend/web/dist
+images:
+  - { containerfile: backend/Containerfile }
+visibility: public

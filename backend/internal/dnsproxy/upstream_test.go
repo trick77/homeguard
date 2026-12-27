@@ -1,0 +1,199 @@
+package dnsproxy
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"io"
+	"log/slog"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/miekg/dns"
+)
+
+func TestParseUpstream(t *testing.T) {
+	for in, want := range map[string]string{
+		"192.0.2.1": "192.0.2.1:53", "192.0.2.1:5353": "192.0.2.1:5353",
+		"2001:db8::1": "[2001:db8::1]:53", "[2001:db8::1]": "[2001:db8::1]:53", "[2001:db8::1]:54": "[2001:db8::1]:54",
+		"https://192.0.2.1/dns-query": "https://192.0.2.1/dns-query",
+		"dns.example":                 "", "https://dns.example/dns-query": "", "https://%zz": "", "tls://192.0.2.1": "",
+	} {
+		u, err := ParseUpstream(in)
+		switch {
+		case want == "" && err == nil:
+			t.Errorf("%s passed as %s", in, u)
+		case want != "" && (err != nil || u.String() != want):
+			t.Errorf("%s = %v, %v, want %s", in, u, err, want)
+		}
+	}
+}
+
+// listen serves h on one free port, UDP and TCP, and returns its address.
+func listen(t *testing.T, h dns.Handler) string {
+	t.Helper()
+	var (
+		pc net.PacketConn
+		l  net.Listener
+	)
+	// The UDP port the kernel picks may be taken on TCP: another try gets another one.
+	for try := 0; ; try++ {
+		var err error
+		if pc, err = net.ListenPacket("udp", "127.0.0.1:0"); err != nil {
+			t.Fatal(err)
+		}
+		if l, err = net.Listen("tcp", pc.LocalAddr().String()); err == nil {
+			break
+		}
+		_ = pc.Close()
+		if try == 20 {
+			t.Fatal(err)
+		}
+	}
+	for _, s := range []*dns.Server{{PacketConn: pc, Handler: h}, {Listener: l, Handler: h}} {
+		go func() { _ = s.ActivateAndServe() }()
+	}
+	t.Cleanup(func() { _ = pc.Close(); _ = l.Close() })
+	return pc.LocalAddr().String()
+}
+
+func query(name string) *dns.Msg { return new(dns.Msg).SetQuestion(name, dns.TypeA) }
+
+func TestPlain_retriesATruncatedAnswerOverTCP(t *testing.T) {
+	addr := listen(t, dns.HandlerFunc(func(w dns.ResponseWriter, r *dns.Msg) {
+		m := new(dns.Msg).SetReply(r)
+		if _, udp := w.RemoteAddr().(*net.UDPAddr); udp {
+			m.Truncated = true
+		} else {
+			m.Answer = append(m.Answer, rr(t, "a.example. 60 IN A 192.0.2.1"))
+		}
+		_ = w.WriteMsg(m)
+	}))
+	u, err := ParseUpstream(addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, err := u.Exchange(t.Context(), query("a.example."))
+	if err != nil || m.Truncated || len(m.Answer) != 1 {
+		t.Fatalf("answer = %v, %v", m, err)
+	}
+}
+
+func TestHTTPS(t *testing.T) {
+	status, garbage := http.StatusOK, false
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		q := new(dns.Msg)
+		if err := q.Unpack(body); err != nil || r.Header.Get("Content-Type") != "application/dns-message" {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		m := new(dns.Msg).SetReply(q)
+		m.Answer = append(m.Answer, rr(t, "a.example. 60 IN A 192.0.2.1"))
+		wire, _ := m.Pack()
+		if garbage {
+			wire = []byte("nope")
+		}
+		w.WriteHeader(status)
+		_, _ = w.Write(wire)
+	}))
+	defer srv.Close()
+	u := newHTTPS(srv.URL, srv.Client().Transport)
+	if m, err := u.Exchange(t.Context(), query("a.example.")); err != nil || len(m.Answer) != 1 {
+		t.Fatalf("answer = %v, %v", m, err)
+	}
+	garbage = true
+	if _, err := u.Exchange(t.Context(), query("a.example.")); err == nil {
+		t.Error("garbage passed")
+	}
+	status = http.StatusBadGateway
+	if _, err := u.Exchange(t.Context(), query("a.example.")); err == nil || !strings.Contains(err.Error(), "502") {
+		t.Errorf("err = %v, want the status", err)
+	}
+}
+
+// fake is an upstream answering through fn.
+type fake struct {
+	calls int
+	fn    func(q *dns.Msg) (*dns.Msg, error)
+}
+
+func (*fake) String() string { return "fake" }
+
+func (f *fake) Exchange(_ context.Context, q *dns.Msg) (*dns.Msg, error) {
+	f.calls++
+	return f.fn(q)
+}
+
+func reply(rcode int) func(*dns.Msg) (*dns.Msg, error) {
+	return func(q *dns.Msg) (*dns.Msg, error) { return new(dns.Msg).SetRcode(q, rcode), nil }
+}
+
+func broken(*dns.Msg) (*dns.Msg, error) { return nil, errors.New("down") }
+
+func newPool(ups ...Upstream) *pool { return &pool{ups: ups, log: slog.New(slog.DiscardHandler)} }
+
+func TestPool_standInUntilThePreferredOneIsDueAgain(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		preferred, second := &fake{fn: broken}, &fake{fn: reply(dns.RcodeSuccess)}
+		p := newPool(preferred, second)
+		var logged bytes.Buffer
+		p.log = slog.New(slog.NewTextHandler(&logged, nil))
+		ask := func(wantPreferred, wantSecond int) {
+			t.Helper()
+			if _, err := p.Exchange(t.Context(), query("a.example.")); err != nil {
+				t.Fatal(err)
+			}
+			if preferred.calls != wantPreferred || second.calls != wantSecond {
+				t.Fatalf("calls = %d, %d, want %d, %d", preferred.calls, second.calls, wantPreferred, wantSecond)
+			}
+		}
+		ask(1, 1)
+		ask(1, 2)
+		if n := strings.Count(logged.String(), "stands in"); n != 1 {
+			t.Errorf("%d log lines, want 1: %s", n, &logged)
+		}
+		time.Sleep(preferAgain)
+		ask(2, 3) // still down
+		ask(2, 4)
+		preferred.fn = reply(dns.RcodeSuccess)
+		time.Sleep(preferAgain)
+		ask(3, 4)
+		ask(4, 4)
+	})
+}
+
+func TestPool_servfailKeepsTheOrder(t *testing.T) {
+	first, second := &fake{fn: reply(dns.RcodeServerFailure)}, &fake{fn: reply(dns.RcodeSuccess)}
+	p := newPool(first, second)
+	for range 2 {
+		if m, err := p.Exchange(t.Context(), query("a.example.")); err != nil || m.Rcode != dns.RcodeSuccess {
+			t.Fatalf("answer = %v, %v", m, err)
+		}
+	}
+	if first.calls != 2 {
+		t.Errorf("calls = %d, want 2", first.calls)
+	}
+}
+
+func TestPool_failures(t *testing.T) {
+	servfail := &fake{fn: reply(dns.RcodeServerFailure)}
+	p := newPool(servfail, &fake{fn: broken})
+	if m, err := p.Exchange(t.Context(), query("a.example.")); err != nil || m.Rcode != dns.RcodeServerFailure {
+		t.Errorf("servfail + dead = %v, %v", m, err)
+	}
+	other := &fake{fn: func(q *dns.Msg) (*dns.Msg, error) {
+		m := new(dns.Msg).SetReply(q)
+		m.Question = []dns.Question{{Name: "evil.example.", Qtype: dns.TypeA, Qclass: dns.ClassINET}}
+		return m, nil
+	}}
+	p = newPool(other, &fake{fn: broken})
+	if _, err := p.Exchange(t.Context(), query("a.example.")); err == nil || !strings.Contains(err.Error(), "another question") {
+		t.Errorf("err = %v", err)
+	}
+}
