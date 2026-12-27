@@ -65,6 +65,11 @@ func TestLoad_reportsEveryFault(t *testing.T) {
 			t.Errorf("error lacks %s: %v", want, err)
 		}
 	}
+	for _, s := range []string{"", ",", " , "} {
+		if _, err := load(map[string]string{"BACKEND_UPSTREAMS": s}); err == nil {
+			t.Errorf("BACKEND_UPSTREAMS=%q passed", s)
+		}
+	}
 	if _, err := load(map[string]string{"BACKEND_UPSTREAMS": "192.0.2.1", "BACKEND_LOCAL_UPSTREAM": "router"}); err == nil {
 		t.Error("a local upstream by name passed")
 	}

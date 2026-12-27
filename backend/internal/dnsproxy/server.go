@@ -107,7 +107,7 @@ func (s *Server) ServeDNS(w dns.ResponseWriter, req *dns.Msg) {
 	s.queries.Add(1)
 	ctx, cancel := context.WithTimeout(context.Background(), queryTimeout)
 	defer cancel()
-	resp := finish(req, s.resolve(ctx, req))
+	resp := finish(req, s.resolve(ctx, req, s.opt.Matcher))
 	size := dns.MaxMsgSize
 	if _, udp := w.RemoteAddr().(*net.UDPAddr); udp {
 		size = dns.MinMsgSize
@@ -120,6 +120,40 @@ func (s *Server) ServeDNS(w dns.ResponseWriter, req *dns.Msg) {
 		s.opt.Log.Debug("dns answer not sent", logging.Err(err))
 	}
 }
+
+// Resolver looks names up as the server does, but blocks none: a blocklist that blocks its own host would never get
+// its correction. In memory, so it needs neither the listener nor the host's resolver, which often is this server.
+func (s *Server) Resolver() *net.Resolver {
+	return &net.Resolver{
+		PreferGo: true,
+		Dial: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			client, server := net.Pipe()
+			go s.answerUnfiltered(ctx, &dns.Conn{Conn: server})
+			return client, nil
+		},
+	}
+}
+
+// answerUnfiltered serves c, DNS over a stream, until the other end closes it.
+func (s *Server) answerUnfiltered(ctx context.Context, c *dns.Conn) {
+	defer func() { _ = c.Close() }()
+	for {
+		req, err := c.ReadMsg()
+		if err != nil {
+			return
+		}
+		qctx, cancel := context.WithTimeout(ctx, queryTimeout)
+		resp := finish(req, s.resolve(qctx, req, blockNothing{}))
+		cancel()
+		if err := c.WriteMsg(resp); err != nil {
+			return
+		}
+	}
+}
+
+type blockNothing struct{}
+
+func (blockNothing) Match(string) filter.Verdict { return filter.Verdict{Allowed: true} }
 
 func (s *Server) served(a net.Addr) bool {
 	ap, err := netip.ParseAddrPort(a.String())
@@ -138,7 +172,7 @@ func (s *Server) served(a net.Addr) bool {
 	return false
 }
 
-func (s *Server) resolve(ctx context.Context, req *dns.Msg) *dns.Msg {
+func (s *Server) resolve(ctx context.Context, req *dns.Msg, by Matcher) *dns.Msg {
 	if req.Opcode != dns.OpcodeQuery {
 		return status(req, dns.RcodeNotImplemented)
 	}
@@ -168,7 +202,7 @@ func (s *Server) resolve(ctx context.Context, req *dns.Msg) *dns.Msg {
 		}
 		return s.forward(ctx, s.local, req, name)
 	}
-	v := s.opt.Matcher.Match(name)
+	v := by.Match(name)
 	if v.Blocked {
 		return s.block(req)
 	}

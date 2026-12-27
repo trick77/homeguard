@@ -15,8 +15,9 @@ export function Lists({ lists }: { lists: BlockList[] }) {
         </p>
       ) : (
         <ul className="divide-y divide-stone-300 dark:divide-stone-700">
-          {lists.map((list) => (
-            <li key={list.url} className="grid gap-1 py-3">
+          {lists.map((list, i) => (
+            // By place: two URLs may differ only in the query the backend cuts.
+            <li key={i} className="grid gap-1 py-3">
               <span className="break-all">{list.url}</span>
               <span className="text-sm text-stone-500 dark:text-stone-400">
                 {list.updatedAt

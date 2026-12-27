@@ -124,64 +124,101 @@ func (h https) Exchange(ctx context.Context, q *dns.Msg) (*dns.Msg, error) {
 // preferAgain is how long a stand-in is asked first before the configured order counts again.
 const preferAgain = 5 * time.Minute
 
-// pool asks its upstreams in the configured order. After a failure the one that answered goes first for preferAgain:
-// a dead one costs its timeout once in that time, not on every query, and an encrypted one is not given up for a
-// plain stand-in for good.
+// maxFailures in a row and the upstream asked first loses its place. One is no reason: a lost packet or a slow zone
+// would send all the home's queries to the next one, maybe from an encrypted to a plain one.
+const maxFailures = 3
+
+// pool asks its upstreams in the configured order, the next one when one fails. One that keeps failing is asked last
+// for preferAgain: a dead one costs its timeout a few times, not on every query.
 type pool struct {
 	ups []Upstream
 	log *slog.Logger
 
-	mu    sync.Mutex
-	first int
-	until time.Time // first counts until then
+	mu       sync.Mutex
+	first    int
+	until    time.Time // first counts until then
+	failures int       // of first, in a row
 }
 
 func (p *pool) start() int {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if !time.Now().Before(p.until) {
-		p.first = 0
+	if p.first != 0 && !time.Now().Before(p.until) {
+		// On probation: still dead, it is out again after one more failure.
+		p.first, p.failures = 0, maxFailures-1
 	}
 	return p.first
 }
 
-// standIn puts n first after errs. Parallel queries that failed over together log one line.
-func (p *pool) standIn(n int, errs []error) {
+// answered notes that the upstream asked first is alive.
+func (p *pool) answered(first int) {
 	p.mu.Lock()
-	changed := p.first != n
-	p.first, p.until = n, time.Now().Add(preferAgain)
-	p.mu.Unlock()
-	if changed {
-		p.log.Warn("upstream failed, another one stands in", "upstream", p.ups[n].String(), logging.Err(errors.Join(errs...)))
+	defer p.mu.Unlock()
+	if p.first == first {
+		p.failures = 0
 	}
+}
+
+// failed notes that first did not answer with err, n did.
+func (p *pool) failed(first, n int, err error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.first != first { // a parallel query was faster
+		return
+	}
+	if p.failures++; p.failures < maxFailures {
+		return
+	}
+	p.first, p.until, p.failures = n, time.Now().Add(preferAgain), 0
+	p.log.Warn("upstream keeps failing, another one stands in", "upstream", p.ups[n].String(), logging.Err(err))
+}
+
+// noAnswer reports an rcode about the upstream or its path to the zone, not about the name: the next one may know.
+func noAnswer(rcode int) bool {
+	switch rcode {
+	case dns.RcodeServerFailure, dns.RcodeRefused, dns.RcodeNotImplemented, dns.RcodeFormatError:
+		return true
+	}
+	return false
 }
 
 func (p *pool) Exchange(ctx context.Context, q *dns.Msg) (*dns.Msg, error) {
 	var (
 		errs     []error
-		servfail *dns.Msg
+		firstErr error
+		refusal  *dns.Msg
 	)
 	first := p.start()
 	for i := range p.ups {
 		n := (first + i) % len(p.ups)
 		r, err := p.attempt(ctx, p.ups[n], q)
 		if err != nil {
-			errs = append(errs, fmt.Errorf("%s: %w", p.ups[n], err))
+			err = fmt.Errorf("%s: %w", p.ups[n], err)
+			errs = append(errs, err)
+			if n == first {
+				firstErr = err
+			}
 			continue
 		}
-		// The next one may still know: this one's own path to the zone can be the broken part.
-		if r.Rcode == dns.RcodeServerFailure {
-			servfail = r
+		if n == first {
+			p.answered(first)
+		}
+		if noAnswer(r.Rcode) {
+			if refusal == nil {
+				refusal = r
+			}
 			continue
 		}
-		// A SERVFAIL is about one zone; only an upstream that did not answer loses its place.
-		if len(errs) > 0 {
-			p.standIn(n, errs)
+		if firstErr != nil {
+			p.failed(first, n, firstErr)
 		}
 		return r, nil
 	}
-	if servfail != nil {
-		return servfail, nil
+	if refusal != nil {
+		return refusal, nil
+	}
+	if len(errs) == 0 {
+		return nil, errors.New("no upstream")
 	}
 	return nil, errors.Join(errs...)
 }

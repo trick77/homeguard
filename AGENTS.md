@@ -14,6 +14,7 @@ Filtering DNS proxy for a home network. Go backend (`backend/`), React UI (`ui/`
 ## Why it is this way
 
 - Container listens on 5353, published as 53: no capability needed.
-- Upstreams by IP only: resolving their names would need the DNS they provide. Blocklist downloads resolve through homeguard's own listener for the same reason, the host's resolver is often homeguard.
+- Upstreams by IP only: resolving their names would need the DNS they provide. Blocklist downloads resolve through homeguard itself for the same reason, the host's resolver is often homeguard; unfiltered, or a list blocking its own host never gets its fix.
+- Testing against a public upstream: a home firewall may redirect port 53 to its own filter. An allowed name answered 0.0.0.0 with a TTL other than 10 is that filter's work, not ours.
 - A failed list download keeps the last good copy, on disk too: stale protection beats none. Before the very first download nothing is blocked, names still resolve.
 - Blocked = 0.0.0.0 / ::, not NXDOMAIN: clients give up at once instead of trying their next resolver or search domain.
