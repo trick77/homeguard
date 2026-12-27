@@ -61,8 +61,8 @@ var ErrUnusable = errors.New("the model's answer is not usable")
 const (
 	StatusOK      = "ok"
 	StatusMissing = "missing" // not set up
-	// StatusFailing is a model that is left alone after a failed call, or whose last answers were all unusable. Either ends
-	// pauseAfterFailure later: without a signal to rate nobody would call it, and it would fail for days.
+	// StatusFailing is a model whose call failed, or whose last answers were all unusable. Only a valid answer ends it.
+	// Run asks for one: without a signal to rate nobody else would, and the model would fail for days.
 	StatusFailing = "failing"
 	StatusBudget  = "budget" // the daily budget, which the models share, is used up
 )
@@ -94,13 +94,27 @@ type model struct {
 	id     string
 	format llmwire.ResponseFormatKind
 
-	mu         sync.Mutex
-	failedAt   time.Time // of the last failed call, zero once it answered again
-	unusable   int       // answers in a row
-	unusableAt time.Time // of the last of them
-	lastErr    string    // of the last failed call or unusable answer
-	lastOK     time.Time // of the last usable answer
+	changed chan struct{} // holds one when the model began or ceased to fail
+
+	mu       sync.Mutex
+	failedAt time.Time // of the last failed call, zero once it answered again
+	unusable int       // answers in a row
+	since    time.Time // when it began to fail, zero while it does not
+	lastErr  string    // of the last failed call or unusable answer
+	lastOK   time.Time // of the last usable answer
 }
+
+// probeAfter is how long a failing model is left alone before it is probed, then between one probe and the next. The
+// last one repeats: a model that is gone for good must not use up the budget.
+var probeAfter = []time.Duration{pauseAfterFailure, time.Hour, 6 * time.Hour}
+
+// The questions of a probe are made up: nothing seen on the network. The signal has no subject, so its verdict is
+// neither looked up nor stored.
+var (
+	probeVerdict = VerdictInput{Kind: store.SignalNXBurst, DeviceKind: store.DeviceKindTV,
+		Examples: []string{"one.example", "two.example", "three.example"}}
+	probeText = ExplainInput{DeviceKind: store.DeviceKindTV, Signals: []ExplainSignal{{Kind: store.SignalNXBurst}}}
+)
 
 // FromEnv builds the client of a model from llmwire's own variables (LLMWIRE_<PROVIDER>_API_KEY, LLMWIRE_LITELLM_*).
 // Without the key it returns nil and no error: homeguard runs without a model, it only detects less.
@@ -131,7 +145,7 @@ func New(o Options) *Service {
 }
 
 func newModel(client *llmwire.Client, id string) *model {
-	m := &model{client: client, id: id}
+	m := &model{client: client, id: id, changed: make(chan struct{}, 1)}
 	if client == nil {
 		return m
 	}
@@ -145,6 +159,67 @@ func newModel(client *llmwire.Client, id string) *model {
 		}
 	}
 	return m
+}
+
+// Run probes the models that fail until ctx ends, so that each is known to work again without a question to ask it.
+func (s *Service) Run(ctx context.Context) {
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		s.watch(ctx, s.verdict, func() error { _, err := s.Verdict(ctx, probeVerdict); return err })
+	})
+	if s.text != s.verdict {
+		wg.Go(func() {
+			s.watch(ctx, s.text, func() error { _, err := s.Explain(ctx, probeText); return err })
+		})
+	}
+	wg.Wait()
+}
+
+// watch waits for m to fail and has it probed.
+func (s *Service) watch(ctx context.Context, m *model, ask func() error) {
+	for ctx.Err() == nil {
+		if since := m.failingSince(); !since.IsZero() {
+			s.probe(ctx, m, since, ask)
+			continue
+		}
+		select {
+		case <-ctx.Done():
+		case <-m.changed:
+		}
+	}
+}
+
+// probe asks m now and then until the failure that began at since is over, whoever's question ended it.
+func (s *Service) probe(ctx context.Context, m *model, since time.Time, ask func() error) {
+	over := func() bool { return ctx.Err() != nil || !m.failingSince().Equal(since) }
+	wait := probeAfter[0]
+	for n := 1; ; {
+		timer := time.NewTimer(wait)
+		for due := false; !due; {
+			select {
+			case <-ctx.Done():
+			case <-m.changed:
+			case <-timer.C:
+				due = true
+			}
+			if over() {
+				timer.Stop()
+				return
+			}
+		}
+		if err := s.available(ctx, m); err != nil {
+			wait = pauseAfterFailure // the budget is used up, or somebody else's call just failed: not a probe
+			continue
+		}
+		if err := ask(); err != nil && ctx.Err() == nil {
+			s.o.Log.Debug("a failing model was probed in vain", "model", m.id, logging.Err(err))
+		}
+		if over() {
+			return
+		}
+		wait = probeAfter[min(n, len(probeAfter)-1)]
+		n++
+	}
 }
 
 // VerdictInput is a signal to rate and what is known about its device.
@@ -291,10 +366,7 @@ func (s *Service) State(ctx context.Context) (State, error) {
 func (s *Service) status(m *model, u usage) (status, lastErr string, lastOK time.Time) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	now := s.o.Now()
-	// An old streak is not shown, but it is not forgotten either: questions may be rare, and the next unusable answer
-	// makes the model a failing one again.
-	failing := m.paused(now) || m.unusable >= maxUnusable && now.Sub(m.unusableAt) < pauseAfterFailure
+	failing := !m.since.IsZero()
 	if failing {
 		lastErr = m.lastErr
 	}
@@ -454,6 +526,7 @@ func (s *Service) failed(ctx context.Context, m *model, start time.Time, err err
 	}
 	m.mu.Lock()
 	m.failedAt, m.lastErr = now, err.Error()
+	m.fails(now)
 	m.mu.Unlock()
 	return fmt.Errorf("%w: %w", ErrUnavailable, err)
 }
@@ -465,10 +538,39 @@ func (m *model) note(now time.Time, err error) {
 	switch {
 	case err == nil:
 		m.failedAt, m.unusable, m.lastErr, m.lastOK = time.Time{}, 0, "", now
+		if !m.since.IsZero() {
+			m.since = time.Time{}
+			m.tell()
+		}
 	case errors.Is(err, ErrUnusable):
 		m.unusable++
-		m.unusableAt, m.lastErr = now, err.Error()
+		m.lastErr = err.Error()
+		if m.unusable >= maxUnusable {
+			m.fails(now)
+		}
 	}
+}
+
+// fails makes m a failing model, if it is none yet. The caller holds mu.
+func (m *model) fails(now time.Time) {
+	if m.since.IsZero() {
+		m.since = now
+		m.tell()
+	}
+}
+
+// tell wakes the goroutine that watches m.
+func (m *model) tell() {
+	select {
+	case m.changed <- struct{}{}:
+	default:
+	}
+}
+
+func (m *model) failingSince() time.Time {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.since
 }
 
 // paused says whether the model is left alone after a failed call. The caller holds mu.

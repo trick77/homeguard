@@ -189,12 +189,10 @@ func TestUnusable(t *testing.T) {
 			if st := r.state(); !strings.Contains(st.LastError, tc.err) || !st.LastOK.IsZero() {
 				t.Errorf("%s: state %+v", tc.name, st)
 			}
-			// It ends like the pause after a failed call, and the next unusable answer brings it back.
-			time.Sleep(pauseAfterFailure - time.Second)
+			// Time does not end it.
+			time.Sleep(24 * time.Hour)
 			r.wantStatus(StatusFailing, StatusOK)
-			time.Sleep(time.Second)
-			r.wantStatus(StatusOK, StatusOK)
-			if st := r.state(); st.LastError != "" || !st.LastOK.IsZero() {
+			if st := r.state(); !strings.Contains(st.LastError, tc.err) {
 				t.Errorf("%s: state %+v", tc.name, st)
 			}
 			ask()
@@ -550,11 +548,11 @@ func TestFailure_pausesTheModel(t *testing.T) {
 		r.wantErr(err, ErrUnavailable)
 		r.wantRequests(1)
 
-		// The end of the pause ends the failure, until the next call fails.
+		// The model may be asked again after the pause, but only an answer ends the failure.
 		r.wantStatus(StatusFailing, StatusOK)
 		time.Sleep(time.Second)
-		r.wantStatus(StatusOK, StatusOK)
-		if st := r.state(); st.LastError != "" {
+		r.wantStatus(StatusFailing, StatusOK)
+		if st := r.state(); !strings.Contains(st.LastError, "llmwiretest error") {
 			t.Errorf("state %+v", st)
 		}
 		r.srv.SetError(http.StatusTooManyRequests, "slow down")
@@ -584,6 +582,177 @@ func TestFailure_ofTheTextModel(t *testing.T) {
 		r.wantStatus(StatusOK, StatusFailing)
 		if st := r.state(); st.LastError == "" {
 			t.Error("the text model's error is not shown")
+		}
+	})
+}
+
+// run starts the service's Run; the returned function ends its context and waits for it.
+func (r *rig) run() (stop func()) {
+	ctx, cancel := context.WithCancel(r.t.Context())
+	done := make(chan struct{})
+	go func() { defer close(done); r.s.Run(ctx) }()
+	synctest.Wait()
+	return func() { cancel(); <-done }
+}
+
+// after lets time pass and Run do what is due.
+func after(d time.Duration) {
+	time.Sleep(d)
+	synctest.Wait()
+}
+
+func TestRun_probesAFailingModel(t *testing.T) {
+	inBubble(t, func(t *testing.T, r *rig) {
+		defer r.run()()
+		after(48 * time.Hour)
+		r.wantRequests(0) // nothing fails
+
+		r.srv.SetError(http.StatusInternalServerError, "broken")
+		_, err := r.s.Verdict(t.Context(), beacon)
+		r.wantErr(err, ErrUnavailable)
+		for i, wait := range []time.Duration{10 * time.Minute, time.Hour, 6 * time.Hour, 6 * time.Hour} {
+			after(wait - time.Second)
+			r.wantRequests(1 + i)
+			r.wantStatus(StatusFailing, StatusOK)
+			after(time.Second)
+			r.wantRequests(2 + i)
+			r.wantStatus(StatusFailing, StatusOK)
+		}
+
+		// The model answers again: the next probe finds out, and it was the last one.
+		r.srv.SetError(0, "")
+		r.srv.SetReply(harmless)
+		after(6 * time.Hour)
+		r.wantRequests(6)
+		r.wantStatus(StatusOK, StatusOK)
+		st := r.state()
+		if st.LastError != "" || !st.LastOK.Equal(time.Now()) || st.CallsToday == 0 {
+			t.Errorf("state %+v", st)
+		}
+		after(48 * time.Hour)
+		r.wantRequests(6)
+		var stored, booked int
+		if err := r.db.QueryRowContext(t.Context(), `SELECT (SELECT count(*) FROM verdict),
+			(SELECT sum(calls) FROM model_usage)`).Scan(&stored, &booked); err != nil || stored != 0 || booked != 6 {
+			t.Errorf("%d verdicts stored, %d calls booked, error %v, want 0 and 6", stored, booked, err)
+		}
+		_, user := chatMessages(t, r.srv.Last())
+		if strings.Contains(user, beacon.Subject) {
+			t.Errorf("a probe asks %s", user)
+		}
+
+		// Another failure starts from the beginning. A call that succeeds meanwhile ends the probing.
+		r.srv.SetError(http.StatusInternalServerError, "broken")
+		_, err = r.s.Verdict(t.Context(), beacon)
+		r.wantErr(err, ErrUnavailable)
+		after(10 * time.Minute)
+		r.wantRequests(8)
+		r.srv.SetError(0, "")
+		after(30 * time.Minute)
+		r.verdict(beacon)
+		r.wantStatus(StatusOK, StatusOK)
+		after(48 * time.Hour)
+		r.wantRequests(9)
+	})
+}
+
+func TestRun_probesAfterUnusableAnswers(t *testing.T) {
+	inBubble(t, func(t *testing.T, r *rig) {
+		defer r.run()()
+		r.srv.SetReply(`{"verdict": "harmless"}`)
+		for range maxUnusable {
+			_, err := r.s.Verdict(t.Context(), beacon)
+			r.wantErr(err, ErrUnusable)
+		}
+		after(10 * time.Minute)
+		r.wantRequests(maxUnusable + 1)
+		r.wantStatus(StatusFailing, StatusOK)
+		r.srv.SetReply(harmless)
+		after(time.Hour)
+		r.wantRequests(maxUnusable + 2)
+		r.wantStatus(StatusOK, StatusOK)
+	})
+}
+
+func TestRun_probesTheTextModel(t *testing.T) {
+	inBubble(t, func(t *testing.T, r *rig) {
+		defer r.run()()
+		r.srv.SetError(http.StatusInternalServerError, "broken")
+		_, err := r.s.Summarise(t.Context(), SummaryFacts{})
+		r.wantErr(err, ErrUnavailable)
+		r.wantStatus(StatusOK, StatusFailing)
+		r.srv.SetError(0, "")
+		r.replyText("It may be an update.")
+		after(10 * time.Minute)
+		r.wantRequests(2)
+		r.wantStatus(StatusOK, StatusOK)
+		if got := r.srv.Last().Model(); got != r.opt.TextModel {
+			t.Errorf("probed %s", got)
+		}
+	})
+}
+
+func TestRun_sharedModelIsProbedOnce(t *testing.T) {
+	inBubble(t, func(t *testing.T, r *rig) {
+		r.opt.TextModel, r.opt.TextClient = r.opt.Model, r.opt.Client
+		r.s = New(r.opt)
+		defer r.run()()
+		r.srv.SetError(http.StatusInternalServerError, "broken")
+		_, err := r.s.Summarise(t.Context(), SummaryFacts{})
+		r.wantErr(err, ErrUnavailable)
+		after(10 * time.Minute)
+		r.wantRequests(2)
+		r.srv.SetError(0, "")
+		r.srv.SetReply(harmless)
+		after(time.Hour)
+		r.wantRequests(3)
+		r.wantStatus(StatusOK, StatusOK)
+	})
+}
+
+func TestRun_noProbeBeyondTheBudget(t *testing.T) {
+	inBubble(t, func(t *testing.T, r *rig) {
+		r.opt.DailyCalls = 1
+		r.s = New(r.opt)
+		defer r.run()()
+		r.srv.SetError(http.StatusInternalServerError, "broken")
+		_, err := r.s.Verdict(t.Context(), beacon)
+		r.wantErr(err, ErrUnavailable)
+		r.srv.SetError(0, "")
+		r.srv.SetReply(harmless)
+		after(12*time.Hour - time.Second) // it is noon
+		r.wantRequests(1)
+		r.wantStatus(StatusBudget, StatusBudget)
+		// The new day has a budget again, and the failure is not forgotten.
+		after(time.Second)
+		after(10 * time.Minute)
+		r.wantRequests(2)
+		if st := r.state(); st.LastError != "" || st.LastOK.IsZero() || st.CallsToday != 1 {
+			t.Errorf("state %+v", st)
+		}
+	})
+}
+
+func TestRun_endsWithItsContext(t *testing.T) {
+	inBubble(t, func(t *testing.T, r *rig) {
+		r.run()() // idle
+
+		r.opt.Client = r.client(silent{})
+		r.s = New(r.opt)
+		stop := r.run()
+		_, err := r.s.Verdict(t.Context(), beacon)
+		r.wantErr(err, ErrUnavailable)
+		after(time.Minute)
+		stop() // between two probes
+
+		stop = r.run()
+		after(10 * time.Minute)
+		if got := r.state().CallsToday; got != 1 { // booked when it ends
+			t.Errorf("%d calls booked, want 1", got)
+		}
+		stop() // with a probe under way
+		if got := r.state().CallsToday; got != 2 {
+			t.Errorf("%d calls booked, want 2", got)
 		}
 	})
 }

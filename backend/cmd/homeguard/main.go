@@ -195,7 +195,7 @@ func wire(ctx context.Context, cfg config.Config, st *store.Store, log *slog.Log
 	}
 	return &app{
 		proxy:      proxy,
-		background: []func(context.Context){f.Run, devices.Run, queries.Run, tracker.Run, engine.Run},
+		background: []func(context.Context){f.Run, devices.Run, queries.Run, tracker.Run, engine.Run, models.Run},
 		handler: httpapi.New(httpapi.Options{
 			Log: log, Dist: web.Dist(), DB: st.DB, Auth: signIn, Filter: f, Lists: manager, Incidents: tracker,
 			Behaviour: engine, Upstreams: cfg.Upstreams, DNS: proxy.Stats, Dropped: queries.Dropped,
