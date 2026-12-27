@@ -239,6 +239,39 @@ func TestBeacon_irregularRunBefore(t *testing.T) {
 	}
 }
 
+func TestBeacon_pairs(t *testing.T) {
+	// runs returns runs of that many calls each, 30 minutes apart, with 12 hours between the runs.
+	runs := func(lengths ...int) []time.Time {
+		var times []time.Time
+		at := start
+		for _, n := range lengths {
+			for range n {
+				times = append(times, at)
+				at = at.Add(30 * time.Minute)
+			}
+			at = times[len(times)-1].Add(12 * time.Hour)
+		}
+		return times
+	}
+	// 12 pairs are enough calls for Low as well.
+	for _, pairs := range []int{6, 12} {
+		for _, level := range []Level{Low, Normal, High} {
+			if got, ok := Beacon(runs(slices.Repeat([]int{2}, pairs)...), For(level)); ok {
+				t.Errorf("%s: %d pairs are a beacon: %+v", level, pairs, got)
+			}
+		}
+	}
+	if got, ok := Beacon(runs(2, 2, 2, 2, 2, 3), For(Normal)); ok {
+		t.Errorf("pairs and a run of three calls are a beacon: %+v", got)
+	}
+	// Known gap: a single run of four calls in the same rhythm makes the pairs count, wherever it stands.
+	for _, lengths := range [][]int{{2, 2, 2, 2, 4}, {4, 2, 2, 2, 2}} {
+		if got, ok := Beacon(runs(lengths...), For(Normal)); !ok || got.Count != 12 {
+			t.Errorf("runs of %v calls: got %+v, %v, want 12 calls", lengths, got, ok)
+		}
+	}
+}
+
 func TestBeacon_merge(t *testing.T) {
 	regular := calls(13, 10*time.Minute)
 	with := func(offsets ...time.Duration) []time.Time {
