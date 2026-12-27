@@ -143,6 +143,34 @@ func TestCache_limitsLeaveNegativeAnswersAlone(t *testing.T) {
 	}
 }
 
+func TestCache_onlyPositiveAnswersGoStale(t *testing.T) {
+	soa := rr(t, "example. 60 IN SOA ns.example. root.example. 1 2 3 4 60")
+	missing, noData := answer(t), answer(t)
+	missing.Rcode = dns.RcodeNameError
+	missing.Ns, noData.Ns = []dns.RR{soa}, []dns.RR{soa}
+	for name, tc := range map[string]struct {
+		m     *dns.Msg
+		stale bool
+	}{
+		"positive": {answer(t, "a.example. 60 IN A 192.0.2.1"), true},
+		"NXDOMAIN": {missing, false},
+		"no data":  {noData, false},
+	} {
+		clock := newClock()
+		c, k := newCache(10, clock.now), key{name: "a.example"}
+		c.configure(CacheOptions{Size: 10, Optimistic: true})
+		c.add(k, tc.m)
+		clock.add(59 * time.Second)
+		if f := c.lookup(k); f.msg == nil || f.refresh {
+			t.Errorf("%s: before its end %+v, want the answer and no refresh", name, f)
+		}
+		clock.add(time.Second)
+		if f := c.lookup(k); (f.msg != nil) != tc.stale || f.refresh != tc.stale {
+			t.Errorf("%s: after its end %+v, want it served stale: %t", name, f, tc.stale)
+		}
+	}
+}
+
 func TestCache_shrinksAtOnce(t *testing.T) {
 	c := newCache(3, time.Now)
 	m := answer(t, "a.example. 60 IN A 192.0.2.1")

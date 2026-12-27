@@ -24,7 +24,7 @@ const (
 type CacheOptions struct {
 	Size           int           // entries, 0 for no cache
 	MinTTL, MaxTTL time.Duration // of positive answers; MaxTTL 0 means the built-in 24 h
-	Optimistic     bool          // serve an expired answer at once and refresh it in the background
+	Optimistic     bool          // serve an expired positive answer at once and refresh it in the background
 }
 
 // clamp puts the TTL of a positive answer within the limits; the upper one wins.
@@ -122,7 +122,8 @@ func (c *cache) lookup(k key) found {
 		life = opt.clamp(life)
 	}
 	stale := age >= life
-	if stale && (!opt.Optimistic || age >= life+maxStale) {
+	// A negative answer is never served stale: the name may exist by now.
+	if stale && (!opt.Optimistic || !e.positive || age >= life+maxStale) {
 		c.remove(el)
 		c.mu.Unlock()
 		return f

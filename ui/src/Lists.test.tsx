@@ -28,8 +28,43 @@ const list = (id: number, more: Partial<BlockList> = {}): BlockList => ({
 
 const lookups: Record<
   string,
-  Omit<DomainLookup, "domain" | "rewrite"> & { rewrite?: string[] }
+  Omit<DomainLookup, "domain" | "rewrite" | "rewriteTarget"> &
+    Partial<Pick<DomainLookup, "rewrite" | "rewriteTarget">>
 > = {
+  "to-fine.example": {
+    blocked: true,
+    rule: "to-fine.example",
+    source: "Banners",
+    class: "ads",
+    rewrite: ["new.example"],
+    rewriteTarget: { blocked: false, rule: "", source: "", class: "" },
+  },
+  "to-evil.example": {
+    blocked: false,
+    rule: "",
+    source: "",
+    class: "",
+    rewrite: ["www.evil.example"],
+    rewriteTarget: {
+      blocked: true,
+      rule: "evil.example",
+      source: "Botnets",
+      class: "threat",
+    },
+  },
+  "to-own.example": {
+    blocked: false,
+    rule: "",
+    source: "",
+    class: "",
+    rewrite: ["own.example"],
+    rewriteTarget: {
+      blocked: true,
+      rule: "own.example",
+      source: "block",
+      class: "",
+    },
+  },
   "fine.example": {
     blocked: false,
     rule: "fine.example",
@@ -124,6 +159,7 @@ function stubBackend(
         return Response.json({
           domain,
           rewrite: [],
+          rewriteTarget: null,
           ...(lookups[domain] ?? {
             blocked: false,
             rule: "",
@@ -498,6 +534,11 @@ test("adds and removes a rewrite", async () => {
   render(<Lists />);
   const rewrites = region("Rewrites");
   expect(await rewrites.findByText("No rewrite yet.")).toBeInTheDocument();
+  expect(
+    rewrites.getByText(
+      "A rewritten name answers only what is set here; it wins over every list. A name as the answer is still checked against the lists.",
+    ),
+  ).toBeInTheDocument();
   const name = rewrites.getByLabelText("Name");
   const answer = rewrites.getByLabelText(/^Answer/);
   type(name, "nas.home.example");
@@ -688,6 +729,21 @@ test.each([
   [
     "nas.home.example",
     "nas.home.example is rewritten to 192.168.1.10, fd00::10. Lists do not apply.",
+    "",
+  ],
+  [
+    "to-fine.example",
+    "to-fine.example is rewritten to new.example, which is not blocked.",
+    "",
+  ],
+  [
+    "to-evil.example",
+    "to-evil.example is rewritten to www.evil.example, which is blocked by Botnets (rule evil.example).",
+    "",
+  ],
+  [
+    "to-own.example",
+    "to-own.example is rewritten to own.example, which is blocked by your own domains (rule own.example).",
     "",
   ],
 ])("checks the name %s", async (name, sentence, pill) => {
