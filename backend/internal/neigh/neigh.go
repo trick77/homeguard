@@ -1,0 +1,57 @@
+// Package neigh maps IP addresses to link-layer addresses with the host's
+// neighbour table (ARP and NDP), so a device that uses several addresses can be
+// recognised as one.
+package neigh
+
+import (
+	"net/netip"
+	"sync"
+	"time"
+)
+
+// maxAge is how long one read of the table serves lookups. A device keeps its
+// MAC address, so being this far behind only delays recognising a new address.
+const maxAge = 30 * time.Second
+
+// Table caches the host's neighbour table: lookups happen on the DNS path,
+// which must not make a system call per query.
+type Table struct {
+	read func() (map[netip.Addr]string, error)
+	now  func() time.Time
+
+	mu      sync.Mutex
+	entries map[netip.Addr]string
+	triedAt time.Time // last read, failed ones included; zero before the first
+}
+
+// New returns a table that is first read by the first Lookup.
+func New() *Table {
+	return &Table{read: readTable, now: time.Now}
+}
+
+// Lookup returns the link-layer address of ip, lower-case colon-separated hex,
+// ok=false when the table does not hold it or cannot be read. Never blocks on
+// the network; safe for concurrent use.
+func (t *Table) Lookup(ip netip.Addr) (mac string, ok bool) {
+	ip = normalize(ip)
+
+	// Held during the read, so that concurrent lookups share it.
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if now := t.now(); t.triedAt.IsZero() || now.Sub(t.triedAt) >= maxAge {
+		// Set for a failed read too: a host that denies access would otherwise
+		// be asked again on every query.
+		t.triedAt = now
+		if entries, err := t.read(); err == nil {
+			t.entries = entries
+		}
+	}
+	mac, ok = t.entries[ip]
+	return mac, ok
+}
+
+// normalize gives an address one spelling: a dual-stack socket reports IPv4
+// clients as mapped IPv6 addresses, and link-local ones with a zone.
+func normalize(ip netip.Addr) netip.Addr {
+	return ip.Unmap().WithZone("")
+}
