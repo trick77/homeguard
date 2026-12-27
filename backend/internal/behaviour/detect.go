@@ -7,6 +7,8 @@ import (
 	"slices"
 	"time"
 	"unicode/utf8"
+
+	"github.com/trick77/homeguard/internal/store"
 )
 
 // How far back the detectors look.
@@ -16,8 +18,12 @@ const (
 	EscalationWindow = 24 * time.Hour
 )
 
-// windowCap bounds the keys a Window holds, far above every threshold.
-const windowCap = 4096
+const (
+	// windowCap bounds the keys a Window holds, far above every threshold.
+	windowCap = 4096
+	// beaconGap is how many median intervals of silence end a run of regular calls.
+	beaconGap = 3
+)
 
 // Level is how readily a signal is raised.
 type Level string
@@ -109,8 +115,8 @@ type BeaconResult struct {
 	Span     time.Duration // first call to last
 }
 
-// Beacon says whether queries for one domain come at nearly equal intervals, as a program calling home does. The times
-// need no order and are left as they are.
+// Beacon says whether the latest queries for one domain, those since the last long silence, come at nearly equal
+// intervals, as a program calling home does. The times need no order and are left as they are.
 func Beacon(times []time.Time, t Thresholds) (BeaconResult, bool) {
 	sorted := slices.SortedFunc(slices.Values(times), time.Time.Compare)
 	var calls []time.Time
@@ -119,14 +125,23 @@ func Beacon(times []time.Time, t Thresholds) (BeaconResult, bool) {
 			calls = append(calls, at)
 		}
 	}
+	// Only the latest run counts: one long silence, of a laptop asleep, would hide the regularity for days.
+	var intervals []time.Duration // of the run, sorted
+	first := 0
+	for i := 1; i < len(calls); i++ {
+		interval := calls[i].Sub(calls[i-1])
+		if len(intervals) > 0 && interval > beaconGap*median(intervals) {
+			first, intervals = i, intervals[:0]
+			continue
+		}
+		at, _ := slices.BinarySearch(intervals, interval)
+		intervals = slices.Insert(intervals, at, interval)
+	}
+	calls = calls[first:]
 	if len(calls) < max(t.BeaconQueries, 2) {
 		return BeaconResult{}, false
 	}
 	span := calls[len(calls)-1].Sub(calls[0])
-	intervals := make([]time.Duration, len(calls)-1)
-	for i := range intervals {
-		intervals[i] = calls[i+1].Sub(calls[i])
-	}
 	mean := span.Seconds() / float64(len(intervals))
 	var squares float64
 	for _, d := range intervals {
@@ -135,17 +150,21 @@ func Beacon(times []time.Time, t Thresholds) (BeaconResult, bool) {
 	}
 	variation := math.Sqrt(squares/float64(len(intervals))) / mean
 
-	slices.Sort(intervals)
-	mid := len(intervals) / 2
-	median := intervals[mid]
-	if len(intervals)%2 == 0 {
-		median = (intervals[mid-1] + intervals[mid]) / 2
-	}
+	usual := median(intervals)
 	if span < t.BeaconSpan || variation > t.BeaconVariation ||
-		median < t.BeaconMinInterval || median > t.BeaconMaxInterval {
+		usual < t.BeaconMinInterval || usual > t.BeaconMaxInterval {
 		return BeaconResult{}, false
 	}
-	return BeaconResult{Count: len(calls), Interval: median, Span: span}, true
+	return BeaconResult{Count: len(calls), Interval: usual, Span: span}, true
+}
+
+// median of sorted durations, at least one.
+func median(sorted []time.Duration) time.Duration {
+	mid := len(sorted) / 2
+	if len(sorted)%2 == 0 {
+		return (sorted[mid-1] + sorted[mid]) / 2
+	}
+	return sorted[mid]
 }
 
 // NXBurst says whether that many distinct domains that do not exist, asked for within NXBurstWindow, are a burst.
@@ -172,7 +191,11 @@ func Young(registered, now time.Time, t Thresholds) bool {
 }
 
 // Escalates says whether the signals of one device within EscalationWindow, one kind per signal, add up to an incident.
+// Unusual behaviour towards a freshly registered domain does at every level.
 func Escalates(kinds []string, t Thresholds) bool {
+	if slices.Contains(kinds, store.SignalYoungDestination) {
+		return true
+	}
 	if !t.EscalateDistinct {
 		return len(kinds) >= t.EscalateSignals
 	}

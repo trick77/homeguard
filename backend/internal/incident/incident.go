@@ -275,16 +275,19 @@ type hit struct {
 }
 
 // trackHit counts h on the open incident of its device and indicator, or opens one, and queues the notification that
-// message makes from the device's stored name, unless the device is muted or was notified about the indicator lately.
+// message makes from the device's stored name, unless the device is muted or was notified lately: about the indicator,
+// or for behaviour about the same open incident.
 // It returns the incident and the number of queued deliveries: the caller wakes the delivery loop after the commit.
 func trackHit(ctx context.Context, tx *sql.Tx, h hit, now time.Time, message func(name string) (title, body string)) (id, queued int64, err error) {
 	var (
 		name            string
 		muted, notified sql.NullInt64
 	)
-	err = tx.QueryRowContext(ctx, `SELECT name, muted_until,
-		(SELECT max(notified_at) FROM incident WHERE device_id = device.id AND indicator = ?)
-		FROM device WHERE id = ?`, h.indicator, h.deviceID).Scan(&name, &muted, &notified)
+	// All behaviour incidents of a device share one indicator: a resolved one says nothing about the next.
+	err = tx.QueryRowContext(ctx, `SELECT name, muted_until, (SELECT max(notified_at) FROM incident
+			WHERE device_id = device.id AND indicator = ? AND (? <> ? OR state = ?))
+		FROM device WHERE id = ?`, h.indicator, h.kind, store.IncidentKindBehaviour, store.IncidentOpen, h.deviceID).
+		Scan(&name, &muted, &notified)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, 0, ErrNotFound
 	}

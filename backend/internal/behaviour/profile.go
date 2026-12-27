@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"time"
 
@@ -54,6 +55,13 @@ type profile struct {
 	pending      int // events
 }
 
+func newProfile(id int64) *profile {
+	return &profile{
+		id: id, domains: map[string]*known{}, newDays: map[int]int{}, normal: map[normalKey]struct{}{},
+		beacons: map[string][]time.Time{}, lookups: map[string]*Window{}, dirtyDomains: map[string]struct{}{},
+	}
+}
+
 func (p *profile) learning() bool { return p.learned.IsZero() }
 
 func (p *profile) dirty() bool { return p.dirtyDevice || len(p.dirtyDomains) > 0 }
@@ -63,11 +71,8 @@ func (e *Engine) profile(ctx context.Context, id int64) (*profile, error) {
 	if p := e.devices[id]; p != nil {
 		return p, nil
 	}
-	p := &profile{
-		id: id, lastEvent: e.opt.Now(), domains: map[string]*known{}, newDays: map[int]int{},
-		normal: map[normalKey]struct{}{}, beacons: map[string][]time.Time{}, lookups: map[string]*Window{},
-		dirtyDomains: map[string]struct{}{},
-	}
+	p := newProfile(id)
+	p.lastEvent = e.opt.Now()
 	var row learningRow
 	err := e.opt.DB.QueryRowContext(ctx, `SELECT learned_at, active_days, last_active_day FROM device WHERE id = ?`, id).
 		Scan(&row.learned, &row.activeDays, &row.lastDay)
@@ -147,17 +152,8 @@ func (e *Engine) observe(ctx context.Context, id int64, ev event.Event, domain s
 	}
 	o := observation{e: e, p: p, th: For(settings.Sensitivity), at: ev.Time, domain: domain}
 	p.lastEvent = e.opt.Now()
-	changed := p.countDay(e.date(ev.Time, 0), ev.Time)
-	if ev.Rcode == dns.RcodeSuccess {
-		changed = true
-		err = o.answered(ctx)
-	}
-	if ev.Rcode == dns.RcodeNameError {
-		err = o.nxDomain(ctx)
-	}
-	if err == nil {
-		err = o.lookup(ctx, ev.Name)
-	}
+	changed := p.countDay(e.date(ev.Time, 0), ev.Time) || ev.Rcode == dns.RcodeSuccess
+	err = o.detect(ctx, ev.Name, ev.Rcode)
 	if err == nil && changed {
 		p.pending++ // an event that failed is counted as lost by the caller already
 	}
@@ -189,9 +185,35 @@ type observation struct {
 	at     time.Time
 	domain string
 	raised []signal
+	// habits takes the hits of the backfill, nil for a live event. They go to no table and raise nothing.
+	habits map[normalKey]habit
+}
+
+// detect runs a query for name through the detectors.
+func (o *observation) detect(ctx context.Context, name string, rcode int) (err error) {
+	switch rcode {
+	case dns.RcodeSuccess:
+		err = o.answered(ctx)
+	case dns.RcodeNameError:
+		err = o.nxDomain(ctx)
+	}
+	if err != nil {
+		return err
+	}
+	return o.lookup(ctx, name)
 }
 
 func (o *observation) hit(ctx context.Context, kind, subject string, d detail) error {
+	if o.habits != nil {
+		key, ts := normalKey{kind, subject}, o.at.UnixMilli()
+		h, ok := o.habits[key]
+		if !ok {
+			h.first = ts
+		}
+		h.last = max(h.last, ts)
+		o.habits[key] = h
+		return nil
+	}
 	s, err := o.e.hit(ctx, o.p, kind, subject, d, o.at)
 	if s != nil {
 		o.raised = append(o.raised, *s)
@@ -257,12 +279,19 @@ func (o *observation) beacon(ctx context.Context, first time.Time) error {
 	if !ok {
 		return nil
 	}
-	if other, err := o.e.knownElsewhere(ctx, o.p.id, o.domain); err != nil || other {
+	// The backfill learns it all the same: the other device may be gone one day.
+	if o.habits == nil {
+		if other, err := o.e.knownElsewhere(ctx, o.p.id, o.domain); err != nil || other {
+			return err
+		}
+	}
+	if err := o.hit(ctx, store.SignalBeacon, o.domain, detail{
+		Count: b.Count, IntervalS: int64(b.Interval.Seconds()), SpanS: int64(b.Span.Seconds()),
+	}); err != nil {
 		return err
 	}
-	return o.hit(ctx, store.SignalBeacon, o.domain, detail{
-		Count: b.Count, IntervalS: int64(b.Interval.Seconds()), SpanS: int64(b.Span.Seconds()),
-	})
+	delete(beacons, o.domain) // one run, one hit
+	return nil
 }
 
 func (o *observation) nxDomain(ctx context.Context) error {
@@ -450,12 +479,17 @@ func (e *Engine) sweep(now time.Time) {
 
 // logged is what the query log knows of one device.
 type logged struct {
-	days    map[int]struct{}
-	domains map[string]*known
+	days   map[int]struct{}
+	p      *profile // never written, and its windows go with it
+	habits map[normalKey]habit
 }
 
+// habit is when a detector first and last found something in the query log, unix ms.
+type habit struct{ first, last int64 }
+
 // backfill builds the profiles once from the query log, so that devices known before this engine do not start at
-// nothing. Interrupted, it starts over with the next Run: writing a row twice changes nothing.
+// nothing. What the detectors find in the log is normal: a device with enough days is watched at once. Interrupted, it
+// starts over with the next Run: writing a row twice changes nothing.
 func (e *Engine) backfill(ctx context.Context) error {
 	if done, err := e.setting(ctx, keyBackfilled); err != nil || done != "" {
 		return err
@@ -465,14 +499,24 @@ func (e *Engine) backfill(ctx context.Context) error {
 		return fmt.Errorf("read query log: %w", err)
 	}
 	for id, l := range devices {
-		names := make([]string, 0, len(l.domains))
-		for d := range l.domains {
+		if err := e.tx(ctx, "backfill habits", func(tx *sql.Tx) error {
+			for key, h := range l.habits {
+				if err := learn(ctx, tx, id, key, h); err != nil {
+					return err
+				}
+			}
+			return nil
+		}); err != nil {
+			return err
+		}
+		names := make([]string, 0, len(l.p.domains))
+		for d := range l.p.domains {
 			names = append(names, d)
 		}
 		for chunk := range slices.Chunk(names, backfillWrite) {
 			if err := e.tx(ctx, "backfill profile", func(tx *sql.Tx) error {
 				for _, d := range chunk {
-					if err := backfillDomain(ctx, tx, id, d, l.domains[d]); err != nil {
+					if err := backfillDomain(ctx, tx, id, d, l.p.domains[d]); err != nil {
 						return err
 					}
 				}
@@ -513,32 +557,39 @@ func (e *Engine) readLog(ctx context.Context) (map[int64]*logged, error) {
 	if err := e.opt.DB.QueryRowContext(ctx, `SELECT coalesce(max(id), 0) FROM query`).Scan(&last); err != nil {
 		return nil, err
 	}
+	settings, err := e.current(ctx)
+	if err != nil {
+		return nil, err
+	}
+	th := For(settings.Sensitivity)
 	devices := map[int64]*logged{}
-	for after, more := int64(0), true; more; {
-		next, err := e.readLogChunk(ctx, devices, after, last)
+	for after, more := (logPlace{ts: math.MinInt64}), true; more; {
+		next, err := e.readLogChunk(ctx, devices, th, after, last)
 		if err != nil {
 			return nil, err
 		}
-		more, after = next > after, next
+		more, after = next != after, next
 	}
 	return devices, nil
 }
 
-// readLogChunk adds the rows after an id to devices and returns the id of the last one, after itself for none.
-func (e *Engine) readLogChunk(ctx context.Context, devices map[int64]*logged, after, last int64) (int64, error) {
-	rows, err := e.opt.DB.QueryContext(ctx, `SELECT id, ts, device_id, name FROM query
-		WHERE id > ? AND id <= ? AND result = ? AND rcode = ? AND device_id IS NOT NULL ORDER BY id LIMIT ?`,
-		after, last, store.ResultAllowed, dns.RcodeSuccess, backfillRead)
+// readLogChunk runs the rows behind a place, up to the id last, through the detectors. It returns the place of the last
+// one, after itself for none.
+func (e *Engine) readLogChunk(ctx context.Context, devices map[int64]*logged, th Thresholds, after logPlace, last int64) (logPlace, error) {
+	rows, err := e.opt.DB.QueryContext(ctx, `SELECT ts, id, device_id, name, rcode FROM query
+		WHERE (ts, id) > (?, ?) AND id <= ? AND result = ? AND device_id IS NOT NULL ORDER BY ts, id LIMIT ?`,
+		after.ts, after.id, last, store.ResultAllowed, backfillRead)
 	if err != nil {
 		return after, err
 	}
 	defer func() { _ = rows.Close() }()
 	for rows.Next() {
 		var (
-			ts, device int64
-			name       string
+			device int64
+			name   string
+			rcode  int
 		)
-		if err := rows.Scan(&after, &ts, &device, &name); err != nil {
+		if err := rows.Scan(&after.ts, &after.id, &device, &name, &rcode); err != nil {
 			return after, err
 		}
 		domain, ok := Registrable(name)
@@ -547,17 +598,16 @@ func (e *Engine) readLogChunk(ctx context.Context, devices map[int64]*logged, af
 		}
 		l := devices[device]
 		if l == nil {
-			l = &logged{days: map[int]struct{}{}, domains: map[string]*known{}}
+			l = &logged{days: map[int]struct{}{}, p: newProfile(device), habits: map[normalKey]habit{}}
 			devices[device] = l
 		}
-		l.days[e.date(time.UnixMilli(ts), 0)] = struct{}{}
-		k := l.domains[domain]
-		if k == nil {
-			k = &known{first: ts}
-			l.domains[domain] = k
+		o := observation{e: e, p: l.p, th: th, at: time.UnixMilli(after.ts), domain: domain, habits: l.habits}
+		if rcode == dns.RcodeSuccess {
+			l.days[e.date(o.at, 0)] = struct{}{}
 		}
-		k.first, k.last = min(k.first, ts), max(k.last, ts)
-		k.added++
+		if err := o.detect(ctx, name, rcode); err != nil {
+			return after, err
+		}
 	}
 	return after, rows.Err()
 }

@@ -238,24 +238,34 @@ function SignalRow({ signal }: { signal: Signal }) {
       </td>
       {/* In a card a line of its own below the others. */}
       <td className="max-[819.98px]:mt-2 max-[819.98px]:[grid-area:7/1/auto/-1]">
-        {signal.state === "open" ? (
-          <Actions signal={signal} />
-        ) : (
-          <span className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
-            <Pill variant="muted">{closedLabels[signal.state]}</Pill>
-            {signal.incidentId !== null && (
-              <Link
-                to={`/incidents?id=${signal.incidentId}`}
-                className="text-[13px] whitespace-nowrap"
-              >
-                Show incident
-              </Link>
-            )}
-          </span>
-        )}
+        <div className="grid gap-2">
+          {signal.state !== "open" && (
+            <span className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
+              <Pill variant="muted">{closedLabels[signal.state]}</Pill>
+              {signal.incidentId !== null && (
+                <Link
+                  to={`/incidents?id=${signal.incidentId}`}
+                  className="text-[13px] whitespace-nowrap"
+                >
+                  Show incident
+                </Link>
+              )}
+            </span>
+          )}
+          <SignalActions signal={signal} />
+        </div>
       </td>
     </tr>
   );
+}
+
+/**
+ * What can be done about a signal, nothing once it is closed. One in an
+ * incident is dealt with there, but it may be a false alarm all the same.
+ */
+export function SignalActions({ signal }: { signal: Signal }) {
+  const actionable = signal.state === "open" || signal.state === "escalated";
+  return actionable && <Actions signal={signal} />;
 }
 
 function Actions({ signal }: { signal: Signal }) {
@@ -282,14 +292,16 @@ function Actions({ signal }: { signal: Signal }) {
       >
         This is normal for this device
       </Button>
-      <Button
-        variant="plain"
-        aria-label={`Dismiss: ${about}`}
-        disabled={disabled}
-        onClick={() => void run(dismissSignal)}
-      >
-        Dismiss
-      </Button>
+      {signal.state === "open" && (
+        <Button
+          variant="plain"
+          aria-label={`Dismiss: ${about}`}
+          disabled={disabled}
+          onClick={() => void run(dismissSignal)}
+        >
+          Dismiss
+        </Button>
+      )}
       <Problem of={action} />
     </div>
   );

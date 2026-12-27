@@ -9,8 +9,9 @@ import (
 )
 
 // OpenBehaviour counts on the open behaviour incident of a device, or opens one, and queues the notification under the
-// same rules as a threat's. title and body are sent as they are: what a device or a stranger chose in them has to be
-// plain text already. An unknown device is ErrNotFound.
+// same rules as a threat's, only that a new incident is always told, however recent the last one was. title and body
+// are sent as they are: what a device or a stranger chose in them has to be plain text already. An unknown device is
+// ErrNotFound.
 func (t *Tracker) OpenBehaviour(ctx context.Context, deviceID int64, title, body string, at time.Time) (int64, error) {
 	now := t.opt.Now()
 	if at.IsZero() {

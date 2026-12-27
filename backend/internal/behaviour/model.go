@@ -50,6 +50,12 @@ type known struct {
 	added       int   // queries not written yet
 }
 
+// logPlace is a place in the query log, read in the order of time.
+// Table: query
+type logPlace struct {
+	ts, id int64 // ts in unix ms
+}
+
 // registration is what a registry said about a domain.
 // Table: domain_age
 type registration struct {

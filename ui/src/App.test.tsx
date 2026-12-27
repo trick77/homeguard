@@ -195,7 +195,9 @@ test("the menu changes the view and the path", async () => {
     "Settings",
   ]) {
     fireEvent.click(nav.getByRole("link", { name }));
-    expect(screen.getByRole("heading", { level: 1, name })).toBeInTheDocument();
+    expect(
+      await screen.findByRole("heading", { level: 1, name }),
+    ).toBeInTheDocument();
     expect(window.location.pathname).toBe(`/${name.toLowerCase()}`);
     expect(nav.getByRole("link", { current: "page" })).toHaveTextContent(name);
   }

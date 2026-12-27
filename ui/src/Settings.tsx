@@ -40,6 +40,8 @@ const minLength = 10;
 const reported = [
   "A device asks for a known threat: at once.",
   "The same device and name again: at most once in 6 hours.",
+  "Several unusual signals on one device, or one on a freshly registered domain: at once.",
+  "A single unusual signal: once a day, in a summary.",
   "A list has not updated for 3 days: once.",
   "Ads: never.",
 ];
@@ -58,7 +60,7 @@ export function Settings() {
       <PageHead title="Settings" />
       <Section
         title="Notification channels"
-        lead="Threats are reported to every channel that is on. Ads are never reported."
+        lead="Threats and unusual behaviour are reported to every channel that is on. Ads are never reported."
       >
         <Channels />
       </Section>
@@ -83,8 +85,8 @@ export function Settings() {
       <Section title="Retention">
         <Panel padded>
           <p>
-            Queries are kept for 7 days, hourly counters for 90 days. Incidents
-            are kept.
+            Queries are kept for 7 days, hourly counters and closed signals for
+            90 days. Incidents are kept.
           </p>
         </Panel>
       </Section>
@@ -116,7 +118,8 @@ function Channels() {
             </ul>
           ) : (
             <Empty>
-              No channel yet. Without one, threats only show up here.
+              No channel yet. Without one, threats and unusual behaviour only
+              show up here.
             </Empty>
           )}
         </Panel>

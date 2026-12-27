@@ -21,7 +21,7 @@ import {
 } from "./format";
 import { Answer, LogTime, ResultPill } from "./Queries";
 import { Link } from "./router";
-import { KindPill } from "./Signals";
+import { KindPill, SignalActions } from "./Signals";
 import {
   announceIncidentsChanged,
   Button,
@@ -32,6 +32,7 @@ import {
   Pill,
   Seg,
   usePoll,
+  useSignalsChanged,
 } from "./ui";
 
 const pollEvery = 5_000;
@@ -228,6 +229,7 @@ function Detail({ id, onChanged }: { id: number; onChanged: () => void }) {
     pollEvery,
     String(id),
   );
+  useSignalsChanged(reload);
   const [problem, setProblem] = useState<string>();
   const [busy, setBusy] = useState(false);
 
@@ -325,9 +327,13 @@ function IncidentSignals({ signals }: { signals: IncidentDetail["signals"] }) {
             >
               last seen {formatRelative(signal.lastSeen)}
             </span>
+            {signal.state === "normal" && (
+              <Pill variant="muted">marked normal</Pill>
+            )}
           </p>
           <p className="name">{signal.reason}</p>
           {signal.subject && <p className="mono name">{signal.subject}</p>}
+          <SignalActions signal={signal} />
         </li>
       ))}
     </ul>

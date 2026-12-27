@@ -253,6 +253,10 @@ func merge(ctx context.Context, tx *sql.Tx, from, to int64) (merged bool, err er
 			FROM signal f WHERE signal.device_id = ?2 AND signal.state = 'open'
 			AND f.device_id = ?1 AND f.state = 'open' AND f.kind = signal.kind AND f.subject = signal.subject`,
 		`UPDATE OR IGNORE signal SET device_id = ?2 WHERE device_id = ?1`,
+		// What a device learned in its first days must not silence a detector on one that finished learning.
+		`DELETE FROM normal WHERE device_id = ?1 AND source = 'learned'
+			AND EXISTS (SELECT 1 FROM device WHERE id = ?1 AND learned_at IS NULL)
+			AND EXISTS (SELECT 1 FROM device WHERE id = ?2 AND learned_at IS NOT NULL)`,
 		`UPDATE normal SET source = iif(f.source = 'owner', 'owner', normal.source),
 			created_at = min(normal.created_at, f.created_at), last_seen = max(normal.last_seen, f.last_seen)
 			FROM normal f WHERE normal.device_id = ?2 AND f.device_id = ?1

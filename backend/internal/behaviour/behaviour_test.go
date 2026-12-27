@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -386,6 +387,66 @@ func TestBeacon_onlyForNewDomains(t *testing.T) {
 	})
 }
 
+func TestBeacon_countsEachRunOnce(t *testing.T) {
+	inBubble(t, func(_ *testing.T, r *rig) {
+		r.opt.Registered = nil
+		now := time.Now()
+		r.knows(1, now.Add(-day), "c2.com")
+		r.start()
+		// 13 calls are a run.
+		run := func(i int) []event.Event { return beacon(1, "c2.com", now.Add(time.Duration(i)*130*time.Minute)) }
+		r.record(run(0)...)
+		r.wantSignals(1, "beacon c2.com open 1")
+		r.record(run(1)[:12]...)
+		r.wantSignals(1, "beacon c2.com open 1")
+		r.record(run(1)[12])
+		r.wantSignals(1, "beacon c2.com open 2")
+	})
+}
+
+func TestBeacon_repeatedInAnIncident(t *testing.T) {
+	inBubble(t, func(t *testing.T, r *rig) {
+		now := time.Now()
+		r.knows(1, now.Add(-day), "c2.com")
+		r.start()
+		run := func(i int) []event.Event { return beacon(1, "c2.com", now.Add(time.Duration(i)*130*time.Minute)) }
+		r.record(burst(1, now)...)
+		r.record(run(0)...)
+		r.wantSignals(1, "nx_burst  escalated 1", "beacon c2.com escalated 1")
+		r.record(run(1)...)
+		r.record(run(2)...)
+		r.wantSignals(1, "nx_burst  escalated 1", "beacon c2.com escalated 3")
+		r.want(now.Add(260*time.Minute).UnixMilli(), `SELECT last_seen FROM signal WHERE kind = 'beacon'`)
+		r.want(1, `SELECT count FROM incident`)
+		if len(r.opened.all()) != 1 {
+			t.Errorf("incidents = %q", r.opened.all())
+		}
+
+		// The next one is another matter.
+		r.exec(`UPDATE incident SET state = 'resolved'`)
+		r.record(run(3)...)
+		r.wantSignals(1, "nx_burst  escalated 1", "beacon c2.com escalated 3", "beacon c2.com open 1")
+	})
+}
+
+func TestBeacon_dismissed(t *testing.T) {
+	inBubble(t, func(t *testing.T, r *rig) {
+		r.opt.Registered = nil
+		now := time.Now()
+		r.knows(1, now.Add(-day), "c2.com")
+		r.start()
+		run := func(i int) []event.Event { return beacon(1, "c2.com", now.Add(time.Duration(i)*130*time.Minute)) }
+		r.record(run(0)...)
+		r.record(run(1)[:6]...) // no part of the next run
+		r.must(r.e.Dismiss(t.Context(), r.signalID(store.SignalBeacon)))
+		r.record(run(1)[6:]...)
+		r.record(run(2)[:5]...)
+		r.wantSignals(1, "beacon c2.com dismissed 1")
+		r.record(run(2)[5])
+		r.wantSignals(1, "beacon c2.com dismissed 1", "beacon c2.com open 1")
+	})
+}
+
 func TestMemoryIsBounded(t *testing.T) {
 	inBubble(t, func(t *testing.T, r *rig) {
 		r.start()
@@ -440,6 +501,50 @@ func TestBackfill(t *testing.T) {
 		log(3, "late.com", now, "allowed", 0)
 		r.start()
 		r.want(0, `SELECT count(*) FROM device_domain WHERE device_id = 3`)
+	})
+}
+
+func TestBackfill_learnsHabits(t *testing.T) {
+	inBubble(t, func(t *testing.T, r *rig) {
+		r.exec(`DELETE FROM setting`)
+		r.exec(`UPDATE device SET learned_at = NULL, active_days = 0`)
+		now := time.Now()
+		log := func(events []event.Event) {
+			for _, ev := range events {
+				r.exec(`INSERT INTO query (ts, device_id, client_ip, name, qtype, result, cached, rcode, duration_ms)
+					VALUES (?, ?, '', ?, 1, 'allowed', 0, ?, 1)`, ev.Time.UnixMilli(), ev.Client.As4()[3], ev.Name, ev.Rcode)
+			}
+		}
+		for d := range 7 {
+			log([]event.Event{query(1, "www.a.com", now.AddDate(0, 0, -d))})
+		}
+		first, last := now.AddDate(0, 0, -3), now.AddDate(0, 0, -1)
+		// In the log out of order: it is read in the order of time.
+		log(burst(1, last))
+		log(burst(1, first))
+		log(lookups(1, "data.com", last))
+		log(beacon(1, "c2.com", last))
+		log(burst(2, last)[:29]) // one too few
+		log([]event.Event{query(2, "a.com", last)})
+		r.start()
+		r.want(3, `SELECT count(*) FROM normal WHERE device_id = 1 AND source = 'learned'`)
+		r.want(1, `SELECT count(*) FROM normal WHERE kind = 'nx_burst' AND created_at = ? AND last_seen = ?`,
+			first.UnixMilli(), last.UnixMilli())
+		r.want(3, `SELECT count(*) FROM normal`)
+		r.want(1, `SELECT count(*) FROM device WHERE learned_at IS NOT NULL`)
+		r.want(0, `SELECT count(*) FROM signal`)
+
+		// The device is watched now, and its habits are none of the owner's business.
+		r.record(burst(1, now)...)
+		r.record(lookups(1, "data.com", now)...)
+		r.record(beacon(1, "c2.com", now)...)
+		r.wantSignals(1)
+		r.want(3, `SELECT count(*) FROM normal WHERE last_seen = ?`, now.UnixMilli())
+		if n := len(r.names.all()) + len(r.opened.all()); n != 0 {
+			t.Errorf("asked %q, incidents %q", r.names.all(), r.opened.all())
+		}
+		r.record(lookups(1, "a.com", now)...)
+		r.wantSignals(1, "lookup_data a.com open 1")
 	})
 }
 
@@ -502,6 +607,129 @@ func TestYoungDestination(t *testing.T) {
 		again(time.Now())
 		if want := []string{"young.com", "old.com", "unknown.com", "unknown.com"}; !slices.Equal(r.names.all(), want) {
 			t.Errorf("asked = %q, want %q", r.names.all(), want)
+		}
+	})
+}
+
+func TestYoungDestination_escalatesAtEveryLevel(t *testing.T) {
+	for _, level := range []Level{Low, Normal, High} {
+		t.Run(string(level), func(t *testing.T) {
+			inBubble(t, func(t *testing.T, r *rig) {
+				now := time.Now()
+				r.registered["young.com"] = now.Add(-10 * day)
+				r.start()
+				r.must(r.e.SetSettings(t.Context(), Settings{level, 8, true}))
+				r.record(query(1, "young.com", now))
+				r.wantSignals(1, "new_destination young.com escalated 1", "young_destination young.com escalated 1")
+				if len(r.opened.all()) != 1 {
+					t.Errorf("incidents = %q", r.opened.all())
+				}
+			})
+		})
+	}
+}
+
+func TestYoungDestination_asksAgainAfterAFailure(t *testing.T) {
+	inBubble(t, func(t *testing.T, r *rig) {
+		var up atomic.Bool
+		r.opt.Registered = func(_ context.Context, domain string) (time.Time, bool, error) {
+			r.names.add(domain)
+			if !up.Load() {
+				return time.Time{}, false, errors.New("no answer")
+			}
+			return time.Now().Add(-day), true, nil
+		}
+		r.start()
+		r.record(query(1, "young.com", time.Now()))
+		time.Sleep(askAgainAfter - requeueEvery)
+		synctest.Wait()
+		if len(r.names.all()) != 1 {
+			t.Errorf("asked within a day: %q", r.names.all())
+		}
+		up.Store(true)
+		time.Sleep(2 * requeueEvery)
+		synctest.Wait()
+		// Together, although more than a day apart.
+		r.wantSignals(1, "new_destination young.com escalated 1", "young_destination young.com escalated 1")
+		time.Sleep(2 * requeueEvery)
+		synctest.Wait()
+		if len(r.names.all()) != 2 {
+			t.Errorf("asked = %q", r.names.all())
+		}
+	})
+}
+
+func TestYoungDestination_asksAfterARestart(t *testing.T) {
+	inBubble(t, func(t *testing.T, r *rig) {
+		now := time.Now()
+		r.registered["young.com"] = now.Add(-10 * day)
+		// Two devices on one domain, and what is never asked for.
+		r.exec(`INSERT INTO signal (device_id, kind, subject, state, first_seen, last_seen) VALUES
+			(1, 'beacon', 'young.com', 'open', ?1, ?1), (1, 'lookup_data', 'young.com', 'open', ?1, ?1),
+			(2, 'lookup_data', 'young.com', 'open', ?1, ?1), (2, 'nx_burst', '', 'open', ?1, ?1),
+			(2, 'beacon', 'closed.com', 'dismissed', ?1, ?1), (2, 'beacon', 'known.com', 'open', ?1, ?1)`, now.UnixMilli())
+		r.exec(`INSERT INTO domain_age (domain, registered_at, checked_at) VALUES ('known.com', 1, 1)`)
+		r.exec(`INSERT INTO setting (key, value) VALUES (?, 'false')`, keyRDAP)
+		r.start()
+		time.Sleep(2 * requeueEvery)
+		synctest.Wait()
+		if len(r.names.all()) != 0 {
+			t.Errorf("asked although switched off: %q", r.names.all())
+		}
+		r.stop()
+		r.exec(`UPDATE setting SET value = 'true' WHERE key = ?`, keyRDAP)
+		r.start()
+		if !slices.Equal(r.names.all(), []string{"young.com"}) {
+			t.Errorf("asked = %q", r.names.all())
+		}
+		r.want(2, `SELECT count(*) FROM signal WHERE kind = 'young_destination' AND state = 'escalated' AND count = 1`)
+	})
+}
+
+func TestYoungDestination_asksWhenTheDailyLimitIsOver(t *testing.T) {
+	inBubble(t, func(t *testing.T, r *rig) {
+		r.exec(`WITH RECURSIVE n (i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?)
+			INSERT INTO domain_age (domain, checked_at) SELECT 'd' || i, ? FROM n`, asksPerDay, time.Now().UnixMilli())
+		r.start()
+		r.record(query(1, "a.com", time.Now()))
+		time.Sleep(12*time.Hour - time.Second)
+		synctest.Wait()
+		if len(r.names.all()) != 0 {
+			t.Errorf("asked beyond the limit: %q", r.names.all())
+		}
+		time.Sleep(requeueEvery + time.Second)
+		synctest.Wait()
+		if !slices.Equal(r.names.all(), []string{"a.com"}) {
+			t.Errorf("asked = %q", r.names.all())
+		}
+	})
+}
+
+func TestYoungDestination_queuesADomainOnce(t *testing.T) {
+	inBubble(t, func(t *testing.T, r *rig) {
+		asked, answer := make(chan struct{}), make(chan struct{})
+		r.opt.Registered = func(_ context.Context, domain string) (time.Time, bool, error) {
+			r.names.add(domain)
+			asked <- struct{}{}
+			<-answer
+			return time.Time{}, false, nil
+		}
+		r.start()
+		r.e.Record(query(1, "a.com", time.Now()))
+		waittest.Done(t, "registry asked", asked)
+		r.record(query(1, "b.com", time.Now()))
+		r.record(lookups(2, "b.com", time.Now())...)
+		r.must(r.e.queueUnknownAges(t.Context()))
+		r.must(r.e.queueUnknownAges(t.Context()))
+		if n := len(r.e.candidates); n != 2 { // b.com, and a.com whose answer is not there yet
+			t.Errorf("%d domains wait, want 2", n)
+		}
+		close(answer)
+		waittest.Done(t, "registry asked for b.com", asked)
+		time.Sleep(3 * askEvery)
+		synctest.Wait()
+		if !slices.Equal(r.names.all(), []string{"a.com", "b.com"}) {
+			t.Errorf("asked = %q", r.names.all())
 		}
 	})
 }
@@ -747,6 +975,22 @@ func TestActions(t *testing.T) {
 				t.Errorf("err = %v", err)
 			}
 		}
+	})
+}
+
+func TestMarkNormal_ofAnEscalatedSignal(t *testing.T) {
+	inBubble(t, func(t *testing.T, r *rig) {
+		r.opt.Registered = nil
+		r.start()
+		now := time.Now()
+		r.record(query(1, "a.com", now))
+		r.record(burst(1, now)...)
+		r.wantSignals(1, "new_destination a.com escalated 1", "nx_burst  escalated 1")
+		r.must(r.e.MarkNormal(t.Context(), r.signalID(store.SignalNXBurst)))
+		r.record(burst(1, now.Add(time.Minute))...)
+		r.want(now.Add(time.Minute).UnixMilli(), `SELECT last_seen FROM normal WHERE kind = 'nx_burst'`)
+		r.wantSignals(1, "new_destination a.com escalated 1", "nx_burst  normal 1")
+		r.want(2, `SELECT count(*) FROM signal WHERE incident_id IS NOT NULL`) // the incident still shows it
 	})
 }
 
