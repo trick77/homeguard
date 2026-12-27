@@ -1,0 +1,236 @@
+package querylog
+
+import (
+	"bytes"
+	"context"
+	"database/sql"
+	"errors"
+	"log/slog"
+	"net/netip"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/trick77/homeguard/internal/event"
+	"github.com/trick77/homeguard/internal/store"
+	"github.com/trick77/ship/kit/waittest"
+)
+
+var (
+	client = netip.MustParseAddr("192.0.2.1")
+	// t0 is the start of an hour.
+	t0 = time.UnixMilli(1_800_000_000_000)
+)
+
+func openDB(t *testing.T) *sql.DB {
+	t.Helper()
+	st, err := store.Open(t.Context(), filepath.Join(t.TempDir(), store.FileName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	exec(t, st.DB, `INSERT INTO device (id, first_seen, last_seen) VALUES (1, 1, 1)`)
+	return st.DB
+}
+
+func exec(t *testing.T, db *sql.DB, query string, args ...any) {
+	t.Helper()
+	if _, err := db.ExecContext(t.Context(), query, args...); err != nil {
+		t.Fatalf("%s: %v", query, err)
+	}
+}
+
+func count(t *testing.T, db *sql.DB, query string, args ...any) int {
+	t.Helper()
+	var n int
+	if err := db.QueryRowContext(t.Context(), query, args...).Scan(&n); err != nil {
+		t.Fatalf("%s: %v", query, err)
+	}
+	return n
+}
+
+func want(t *testing.T, db *sql.DB, n int, query string, args ...any) {
+	t.Helper()
+	if got := count(t, db, query, args...); got != n {
+		t.Errorf("%s = %d, want %d", query, got, n)
+	}
+}
+
+func newLog(db *sql.DB, change func(*Options)) *Log {
+	o := Options{
+		DB:     db,
+		Device: func(context.Context, netip.Addr, time.Time) (int64, error) { return 1, nil },
+		Log:    slog.New(slog.DiscardHandler),
+	}
+	if change != nil {
+		change(&o)
+	}
+	l := New(o)
+	l.grace = waittest.HangGuard
+	return l
+}
+
+// start runs l; stop ends it and waits.
+func start(t *testing.T, l *Log) (stop func()) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() { defer close(done); l.Run(ctx) }()
+	t.Cleanup(cancel)
+	return func() {
+		t.Helper()
+		cancel()
+		waittest.Done(t, "Run returned", done)
+	}
+}
+
+func ev(at time.Time, r event.Result, cached bool) event.Event {
+	return event.Event{Time: at, Client: client, Name: "a.example", Qtype: 1, Result: r, Cached: cached}
+}
+
+func TestEventsLand(t *testing.T) {
+	db := openDB(t)
+	l := newLog(db, nil)
+	stop := start(t, l)
+	full := ev(t0.Add(time.Minute), event.ThreatBlocked, false)
+	full.Rcode, full.ListID, full.Rule = 3, 7, "example"
+	full.Answer, full.Duration = netip.MustParseAddr("2001:db8::1"), 12*time.Millisecond
+	l.Record(full)
+	waittest.For(t, "event written while running", func() bool { return count(t, db, `SELECT count(*) FROM query`) == 1 })
+	l.Record(ev(t0, event.Allowed, true))
+	l.Record(ev(t0.Add(59*time.Minute), event.Allowed, true))
+	l.Record(ev(t0.Add(time.Hour), event.Allowed, true))
+	l.Record(ev(t0, event.AdBlocked, false))
+	stop() // writes the rest
+
+	want(t, db, 5, `SELECT count(*) FROM query WHERE device_id = 1 AND client_ip = '192.0.2.1'`)
+	want(t, db, 1, `SELECT count(*) FROM query WHERE ts = ? AND name = 'a.example' AND qtype = 1 AND cached = 0
+		AND result = 'threat_blocked' AND rcode = 3 AND list_id = 7 AND rule = 'example' AND answer_ip = '2001:db8::1'
+		AND duration_ms = 12`, full.Time.UnixMilli())
+	want(t, db, 4, `SELECT count(*) FROM query WHERE list_id IS NULL AND answer_ip = ''`)
+	hour := `SELECT count FROM query_hour WHERE hour = ? AND result = ? AND cached = ?`
+	want(t, db, 2, hour, t0.UnixMilli(), "allowed", 1)
+	want(t, db, 1, hour, t0.Add(time.Hour).UnixMilli(), "allowed", 1)
+	want(t, db, 1, hour, t0.UnixMilli(), "ad_blocked", 0)
+	want(t, db, 1, hour, t0.UnixMilli(), "threat_blocked", 0)
+	want(t, db, 5, `SELECT queries FROM device`)
+	want(t, db, 2, `SELECT blocked FROM device`)
+	if n, last := l.Dropped(); n != 0 || !last.IsZero() {
+		t.Errorf("dropped = %d, %s", n, last)
+	}
+}
+
+func TestHoursAddUp(t *testing.T) {
+	db := openDB(t)
+	l := newLog(db, nil)
+	for range 2 {
+		l.flush(t.Context(), []event.Event{ev(t0, event.Allowed, false), ev(t0, event.Allowed, false)})
+	}
+	want(t, db, 4, `SELECT count FROM query_hour`)
+}
+
+func TestWithoutDevice(t *testing.T) {
+	for name, device := range map[string]func(context.Context, netip.Addr, time.Time) (int64, error){
+		"unresolved": func(context.Context, netip.Addr, time.Time) (int64, error) { return 0, errors.New("no") },
+		"deleted":    func(context.Context, netip.Addr, time.Time) (int64, error) { return 99, nil },
+	} {
+		t.Run(name, func(t *testing.T) {
+			db := openDB(t)
+			l := newLog(db, func(o *Options) { o.Device = device })
+			l.flush(t.Context(), []event.Event{ev(t0, event.Allowed, false)})
+			want(t, db, 1, `SELECT count(*) FROM query WHERE device_id IS NULL`)
+			want(t, db, 1, `SELECT count FROM query_hour`)
+			if n, _ := l.Dropped(); n != 0 {
+				t.Errorf("dropped = %d", n)
+			}
+		})
+	}
+}
+
+func TestFullBuffer(t *testing.T) {
+	db := openDB(t)
+	entered, release := make(chan struct{}, 1), make(chan struct{})
+	l := newLog(db, func(o *Options) {
+		o.Buffer = 2
+		o.Device = func(context.Context, netip.Addr, time.Time) (int64, error) {
+			select {
+			case entered <- struct{}{}:
+			default:
+			}
+			<-release
+			return 1, nil
+		}
+	})
+	stop := start(t, l)
+	e := ev(t0, event.Allowed, false)
+	l.Record(e)
+	waittest.Recv(t, "writer blocked", entered)
+
+	recorded := make(chan struct{})
+	go func() {
+		defer close(recorded)
+		for range 5 {
+			l.Record(e)
+		}
+	}()
+	waittest.Done(t, "Record returned with the writer blocked", recorded)
+	if n, last := l.Dropped(); n != 3 || last.IsZero() {
+		t.Errorf("dropped = %d, %s, want 3", n, last)
+	}
+	close(release)
+	stop()
+	want(t, db, 3, `SELECT count(*) FROM query`)
+}
+
+func TestFailedWrite(t *testing.T) {
+	db := openDB(t)
+	var out bytes.Buffer // read after Run returned
+	l := newLog(db, func(o *Options) { o.Log = slog.New(slog.NewTextHandler(&out, nil)) })
+	_ = db.Close()
+	stop := start(t, l)
+	for i := range uint64(2) { // the second only counts if the writer survived the first
+		l.Record(ev(t0, event.Allowed, false))
+		waittest.For(t, "drop counted", func() bool { n, _ := l.Dropped(); return n > i })
+	}
+	stop()
+	if n, last := l.Dropped(); n != 2 || last.IsZero() {
+		t.Errorf("dropped = %d, %s, want 2", n, last)
+	}
+	if n := strings.Count(out.String(), "writing the query log failed"); n == 0 {
+		t.Error("nothing logged")
+	}
+}
+
+func TestWarnIsLimited(t *testing.T) {
+	var out bytes.Buffer
+	l := newLog(nil, func(o *Options) { o.Log = slog.New(slog.NewTextHandler(&out, nil)) })
+	last := time.Now().Add(time.Hour) // warned just now, however slow the test
+	l.warn(&last, "early")
+	last = time.Now().Add(-warnEvery)
+	l.warn(&last, "due")
+	if s := out.String(); strings.Contains(s, "early") || !strings.Contains(s, "due") {
+		t.Errorf("logged %q", s)
+	}
+}
+
+func TestPrune(t *testing.T) {
+	db := openDB(t)
+	l := newLog(db, nil)
+	now := t0
+	old, kept := now.Add(-defaultKeep-time.Millisecond), now.Add(-defaultKeep)
+	// More than one chunk.
+	exec(t, db, `WITH RECURSIVE n (i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?)
+		INSERT INTO query (ts, client_ip, name, qtype, result, cached, rcode, duration_ms)
+		SELECT ?, '192.0.2.1', 'a.example', 1, 'allowed', 0, 0, 1 FROM n`, 2*pruneChunk+1, old.UnixMilli())
+	l.flush(t.Context(), []event.Event{ev(old, event.Allowed, false), ev(kept, event.Allowed, false)})
+	exec(t, db, `INSERT INTO query_hour (hour, result, cached, count) VALUES (?, 'allowed', 0, 1)`,
+		now.Add(-defaultKeepHours-time.Hour).UnixMilli())
+	want(t, db, 2*pruneChunk+3, `SELECT count(*) FROM query`)
+	hours := count(t, db, `SELECT count(*) FROM query_hour`)
+
+	l.prune(t.Context(), now)
+	want(t, db, 1, `SELECT count(*) FROM query`)
+	want(t, db, 1, `SELECT count(*) FROM query WHERE ts = ?`, kept.UnixMilli())
+	want(t, db, hours-1, `SELECT count(*) FROM query_hour`)
+}
