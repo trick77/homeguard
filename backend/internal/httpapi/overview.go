@@ -21,8 +21,11 @@ const (
 	// topsFor is how long the top lists are kept: they take a scan of a day's queries (0.5 s at 700k rows), and the UI
 	// polls every 5 s.
 	topsFor = time.Minute
-	// droppedFor is how long lost log entries count: then the last hour's picture is whole again.
+	// droppedFor is how long lost log entries and threats count: then the last hour's picture is whole again.
 	droppedFor = time.Hour
+	// upstreamFailedFor is how long a query without an answer counts: long enough to be seen, and a single one is over
+	// soon.
+	upstreamFailedFor = 10 * time.Minute
 )
 
 // States of the overview, the worst one wins.
@@ -65,20 +68,22 @@ type listCounts struct {
 }
 
 type overviewBody struct {
-	State         string         `json:"state"`
-	Checks        []checkBody    `json:"checks"`
-	Reasons       []string       `json:"reasons"`
-	OpenIncidents []incidentBody `json:"openIncidents"`
-	Hours         []hourBody     `json:"hours"`
-	Totals        totalsBody     `json:"totals"`
-	TopDevices    []topDevice    `json:"topDevices"`
-	TopBlocked    []topBlocked   `json:"topBlocked"`
-	Upstreams     []upstreamBody `json:"upstreams"`
-	Lists         listCounts     `json:"lists"`
-	Dropped       uint64         `json:"dropped"`
-	LastThreatAt  *time.Time     `json:"lastThreatAt"`
-	Version       string         `json:"version"`
-	StartedAt     time.Time      `json:"startedAt"`
+	State             string         `json:"state"`
+	Checks            []checkBody    `json:"checks"`
+	Reasons           []string       `json:"reasons"`
+	OpenIncidents     []incidentBody `json:"openIncidents"` // the latest overviewIncidents
+	OpenIncidentCount int            `json:"openIncidentCount"`
+	OpenDeviceCount   int            `json:"openDeviceCount"` // with an open incident
+	Hours             []hourBody     `json:"hours"`
+	Totals            totalsBody     `json:"totals"`
+	TopDevices        []topDevice    `json:"topDevices"`
+	TopBlocked        []topBlocked   `json:"topBlocked"`
+	Upstreams         []upstreamBody `json:"upstreams"`
+	Lists             listCounts     `json:"lists"`
+	Dropped           uint64         `json:"dropped"`
+	LastThreatAt      *time.Time     `json:"lastThreatAt"`
+	Version           string         `json:"version"`
+	StartedAt         time.Time      `json:"startedAt"`
 }
 
 func (a api) overview(w http.ResponseWriter, r *http.Request) error {
@@ -97,7 +102,10 @@ func (a api) overview(w http.ResponseWriter, r *http.Request) error {
 	if total, last := a.Dropped(); total > 0 && now.Sub(last) < droppedFor {
 		b.Dropped = total
 	}
-	b.Reasons = blindSpots(ls, b.Dropped > 0, a.Incidents.Dropped() > 0)
+	threats, lastLost := a.Incidents.Dropped()
+	dns := a.DNS()
+	upstreamFailed := dns.Failed > 0 && now.Sub(dns.LastFailed) < upstreamFailedFor
+	b.Reasons = blindSpots(ls, b.Dropped > 0, threats > 0 && now.Sub(lastLost) < droppedFor, upstreamFailed)
 	if len(b.Reasons) > 0 {
 		b.State = stateDegraded
 	}
@@ -112,11 +120,13 @@ func (a api) overview(w http.ResponseWriter, r *http.Request) error {
 		Scan(&open, &devices, &lastThreat); err != nil {
 		return fmt.Errorf("count incidents: %w", err)
 	}
-	b.LastThreatAt = nullTime(lastThreat)
+	b.OpenIncidentCount, b.OpenDeviceCount, b.LastThreatAt = open, devices, nullTime(lastThreat)
 	if open > 0 {
 		b.State = stateAlarm
 	}
-	b.Checks = []checkBody{namesCheck(open, devices), listsCheck(b.Lists)}
+	b.Checks = []checkBody{
+		namesCheck(open, devices), listsCheck(b.Lists), upstreamCheck(upstreamFailed, dns.Failed, a.StartedAt),
+	}
 	if b.OpenIncidents, err = a.readIncidents(ctx, overviewIncidents, "i.state = ?", store.IncidentOpen); err != nil {
 		return err
 	}
@@ -178,7 +188,7 @@ func countLists(ls []lists.List) listCounts {
 }
 
 // blindSpots says why no open incident does not mean that nothing happened.
-func blindSpots(ls []lists.List, logDropped, threatsDropped bool) []string {
+func blindSpots(ls []lists.List, logDropped, threatsDropped, upstreamFailed bool) []string {
 	reasons := []string{}
 	threatLists := 0
 	for _, l := range ls {
@@ -197,7 +207,10 @@ func blindSpots(ls []lists.List, logDropped, threatsDropped bool) []string {
 		reasons = append(reasons, "Log entries were dropped in the last hour")
 	}
 	if threatsDropped {
-		reasons = append(reasons, "Threats were dropped since the start, incidents may be missing")
+		reasons = append(reasons, "Threats were dropped in the last hour, incidents may be missing")
+	}
+	if upstreamFailed {
+		reasons = append(reasons, "An upstream did not answer in the last 10 minutes")
 	}
 	return reasons
 }
@@ -220,6 +233,19 @@ func listsCheck(c listCounts) checkBody {
 		b.Text += ", " + counted(c.Failed, "download") + " failed"
 	}
 	return b
+}
+
+// upstreamCheck names the n queries that got no answer since the start while the last of them is recent.
+func upstreamCheck(failed bool, n uint64, since time.Time) checkBody {
+	if !failed {
+		return checkBody{ID: "upstream", State: "ok", Text: "Upstream: answering"}
+	}
+	noun := "queries"
+	if n == 1 {
+		noun = "query"
+	}
+	return checkBody{ID: "upstream", State: "warn", Text: fmt.Sprintf("Upstream: %d %s got no answer since %s",
+		n, noun, since.Local().Format("2 Jan 15:04"))}
 }
 
 func counted(n int, noun string) string {

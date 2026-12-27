@@ -11,6 +11,7 @@ import {
 import { HoursChart } from "./charts";
 import {
   counted,
+  deviceLabel,
   formatDateTime,
   formatInteger,
   formatPercent,
@@ -42,6 +43,12 @@ export function Overview() {
     <>
       {problem}
       <PageHead {...headline(data)} />
+      {/* An open incident must not hide that more may go unseen. */}
+      {data.state === "alarm" && data.reasons.length > 0 && (
+        <p className="mt-2 max-w-[80ch] text-ochre">
+          {data.reasons.map(asSentence).join(" ")}
+        </p>
+      )}
       <Checks checks={data.checks} />
       <Section
         title="Open incidents"
@@ -80,9 +87,6 @@ export function Overview() {
   );
 }
 
-const deviceLabel = (incident: Incident) =>
-  incident.deviceName || incident.deviceIp;
-
 function headline(data: OverviewData): {
   title: string;
   sub?: string;
@@ -102,25 +106,29 @@ function headline(data: OverviewData): {
         state: "warn",
       };
     case "alarm":
-      return { ...alarm(data.openIncidents), state: "bad" };
+      return { ...alarm(data), state: "bad" };
   }
 }
 
-function alarm(incidents: Incident[]): { title: string; sub?: string } {
+/** The incidents are only the latest: the counts come on their own. */
+function alarm({
+  openIncidents: incidents,
+  openIncidentCount: open,
+  openDeviceCount: devices,
+}: OverviewData): { title: string; sub?: string } {
   if (incidents.length === 0)
     return { title: "A device is asking for a known threat." };
   const latest = incidents.reduce((a, b) =>
     Date.parse(b.lastSeen) > Date.parse(a.lastSeen) ? b : a,
   );
-  const device = deviceLabel(latest);
-  const devices = new Set(incidents.map((incident) => incident.deviceId)).size;
-  const threats = incidents.length === 1 ? "a known threat" : "known threats";
+  const device = deviceLabel(latest.deviceName, latest.deviceIp);
+  const threats = open === 1 ? "a known threat" : "known threats";
   return {
     title:
       devices === 1
         ? `${device} is asking for ${threats}.`
         : `${formatInteger(devices)} devices are asking for ${threats}.`,
-    sub: `${device}, last ${formatRelative(latest.lastSeen)}. ${counted(incidents.length, "open incident")}.`,
+    sub: `${device}, last ${formatRelative(latest.lastSeen)}. ${counted(open, "open incident")}.`,
   };
 }
 
@@ -187,7 +195,7 @@ function OpenIncidents({ incidents }: { incidents: Incident[] }) {
             {incidents.map((incident) => (
               <tr key={incident.id}>
                 <td>
-                  {deviceLabel(incident)}
+                  {deviceLabel(incident.deviceName, incident.deviceIp)}
                   {incident.deviceName && (
                     <small className="mono">{incident.deviceIp}</small>
                   )}
@@ -262,7 +270,9 @@ function BusiestDevices({ devices }: { devices: TopDevice[] }) {
             <tbody>
               {devices.map((device) => (
                 <tr key={device.id}>
-                  <td className="name">{device.name || device.ip}</td>
+                  <td className="name">
+                    {deviceLabel(device.name, device.ip)}
+                  </td>
                   <td className="num">{formatInteger(device.queries)}</td>
                   <td className="num">
                     {formatPercent(device.blocked, device.queries)}
@@ -307,7 +317,13 @@ function MostBlocked({ names }: { names: TopBlocked[] }) {
                       <Pill variant="muted">Ads &amp; tracking</Pill>
                     )}
                   </td>
-                  <td className="num">{formatInteger(blocked.count)}</td>
+                  <td
+                    className={
+                      blocked.class === "threat" ? "num text-danger-ink" : "num"
+                    }
+                  >
+                    {formatInteger(blocked.count)}
+                  </td>
                 </tr>
               ))}
             </tbody>
@@ -334,7 +350,7 @@ function Status({ data }: { data: OverviewData }) {
               <li key={upstream.address}>
                 <span className="mono name min-w-0">{upstream.address}</span>
                 <Pill variant={upstream.encrypted ? "plain" : "muted"}>
-                  {upstream.encrypted ? "encrypted" : "plain"}
+                  {upstream.encrypted ? "encrypted" : "unencrypted"}
                 </Pill>
               </li>
             ))}

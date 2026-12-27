@@ -3,6 +3,7 @@ import { useState } from "react";
 import { type Device, errorMessage, getDevices, muteDevice } from "./api";
 import {
   counted,
+  deviceLabel,
   formatDateTime,
   formatInteger,
   formatPercent,
@@ -98,7 +99,7 @@ function DeviceRow({
   busy: boolean;
   onMute: (hours: number) => void;
 }) {
-  const name = device.name || "Unnamed device";
+  const name = deviceLabel(device.name, device.addresses[0]);
   const more = device.addresses.slice(maxAddresses);
   const muted =
     device.mutedUntil !== null && new Date(device.mutedUntil) > new Date();

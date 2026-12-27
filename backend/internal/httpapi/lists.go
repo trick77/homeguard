@@ -99,7 +99,7 @@ func (a api) rules(w http.ResponseWriter, r *http.Request) error {
 }
 
 func (a api) setRules(w http.ResponseWriter, r *http.Request) error {
-	b, err := decode[rulesBody](w, r)
+	b, err := decodeUpTo[rulesBody](w, r, maxRulesBody)
 	if err != nil {
 		return err
 	}
@@ -114,8 +114,8 @@ type lookupBody struct {
 	Domain  string       `json:"domain"`
 	Blocked bool         `json:"blocked"`
 	Rule    string       `json:"rule"`
-	Source  string       `json:"source"`
-	Class   filter.Class `json:"class"` // "" unless a list blocked it
+	Source  string       `json:"source"` // "allow", "block" or the list's name
+	Class   filter.Class `json:"class"`  // "" unless a list blocked it
 }
 
 func (a api) lookup(w http.ResponseWriter, r *http.Request) error {
@@ -125,8 +125,17 @@ func (a api) lookup(w http.ResponseWriter, r *http.Request) error {
 	}
 	v := a.Filter.Match(d)
 	b := lookupBody{Domain: d, Blocked: v.Blocked, Rule: v.Rule, Source: v.Source}
-	if v.Blocked && v.ListID != 0 {
+	if v.Blocked {
 		b.Class = v.Class
+	}
+	if v.ListID != 0 {
+		names, err := a.listNames(r.Context())
+		if err != nil {
+			return err
+		}
+		if n, known := names[v.ListID]; known { // removed meanwhile: its URL has to do
+			b.Source = n
+		}
 	}
 	return ok(w, b)
 }

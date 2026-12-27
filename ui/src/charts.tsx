@@ -1,16 +1,37 @@
+import { useEffect, useRef, useState } from "react";
+
 import { counted, formatInteger, formatDateTime, formatTime } from "./format";
 import type { HourCounts } from "./api";
 
-// The drawing's own units; at the panel's full width one is about a pixel.
-const width = 840;
 const height = 230;
 const left = 56;
-const right = 832;
 const top = 16;
 const bottom = 196;
 
-/** Keeps a lone threat visible: 3 px even where the drawing is scaled down. */
+/** Half of "18:00", which must not run over the right edge. */
+const halfLabel = 17;
+
+/** Keeps a lone threat visible. */
 const minThreatHeight = 4;
+
+/**
+ * The width of the element ref is put on. The chart is drawn for it: scaled
+ * down to a phone, one drawing for every width would have unreadable labels.
+ */
+function useWidth(initial: number) {
+  const ref = useRef<HTMLDivElement>(null);
+  const [width, setWidth] = useState(initial);
+  useEffect(() => {
+    if (!ref.current || !("ResizeObserver" in window)) return;
+    const observer = new ResizeObserver(([entry]) => {
+      const now = Math.floor(entry!.contentRect.width);
+      if (now > 0) setWidth(now);
+    });
+    observer.observe(ref.current);
+    return () => observer.disconnect();
+  }, []);
+  return { ref, width };
+}
 
 /** The distance of the grid lines, so that three of them hold max. */
 function gridStep(max: number): number {
@@ -25,6 +46,8 @@ const sum = (hours: HourCounts[], key: Exclude<keyof HourCounts, "hour">) =>
 
 /** One stacked bar per hour: allowed, ads blocked, threats blocked. */
 export function HoursChart({ hours }: { hours: HourCounts[] }) {
+  const { ref, width } = useWidth(840);
+  const right = width - 8;
   const allowed = sum(hours, "allowed");
   const ads = sum(hours, "adBlocked");
   const threats = sum(hours, "threatBlocked");
@@ -43,12 +66,12 @@ export function HoursChart({ hours }: { hours: HourCounts[] }) {
       `${counted(ads, "ad")} blocked, ${counted(threats, "threat")} blocked`;
 
   return (
-    <div className="overflow-x-auto">
+    <div ref={ref} className="min-w-0">
       <svg
         viewBox={`0 0 ${width} ${height}`}
         role="img"
         aria-label={label}
-        className="block h-auto w-full min-w-[680px]"
+        className="block h-auto w-full"
       >
         {!empty &&
           [1, 2, 3].map((line) => {
@@ -127,7 +150,7 @@ export function HoursChart({ hours }: { hours: HourCounts[] }) {
               )}
               {new Date(hour.hour).getHours() % 6 === 0 && (
                 <text
-                  x={slotLeft + slot / 2}
+                  x={Math.min(slotLeft + slot / 2, width - halfLabel)}
                   y={bottom + 18}
                   textAnchor="middle"
                   className="fill-muted text-[12px]"
@@ -147,7 +170,7 @@ export function HoursChart({ hours }: { hours: HourCounts[] }) {
         />
         {empty && (
           <text
-            x={(left + right) / 2}
+            x={width / 2}
             y={(top + bottom) / 2}
             textAnchor="middle"
             className="fill-muted text-[14px]"

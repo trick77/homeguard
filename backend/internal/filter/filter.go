@@ -66,7 +66,7 @@ type Verdict struct {
 	Allowed bool   // an allow rule matched: a blocked CNAME target does not count either
 	Rule    string // the domain of the rule that decided, "" for none
 	Source  string // "allow", "block" or the list's ListState.URL
-	Class   Class  // of the list that decided; Ads for a configured block rule, "" for a configured allow rule
+	Class   Class  // of the list that decided, "" for a configured rule
 	ListID  int64  // of the list that decided, 0 for a configured rule
 }
 
@@ -103,7 +103,7 @@ type Filter struct {
 	mu           sync.RWMutex
 	allow, block rules
 	lists        []*list
-	threatFirst  []*list // lists in the order block rules are tried
+	threats      []*list // those of lists of class Threat
 }
 
 // New returns a Filter without lists and rules, see SetLists and SetRules.
@@ -154,12 +154,10 @@ func (f *Filter) SetLists(specs []ListSpec) {
 		l.state.ID, l.state.Class = kept[i].ID, kept[i].Class
 	}
 	f.lists = lists
-	f.threatFirst = make([]*list, 0, len(lists))
-	for _, threat := range []bool{true, false} {
-		for _, l := range lists {
-			if (l.state.Class == Threat) == threat {
-				f.threatFirst = append(f.threatFirst, l)
-			}
+	f.threats = nil
+	for _, l := range lists {
+		if l.state.Class == Threat {
+			f.threats = append(f.threats, l)
 		}
 	}
 	for u, l := range old {
@@ -230,16 +228,38 @@ func display(rawURL string) string {
 }
 
 // Match decides about a normalized name. The configured domains win over the lists, allow over block; a list's
-// exception counts for all of them, except against an important rule. A threat list's block rule is named before an
-// ads list's.
+// exception counts for all of them, except against an important rule. A blocked name that a threat list has too is
+// that list's, whatever blocked it: only a threat raises an alarm.
 func (f *Filter) Match(name string) Verdict {
 	f.mu.RLock()
 	defer f.mu.RUnlock()
+	v := f.decide(name)
+	if v.Blocked && v.Class != Threat {
+		for _, l := range f.threats {
+			for _, of := range []rules{l.set.importantBlock, l.set.block} {
+				if r := of.match(name); r != "" {
+					return l.verdict(true, r)
+				}
+			}
+		}
+	}
+	return v
+}
+
+func (l *list) verdict(blocked bool, rule string) Verdict {
+	return Verdict{
+		Blocked: blocked, Allowed: !blocked, Rule: rule,
+		Source: l.state.URL, Class: l.state.Class, ListID: l.state.ID,
+	}
+}
+
+// decide is Match without the look at the threat lists. The caller holds mu.
+func (f *Filter) decide(name string) Verdict {
 	if r := f.allow.match(name); r != "" {
 		return Verdict{Allowed: true, Rule: r, Source: "allow"}
 	}
 	if r := f.block.match(name); r != "" {
-		return Verdict{Blocked: true, Rule: r, Source: "block", Class: Ads}
+		return Verdict{Blocked: true, Rule: r, Source: "block"}
 	}
 	for _, step := range []struct {
 		of      func(*Set) rules
@@ -250,16 +270,9 @@ func (f *Filter) Match(name string) Verdict {
 		{func(s *Set) rules { return s.allow }, false},
 		{func(s *Set) rules { return s.block }, true},
 	} {
-		lists := f.lists
-		if step.blocked {
-			lists = f.threatFirst
-		}
-		for _, l := range lists {
+		for _, l := range f.lists {
 			if r := step.of(l.set).match(name); r != "" {
-				return Verdict{
-					Blocked: step.blocked, Allowed: !step.blocked, Rule: r,
-					Source: l.state.URL, Class: l.state.Class, ListID: l.state.ID,
-				}
+				return l.verdict(step.blocked, r)
 			}
 		}
 	}

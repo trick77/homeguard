@@ -419,6 +419,63 @@ body {
     color: var(--color-muted);
     font-size: 12px;
   }
+  /* On a narrow page each row is a card: a wide table would hide the end of
+     its rows, and of what is unfolded below them. */
+  @media (width < 820px) {
+    table.t.cards,
+    table.t.cards > tbody {
+      display: block;
+    }
+    table.t.cards > thead {
+      display: none;
+    }
+    table.t.cards > tbody > tr {
+      display: grid;
+      grid-template:
+        "device state" auto
+        "name name" auto
+        "list list" auto
+        "count details" auto
+        "first details" auto
+        "last details" auto / minmax(0, 1fr) auto;
+      gap: 3px 12px;
+      padding: 14px 16px;
+      border-top: 1px solid var(--color-border-soft);
+    }
+    table.t.cards > tbody > tr:first-child {
+      border-top: 0;
+    }
+    table.t.cards > tbody > tr.detail {
+      display: block;
+      padding-block: 8px;
+      background: var(--color-bg);
+    }
+    table.t.cards > tbody > tr > td {
+      padding: 0;
+      border: 0;
+      text-align: left;
+    }
+    table.t.cards > tbody > tr > td[data-label] {
+      font-size: 13px;
+    }
+    table.t.cards > tbody > tr > td[data-label]:empty {
+      display: none;
+    }
+    table.t.cards > tbody > tr > td[data-label]::before {
+      content: attr(data-label) " ";
+      color: var(--color-muted);
+    }
+    /* The card's padding is enough, a phone has no room for a second one. */
+    table.t.cards table.t :is(th, td) {
+      padding-inline: 8px;
+    }
+    table.t.cards table.t :is(th, td):first-child {
+      padding-left: 0;
+    }
+    table.t.cards table.t :is(th, td):last-child {
+      padding-right: 0;
+    }
+  }
   /* A domain name has no place to break. */
   .name {
     overflow-wrap: anywhere;

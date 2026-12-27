@@ -247,6 +247,21 @@ export function usePoll<T>(
   return { data: current?.data, error: current?.error, reload };
 }
 
+const incidentsChanged = "incidents-changed";
+
+/** Says that an action changed an incident, for whatever else counts them. */
+export function announceIncidentsChanged(): void {
+  window.dispatchEvent(new Event(incidentsChanged));
+}
+
+/** Calls onChange, which has to stay the same function, on every such change. */
+export function useIncidentsChanged(onChange: () => void): void {
+  useEffect(() => {
+    window.addEventListener(incidentsChanged, onChange);
+    return () => window.removeEventListener(incidentsChanged, onChange);
+  }, [onChange]);
+}
+
 export function TextField({
   label,
   value,

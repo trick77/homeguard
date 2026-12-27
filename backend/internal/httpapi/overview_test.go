@@ -10,6 +10,8 @@ import (
 
 	"github.com/trick77/ship/kit/waittest"
 
+	"github.com/trick77/homeguard/internal/dnsproxy"
+	"github.com/trick77/homeguard/internal/event"
 	"github.com/trick77/homeguard/internal/filter"
 )
 
@@ -45,6 +47,7 @@ func TestOverview_states(t *testing.T) {
 	b := f.wantOverview("degraded", "No threat list is switched on")
 	want := []checkBody{
 		{"names", "ok", "Names: no lookup of a known threat"}, {"lists", "warn", "Lists: none switched on"},
+		{"upstream", "ok", "Upstream: answering"},
 	}
 	if !slices.Equal(b.Checks, want) || b.LastThreatAt != nil {
 		t.Errorf("checks = %+v, last threat %v", b.Checks, b.LastThreatAt)
@@ -68,7 +71,7 @@ func TestOverview_states(t *testing.T) {
 
 	l, err := f.lists.Add(t.Context(), "https://never.example/x.txt", filter.Threat)
 	f.ok(err)
-	never := "The threat list https://never.example/x.txt has never loaded"
+	never := "The threat list never.example/x.txt has never loaded"
 	b = f.wantOverview("degraded", never)
 	if b.Lists != (listCounts{Total: 2, Current: 1}) {
 		t.Errorf("lists = %+v", b.Lists)
@@ -89,6 +92,38 @@ func TestOverview_states(t *testing.T) {
 	f.call("POST", "incidents/1/resolve", "", 204)
 	f.ok(f.lists.SetEnabled(t.Context(), l.ID, false))
 	f.wantOverview("calm")
+}
+
+func TestOverview_droppedThreats(t *testing.T) {
+	f := signedIn(t)
+	f.serveList(filter.Threat, "bad.example")
+	for n := uint64(0); n == 0; n, _ = f.tracker.Dropped() { // nothing reads the queue
+		f.tracker.Record(event.Event{Result: event.ThreatBlocked})
+	}
+	f.now = t0.Add(time.Hour - time.Second)
+	f.wantOverview("degraded", "Threats were dropped in the last hour, incidents may be missing")
+	f.now = t0.Add(time.Hour)
+	f.wantOverview("calm")
+}
+
+func TestOverview_upstream(t *testing.T) {
+	f := signedIn(t)
+	f.serveList(filter.Threat, "bad.example")
+	since := t0.Add(-time.Hour).Local().Format("2 Jan 15:04")
+	check := func(want checkBody) {
+		t.Helper()
+		if got := get[overviewBody](f, "overview").Checks[2]; got != want {
+			t.Errorf("check = %+v, want %+v", got, want)
+		}
+	}
+	f.dns = dnsproxy.Stats{Failed: 1, LastFailed: t0.Add(-9 * time.Minute)}
+	f.wantOverview("degraded", "An upstream did not answer in the last 10 minutes")
+	check(checkBody{"upstream", "warn", "Upstream: 1 query got no answer since " + since})
+	f.dns.Failed = 3
+	check(checkBody{"upstream", "warn", "Upstream: 3 queries got no answer since " + since})
+	f.dns.LastFailed = t0.Add(-10 * time.Minute)
+	f.wantOverview("calm")
+	check(checkBody{"upstream", "ok", "Upstream: answering"})
 }
 
 func TestListsCheck(t *testing.T) {

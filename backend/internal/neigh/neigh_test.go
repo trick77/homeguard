@@ -54,12 +54,32 @@ func TestLookup_cachesForMaxAge(t *testing.T) {
 
 	f.clock = f.clock.Add(maxAge - 1)
 	expect(t, table, host, "old")
-	expect(t, table, link, "")
 	expectReads(t, f, 1)
 
 	f.clock = f.clock.Add(1)
 	expect(t, table, host, "new")
 	expectReads(t, f, 2)
+}
+
+func TestLookup_readsAgainEarlyOnAMiss(t *testing.T) {
+	f, table := newFake(map[netip.Addr]string{host: "a"})
+	expect(t, table, host, "a")
+	f.entries = map[netip.Addr]string{host: "a", link: "b"}
+
+	f.clock = f.clock.Add(missAge - 1)
+	expect(t, table, link, "")
+	expectReads(t, f, 1)
+
+	f.clock = f.clock.Add(1)
+	expect(t, table, link, "b")
+	expectReads(t, f, 2)
+
+	// An address that never appears costs one read per missAge, not one per query.
+	stranger := netip.MustParseAddr("192.0.2.99")
+	f.clock = f.clock.Add(missAge)
+	expect(t, table, stranger, "")
+	expect(t, table, stranger, "")
+	expectReads(t, f, 3)
 }
 
 func TestLookup_failedReadKeepsEntries(t *testing.T) {

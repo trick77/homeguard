@@ -8,7 +8,12 @@ import {
   type QueryFilter,
   type Result,
 } from "./api";
-import { formatDateTime, formatDuration, formatTime } from "./format";
+import {
+  deviceLabel,
+  formatDateTime,
+  formatDuration,
+  formatTime,
+} from "./format";
 import {
   Button,
   Empty,
@@ -150,7 +155,7 @@ export function Queries() {
           <option value="">All devices</option>
           {devices?.map((device) => (
             <option key={device.id} value={device.id}>
-              {device.name || device.addresses[0] || "Unnamed device"}
+              {deviceLabel(device.name, device.addresses[0])}
             </option>
           ))}
         </select>
@@ -207,7 +212,7 @@ function QueryTable({ queries }: { queries: Query[] }) {
                 <LogTime ts={query.ts} />
               </td>
               <td>
-                {query.deviceName || query.clientIp}
+                {deviceLabel(query.deviceName, query.clientIp)}
                 {query.deviceName && (
                   <small className="mono">{query.clientIp}</small>
                 )}

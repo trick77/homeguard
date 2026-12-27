@@ -70,9 +70,14 @@ func (d *Devices) nameDue(ctx context.Context, now time.Time) error {
 			d.opt.Log.Warn("device has an invalid address", "device", v.id, "err", err)
 			continue
 		}
-		name := d.ptr(ctx, ip)
+		name, err := d.ptr(ctx, ip)
 		if ctx.Err() != nil {
-			return ctx.Err() // cut short, not an outcome worth a day
+			return ctx.Err()
+		}
+		if err != nil {
+			// Not an outcome worth a day: the resolver may answer the next round.
+			d.opt.Log.Debug("no answer about a device's name", "device", v.id, "err", err)
+			continue
 		}
 		// Only while the address is still the device's: it may have moved, or the id been reused, during the lookup.
 		if _, err := d.opt.DB.ExecContext(ctx, `UPDATE device SET name = coalesce(nullif(?, ''), name), name_checked_at = ?
@@ -84,12 +89,13 @@ func (d *Devices) nameDue(ctx context.Context, now time.Time) error {
 	return nil
 }
 
-func (d *Devices) ptr(ctx context.Context, ip netip.Addr) string {
+// ptr returns the name of ip, "" for none.
+func (d *Devices) ptr(ctx context.Context, ip netip.Addr) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, nameTimeout)
 	defer cancel()
-	name, ok := d.opt.PTR(ctx, ip)
-	if !ok {
-		return ""
+	name, ok, err := d.opt.PTR(ctx, ip)
+	if err != nil || !ok {
+		return "", err
 	}
-	return strings.TrimSuffix(name, ".")
+	return strings.TrimSuffix(name, "."), nil
 }

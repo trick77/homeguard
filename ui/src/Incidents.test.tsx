@@ -33,8 +33,12 @@ function stubBackend(incidents: Incident[]) {
     deliveries: [] as IncidentDetail["deliveries"],
     lookups: [] as IncidentDetail["lookups"],
     failing: false,
+    /** Those the answer leaves out. */
+    cutOff: 0,
     calls: [] as string[],
   };
+  const page = (incidents: Incident[]) =>
+    Response.json({ incidents, total: incidents.length + backend.cutOff });
   const change = (part: Partial<Incident>) => {
     backend.incidents = backend.incidents.map((i) => ({ ...i, ...part }));
     return new Response(null, { status: 204 });
@@ -51,12 +55,10 @@ function stubBackend(incidents: Incident[]) {
         case "GET incidents?state=open":
         case "GET incidents?state=resolved": {
           const state = call.split("=")[1];
-          return Response.json({
-            incidents: incidents.filter((i) => i.state === state),
-          });
+          return page(incidents.filter((i) => i.state === state));
         }
         case "GET incidents?state=all":
-          return Response.json({ incidents });
+          return page(incidents);
         case "GET incidents/7":
           return Response.json({ ...incidents[0], deliveries, lookups });
         case "POST incidents/7/resolve":
@@ -178,6 +180,43 @@ test("?id= opens the detail, of a resolved incident too", async () => {
 
   await press("Details");
   expect(screen.queryByText("AAAA")).not.toBeInTheDocument();
+});
+
+test("counts those that are cut off and says so", async () => {
+  const backend = stubBackend([incident()]);
+  const { unmount } = render(<Incidents />);
+  await screen.findByRole("heading", { name: "1 open incident." });
+  expect(screen.queryByText(/^Showing the latest/)).not.toBeInTheDocument();
+  unmount();
+  backend.cutOff = 1_300;
+  render(<Incidents />);
+  expect(
+    await screen.findByRole("heading", { name: "1,301 open incidents." }),
+  ).toBeInTheDocument();
+  expect(screen.getByText("Showing the latest 1.")).toBeInTheDocument();
+});
+
+test("the actions come first in the detail, the lookups last", async () => {
+  stubBackend([incident()]);
+  render(<Incidents />);
+  await press("Details");
+  const action = await screen.findByRole("button", { name: "Allow name" });
+  const [notifications, lookups] = ["Notifications", "Lookups"].map((name) =>
+    screen.getByRole("heading", { name }),
+  );
+  const { DOCUMENT_POSITION_FOLLOWING: after } = Node;
+  expect(action.compareDocumentPosition(notifications!) & after).toBeTruthy();
+  expect(notifications!.compareDocumentPosition(lookups!) & after).toBeTruthy();
+});
+
+test("a muted device is the reason that nothing was reported", async () => {
+  stubBackend([incident({ muted: true })]);
+  render(<Incidents />);
+  await press("Details");
+  expect(
+    await screen.findByText("Not reported: the device is muted."),
+  ).toBeInTheDocument();
+  expect(screen.queryByText(/No channel was notified/)).not.toBeInTheDocument();
 });
 
 test("without a delivery the detail points to the settings", async () => {

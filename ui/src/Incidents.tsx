@@ -14,6 +14,7 @@ import {
 } from "./api";
 import {
   counted,
+  deviceLabel,
   formatDateTime,
   formatInteger,
   formatRelative,
@@ -21,6 +22,7 @@ import {
 import { Answer, LogTime, ResultPill } from "./Queries";
 import { Link } from "./router";
 import {
+  announceIncidentsChanged,
   Button,
   Empty,
   ErrorBox,
@@ -57,20 +59,19 @@ export function Incidents() {
   const [filter, setFilter] = useState<IncidentFilter>(() =>
     linkedId() === undefined ? "open" : "all",
   );
-  const {
-    data: incidents,
-    error,
-    reload,
-  } = usePoll((signal) => getIncidents(filter, signal), pollEvery, filter);
+  const { data, error, reload } = usePoll(
+    (signal) => getIncidents(filter, signal),
+    pollEvery,
+    filter,
+  );
+  const incidents = data?.incidents;
 
   return (
     <>
       {error && <ErrorBox>{errorMessage(error)}</ErrorBox>}
       <PageHead
         title={
-          incidents?.length
-            ? `${counted(incidents.length, nouns[filter])}.`
-            : "Incidents"
+          data?.total ? `${counted(data.total, nouns[filter])}.` : "Incidents"
         }
         sub={
           incidents || error
@@ -94,7 +95,7 @@ export function Incidents() {
             </Empty>
           ) : (
             <div className="table-scroll">
-              <table className="t min-w-[960px]">
+              <table className="t cards">
                 <thead>
                   <tr>
                     <th>Device</th>
@@ -127,6 +128,11 @@ export function Incidents() {
           )}
         </Panel>
       )}
+      {data && data.incidents.length < data.total && (
+        <p className="note">
+          Showing the latest {formatInteger(data.incidents.length)}.
+        </p>
+      )}
     </>
   );
 }
@@ -145,28 +151,37 @@ function IncidentRows({
   const detailId = useId();
   return (
     <>
+      {/* data-label: the column's title, for a card, which has no head. */}
       <tr>
-        <td>
-          {incident.deviceName || incident.deviceIp}
+        <td className="name [grid-area:device]">
+          {deviceLabel(incident.deviceName, incident.deviceIp)}
           {incident.deviceName && (
             <small className="mono">{incident.deviceIp}</small>
           )}
         </td>
-        <td>
+        <td className="[grid-area:name]">
           <span className="name">{incident.indicator}</span>
         </td>
-        <td>{incident.listName}</td>
-        <td className="num">{formatInteger(incident.count)}</td>
-        <td className="whitespace-nowrap">
+        <td className="name [grid-area:list]" data-label="List">
+          {incident.listName}
+        </td>
+        <td className="num [grid-area:count]" data-label="Count">
+          {formatInteger(incident.count)}
+        </td>
+        <td
+          className="whitespace-nowrap [grid-area:first]"
+          data-label="First seen"
+        >
           {formatDateTime(incident.firstSeen)}
         </td>
         <td
-          className="whitespace-nowrap"
+          className="whitespace-nowrap [grid-area:last]"
+          data-label="Last seen"
           title={formatDateTime(incident.lastSeen)}
         >
           {formatRelative(incident.lastSeen)}
         </td>
-        <td>
+        <td className="[grid-area:state]">
           <span className="flex flex-wrap gap-1.5">
             {incident.state === "open" ? (
               <Pill variant="bad" dot>
@@ -178,7 +193,7 @@ function IncidentRows({
             {incident.muted && <Pill variant="muted">muted</Pill>}
           </span>
         </td>
-        <td>
+        <td className="self-end justify-self-end [grid-area:details]">
           <Button
             variant="plain"
             aria-expanded={expanded}
@@ -190,7 +205,7 @@ function IncidentRows({
         </td>
       </tr>
       {expanded && (
-        <tr id={detailId}>
+        <tr id={detailId} className="detail">
           <td colSpan={8} className="bg-bg">
             <Detail id={incident.id} onChanged={onChanged} />
           </td>
@@ -220,6 +235,7 @@ function Detail({ id, onChanged }: { id: number; onChanged: () => void }) {
     setBusy(false);
     reload();
     onChanged();
+    announceIncidentsChanged();
   }
 
   const shown = problem ?? (error && errorMessage(error));
@@ -228,15 +244,11 @@ function Detail({ id, onChanged }: { id: number; onChanged: () => void }) {
       {shown && <ErrorBox>{shown}</ErrorBox>}
       {!data && !error && <p className="text-muted">Loading …</p>}
       {data && (
-        <div className="grid grid-cols-2 gap-6">
-          <Block title="Lookups">
-            <Lookups lookups={data.lookups} />
-          </Block>
-          <div className="min-w-0">
-            <Block title="Notifications">
-              <Deliveries deliveries={data.deliveries} />
-            </Block>
-            <div className="mt-5 flex flex-wrap gap-2">
+        // On a narrow page one column with the actions first, else they are the
+        // last thing on the right.
+        <div className="grid grid-cols-1 gap-6 min-[820px]:grid-cols-2">
+          <div className="flex min-w-0 flex-col gap-5 min-[820px]:order-last">
+            <div className="flex flex-wrap gap-2 min-[820px]:order-last">
               {data.state === "open" && (
                 <Button
                   variant="primary"
@@ -261,7 +273,13 @@ function Detail({ id, onChanged }: { id: number; onChanged: () => void }) {
                 {data.muted ? "Unmute device" : "Mute device (24 h)"}
               </Button>
             </div>
+            <Block title="Notifications">
+              <Deliveries deliveries={data.deliveries} muted={data.muted} />
+            </Block>
           </div>
+          <Block title="Lookups">
+            <Lookups lookups={data.lookups} />
+          </Block>
         </div>
       )}
     </div>
@@ -312,9 +330,18 @@ function Lookups({ lookups }: { lookups: IncidentDetail["lookups"] }) {
   );
 }
 
-function Deliveries({ deliveries }: { deliveries: Delivery[] }) {
+function Deliveries({
+  deliveries,
+  muted,
+}: {
+  deliveries: Delivery[];
+  /** The device is muted now; whether it was back then is not known. */
+  muted: boolean;
+}) {
   if (deliveries.length === 0)
-    return (
+    return muted ? (
+      <p className="text-muted">Not reported: the device is muted.</p>
+    ) : (
       <p className="text-muted">
         No channel was notified. <Link to="/settings">Set up channels</Link>
       </p>

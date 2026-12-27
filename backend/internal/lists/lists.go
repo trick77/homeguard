@@ -65,7 +65,7 @@ type Seed struct{ Lists, Allow, Block []string }
 type List struct {
 	ID          int64
 	CatalogID   string // "" for the user's own
-	Name        string // of the catalogue, or URL for an own list
+	Name        string // of the catalogue, or shortName for an own list
 	Description string
 	URL         string // shortened, see display
 	Class       filter.Class
@@ -271,7 +271,7 @@ func (m *Manager) Lists(ctx context.Context) ([]List, error) {
 		if s, ok := live[r.id]; ok && r.enabled {
 			l.Rules, l.UpdatedAt, l.Error = s.Rules, s.UpdatedAt, s.Error
 		}
-		l.Name = l.URL
+		l.Name = shortName(r.url)
 		order[r.id] = len(entries)
 		if i := slices.IndexFunc(entries, func(e catalog.Entry) bool { return e.ID == r.catalogID }); i >= 0 {
 			e := entries[i]
@@ -296,6 +296,18 @@ func display(rawURL string) string {
 		dir = "/…/"
 	}
 	return u.Scheme + "://" + u.Host + dir + file
+}
+
+// shortName is what a list without a name goes by: the host and the file name of its URL.
+func shortName(rawURL string) string {
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return "invalid URL"
+	}
+	if _, file := path.Split(u.Path); file != "" {
+		return u.Host + "/" + file
+	}
+	return u.Host
 }
 
 // SetEnabled switches a list.

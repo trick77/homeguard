@@ -13,6 +13,11 @@ import (
 // MAC address, so being this far behind only delays recognising a new address.
 const maxAge = 30 * time.Second
 
+// missAge is how old the read may be when it does not hold an address: that one
+// may just have appeared, and waiting maxAge would make it a device of its own.
+// Not at once: some hosts never list their clients, and each query would miss.
+const missAge = 2 * time.Second
+
 // Table caches the host's neighbour table: lookups happen on the DNS path,
 // which must not make a system call per query.
 type Table struct {
@@ -38,15 +43,21 @@ func (t *Table) Lookup(ip netip.Addr) (mac string, ok bool) {
 	// Held during the read, so that concurrent lookups share it.
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if now := t.now(); t.triedAt.IsZero() || now.Sub(t.triedAt) >= maxAge {
+	now := t.now()
+	mac, ok = t.entries[ip]
+	limit := maxAge
+	if !ok {
+		limit = missAge
+	}
+	if t.triedAt.IsZero() || now.Sub(t.triedAt) >= limit {
 		// Set for a failed read too: a host that denies access would otherwise
 		// be asked again on every query.
 		t.triedAt = now
 		if entries, err := t.read(); err == nil {
 			t.entries = entries
+			mac, ok = entries[ip]
 		}
 	}
-	mac, ok = t.entries[ip]
 	return mac, ok
 }
 

@@ -7,7 +7,24 @@ import {
   within,
 } from "@testing-library/react";
 
+import type { Incident } from "./api";
 import { App } from "./App";
+
+const incident: Incident = {
+  id: 7,
+  deviceId: 1,
+  deviceName: "garden-camera",
+  deviceIp: "192.168.1.52",
+  indicator: "update-node7.invalid",
+  listId: 3,
+  listName: "Botnet control servers",
+  class: "threat",
+  state: "open",
+  count: 1,
+  firstSeen: new Date().toISOString(),
+  lastSeen: new Date().toISOString(),
+  muted: false,
+};
 
 /** A backend with a session: what it answers follows from what was sent. */
 function stubBackend(start: { setup: boolean; signedIn: boolean }) {
@@ -47,11 +64,15 @@ function stubBackend(start: { setup: boolean; signedIn: boolean }) {
         case "GET incidents?state=open":
           return signedIn
             ? Response.json({
-                incidents: Array.from({ length: backend.open }, (_, id) => ({
-                  id,
-                })),
+                incidents: backend.open ? [incident] : [],
+                total: backend.open,
               })
             : fail(401);
+        case "GET incidents/7":
+          return Response.json({ ...incident, lookups: [], deliveries: [] });
+        case "POST incidents/7/resolve":
+          backend.open--;
+          return none();
         case "GET overview":
           return new Promise<Response>(() => {});
         default:
@@ -167,6 +188,27 @@ test("the badge counts the open incidents", async () => {
   expect(
     await screen.findByRole("link", { name: "Incidents 2 open" }),
   ).toBeInTheDocument();
+});
+
+test("the badge follows an incident action at once", async () => {
+  vi.useFakeTimers(); // no time passes, so no poll can bring the new count
+  const backend = stubBackend({ setup: true, signedIn: true });
+  backend.open = 1;
+  window.history.replaceState(null, "", "/incidents");
+  render(<App />);
+  const settle = async () => {
+    for (let i = 0; i < 5; i++) await act(() => vi.advanceTimersByTimeAsync(0));
+  };
+  await settle();
+  expect(
+    screen.getByRole("link", { name: "Incidents 1 open" }),
+  ).toBeInTheDocument();
+  press("Details");
+  await settle();
+  press("Mark as resolved");
+  await settle();
+  expect(screen.getByText("No open incidents.")).toBeInTheDocument();
+  expect(screen.getByRole("link", { name: "Incidents" })).toBeInTheDocument();
 });
 
 test("keeps trying while the backend is away", async () => {

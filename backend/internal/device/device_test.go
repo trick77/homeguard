@@ -3,6 +3,7 @@ package device
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"log/slog"
 	"net/netip"
 	"path/filepath"
@@ -113,12 +114,88 @@ func TestMACLearnedLater(t *testing.T) {
 	if mac := query[string](f, `SELECT mac FROM device WHERE id = ?`, a); mac != macA {
 		t.Errorf("mac = %q", mac)
 	}
-	// One has it: the address moves there, the old device stays.
+	// One has it: the address moves there, and nothing is left of the other.
 	f.macs[ip2] = macA
 	if id := f.resolve(ip2, t0); id != a {
 		t.Errorf("device = %d, want %d", id, a)
 	}
 	f.wantMapped(ip2, a)
+	f.wantDevices(1)
+}
+
+// A known device under a new address is a second one until the neighbour table holds it.
+func TestMergeWhenTheMACAppears(t *testing.T) {
+	f := newFixture(t)
+	f.macs[ip1] = macA
+	known := f.resolve(ip1, t0)
+	ghost := f.resolve(ip2, t0.Add(time.Second))
+	if known == ghost {
+		t.Fatal("no second device")
+	}
+	f.exec(`UPDATE device SET queries = 10, blocked = 2, muted_until = 500 WHERE id = ?`, known)
+	f.exec(`UPDATE device SET queries = 4, blocked = 3, first_seen = 7, muted_until = 900 WHERE id = ?`, ghost)
+	f.exec(`INSERT INTO incident (id, device_id, indicator, class, state, count, first_seen, last_seen, notified_at) VALUES
+		(1, ?1, 'both.example', 'threat', 'open', 5, 20, 30, NULL),
+		(2, ?2, 'both.example', 'threat', 'open', 3, 10, 40, 40),
+		(3, ?2, 'both.example', 'threat', 'resolved', 1, 1, 1, NULL),
+		(4, ?2, 'new.example', 'threat', 'open', 1, 50, 50, NULL),
+		(5, ?1, 'old.example', 'threat', 'open', 1, 60, 60, NULL)`, known, ghost)
+	f.exec(`INSERT INTO channel (id, name, url_enc) VALUES (1, 'phone', x'00')`)
+	f.exec(`INSERT INTO delivery (id, incident_id, kind, channel_id, title, body, state, created_at, next_at)
+		VALUES (1, 2, 'incident', 1, '', '', 'pending', 1, 1)`)
+	f.exec(`INSERT INTO query (ts, device_id, client_ip, name, qtype, result, cached, rcode, duration_ms)
+		VALUES (1, ?1, '', 'a.example', 1, 'allowed', 0, 0, 1), (1, ?2, '', 'b.example', 1, 'allowed', 0, 0, 1)`,
+		known, ghost)
+
+	f.macs[ip2] = macA
+	if id := f.resolve(ip2, t0.Add(2*time.Second)); id != known {
+		t.Errorf("device = %d, want %d", id, known)
+	}
+	f.wantDevices(1)
+	f.wantMapped(ip2, known)
+	for q, want := range map[string]int{
+		`SELECT count(*) FROM device WHERE queries = 14 AND blocked = 5 AND first_seen = 7 AND muted_until = 900`: 1,
+		`SELECT count(*) FROM incident`: 4,
+		`SELECT count(*) FROM incident WHERE id = 1 AND count = 8 AND first_seen = 10 AND last_seen = 40
+			AND notified_at = 40`: 1,
+		`SELECT incident_id FROM delivery WHERE state = 'pending'`:             1,
+		`SELECT count(DISTINCT device_id) FROM incident`:                       1,
+		`SELECT count(*) FROM query WHERE device_id = (SELECT id FROM device)`: 2,
+	} {
+		if got := query[int](f, q); got != want {
+			t.Errorf("%s = %d, want %d", q, got, want)
+		}
+	}
+
+	// The next new device may get the id of the merged one, never its address.
+	if id := f.resolve(netip.MustParseAddr("192.0.2.3"), t0); id == known {
+		t.Error("a stranger is the known device")
+	}
+	if id := f.resolve(ip2, t0.Add(2*time.Second)); id != known {
+		t.Errorf("after the id's reuse: device = %d, want %d", id, known)
+	}
+}
+
+func TestNoMergeWhileAnAddressIsLeft(t *testing.T) {
+	f := newFixture(t)
+	f.macs[ip1] = macA
+	f.resolve(ip1, t0)
+	other := f.resolve(ip2, t0)
+	f.exec(`INSERT INTO device_addr (ip, device_id, last_seen) VALUES ('192.0.2.3', ?, 1)`, other)
+	f.macs[ip2] = macA
+	f.resolve(ip2, t0)
+	f.wantDevices(2)
+	f.wantMapped(netip.MustParseAddr("192.0.2.3"), other)
+}
+
+// A device with a MAC of its own is another one, not a ghost.
+func TestNoMergeOfADeviceWithAMAC(t *testing.T) {
+	f := newFixture(t)
+	f.macs[ip1], f.macs[ip2] = macA, macB
+	f.resolve(ip1, t0)
+	f.resolve(ip2, t0)
+	f.macs[ip2] = macA
+	f.resolve(ip2, t0)
 	f.wantDevices(2)
 }
 
@@ -256,9 +333,10 @@ func TestNameDue(t *testing.T) {
 	f.resolve(ip2, t0.Add(time.Second)) // the most recent address
 	var asked []netip.Addr
 	answer := "printer.example."
-	f.opt.PTR = func(_ context.Context, ip netip.Addr) (string, bool) {
+	var failure error
+	f.opt.PTR = func(_ context.Context, ip netip.Addr) (string, bool, error) {
 		asked = append(asked, ip)
-		return answer, answer != ""
+		return answer, answer != "" && failure == nil, failure
 	}
 	step := func(now time.Time, wantAsked int, wantName string) {
 		t.Helper()
@@ -283,14 +361,19 @@ func TestNameDue(t *testing.T) {
 	step(later, 2, "printer.example")
 	step(later, 2, "printer.example") // a lookup without a name counts as checked
 	answer = "other.example"
-	step(later.Add(nameAge+time.Second), 3, "other.example")
+	later = later.Add(nameAge + time.Second)
+	failure = errors.New("timeout")
+	step(later, 3, "printer.example")
+	step(later, 4, "printer.example") // no answer is asked for again in the next round
+	failure = nil
+	step(later, 5, "other.example")
 }
 
 func TestNameDueCancelled(t *testing.T) {
 	f := newFixture(t)
 	f.resolve(ip1, t0)
 	ctx, cancel := context.WithCancel(t.Context())
-	f.opt.PTR = func(context.Context, netip.Addr) (string, bool) { cancel(); return "", false }
+	f.opt.PTR = func(context.Context, netip.Addr) (string, bool, error) { cancel(); return "", false, nil }
 	if err := f.nameDue(ctx, t0); err == nil {
 		t.Error("no error")
 	}
@@ -302,7 +385,7 @@ func TestNameDueCancelled(t *testing.T) {
 func TestRun(t *testing.T) {
 	f := newFixture(t)
 	f.resolve(ip1, t0)
-	f.opt.PTR = func(context.Context, netip.Addr) (string, bool) { return "tv.example", true }
+	f.opt.PTR = func(context.Context, netip.Addr) (string, bool, error) { return "tv.example", true, nil }
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	done := make(chan struct{})

@@ -71,7 +71,9 @@ test("lists what is known about each device", async () => {
     "href",
     "/incidents",
   );
-  const unnamed = within(screen.getByRole("row", { name: /^Unnamed device/ }));
+  const unnamed = within(screen.getByRole("row", { name: /^10\.0\.0\.1/ }));
+  expect(unnamed.getAllByRole("cell")[0]).toHaveTextContent(/^10\.0\.0\.1$/);
+  expect(unnamed.getAllByRole("cell")[0]).toHaveClass("text-muted");
   expect(unnamed.getByText("not visible")).toBeInTheDocument();
   expect(unnamed.getByText("10.0.0.3")).toBeInTheDocument();
   expect(unnamed.queryByText("10.0.0.4")).not.toBeInTheDocument();

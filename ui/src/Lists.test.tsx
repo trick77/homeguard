@@ -106,7 +106,7 @@ function stubBackend(
         case "POST lists": {
           const added = list(99, {
             catalogId: null,
-            name: body.url,
+            name: body.url.replace("https://", ""),
             url: body.url,
             class: body.class,
             enabled: true,
@@ -156,6 +156,7 @@ test("lists stand in the section of their class, enabled ones count", async () =
     }),
     list(2, { name: "Phishing", updatedAt: null }),
     list(3, { name: "Banners", class: "ads", enabled: true, rules: 40_000 }),
+    list(4, { name: "Trackers", class: "ads" }),
   ]);
   render(<Lists />);
   expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("Lists");
@@ -169,8 +170,10 @@ test("lists stand in the section of their class, enabled ones count", async () =
   expect(botnets).toHaveTextContent("Updated");
   expect(phishing).toHaveTextContent("Not loaded yet");
   expect(phishing).not.toHaveTextContent("recommended");
-  expect(section("Ads & tracking")).toHaveLength(1);
+  expect(section("Ads & tracking")).toHaveLength(2);
   expect(screen.getByRole("switch", { name: "Enable Banners" })).toBeChecked();
+  expect(screen.getByText("Banners")).not.toHaveClass("text-muted");
+  expect(screen.getByText("Trackers")).toHaveClass("text-muted");
   expect(
     screen.queryByRole("button", { name: "Enable recommended lists" }),
   ).not.toBeInTheDocument();
@@ -280,7 +283,7 @@ test("adds a list by URL", async () => {
   press("Add list");
   expect(
     await screen.findByRole("switch", {
-      name: "Enable https://my.example/list.txt",
+      name: "Enable my.example/list.txt",
     }),
   ).toBeChecked();
   expect(section("Ads & tracking")).toHaveLength(1);
@@ -292,20 +295,23 @@ test("adds a list by URL", async () => {
 });
 
 test("removes an own list after asking, never one of the catalogue", async () => {
-  const url = "https://my.example/list.txt";
-  const backend = stubBackend([list(1), list(2, { catalogId: null, url })]);
+  const name = "my.example/list.txt";
+  const backend = stubBackend([
+    list(1),
+    list(2, { catalogId: null, name, url: `https://${name}` }),
+  ]);
   render(<Lists />);
   await title("No list is on.");
   expect(
     screen.queryByRole("button", { name: "Remove List 1" }),
   ).not.toBeInTheDocument();
-  press(`Remove ${url}`);
+  press(`Remove ${name}`);
   expect(screen.getByText("Remove this list?")).toBeInTheDocument();
   press("No");
   expect(backend.sent("DELETE lists/2")).toEqual([]);
 
   backend.failing.add("DELETE lists/2");
-  press(`Remove ${url}`);
+  press(`Remove ${name}`);
   press("Yes");
   expect(await screen.findByRole("alert")).toHaveTextContent(
     "DELETE lists/2 failed",
@@ -313,7 +319,7 @@ test("removes an own list after asking, never one of the catalogue", async () =>
   backend.failing.clear();
   press("Yes");
   await waitFor(() => expect(section("Threats")).toHaveLength(1));
-  expect(screen.queryByText(url)).not.toBeInTheDocument();
+  expect(screen.queryByText(name)).not.toBeInTheDocument();
 });
 
 test("own domains are sent in full and stand on one list only", async () => {

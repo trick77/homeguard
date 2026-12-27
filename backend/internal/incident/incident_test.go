@@ -108,6 +108,7 @@ func (f *fixture) tracker(key []byte) *Tracker {
 	if err != nil {
 		f.t.Fatal(err)
 	}
+	tr.pauses = []time.Duration{0, 0}
 	return tr
 }
 
@@ -627,8 +628,116 @@ func TestRecordDropsWhenFull(t *testing.T) {
 	for range queueSize + 3 { // nothing reads: a blocking Record would hang here
 		f.Record(threat(laptop4, "bad.example", t0))
 	}
-	if got := f.Dropped(); got != 3 {
-		t.Errorf("dropped = %d, want 3", got)
+	f.wantDropped(3, t0)
+}
+
+func (f *fixture) wantDropped(want uint64, at time.Time) {
+	f.t.Helper()
+	if n, last := f.Dropped(); n != want || !last.Equal(at) {
+		f.t.Errorf("dropped = %d, last %v, want %d, %v", n, last, want, at)
+	}
+}
+
+// run runs the tracker until the returned function is called.
+func (f *fixture) run() (stop func()) {
+	ctx, cancel := context.WithCancel(f.t.Context())
+	done := make(chan struct{})
+	go func() { defer close(done); f.Run(ctx) }()
+	return func() { cancel(); waittest.Done(f.t, "Run ends", done) }
+}
+
+// deviceFails makes the first n device lookups fail, and tells about every one.
+func (f *fixture) deviceFails(n int) (lookups chan struct{}) {
+	device := f.opt.Device
+	lookups = make(chan struct{}, 100)
+	calls := 0 // Run asks for one device at a time
+	f.opt.Device = func(ctx context.Context, ip netip.Addr, at time.Time) (int64, error) {
+		defer func() { lookups <- struct{}{} }()
+		if calls++; calls <= n {
+			return 0, errors.New("database is locked")
+		}
+		return device(ctx, ip, at)
+	}
+	return lookups
+}
+
+func TestRunTriesAFailedThreatAgain(t *testing.T) {
+	f := newFixture(t)
+	lookups := f.deviceFails(2)
+	stop := f.run()
+	f.Record(threat(laptop4, "bad.example", t0))
+	for range 3 {
+		waittest.Recv(t, "a device lookup", lookups)
+	}
+	stop()
+	f.count(1, `SELECT count(*) FROM incident WHERE count = 1`)
+	f.wantDropped(0, time.Time{})
+}
+
+func TestRunCountsAThreatItGivesUp(t *testing.T) {
+	f := newFixture(t)
+	lookups := f.deviceFails(3)
+	stop := f.run()
+	f.Record(threat(laptop4, "bad.example", t0))
+	f.Record(threat(tv, "worse.example", t0))
+	for range 4 {
+		waittest.Recv(t, "a device lookup", lookups)
+	}
+	stop()
+	f.count(1, `SELECT count(*) FROM incident`)
+	f.count(1, `SELECT count(*) FROM incident WHERE indicator = 'worse.example'`)
+	f.wantDropped(1, t0)
+}
+
+// A shutdown does not wait for the pause, and the threat gets its attempt all the same.
+func TestShutdownDuringAPause(t *testing.T) {
+	f := newFixture(t)
+	f.pauses = []time.Duration{time.Hour}
+	lookups := f.deviceFails(1)
+	stop := f.run()
+	f.Record(threat(laptop4, "bad.example", t0))
+	waittest.Recv(t, "a device lookup", lookups)
+	stop()
+	f.count(1, `SELECT count(*) FROM incident`)
+	f.wantDropped(0, time.Time{})
+}
+
+func TestDrainCountsWhatIsLeft(t *testing.T) {
+	f := newFixture(t)
+	f.grace = 10 * time.Millisecond // has to run out
+	f.opt.Device = func(ctx context.Context, _ netip.Addr, _ time.Time) (int64, error) {
+		<-ctx.Done()
+		return 0, ctx.Err()
+	}
+	for range 3 {
+		f.Record(threat(laptop4, "bad.example", t0))
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	// Straight to the end: Run may take an event before it sees that ctx ended, whose attempt has a timeout of its own.
+	f.drain(ctx)
+	f.count(0, `SELECT count(*) FROM incident`)
+	f.wantDropped(3, t0)
+}
+
+// Lists downloaded less often than every 3 days are not stale all along.
+func TestStaleListWithALongRefresh(t *testing.T) {
+	f := newFixture(t)
+	f.opt.Refresh = 6 * 24 * time.Hour
+	f.channel("a", urlA)
+	f.exec(`INSERT INTO list (id, url, class, enabled, updated_at) VALUES
+		(1, 'https://lists.example/threats.txt', 'threat', 1, ?)`, t0.UnixMilli())
+	for _, tc := range []struct {
+		after time.Duration
+		want  int
+	}{{7 * 24 * time.Hour, 0}, {7*24*time.Hour + time.Hour, 1}} {
+		f.now = t0.Add(tc.after)
+		f.ok(f.checkStale(t.Context(), f.now))
+		f.deliver()
+		f.wantSent(tc.want, 0)
+	}
+	if len(f.sent) == 1 && f.sent[0].Title != "A blocklist has not updated for 7 days" {
+		t.Errorf("title = %q", f.sent[0].Title)
 	}
 }
 

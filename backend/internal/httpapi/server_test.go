@@ -33,6 +33,7 @@ type fixture struct {
 	st      *store.Store
 	filter  *filter.Filter
 	lists   *lists.Manager
+	tracker *incident.Tracker
 	h       http.Handler
 	session *http.Cookie
 	log     *bytes.Buffer
@@ -40,6 +41,7 @@ type fixture struct {
 	now       time.Time // t0 unless a test moves it
 	dropped   uint64
 	droppedAt time.Time
+	dns       dnsproxy.Stats
 	sendErr   error
 	bodies    bytes.Buffer // every answer so far
 }
@@ -68,6 +70,7 @@ func newFixture(t *testing.T) *fixture {
 		RulesChanged: func() { f.ok(f.lists.Reload(context.Background())) },
 	})
 	f.ok(err)
+	f.tracker = tracker
 	auth, err := authn.New(t.Context(), authn.Options{Store: st, Secret: strings.Repeat("s", 32), Log: log})
 	f.ok(err)
 	var ups []dnsproxy.Upstream
@@ -79,6 +82,7 @@ func newFixture(t *testing.T) *fixture {
 	f.h = New(Options{
 		Log: log, Dist: fstest.MapFS{"index.html": {Data: []byte("INDEX")}}, DB: st.DB, Auth: auth,
 		Filter: f.filter, Lists: f.lists, Incidents: tracker, Upstreams: ups,
+		DNS:     func() dnsproxy.Stats { return f.dns },
 		Dropped: func() (uint64, time.Time) { return f.dropped, f.droppedAt },
 		Version: "v1", StartedAt: t0.Add(-time.Hour), Now: now,
 	})
@@ -307,7 +311,8 @@ func TestBadInput(t *testing.T) {
 		{"DELETE", "lists/99", "", 404},
 		{"PUT", "rules", `{"allow":["no domain"],"block":[]}`, 400},
 		{"PUT", "rules", `{"allow":[]}`, 400},
-		{"PUT", "rules", `{"allow":["` + strings.Repeat("a", maxBody) + `"],"block":[]}`, 413},
+		{"PUT", "rules", `{"allow":["` + strings.Repeat("a", maxRulesBody) + `"],"block":[]}`, 413},
+		{"POST", "lists", `{"url":"` + strings.Repeat("a", maxBody) + `","class":"ads"}`, 413},
 		{"POST", "channels", `{"name":"","url":"ntfy://ntfy.example/s3cret"}`, 400},
 		{"POST", "channels", `{"name":"x","url":"nope://ntfy.example/s3cret"}`, 400},
 		{"PUT", "channels/99", `{"enabled":true}`, 404},

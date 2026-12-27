@@ -8,6 +8,7 @@ import (
 	"net/netip"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/miekg/dns"
@@ -387,13 +388,23 @@ func TestClients(t *testing.T) {
 }
 
 func TestNoUpstream(t *testing.T) {
-	s := newTestServer(&fake{fn: broken}, nil)
-	if m := ask(s, query("a.example.")); m.Rcode != dns.RcodeServerFailure {
-		t.Errorf("answer = %v", m)
-	}
-	if s.Stats().Failed != 1 {
-		t.Errorf("stats = %+v", s.Stats())
-	}
+	synctest.Test(t, func(t *testing.T) {
+		up := &fake{fn: broken}
+		s := newTestServer(up, nil)
+		if !s.Stats().LastFailed.IsZero() {
+			t.Error("a failure before the first query")
+		}
+		failedAt := time.Now()
+		if m := ask(s, query("a.example.")); m.Rcode != dns.RcodeServerFailure {
+			t.Errorf("answer = %v", m)
+		}
+		time.Sleep(time.Minute)
+		up.fn = reply(dns.RcodeSuccess)
+		ask(s, query("a.example."))
+		if st := s.Stats(); st.Failed != 1 || !st.LastFailed.Equal(failedAt) {
+			t.Errorf("stats = %+v, want one failure at %v", st, failedAt)
+		}
+	})
 }
 
 func TestExtendedRcodeBecomesServfail(t *testing.T) {

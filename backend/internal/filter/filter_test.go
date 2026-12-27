@@ -229,7 +229,7 @@ func TestMatch_precedence(t *testing.T) {
 		"x.ads.example":    {Blocked: true, Rule: "ads.example", Source: a.URL, Class: Ads, ListID: 1},
 		"x.ok.ads.example": {Allowed: true, Rule: "ok.ads.example", Source: "allow"},
 		"both.example":     {Allowed: true, Rule: "both.example", Source: b.URL, Class: Ads, ListID: 2},
-		"forced.example":   {Blocked: true, Rule: "forced.example", Source: "block", Class: Ads},
+		"forced.example":   {Blocked: true, Rule: "forced.example", Source: "block"},
 		"free.example":     {},
 	} {
 		if got := f.Match(name); got != want {
@@ -403,17 +403,27 @@ func TestSetLists_aKnownURLKeepsItsState(t *testing.T) {
 }
 
 func TestMatch_threatBeatsAds(t *testing.T) {
-	a := newServer(t, "||both.example^\n||fine.example^")
-	b := newServer(t, "||both.example^\n||fine.example^\n||mine.example^")
+	a := newServer(t, "||both.example^\n||fine.example^\n||forced.example^$important\n||ads.example^$important")
+	b := newServer(t, "||both.example^\n||fine.example^\n||mine.example^\n||x.forced.example^")
 	f := New(options(t))
 	f.SetLists([]ListSpec{{ID: 1, URL: a.URL, Class: Ads}, {ID: 2, URL: b.URL, Class: Threat}})
-	f.SetRules([]string{"fine.example"}, nil)
+	f.SetRules([]string{"fine.example"}, []string{"mine.example", "own.example"})
 	if !updateAll(t, f) {
 		t.Fatal("update failed")
 	}
-	want := Verdict{Blocked: true, Rule: "both.example", Source: b.URL, Class: Threat, ListID: 2}
-	if got := f.Match("both.example"); got != want {
-		t.Errorf("both.example = %+v, want %+v", got, want)
+	threat := func(rule string) Verdict {
+		return Verdict{Blocked: true, Rule: rule, Source: b.URL, Class: Threat, ListID: 2}
+	}
+	for name, want := range map[string]Verdict{
+		"both.example":     threat("both.example"),
+		"x.forced.example": threat("x.forced.example"), // an important rule of the ads list decides first
+		"mine.example":     threat("mine.example"),     // and so does the owner's own
+		"own.example":      {Blocked: true, Rule: "own.example", Source: "block"},
+		"ads.example":      {Blocked: true, Rule: "ads.example", Source: a.URL, Class: Ads, ListID: 1},
+	} {
+		if got := f.Match(name); got != want {
+			t.Errorf("%s = %+v, want %+v", name, got, want)
+		}
 	}
 	if got := f.Match("fine.example"); !got.Allowed || got.Blocked {
 		t.Errorf("an allow rule lost to a threat list: %+v", got)
