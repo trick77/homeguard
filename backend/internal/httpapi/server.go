@@ -20,6 +20,7 @@ import (
 	"github.com/trick77/homeguard/internal/filter"
 	"github.com/trick77/homeguard/internal/incident"
 	"github.com/trick77/homeguard/internal/lists"
+	"github.com/trick77/homeguard/internal/llm"
 	"github.com/trick77/homeguard/web"
 )
 
@@ -46,7 +47,9 @@ type Options struct {
 	Upstreams []dnsproxy.Upstream
 	DNS       func() dnsproxy.Stats
 	// Dropped is querylog.Log's: how many log entries were lost, and when the last one was.
-	Dropped   func() (total uint64, last time.Time)
+	Dropped func() (total uint64, last time.Time)
+	// Model is llm.Service's State; nil: no model is set up.
+	Model     func(ctx context.Context) (llm.State, error)
 	Version   string
 	StartedAt time.Time
 	Now       func() time.Time // nil for time.Now
@@ -100,6 +103,7 @@ func (a api) patterns() map[string]handler {
 		"DELETE /api/v1/normals/{id}":         a.removeNormal,
 		"GET /api/v1/behaviour":               a.behaviour,
 		"PUT /api/v1/behaviour":               a.setBehaviour,
+		"GET /api/v1/model":                   a.model,
 		"GET /api/v1/queries":                 a.queries,
 		"GET /api/v1/devices":                 a.devices,
 		"POST /api/v1/devices/{id}/mute":      a.muteDevice,

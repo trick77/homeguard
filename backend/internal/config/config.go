@@ -32,6 +32,12 @@ type Config struct {
 	Lists []string
 	Allow []string
 	Block []string
+	// LLMModel rates signals, LLMTextModel writes. Their keys are llmwire's own variables.
+	LLMModel     string
+	LLMTextModel string
+	// The budget of a day, for both together. Tokens are input plus output.
+	LLMDailyCalls  int64
+	LLMDailyTokens int64
 }
 
 // minSecretChars is what a generated key easily has and a made-up password rarely does.
@@ -47,6 +53,11 @@ func Load(lookup func(string) string) (Config, error) {
 		CacheSize: r.Int("BACKEND_CACHE_SIZE", 10_000),
 		Refresh:   r.Duration("BACKEND_BLOCKLIST_REFRESH", 24*time.Hour),
 		Secret:    r.String("BACKEND_SECRET_KEY", ""),
+
+		LLMModel:       r.String("BACKEND_LLM_MODEL", "glm-5.3-flash"),
+		LLMTextModel:   r.String("BACKEND_LLM_TEXT_MODEL", "mimo-v2.6-pro"),
+		LLMDailyCalls:  positive(r, "BACKEND_LLM_DAILY_CALLS", 200),
+		LLMDailyTokens: positive(r, "BACKEND_LLM_DAILY_TOKENS", 400_000),
 	}
 	if utf8.RuneCountInString(c.Secret) < minSecretChars {
 		r.Fail("BACKEND_SECRET_KEY is required, at least %d characters", minSecretChars)
@@ -107,6 +118,14 @@ func loadLocal(r *env.Reader) dnsproxy.Local {
 	}
 	l.Upstream = u
 	return l
+}
+
+func positive(r *env.Reader, name string, def int) int64 {
+	n := r.Int(name, def)
+	if n <= 0 {
+		r.Fail("%s: must be more than 0", name)
+	}
+	return int64(n)
 }
 
 func domains(r *env.Reader, name string) []string {

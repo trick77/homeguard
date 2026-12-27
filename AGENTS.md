@@ -22,6 +22,11 @@ Filtering DNS proxy for a home network. Go backend (`backend/`), React UI (`ui/`
 - No catalogue list is on by itself: the owner switches them on.
 - Query log never slows DNS: buffer, then drop and count. Incidents do not depend on it: a dropped log entry never loses an incident.
 - "No anomalies detected." never while detection is blind (no threat list, list never loaded, entries dropped): then "Detection is limited."
+- Model is not optional, no switch: without it, failing or over budget, DNS and signals go on unrated and it is "Detection is limited."
+- Model only damps, only `new_destination` and `beacon`, never on a young domain: names are the attacker's text, one could talk itself harmless. Never opens or raises anything, never makes a figure: text with a digit is dropped.
+- Every choice is spelled out in the prompt, in the schema's enum alone models mix them up. Names go in as JSON data only.
+- Model never on the query path. A signal waits at most 2 minutes for its verdict, then it counts; a late verdict only shows.
+- Verdicts through chat with a schema, not llmwire's `Decide` (owner's decision).
 - Channel URLs hold credentials: AES-GCM in the database, key from `BACKEND_SECRET_KEY`, never in an API answer or log line.
 - Device = its MAC where the neighbour table is visible (native Linux, host network), else its IP. In the default compose the container sees only the bridge.
 - Stored names (database file, cookie, setting keys) never carry the product's name: a rename would lose data and sessions.

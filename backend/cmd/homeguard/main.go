@@ -18,6 +18,7 @@ import (
 	"github.com/trick77/ship/kit/logging"
 	"github.com/trick77/ship/kit/run"
 	"github.com/trick77/ship/kit/version"
+	"github.com/trick77/toolkit/llmwire"
 
 	"github.com/trick77/homeguard/internal/authn"
 	"github.com/trick77/homeguard/internal/behaviour"
@@ -29,7 +30,9 @@ import (
 	"github.com/trick77/homeguard/internal/httpapi"
 	"github.com/trick77/homeguard/internal/incident"
 	"github.com/trick77/homeguard/internal/lists"
+	"github.com/trick77/homeguard/internal/llm"
 	"github.com/trick77/homeguard/internal/neigh"
+	"github.com/trick77/homeguard/internal/oui"
 	"github.com/trick77/homeguard/internal/querylog"
 	"github.com/trick77/homeguard/internal/rdap"
 	"github.com/trick77/homeguard/internal/store"
@@ -145,7 +148,7 @@ func wire(ctx context.Context, cfg config.Config, st *store.Store, log *slog.Log
 		Upstreams: cfg.Upstreams, Local: cfg.Local, Clients: cfg.Clients, CacheSize: cfg.CacheSize,
 		Matcher: f, Recorder: event.Func(func(e event.Event) { recorder.Record(e) }), Log: log,
 	})
-	// The lists' hosts are looked up through the proxy itself, which needs the filter first.
+	// The hosts of the lists and the models are looked up through the proxy itself, which needs the filter first.
 	t := http.DefaultTransport.(*http.Transport).Clone()
 	t.DialContext = (&net.Dialer{Timeout: 10 * time.Second, Resolver: proxy.Resolver()}).DialContext
 	client.Transport = t
@@ -171,10 +174,16 @@ func wire(ctx context.Context, cfg config.Config, st *store.Store, log *slog.Log
 		return nil, err
 	}
 	registry := &rdap.Client{HTTP: client} // it copies client: only after the transport is set
-	engine = behaviour.New(behaviour.Options{
-		DB: st.DB, Log: log, Device: devices.Resolve, OpenIncident: tracker.OpenBehaviour, Digest: tracker.Digest,
-		Registered: registry.Registered, Local: cfg.Local.Domains,
-	})
+	opt := behaviour.Options{
+		DB: st.DB, Log: log, Device: devices.Resolve, OpenIncident: tracker.OpenBehaviourTx, Digest: tracker.DigestTx,
+		Wake: tracker.Wake, Registered: registry.Registered, Vendor: oui.Vendor, Explained: tracker.SetExplanation,
+		Local: cfg.Local.Domains,
+	}
+	models, err := addModels(&opt, cfg, t)
+	if err != nil {
+		return nil, err
+	}
+	engine = behaviour.New(opt)
 	recorder = event.Multi(queries, tracker, engine)
 
 	if err := manager.Start(ctx, lists.Seed{Lists: cfg.Lists, Allow: cfg.Allow, Block: cfg.Block}); err != nil {
@@ -190,7 +199,50 @@ func wire(ctx context.Context, cfg config.Config, st *store.Store, log *slog.Log
 		handler: httpapi.New(httpapi.Options{
 			Log: log, Dist: web.Dist(), DB: st.DB, Auth: signIn, Filter: f, Lists: manager, Incidents: tracker,
 			Behaviour: engine, Upstreams: cfg.Upstreams, DNS: proxy.Stats, Dropped: queries.Dropped,
-			Version: version.String(), StartedAt: time.Now(),
+			Model: models.State, Version: version.String(), StartedAt: time.Now(),
 		}),
 	}, nil
+}
+
+// addModels gives the engine the models whose keys are set, reached through t. An unknown model is an error, a missing
+// key is not.
+func addModels(o *behaviour.Options, cfg config.Config, t http.RoundTripper) (*llm.Service, error) {
+	conf := llmwire.Config{Logger: o.Log, HTTPClient: &http.Client{
+		Transport: t,
+		// llmwire asks for this: a redirect would take the key to another host.
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}}
+	client, err := llm.FromEnv(cfg.LLMModel, conf)
+	if err != nil {
+		return nil, fmt.Errorf("BACKEND_LLM_MODEL: %w", err)
+	}
+	textClient, err := llm.FromEnv(cfg.LLMTextModel, conf)
+	if err != nil {
+		return nil, fmt.Errorf("BACKEND_LLM_TEXT_MODEL: %w", err)
+	}
+	s := llm.New(llm.Options{
+		DB: o.DB, Log: o.Log, Client: client, Model: cfg.LLMModel, TextClient: textClient, TextModel: cfg.LLMTextModel,
+		DailyCalls: cfg.LLMDailyCalls, DailyTokens: cfg.LLMDailyTokens,
+	})
+	if client != nil {
+		o.Verdict = func(ctx context.Context, in behaviour.VerdictInput) (string, error) {
+			return s.Verdict(ctx, llm.VerdictInput(in))
+		}
+		o.DeviceKind = func(ctx context.Context, in behaviour.KindInput) (string, error) {
+			return s.DeviceKind(ctx, llm.KindInput(in))
+		}
+	}
+	if textClient != nil {
+		o.Explain = func(ctx context.Context, in behaviour.ExplainInput) (string, error) {
+			signals := make([]llm.ExplainSignal, 0, len(in.Signals))
+			for _, sig := range in.Signals {
+				signals = append(signals, llm.ExplainSignal(sig))
+			}
+			return s.Explain(ctx, llm.ExplainInput{Vendor: in.Vendor, DeviceKind: in.DeviceKind, Signals: signals})
+		}
+		o.Summarise = func(ctx context.Context, facts behaviour.SummaryFacts) (string, error) {
+			return s.Summarise(ctx, llm.SummaryFacts(facts))
+		}
+	}
+	return s, nil
 }

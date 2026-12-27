@@ -42,7 +42,7 @@ func (a api) devices(w http.ResponseWriter, r *http.Request) error {
 			muted       sql.NullInt64
 			learned     sql.NullInt64
 		)
-		if err := rows.Scan(&d.ID, &d.Name, &d.MAC, &first, &last, &d.Queries, &d.Blocked, &muted,
+		if err := rows.Scan(&d.ID, &d.Name, &d.MAC, &d.Kind, &first, &last, &d.Queries, &d.Blocked, &muted,
 			&learned, &d.Learning.ActiveDays, &d.OpenIncidents, &d.OpenSignals, &addresses); err != nil {
 			return d, err
 		}
@@ -58,10 +58,10 @@ func (a api) devices(w http.ResponseWriter, r *http.Request) error {
 		}
 		err := json.Unmarshal([]byte(addresses), &d.Addresses)
 		return d, err
-	}, `SELECT d.id, d.name, coalesce(d.mac, ''), d.first_seen, d.last_seen, d.queries, d.blocked, d.muted_until,
-			d.learned_at, d.active_days,
+	}, `SELECT d.id, d.name, coalesce(d.mac, ''), d.kind, d.first_seen, d.last_seen, d.queries, d.blocked,
+			d.muted_until, d.learned_at, d.active_days,
 			(SELECT count(*) FROM incident i WHERE i.device_id = d.id AND i.state = ?1) AS open_incidents,
-			(SELECT count(*) FROM signal s WHERE s.device_id = d.id AND s.state = ?5) AS open_signals,
+			(SELECT count(*) FROM signal s WHERE s.device_id = d.id AND s.state = ?5 AND `+signalCounts+`) AS open_signals,
 			(SELECT json_group_array(ip) FROM
 				(SELECT ip FROM device_addr WHERE device_id = d.id ORDER BY last_seen DESC, ip LIMIT ?2))
 		FROM device d WHERE d.last_seen >= ?3 OR open_incidents > 0 OR open_signals > 0

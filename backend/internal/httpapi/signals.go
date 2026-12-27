@@ -17,6 +17,9 @@ const (
 	maxIncidentSignals = 50
 )
 
+// signalCounts is met by the signals s that are neither waiting for the model's verdict nor damped by it.
+const signalCounts = `s.counted_at IS NOT NULL AND s.damped = 0`
+
 // readSignals returns at most limit signals that match cond, latest first.
 func (a api) readSignals(ctx context.Context, limit int, cond string, args ...any) ([]signalBody, error) {
 	ss, err := selectAll(ctx, a.DB, func(rows *sql.Rows) (signalBody, error) {
@@ -27,12 +30,12 @@ func (a api) readSignals(ctx context.Context, limit int, cond string, args ...an
 			registered  sql.NullInt64
 		)
 		err := rows.Scan(&s.ID, &s.DeviceID, &s.DeviceName, &s.DeviceIP, &s.Kind, &s.Subject, &detail, &s.State,
-			&s.Count, &first, &last, &s.IncidentID, &registered)
+			&s.Count, &first, &last, &s.IncidentID, &s.Verdict, &s.Damped, &registered)
 		s.Reason = behaviour.Reason(s.Kind, s.Subject, detail)
 		s.FirstSeen, s.LastSeen, s.RegisteredAt = fromMillis(first), fromMillis(last), nullTime(registered)
 		return s, err
 	}, `SELECT s.id, s.device_id, d.name, `+deviceIP+`, s.kind, s.subject, s.detail, s.state, s.count, s.first_seen,
-			s.last_seen, s.incident_id, (SELECT registered_at FROM domain_age WHERE domain = s.subject)
+			s.last_seen, s.incident_id, s.verdict, s.damped, (SELECT registered_at FROM domain_age WHERE domain = s.subject)
 		FROM signal s JOIN device d ON d.id = s.device_id
 		WHERE `+cond+` ORDER BY s.last_seen DESC, s.id DESC LIMIT ?`, append(args, limit)...)
 	if err != nil {
@@ -44,6 +47,7 @@ func (a api) readSignals(ctx context.Context, limit int, cond string, args ...an
 type signalsBody struct {
 	Signals []signalBody `json:"signals"` // the latest maxSignals
 	Total   int          `json:"total"`
+	Reasons []string     `json:"reasons"` // why detection is limited, as in the overview
 }
 
 func (a api) signals(w http.ResponseWriter, r *http.Request) error {
@@ -62,7 +66,15 @@ func (a api) signals(w http.ResponseWriter, r *http.Request) error {
 			return fmt.Errorf("count signals: %w", err)
 		}
 	}
-	return ok(w, signalsBody{Signals: ss, Total: total})
+	ls, err := a.Lists.Lists(r.Context())
+	if err != nil {
+		return err
+	}
+	reasons, err := a.reasons(r.Context(), ls)
+	if err != nil {
+		return err
+	}
+	return ok(w, signalsBody{Signals: ss, Total: total, Reasons: reasons})
 }
 
 // signalFilter turns the request's filters into a condition and its arguments.
@@ -135,9 +147,10 @@ func (a api) removeNormal(w http.ResponseWriter, r *http.Request) error {
 }
 
 type behaviourBody struct {
-	Sensitivity *behaviour.Level `json:"sensitivity"`
-	DigestHour  *int             `json:"digestHour"`
-	RDAP        *bool            `json:"rdap"` // a missing one must not switch off
+	Sensitivity   *behaviour.Level `json:"sensitivity"`
+	DigestHour    *int             `json:"digestHour"`
+	RDAP          *bool            `json:"rdap"` // a missing one must not switch off
+	WeeklySummary *bool            `json:"weeklySummary"`
 }
 
 func (a api) behaviour(w http.ResponseWriter, r *http.Request) error {
@@ -145,7 +158,9 @@ func (a api) behaviour(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	return ok(w, behaviourBody{Sensitivity: &s.Sensitivity, DigestHour: &s.DigestHour, RDAP: &s.RDAP})
+	return ok(w, behaviourBody{
+		Sensitivity: &s.Sensitivity, DigestHour: &s.DigestHour, RDAP: &s.RDAP, WeeklySummary: &s.WeeklySummary,
+	})
 }
 
 func (a api) setBehaviour(w http.ResponseWriter, r *http.Request) error {
@@ -153,11 +168,11 @@ func (a api) setBehaviour(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	if b.Sensitivity == nil || b.DigestHour == nil || b.RDAP == nil {
-		return badRequest("sensitivity, digestHour and rdap are required")
+	if b.Sensitivity == nil || b.DigestHour == nil || b.RDAP == nil || b.WeeklySummary == nil {
+		return badRequest("sensitivity, digestHour, rdap and weeklySummary are required")
 	}
 	if err := a.Behaviour.SetSettings(r.Context(), behaviour.Settings{
-		Sensitivity: *b.Sensitivity, DigestHour: *b.DigestHour, RDAP: *b.RDAP,
+		Sensitivity: *b.Sensitivity, DigestHour: *b.DigestHour, RDAP: *b.RDAP, WeeklySummary: *b.WeeklySummary,
 	}); err != nil {
 		return err
 	}
