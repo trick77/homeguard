@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"fmt"
 	"net/http"
-	"time"
 
 	"github.com/trick77/homeguard/internal/store"
 )
@@ -15,22 +14,6 @@ const (
 	maxLookups    = 50
 	maxDeliveries = 100
 )
-
-type incidentBody struct {
-	ID         int64     `json:"id"`
-	DeviceID   int64     `json:"deviceId"`
-	DeviceName string    `json:"deviceName"`
-	DeviceIP   string    `json:"deviceIp"`
-	Indicator  string    `json:"indicator"`
-	ListID     int64     `json:"listId"`
-	ListName   string    `json:"listName"` // "" for a removed list
-	Class      string    `json:"class"`
-	State      string    `json:"state"`
-	Count      int64     `json:"count"`
-	FirstSeen  time.Time `json:"firstSeen"`
-	LastSeen   time.Time `json:"lastSeen"`
-	Muted      bool      `json:"muted"`
-}
 
 // readIncidents returns at most limit incidents that match cond, latest first.
 func (a api) readIncidents(ctx context.Context, limit int, cond string, args ...any) ([]incidentBody, error) {
@@ -80,23 +63,6 @@ func (a api) incidents(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	return ok(w, incidentsBody{Incidents: is})
-}
-
-type lookupEntry struct {
-	TS       time.Time `json:"ts"`
-	Name     string    `json:"name"`
-	Qtype    string    `json:"qtype"`
-	Result   string    `json:"result"`
-	Cached   bool      `json:"cached"`
-	AnswerIP string    `json:"answerIp"`
-}
-
-type deliveryBody struct {
-	Channel  string     `json:"channel"`
-	State    string     `json:"state"`
-	Attempts int        `json:"attempts"`
-	Error    string     `json:"error"`
-	At       *time.Time `json:"at"` // null until it was sent
 }
 
 type incidentDetail struct {

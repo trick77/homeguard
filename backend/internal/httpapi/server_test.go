@@ -37,6 +37,7 @@ type fixture struct {
 	session *http.Cookie
 	log     *bytes.Buffer
 
+	now       time.Time // t0 unless a test moves it
 	dropped   uint64
 	droppedAt time.Time
 	sendErr   error
@@ -51,9 +52,9 @@ func newFixture(t *testing.T) *fixture {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = st.Close() })
-	f := &fixture{t: t, st: st, log: &bytes.Buffer{}}
+	f := &fixture{t: t, st: st, log: &bytes.Buffer{}, now: t0}
 	log := slog.New(slog.NewTextHandler(f.log, &slog.HandlerOptions{Level: slog.LevelDebug}))
-	now := func() time.Time { return t0 }
+	now := func() time.Time { return f.now }
 	f.filter = filter.New(filter.Options{
 		Dir: t.TempDir(), Refresh: time.Hour, Client: http.DefaultClient, Log: slog.New(slog.DiscardHandler),
 		OnUpdate: func(s filter.ListState) { f.lists.Updated(s) },

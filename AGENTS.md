@@ -8,6 +8,7 @@ Filtering DNS proxy for a home network. Go backend (`backend/`), React UI (`ui/`
 - Fresh clone: `make hooks` before the first push (no Makefile: `go run github.com/trick77/ship@master hooks`; check, conform and init install it too); without the pre-push hook a push skips the gate.
 - Env vars: `BACKEND_*`, never the project name.
 - No README on purpose.
+- Database: read `docs/schema.md` first (generated from the migrations and every `model.go`; its header has the command).
 - Never name comparable software (other DNS filters) in code, docs, UI or commits. Resolvers, blocklists and routers may be named.
 - Every API route but `auth/*` and the probes sits behind the sign-in (`authn.Guard`); a new route goes inside it.
 

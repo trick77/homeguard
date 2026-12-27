@@ -21,19 +21,6 @@ const (
 // deviceIP is the address device d was last seen under.
 const deviceIP = `coalesce((SELECT ip FROM device_addr WHERE device_id = d.id ORDER BY last_seen DESC, ip LIMIT 1), '')`
 
-type deviceBody struct {
-	ID            int64      `json:"id"`
-	Name          string     `json:"name"`
-	MAC           string     `json:"mac"` // "" for unknown
-	Addresses     []string   `json:"addresses"`
-	FirstSeen     time.Time  `json:"firstSeen"`
-	LastSeen      time.Time  `json:"lastSeen"`
-	Queries       int64      `json:"queries"`
-	Blocked       int64      `json:"blocked"`
-	OpenIncidents int        `json:"openIncidents"`
-	MutedUntil    *time.Time `json:"mutedUntil"` // null unless in the future
-}
-
 type devicesBody struct {
 	Devices []deviceBody `json:"devices"`
 }

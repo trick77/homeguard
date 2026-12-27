@@ -86,7 +86,7 @@ func (l *Log) Dropped() (total uint64, last time.Time) {
 func (l *Log) drop(n int) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	l.dropped += uint64(n)
+	l.dropped += uint64(max(n, 0))
 	l.lastDropped = time.Now()
 }
 

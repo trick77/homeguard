@@ -45,7 +45,10 @@ type Options struct {
 	Now       func() time.Time // nil for time.Now
 }
 
-type api struct{ Options }
+type api struct {
+	Options
+	topLists *topLists
+}
 
 // New returns the server's root handler. The access log is outermost, so a panic's line and its 500 carry the
 // request id; the security headers sit outside Recover, so a 500 keeps them too.
@@ -57,7 +60,7 @@ func New(o Options) http.Handler {
 	httpx.Health(mux, o.Log)
 	o.Auth.Routes(mux)
 	// One guard around all of them: a new route cannot be forgotten outside it.
-	mux.Handle("/api/v1/", o.Auth.Guard(api{o}.routes()))
+	mux.Handle("/api/v1/", o.Auth.Guard(api{o, &topLists{}}.routes()))
 	mux.Handle("/", web.Handler(o.Dist))
 	return httpx.Chain(mux,
 		// The UI polls: at info that alone would fill the log.

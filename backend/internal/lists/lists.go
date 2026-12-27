@@ -105,23 +105,12 @@ func (m *Manager) Start(ctx context.Context, seed Seed) error {
 	return m.Reload(ctx)
 }
 
-type row struct {
-	id        int64
-	catalogID sql.NullString
-	url       string
-	class     filter.Class
-	enabled   bool
-	rules     int
-	updated   sql.NullInt64
-	err       string
-}
-
 type querier interface {
 	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
 }
 
 func readRows(ctx context.Context, db querier) ([]row, error) {
-	rows, err := db.QueryContext(ctx, `SELECT id, catalog_id, url, class, enabled, rules, updated_at, error
+	rows, err := db.QueryContext(ctx, `SELECT id, coalesce(catalog_id, ''), url, class, enabled, rules, updated_at, error
 		FROM list ORDER BY id`)
 	if err != nil {
 		return nil, fmt.Errorf("read lists: %w", err)
@@ -155,9 +144,9 @@ func syncCatalogue(ctx context.Context, tx *sql.Tx, entries []catalog.Entry) err
 	known := make(map[string]row) // by catalogue id
 	own := make(map[string]row)   // by URL
 	for _, r := range rows {
-		e, ok := listed[r.catalogID.String]
+		e, ok := listed[r.catalogID]
 		switch {
-		case !r.catalogID.Valid:
+		case r.catalogID == "":
 			own[r.url] = r
 		case !ok && r.enabled:
 			_, err = tx.ExecContext(ctx, `UPDATE list SET catalog_id = NULL WHERE id = ?`, r.id)
@@ -276,15 +265,15 @@ func (m *Manager) Lists(ctx context.Context) ([]List, error) {
 	order := make(map[int64]int, len(rows))
 	for _, r := range rows {
 		l := List{ID: r.id, URL: display(r.url), Class: r.class, Enabled: r.enabled, Rules: r.rules, Error: r.err}
-		if r.updated.Valid {
-			l.UpdatedAt = time.UnixMilli(r.updated.Int64)
+		if r.updated != nil {
+			l.UpdatedAt = time.UnixMilli(*r.updated)
 		}
 		if s, ok := live[r.id]; ok && r.enabled {
 			l.Rules, l.UpdatedAt, l.Error = s.Rules, s.UpdatedAt, s.Error
 		}
 		l.Name = l.URL
 		order[r.id] = len(entries)
-		if i := slices.IndexFunc(entries, func(e catalog.Entry) bool { return e.ID == r.catalogID.String }); i >= 0 {
+		if i := slices.IndexFunc(entries, func(e catalog.Entry) bool { return e.ID == r.catalogID }); i >= 0 {
 			e := entries[i]
 			l.CatalogID, l.Name, l.Description, l.Recommended = e.ID, e.Name, e.Description, e.Recommended
 			order[r.id] = i
@@ -356,11 +345,13 @@ func (m *Manager) Add(ctx context.Context, rawURL string, class filter.Class) (L
 	return ls[i], nil
 }
 
-// Remove deletes one of the user's own lists.
+// Remove deletes one of the user's own lists and its stored copy.
 func (m *Manager) Remove(ctx context.Context, id int64) error {
-	return m.change(ctx, "remove list", func(ctx context.Context, tx *sql.Tx) error {
+	var rawURL string
+	err := m.change(ctx, "remove list", func(ctx context.Context, tx *sql.Tx) error {
 		var catalogued bool
-		err := tx.QueryRowContext(ctx, `SELECT catalog_id IS NOT NULL FROM list WHERE id = ?`, id).Scan(&catalogued)
+		err := tx.QueryRowContext(ctx, `SELECT catalog_id IS NOT NULL, url FROM list WHERE id = ?`, id).
+			Scan(&catalogued, &rawURL)
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrNotFound
 		}
@@ -373,6 +364,11 @@ func (m *Manager) Remove(ctx context.Context, id int64) error {
 		_, err = tx.ExecContext(ctx, `DELETE FROM list WHERE id = ?`, id)
 		return err
 	})
+	if err != nil {
+		return err
+	}
+	m.opt.Filter.Forget(rawURL)
+	return nil
 }
 
 // Rules returns the user's own domains, sorted.

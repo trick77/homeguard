@@ -26,16 +26,6 @@ const (
 	maxErrorText = 300 // runes of a service's answer worth keeping
 )
 
-// delivery is one message to one channel.
-type delivery struct {
-	id, channelID int64
-	kind          string
-	title, body   string
-	attempts      int
-	created       int64 // unix ms; with id and channelID it names the row, as ids alone are reused
-	enc           []byte
-}
-
 // outcome is what became of a delivery's send.
 type outcome struct {
 	d   delivery
@@ -145,7 +135,7 @@ func (t *Tracker) saveOutcome(ctx context.Context) error {
 	err := t.tx(ctx, "save delivery", func(tx *sql.Tx) error {
 		var err error
 		if o.err == nil {
-			_, err = tx.ExecContext(ctx, `UPDATE delivery SET state = ?, sent_at = ?, error = ''
+			_, err = tx.ExecContext(ctx, `UPDATE delivery SET state = ?, attempts = attempts + 1, sent_at = ?, error = ''
 				WHERE id = ? AND channel_id = ? AND created_at = ?`,
 				store.DeliverySent, at, d.id, d.channelID, d.created)
 		} else {

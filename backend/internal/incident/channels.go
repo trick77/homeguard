@@ -27,17 +27,6 @@ var (
 	ErrNameTaken = errors.New("a channel of this name exists")
 )
 
-// Channel is one place notifications go to. Its URL holds credentials and never leaves the package.
-type Channel struct {
-	ID         int64
-	Name       string
-	Service    string // the URL's scheme, "" when the URL cannot be decrypted
-	Enabled    bool
-	LastResult string // "ok", "failed", or "" before the first message
-	LastError  string
-	LastAt     time.Time // zero before the first message
-}
-
 // Channels returns all channels by name. One whose URL cannot be decrypted is listed too, so it can be deleted.
 func (t *Tracker) Channels(ctx context.Context) ([]Channel, error) {
 	rows, err := t.opt.DB.QueryContext(ctx,

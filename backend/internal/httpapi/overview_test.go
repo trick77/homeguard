@@ -155,3 +155,34 @@ func TestOverview_numbers(t *testing.T) {
 		t.Errorf("version %q, started %v", b.Version, b.StartedAt)
 	}
 }
+
+// The top lists scan a day of the query log, so they are read once a minute; the rest is live.
+func TestOverview_keepsTheTopListsAMinute(t *testing.T) {
+	f := signedIn(t)
+	f.household()
+	want := func(devices, blocked int64) {
+		t.Helper()
+		b := get[overviewBody](f, "overview")
+		if len(b.TopDevices) != 1 || b.TopDevices[0].Queries != devices ||
+			len(b.TopBlocked) != 1 || b.TopBlocked[0].Count != blocked {
+			t.Errorf("top lists = %+v, %+v, want %d queries, %d blocked", b.TopDevices, b.TopBlocked, devices, blocked)
+		}
+	}
+	block := func() { f.query(time.Minute, 1, "ads.example", "ad_blocked", "ads.example", 1) }
+	block()
+	want(1, 1)
+
+	block()
+	f.now = t0.Add(topsFor - time.Millisecond)
+	want(1, 1)
+	f.call("POST", "incidents/1/resolve", "", 204)
+	if b := get[overviewBody](f, "overview"); len(b.OpenIncidents) != 0 {
+		t.Errorf("open incidents = %+v, want the live ones", b.OpenIncidents)
+	}
+
+	f.now = t0.Add(topsFor)
+	want(2, 2)
+	block()
+	f.now = t0.Add(-time.Hour) // set back
+	want(3, 3)
+}
