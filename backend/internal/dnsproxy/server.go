@@ -103,7 +103,7 @@ func New(o Options) *Server {
 	return s
 }
 
-// SetPause: until that time nothing is blocked; the zero time ends a pause.
+// SetPause lets everything through until that time; the zero time ends a pause.
 func (s *Server) SetPause(until time.Time) { s.pausedUntil.Store(&until) }
 
 func (s *Server) paused() bool { return s.opt.Now().Before(*s.pausedUntil.Load()) }
