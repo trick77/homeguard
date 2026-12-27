@@ -8,7 +8,7 @@ export interface AuthState {
 }
 
 export interface Check {
-  id: "names" | "lists" | "upstream";
+  id: "names" | "lists" | "upstream" | "behaviour";
   state: "ok" | "warn" | "bad";
   text: string;
 }
@@ -49,7 +49,7 @@ export interface Upstream {
 }
 
 export interface Overview {
-  state: "calm" | "degraded" | "alarm";
+  state: "calm" | "degraded" | "notice" | "alarm";
   checks: Check[];
   /** Why detection is limited, in the alarm state too. */
   reasons: string[];
@@ -58,6 +58,12 @@ export interface Overview {
   openIncidentCount: number;
   /** Devices with an open incident. */
   openDeviceCount: number;
+  openSignalCount: number;
+  /** Devices with an open signal. */
+  signalDeviceCount: number;
+  latestSignal: Signal | null;
+  learningDevices: number;
+  watchedDevices: number;
   /** 24, oldest first. */
   hours: HourCounts[];
   totals: Totals;
@@ -73,6 +79,8 @@ export interface Overview {
 
 export interface Incident {
   id: number;
+  /** behaviour: several signals on one device, no list behind it. */
+  kind: "list" | "behaviour";
   deviceId: number;
   deviceName: string;
   deviceIp: string;
@@ -114,8 +122,69 @@ export interface Delivery {
 }
 
 export interface IncidentDetail extends Incident {
+  /** Empty for kind behaviour. */
   lookups: IncidentLookup[];
+  /** Empty for kind list. */
+  signals: Signal[];
   deliveries: Delivery[];
+}
+
+export type SignalKind =
+  | "new_destination"
+  | "beacon"
+  | "nx_burst"
+  | "lookup_data"
+  | "young_destination";
+
+export type SignalState =
+  "open" | "dismissed" | "normal" | "escalated" | "expired";
+
+export interface Signal {
+  id: number;
+  deviceId: number;
+  deviceName: string;
+  deviceIp: string;
+  kind: SignalKind;
+  /** The domain; "" for nx_burst. */
+  subject: string;
+  /** A sentence for the owner. */
+  reason: string;
+  state: SignalState;
+  count: number;
+  firstSeen: string;
+  lastSeen: string;
+  /** Of the incident it was escalated to. */
+  incidentId: number | null;
+  /** When the domain was registered, if that was looked up. */
+  registeredAt: string | null;
+}
+
+export type SignalFilter = "open" | "closed" | "all";
+
+export interface SignalPage {
+  signals: Signal[];
+  /** Of the filter. */
+  total: number;
+}
+
+/** What the owner marked as normal for a device. */
+export interface Normal {
+  id: number;
+  deviceId: number;
+  deviceName: string;
+  deviceIp: string;
+  kind: SignalKind;
+  /** The domain; "" for nx_burst. */
+  subject: string;
+  createdAt: string;
+}
+
+export interface BehaviourSettings {
+  sensitivity: "low" | "normal" | "high";
+  /** 0 to 23. */
+  digestHour: number;
+  /** Look up when a suspicious domain was registered. */
+  rdap: boolean;
 }
 
 export interface Query {
@@ -152,12 +221,23 @@ export interface Device {
   id: number;
   name: string;
   mac: string;
+  /** Of the MAC; "" when unknown. */
+  vendor: string;
+  /** The device made its MAC up, so it has no vendor. */
+  randomMac: boolean;
   addresses: string[];
   firstSeen: string;
   lastSeen: string;
   queries: number;
   blocked: number;
   openIncidents: number;
+  openSignals: number;
+  learning: {
+    state: "learning" | "watching";
+    /** Days on which it asked for something. */
+    activeDays: number;
+    learnedAt: string | null;
+  };
   mutedUntil: string | null;
 }
 
@@ -314,6 +394,42 @@ export const resolveIncident = (id: number) =>
 
 export const allowIncident = (id: number) =>
   request<void>(`incidents/${id}/allow`, { method: "POST" });
+
+export const getSignals = (
+  state: SignalFilter,
+  signal?: AbortSignal,
+  device?: number,
+) => request<SignalPage>(`signals${query({ state, device })}`, { signal });
+
+/** Closes this one only: the same behaviour raises a new one. */
+export const dismissSignal = (id: number) =>
+  request<void>(`signals/${id}/dismiss`, { method: "POST" });
+
+/** Closes it and keeps the same behaviour of its device from raising another. */
+export const markSignalNormal = (id: number) =>
+  request<void>(`signals/${id}/normal`, { method: "POST" });
+
+export const getNormals = (signal?: AbortSignal) =>
+  request<{ normals: Normal[] }>("normals", { signal }).then(
+    (body) => body.normals,
+  );
+
+export const removeNormal = (id: number) =>
+  request<void>(`normals/${id}`, { method: "DELETE" });
+
+export const getBehaviour = (signal?: AbortSignal) =>
+  request<BehaviourSettings>("behaviour", { signal });
+
+/** Answers the stored settings. */
+export const setBehaviour = ({
+  sensitivity,
+  digestHour,
+  rdap,
+}: BehaviourSettings) =>
+  request<BehaviourSettings>("behaviour", {
+    method: "PUT",
+    body: { sensitivity, digestHour, rdap },
+  });
 
 export const getQueries = (
   { before, result, device, q }: QueryFilter = {},

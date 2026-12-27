@@ -4,11 +4,11 @@ import {
   errorMessage,
   getAuthState,
   getIncidents,
+  getSignals,
   setOnUnauthorized,
   signOut,
 } from "./api";
 import { Devices } from "./Devices";
-import { formatInteger } from "./format";
 import { Incidents } from "./Incidents";
 import { Lists } from "./Lists";
 import { Overview } from "./Overview";
@@ -16,13 +16,22 @@ import { Queries } from "./Queries";
 import { Link, type Path, paths, usePath } from "./router";
 import { Settings } from "./Settings";
 import { SetPassword, SignIn } from "./SignIn";
-import { Button, ErrorBox, useIncidentsChanged, usePoll } from "./ui";
+import { Signals } from "./Signals";
+import {
+  Button,
+  ErrorBox,
+  OpenBadge,
+  useIncidentsChanged,
+  usePoll,
+  useSignalsChanged,
+} from "./ui";
 
 const pollEvery = 5_000;
 
 const views: Record<Path, { title: string; View: ComponentType }> = {
   "/": { title: "Overview", View: Overview },
   "/incidents": { title: "Incidents", View: Incidents },
+  "/signals": { title: "Signals", View: Signals },
   "/queries": { title: "Queries", View: Queries },
   "/devices": { title: "Devices", View: Devices },
   "/lists": { title: "Lists", View: Lists },
@@ -73,11 +82,16 @@ function View() {
 }
 
 function TopBar({ onSignedOut }: { onSignedOut: () => void }) {
-  const { data: open, reload } = usePoll(
+  const incidents = usePoll(
     async (signal) => (await getIncidents("open", signal)).total,
     pollEvery,
   );
-  useIncidentsChanged(reload);
+  useIncidentsChanged(incidents.reload);
+  const signals = usePoll(
+    async (signal) => (await getSignals("open", signal)).total,
+    pollEvery,
+  );
+  useSignalsChanged(signals.reload);
   const [problem, setProblem] = useState<string>();
 
   async function leave() {
@@ -97,10 +111,9 @@ function TopBar({ onSignedOut }: { onSignedOut: () => void }) {
           {paths.map((path) => (
             <Link key={path} to={path}>
               {views[path].title}{" "}
-              {path === "/incidents" && !!open && (
-                <span className="badge">
-                  {formatInteger(open)} <span className="sr-only">open</span>
-                </span>
+              {path === "/incidents" && <OpenBadge count={incidents.data} />}
+              {path === "/signals" && (
+                <OpenBadge count={signals.data} variant="warn" />
               )}
             </Link>
           ))}

@@ -11,6 +11,7 @@ import { Incidents } from "./Incidents";
 
 const incident = (change: Partial<Incident> = {}): Incident => ({
   id: 7,
+  kind: "list",
   deviceId: 4,
   deviceName: "garden-camera",
   deviceIp: "192.168.1.52",

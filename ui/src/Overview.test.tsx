@@ -9,6 +9,7 @@ const day = 24 * 60;
 
 const incident = (change: Partial<Incident> = {}): Incident => ({
   id: 7,
+  kind: "list",
   deviceId: 1,
   deviceName: "garden-camera",
   deviceIp: "192.168.1.52",
@@ -34,6 +35,11 @@ const calm: OverviewData = {
   openIncidents: [],
   openIncidentCount: 0,
   openDeviceCount: 0,
+  openSignalCount: 0,
+  signalDeviceCount: 0,
+  latestSignal: null,
+  learningDevices: 0,
+  watchedDevices: 2,
   hours: Array.from({ length: 24 }, (_, index) => ({
     hour: new Date(2026, 11, 27, index).toISOString(),
     allowed: 100,
