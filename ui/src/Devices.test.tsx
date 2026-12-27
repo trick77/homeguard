@@ -13,6 +13,10 @@ const device = (change: Partial<Device>): Device => ({
   queries: 3_051,
   blocked: 214,
   openIncidents: 0,
+  openSignals: 0,
+  vendor: "",
+  randomMac: false,
+  learning: { state: "watching", activeDays: 7, learnedAt: null },
   mutedUntil: null,
   ...change,
 });

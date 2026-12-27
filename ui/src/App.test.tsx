@@ -9,9 +9,11 @@ import {
 
 import type { Incident } from "./api";
 import { App } from "./App";
+import { announceSignalsChanged } from "./ui";
 
 const incident: Incident = {
   id: 7,
+  kind: "list",
   deviceId: 1,
   deviceName: "garden-camera",
   deviceIp: "192.168.1.52",
@@ -34,6 +36,7 @@ function stubBackend(start: { setup: boolean; signedIn: boolean }) {
     logoutFails: false,
     password: "correct horse",
     open: 0,
+    openSignals: 0,
     calls: [] as string[],
   };
   const none = () => new Response(null, { status: 204 });
@@ -68,8 +71,17 @@ function stubBackend(start: { setup: boolean; signedIn: boolean }) {
                 total: backend.open,
               })
             : fail(401);
+        case "GET signals?state=open":
+          return signedIn
+            ? Response.json({ signals: [], total: backend.openSignals })
+            : fail(401);
         case "GET incidents/7":
-          return Response.json({ ...incident, lookups: [], deliveries: [] });
+          return Response.json({
+            ...incident,
+            lookups: [],
+            signals: [],
+            deliveries: [],
+          });
         case "POST incidents/7/resolve":
           backend.open--;
           return none();
@@ -150,6 +162,7 @@ test("a 401 from a data call returns to sign-in", async () => {
     "GET auth/state",
     "GET incidents?state=open",
     "GET overview",
+    "GET signals?state=open",
   ]);
   backend.signedIn = false;
   // Hold the app's own look at the session back, so the 401 brings the news.
@@ -173,7 +186,14 @@ test("the menu changes the view and the path", async () => {
   expect(
     screen.getByRole("heading", { level: 1, name: "Overview" }),
   ).toBeInTheDocument();
-  for (const name of ["Incidents", "Queries", "Devices", "Lists", "Settings"]) {
+  for (const name of [
+    "Incidents",
+    "Signals",
+    "Queries",
+    "Devices",
+    "Lists",
+    "Settings",
+  ]) {
     fireEvent.click(nav.getByRole("link", { name }));
     expect(screen.getByRole("heading", { level: 1, name })).toBeInTheDocument();
     expect(window.location.pathname).toBe(`/${name.toLowerCase()}`);
@@ -209,6 +229,30 @@ test("the badge follows an incident action at once", async () => {
   await settle();
   expect(screen.getByText("No open incidents.")).toBeInTheDocument();
   expect(screen.getByRole("link", { name: "Incidents" })).toBeInTheDocument();
+});
+
+test("the signals badge is ochre, follows a change at once and goes at 0", async () => {
+  vi.useFakeTimers(); // no time passes, so no poll can bring the new count
+  const backend = stubBackend({ setup: true, signedIn: true });
+  backend.open = 1;
+  backend.openSignals = 3;
+  render(<App />);
+  const settle = async () => {
+    for (let i = 0; i < 5; i++) await act(() => vi.advanceTimersByTimeAsync(0));
+  };
+  await settle();
+  const link = screen.getByRole("link", { name: "Signals 3 open" });
+  expect(within(link).getByText("3")).toHaveClass("badge", "warn");
+  expect(
+    within(screen.getByRole("link", { name: "Incidents 1 open" })).getByText(
+      "1",
+    ),
+  ).not.toHaveClass("warn");
+  backend.openSignals = 0;
+  act(() => announceSignalsChanged());
+  await settle();
+  expect(link).toHaveAccessibleName("Signals");
+  expect(link.querySelector(".badge")).toBeNull();
 });
 
 test("keeps trying while the backend is away", async () => {

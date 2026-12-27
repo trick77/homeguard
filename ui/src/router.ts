@@ -8,6 +8,7 @@ import {
 export const paths = [
   "/",
   "/incidents",
+  "/signals",
   "/queries",
   "/devices",
   "/lists",

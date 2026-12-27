@@ -105,6 +105,8 @@ function headline(data: OverviewData): {
         sub: data.reasons.map(asSentence).join(" "),
         state: "warn",
       };
+    case "notice":
+      return { title: "Something looks unusual.", state: "warn" };
     case "alarm":
       return { ...alarm(data), state: "bad" };
   }

@@ -1,15 +1,20 @@
 import { act, fireEvent, render, screen } from "@testing-library/react";
 
 import {
+  announceIncidentsChanged,
+  announceSignalsChanged,
   Button,
   Empty,
+  OpenBadge,
   PageHead,
   Panel,
   Pill,
   Section,
   Seg,
   Switch,
+  useIncidentsChanged,
   usePoll,
+  useSignalsChanged,
 } from "./ui";
 
 test("head, section and panel name their content", () => {
@@ -69,6 +74,38 @@ test("controls report the new value", () => {
     "type",
     "button",
   );
+});
+
+test("a signal change reaches its listeners alone, until they unmount", () => {
+  const signals = vi.fn();
+  const incidents = vi.fn();
+  function Probe() {
+    useSignalsChanged(signals);
+    useIncidentsChanged(incidents);
+    return null;
+  }
+  const { unmount } = render(<Probe />);
+  announceSignalsChanged();
+  expect(signals).toHaveBeenCalledTimes(1);
+  expect(incidents).not.toHaveBeenCalled();
+  announceIncidentsChanged();
+  expect(incidents).toHaveBeenCalledTimes(1);
+  expect(signals).toHaveBeenCalledTimes(1);
+  unmount();
+  announceSignalsChanged();
+  expect(signals).toHaveBeenCalledTimes(1);
+});
+
+test("the open badge shows a count and nothing for none", () => {
+  const { container, rerender } = render(
+    <OpenBadge count={1_200} variant="warn" />,
+  );
+  expect(container.firstChild).toHaveClass("badge", "warn");
+  expect(container).toHaveTextContent(/^1.?200 open$/);
+  rerender(<OpenBadge count={0} />);
+  expect(container).toBeEmptyDOMElement();
+  rerender(<OpenBadge count={undefined} />);
+  expect(container).toBeEmptyDOMElement();
 });
 
 describe("usePoll", () => {

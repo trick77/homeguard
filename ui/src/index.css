@@ -254,6 +254,10 @@ body {
     line-height: 1;
     font-variant-numeric: tabular-nums;
   }
+  .badge.warn {
+    background: var(--color-ochre);
+    color: var(--color-bg);
+  }
   .page {
     max-width: 1440px;
     margin: 0 auto;

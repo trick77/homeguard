@@ -9,6 +9,7 @@ import {
 } from "react";
 
 import { errorMessage } from "./api";
+import { formatInteger } from "./format";
 
 export type State = "ok" | "warn" | "bad";
 
@@ -256,10 +257,42 @@ export function announceIncidentsChanged(): void {
 
 /** Calls onChange, which has to stay the same function, on every such change. */
 export function useIncidentsChanged(onChange: () => void): void {
+  useWindowEvent(incidentsChanged, onChange);
+}
+
+const signalsChanged = "signals-changed";
+
+/** Says that an action changed a signal, for whatever else counts them. */
+export function announceSignalsChanged(): void {
+  window.dispatchEvent(new Event(signalsChanged));
+}
+
+/** Calls onChange, which has to stay the same function, on every such change. */
+export function useSignalsChanged(onChange: () => void): void {
+  useWindowEvent(signalsChanged, onChange);
+}
+
+function useWindowEvent(name: string, onEvent: () => void): void {
   useEffect(() => {
-    window.addEventListener(incidentsChanged, onChange);
-    return () => window.removeEventListener(incidentsChanged, onChange);
-  }, [onChange]);
+    window.addEventListener(name, onEvent);
+    return () => window.removeEventListener(name, onEvent);
+  }, [name, onEvent]);
+}
+
+/** How many are open; nothing for none. Red is for incidents only. */
+export function OpenBadge({
+  count,
+  variant = "bad",
+}: {
+  count: number | undefined;
+  variant?: "bad" | "warn";
+}) {
+  if (!count) return null;
+  return (
+    <span className={classes("badge", variant === "warn" && "warn")}>
+      {formatInteger(count)} <span className="sr-only">open</span>
+    </span>
+  );
 }
 
 export function TextField({

@@ -49,6 +49,12 @@ test("an unknown path is the overview", () => {
   expect(screen.getByRole("status")).toHaveTextContent(/^\/$/);
 });
 
+test("signals is a path of its own", () => {
+  render(<Probe />);
+  act(() => navigate("/signals"));
+  expect(screen.getByRole("status")).toHaveTextContent("/signals");
+});
+
 test("the same path adds no history entry", () => {
   render(<Probe />);
   act(() => navigate("/lists"));
