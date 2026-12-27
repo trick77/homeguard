@@ -1,0 +1,80 @@
+// Package event is the neutral contract between the DNS proxy, which reports
+// answered queries, and the packages that consume them (query log, incident
+// tracker), so that none of them has to import another.
+package event
+
+import (
+	"net/netip"
+	"time"
+)
+
+// Result says what became of a query. The values are strings because they
+// leave the process, where a number would lose its meaning.
+type Result string
+
+const (
+	// Allowed is a query no rule stopped.
+	Allowed Result = "allowed"
+	// AdBlocked is a query stopped as a nuisance.
+	AdBlocked Result = "ad_blocked"
+	// ThreatBlocked is kept apart from AdBlocked because it points at a
+	// client that may need attention.
+	ThreatBlocked Result = "threat_blocked"
+)
+
+// Event describes one answered query.
+type Event struct {
+	Time time.Time
+	// Client is the asking address, unmapped and without a zone, so that one
+	// client always compares equal to itself.
+	Client netip.Addr
+	// Name is normalized: lower case, no trailing dot.
+	Name   string
+	Qtype  uint16
+	Result Result
+	// Cached is set when the upstream's answer came from the cache. It is a
+	// trait and not a Result: a cached answer can be allowed or blocked.
+	Cached bool
+	Rcode  int
+	// ListID is the list that decided, 0 for none or a configured rule.
+	ListID int64
+	// Rule is the domain of the rule that decided, "" for none.
+	Rule string
+	// Answer is the first address in the answer, the zero Addr for none.
+	Answer   netip.Addr
+	Duration time.Duration
+}
+
+// Recorder takes events. Record must never block: it is called on the DNS
+// path, where waiting delays the client's answer. It may be called from
+// several goroutines at once.
+type Recorder interface {
+	Record(Event)
+}
+
+// Func adapts a function to a Recorder.
+type Func func(Event)
+
+// Record calls f.
+func (f Func) Record(e Event) { f(e) }
+
+type multi []Recorder
+
+func (m multi) Record(e Event) {
+	for _, r := range m {
+		r.Record(e)
+	}
+}
+
+// Multi hands every event to each recorder in order. Nil entries are skipped,
+// so a caller can pass a recorder that is switched off.
+func Multi(rs ...Recorder) Recorder {
+	// Copied, so that a caller reusing its slice cannot change the fan-out.
+	m := make(multi, 0, len(rs))
+	for _, r := range rs {
+		if r != nil {
+			m = append(m, r)
+		}
+	}
+	return m
+}
