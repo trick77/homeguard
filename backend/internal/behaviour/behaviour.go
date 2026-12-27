@@ -68,7 +68,7 @@ type Engine struct {
 	opt        Options
 	ch         chan event.Event
 	grace      time.Duration
-	candidates chan signal   // new signals whose domain's age is to be found out
+	candidates chan string   // domains whose age is to be found out, each once, see waiting
 	rearm      chan struct{} // tells the digest loop that the hour changed
 	// notifying is held, one at a time, by whoever turns signals into a message: a signal goes either into an
 	// incident or into a digest. Taken only by the background loops, before mu.
@@ -82,7 +82,8 @@ type Engine struct {
 	// from Options: Device may call Forget.
 	mu       sync.Mutex
 	devices  map[int64]*profile
-	settings *Settings // nil until read
+	settings *Settings           // nil until read
+	waiting  map[string]struct{} // what is in candidates
 
 	dropMu      sync.Mutex // never held over anything slow, Record takes it
 	dropped     recent
@@ -109,7 +110,7 @@ func New(o Options) *Engine {
 	o.Local = local
 	return &Engine{
 		opt: o, ch: make(chan event.Event, o.Buffer), grace: shutdownGrace,
-		candidates: make(chan signal, candidateBuffer), rearm: make(chan struct{}, 1),
+		candidates: make(chan string, candidateBuffer), waiting: map[string]struct{}{}, rearm: make(chan struct{}, 1),
 		notifying: make(chan struct{}, 1), devices: map[int64]*profile{}, dropped: recent{start: time.Now()},
 	}
 }

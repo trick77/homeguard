@@ -244,6 +244,7 @@ Checks:
 
 Go types:
 
+- `behaviour.logPlace` (internal/behaviour): logPlace is a place in the query log, read in the order of time.
 - `httpapi.lookupEntry` (internal/httpapi): lookupEntry is a query that belongs to an incident.
 - `httpapi.queryBody` (internal/httpapi): queryBody is one entry of the query log.
 

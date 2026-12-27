@@ -8,6 +8,7 @@ import {
 
 import type { Incident, IncidentDetail } from "./api";
 import { Incidents } from "./Incidents";
+import { useSignalsChanged } from "./ui";
 
 const incident = (change: Partial<Incident> = {}): Incident => ({
   id: 7,
@@ -68,6 +69,11 @@ function stubBackend(incidents: Incident[]) {
             lookups,
             signals,
           });
+        case "POST signals/1/normal":
+          backend.signals = signals.map((s) =>
+            s.id === 1 ? { ...s, state: "normal" } : s,
+          );
+          return new Response(null, { status: 204 });
         case "POST incidents/7/resolve":
         case "POST incidents/7/allow":
           return change({ state: "resolved" });
@@ -216,7 +222,8 @@ test("the actions come first in the detail, the lookups last", async () => {
   expect(notifications!.compareDocumentPosition(lookups!) & after).toBeTruthy();
 });
 
-test("a behaviour incident shows its signals, no name and no lookups", async () => {
+/** An incident with two signals. */
+function stubBehaviour() {
   const backend = stubBackend([
     incident({
       kind: "behaviour",
@@ -252,6 +259,38 @@ test("a behaviour incident shows its signals, no name and no lookups", async () 
       reason: "Asked for 60 names that do not exist.",
     },
   ];
+  return backend;
+}
+
+test("a signal of an incident can be marked as normal", async () => {
+  const backend = stubBehaviour();
+  const announced = vi.fn();
+  function Counter() {
+    useSignalsChanged(announced);
+    return null;
+  }
+  render(
+    <>
+      <Incidents />
+      <Counter />
+    </>,
+  );
+  await press("Details");
+  await press(
+    "This is normal for this device: Regular contact, telemetry.invalid on garden-camera",
+  );
+  expect(await screen.findByText("marked normal")).toBeInTheDocument();
+  expect(announced).toHaveBeenCalledTimes(1);
+  expect(backend.calls).toContain("POST signals/1/normal");
+  const [beacon, burst] = screen.getAllByRole("listitem");
+  expect(within(beacon!).queryByRole("button")).not.toBeInTheDocument();
+  expect(within(burst!).getByRole("button")).toHaveTextContent(
+    "This is normal for this device",
+  );
+});
+
+test("a behaviour incident shows its signals, no name and no lookups", async () => {
+  stubBehaviour();
   render(<Incidents />);
   const row = within(await screen.findByRole("row", { name: /garden-camera/ }));
   expect(row.getByText("Unusual behaviour")).toBeInTheDocument();

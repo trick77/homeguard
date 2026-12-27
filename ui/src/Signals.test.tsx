@@ -172,7 +172,9 @@ test("the filter asks for its signals, closed ones say how they ended", async ()
   ] as const) {
     const row = within(screen.getByRole("row", { name: RegExp(`^${device}`) }));
     expect(row.getByText(state)).toHaveClass("muted");
-    expect(row.queryByRole("button")).not.toBeInTheDocument();
+    expect(row.queryAllByRole("button").map((b) => b.textContent)).toEqual(
+      state === "escalated" ? ["This is normal for this device"] : [],
+    );
   }
   expect(screen.getByRole("link", { name: "Show incident" })).toHaveAttribute(
     "href",
@@ -262,6 +264,21 @@ test.each([
   expect(await screen.findByText("No open signals.")).toBeInTheDocument();
   expect(backend.calls.filter((c) => c.startsWith("POST"))).toEqual([call]);
   expect(announced).toHaveBeenCalledTimes(1);
+});
+
+test("a false alarm that became an incident can be marked as normal", async () => {
+  const backend = stubBackend([signal({ state: "escalated", incidentId: 7 })]);
+  render(<Signals />);
+  await press("Closed");
+  await press(`This is normal for this device: ${beacon}`);
+  expect(await screen.findByText("marked normal")).toBeInTheDocument();
+  expect(backend.calls).toContain("POST signals/1/normal");
+  expect(
+    screen.queryByRole("button", { name: /^This is normal/ }),
+  ).not.toBeInTheDocument();
+  expect(
+    screen.getByRole("link", { name: "Show incident" }),
+  ).toBeInTheDocument();
 });
 
 test("what was marked as normal is listed at once", async () => {

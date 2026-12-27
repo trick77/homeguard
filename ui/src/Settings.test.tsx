@@ -125,6 +125,19 @@ test("a channel shows how its last message went", async () => {
   expect(await row("Channel 4")).not.toHaveTextContent("old");
 });
 
+test("says when unusual behaviour is reported and how long it is kept", async () => {
+  stubBackend([]);
+  render(<Settings />);
+  await screen.findByLabelText("Daily summary");
+  for (const text of [
+    "Threats and unusual behaviour are reported to every channel that is on. Ads are never reported.",
+    "Several unusual signals on one device, or one on a freshly registered domain: at once.",
+    "A single unusual signal: once a day, in a summary.",
+    "Queries are kept for 7 days, hourly counters and closed signals for 90 days. Incidents are kept.",
+  ])
+    expect(screen.getByText(text)).toBeInTheDocument();
+});
+
 test("adds a channel and never shows its address again", async () => {
   const backend = stubBackend([]);
   const { container } = render(<Settings />);

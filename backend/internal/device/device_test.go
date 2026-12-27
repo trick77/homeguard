@@ -253,6 +253,38 @@ func TestMergeKeepsTheLearningState(t *testing.T) {
 	}
 }
 
+func TestMergeOfWhatWasLearned(t *testing.T) {
+	// Of the known device the row 1; of the other 2 and 3 learned, 4 the owner's.
+	for _, tc := range []struct {
+		name         string
+		known, ghost any // learned_at
+		want         string
+	}{
+		{"into a device done with learning", 5, nil, "1 beacon a.example 1, 4 nx_burst  9"},
+		{"both learning", nil, nil, "1 beacon a.example 9, 3 lookup_data b.example 9, 4 nx_burst  9"},
+		{"both done", 5, 6, "1 beacon a.example 9, 3 lookup_data b.example 9, 4 nx_burst  9"},
+		{"from a device done with learning", nil, 5, "1 beacon a.example 9, 3 lookup_data b.example 9, 4 nx_burst  9"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t)
+			f.macs[ip1] = macA
+			known, ghost := f.resolve(ip1, t0), f.resolve(ip2, t0)
+			f.exec(`UPDATE device SET learned_at = ? WHERE id = ?`, tc.known, known)
+			f.exec(`UPDATE device SET learned_at = ? WHERE id = ?`, tc.ghost, ghost)
+			f.exec(`INSERT INTO normal (id, device_id, kind, subject, source, created_at, last_seen) VALUES
+				(1, ?1, 'beacon', 'a.example', 'learned', 1, 1), (2, ?2, 'beacon', 'a.example', 'learned', 9, 9),
+				(3, ?2, 'lookup_data', 'b.example', 'learned', 9, 9), (4, ?2, 'nx_burst', '', 'owner', 9, 9)`, known, ghost)
+			f.macs[ip2] = macA
+			f.resolve(ip2, t0)
+			f.wantDevices(1)
+			if got := query[string](f, `SELECT group_concat(concat_ws(' ', id, kind, subject, last_seen), ', ' ORDER BY id)
+				FROM normal`); got != tc.want {
+				t.Errorf("normal = %s, want %s", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestMergeKeepsTheDigest(t *testing.T) {
 	for _, tc := range []struct {
 		name         string

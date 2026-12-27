@@ -106,6 +106,58 @@ func TestBeacon_result(t *testing.T) {
 	}
 }
 
+func TestBeacon_afterASilence(t *testing.T) {
+	const m = time.Minute
+	// nightly returns calls at the intervals within 16 h a day and none in the other 8, for a week.
+	nightly := func(intervals ...time.Duration) []time.Time {
+		var times []time.Time
+		for d := range 7 {
+			morning := start.Add(time.Duration(d) * 24 * time.Hour)
+			for i, at := 0, morning; at.Sub(morning) < 16*time.Hour; i++ {
+				times = append(times, at)
+				at = at.Add(intervals[i%len(intervals)])
+			}
+		}
+		return times
+	}
+	// found returns after how many calls a beacon was found first, 0 for never.
+	found := func(times []time.Time, l Level) int {
+		for n := range times {
+			if _, ok := Beacon(times[:n+1], For(l)); ok {
+				return n + 1
+			}
+		}
+		return 0
+	}
+	hourly := nightly(time.Hour)
+	// First seen in the evening, 6 calls before the first night.
+	if n := found(hourly[10:], Normal); n != 6+12 {
+		t.Errorf("hourly with silent nights found after %d calls, want 18", n)
+	}
+	// What is reported is the run alone.
+	want := BeaconResult{Count: 16, Interval: time.Hour, Span: 15 * time.Hour}
+	if got, ok := Beacon(hourly, For(Normal)); !ok || got != want {
+		t.Errorf("got %+v, %v, want %+v", got, ok, want)
+	}
+	// A run has to be long enough by itself: 10 calls within an hour, three times a day.
+	if n := found(nightly(append(slices.Repeat([]time.Duration{6 * m}, 9), 5*time.Hour)...), High); n != 0 {
+		t.Errorf("short runs found after %d calls", n)
+	}
+	// 13 calls, a gap, 13 calls: only a gap of more than 3 intervals parts them.
+	for gap, want := range map[time.Duration]bool{30 * m: false, 31 * m: true} {
+		intervals := append(slices.Repeat([]time.Duration{10 * m}, 12), gap)
+		if _, ok := Beacon(calls(26, intervals...), For(Normal)); ok != want {
+			t.Errorf("after a gap of %v: beacon = %v", gap, ok)
+		}
+	}
+	human := nightly(40*time.Second, 3*m, 12*time.Second, 27*m, 95*time.Second, 8*m, 5*time.Second, 51*m, 4*m)
+	for _, l := range []Level{Low, Normal, High} {
+		if n := found(human, l); n != 0 {
+			t.Errorf("%s: human traffic is a beacon after %d calls", l, n)
+		}
+	}
+}
+
 func TestBeacon_merge(t *testing.T) {
 	regular := calls(13, 10*time.Minute)
 	with := func(offsets ...time.Duration) []time.Time {
@@ -199,7 +251,8 @@ func TestEscalates(t *testing.T) {
 		{[]string{"beacon"}, nil},
 		{[]string{"beacon", "beacon"}, []Level{High}},
 		{[]string{"beacon", "beacon", "beacon"}, []Level{High}},
-		{[]string{"new_destination", "young_destination"}, []Level{Normal, High}},
+		{[]string{"new_destination", "young_destination"}, []Level{Low, Normal, High}},
+		{[]string{"beacon", "nx_burst"}, []Level{Normal, High}},
 		{[]string{"beacon", "nx_burst", "beacon"}, []Level{Normal, High}},
 		{[]string{"beacon", "nx_burst", "lookup_data"}, []Level{Low, Normal, High}},
 	} {

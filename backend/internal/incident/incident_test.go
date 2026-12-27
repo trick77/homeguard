@@ -828,18 +828,47 @@ func TestOpenBehaviour(t *testing.T) {
 		t0.UnixMilli(), f.now.UnixMilli())
 	f.wantSent(1, 1)
 
-	// Resolved in between: the next one is new, but its device was notified lately all the same.
+	f.now = t0.Add(renotifyAfter)
+	f.behaviour(1)
+	f.count(1, `SELECT count(*) FROM incident WHERE id = ? AND count = 3 AND notified_at = ?`, id, f.now.UnixMilli())
+	f.wantSent(2, 2)
+}
+
+func TestOpenBehaviourAfterAResolvedOne(t *testing.T) {
+	f := newFixture(t)
+	f.channel("a", urlA)
+	id := f.behaviour(1)
+	f.wantSent(1, 0)
 	f.ok(f.Resolve(t.Context(), id))
+
+	// Another matter, although its device was notified lately.
+	f.now = t0.Add(renotifyAfter / 2)
 	next := f.behaviour(1)
 	if next == id {
 		t.Error("counted on a resolved incident")
 	}
-	f.wantSent(1, 1)
-
-	f.now = t0.Add(renotifyAfter)
+	f.wantSent(2, 0)
 	f.behaviour(1)
 	f.count(1, `SELECT count(*) FROM incident WHERE id = ? AND count = 2 AND notified_at = ?`, next, f.now.UnixMilli())
-	f.wantSent(2, 2)
+	f.wantSent(2, 0)
+
+	// Mute holds for a new one too.
+	f.ok(f.Resolve(t.Context(), next))
+	f.ok(f.Mute(t.Context(), 1, time.Hour))
+	f.behaviour(1)
+	f.count(1, `SELECT count(*) FROM incident WHERE state = 'open' AND notified_at IS NULL`)
+	f.wantSent(2, 0)
+}
+
+func TestTheSameNameAfterAResolvedOne(t *testing.T) {
+	f := newFixture(t)
+	f.channel("a", urlA)
+	f.hit(laptop4, "bad.example")
+	f.exec(`UPDATE incident SET state = 'resolved'`)
+	f.now = t0.Add(renotifyAfter / 2)
+	f.hit(laptop4, "bad.example")
+	f.count(1, `SELECT count(*) FROM incident WHERE state = 'open'`)
+	f.wantSent(1, 0) // the same matter again
 }
 
 func TestOpenBehaviourOfAnUnknownDevice(t *testing.T) {

@@ -26,6 +26,7 @@ func TestHandler(t *testing.T) {
 		{"/incidents", http.StatusOK, "INDEX"},
 		{"/queries", http.StatusOK, "INDEX"},
 		{"/devices", http.StatusOK, "INDEX"},
+		{"/signals", http.StatusOK, "INDEX"},
 		{"/lists", http.StatusOK, "INDEX"},
 		{"/settings", http.StatusOK, "INDEX"},
 		{"/lists/1", http.StatusNotFound, ""},
