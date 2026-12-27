@@ -1,0 +1,359 @@
+package lists
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/trick77/ship/kit/waittest"
+
+	"github.com/trick77/homeguard/internal/catalog"
+	"github.com/trick77/homeguard/internal/filter"
+	"github.com/trick77/homeguard/internal/store"
+)
+
+var (
+	ads    = catalog.Entry{ID: "a", Name: "Ads", Description: "ads", Class: filter.Ads, URL: "https://a.example/a.txt"}
+	threat = catalog.Entry{ID: "t", Name: "Bad", Class: filter.Threat, URL: "https://t.example/t.txt", Recommended: true}
+)
+
+type fixture struct {
+	*Manager
+	t   *testing.T
+	st  *store.Store
+	log bytes.Buffer
+}
+
+func newFixture(t *testing.T, entries ...catalog.Entry) *fixture {
+	t.Helper()
+	st, err := store.Open(t.Context(), filepath.Join(t.TempDir(), store.FileName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	f := &fixture{t: t, st: st}
+	log := slog.New(slog.NewTextHandler(&f.log, nil))
+	f.Manager = New(Options{DB: st.DB, Log: log, Filter: filter.New(filter.Options{
+		Dir: t.TempDir(), Refresh: time.Hour, Client: http.DefaultClient, Log: slog.New(slog.DiscardHandler),
+		OnUpdate: func(s filter.ListState) { f.Updated(s) },
+	})})
+	f.catalogue(entries...)
+	return f
+}
+
+func (f *fixture) catalogue(entries ...catalog.Entry) {
+	f.entries = func() []catalog.Entry { return entries }
+}
+
+func (f *fixture) start(seed Seed) {
+	f.t.Helper()
+	f.ok(f.Start(f.t.Context(), seed))
+}
+
+func (f *fixture) ok(err error) {
+	f.t.Helper()
+	if err != nil {
+		f.t.Fatal(err)
+	}
+}
+
+func (f *fixture) lists() []List {
+	f.t.Helper()
+	ls, err := f.Lists(f.t.Context())
+	f.ok(err)
+	return ls
+}
+
+// summary is one "catalogue id|url|class|enabled" per list.
+func (f *fixture) summary() []string {
+	f.t.Helper()
+	rows, err := readRows(f.t.Context(), f.st.DB)
+	f.ok(err)
+	var out []string
+	for _, r := range rows {
+		on := "off"
+		if r.enabled {
+			on = "on"
+		}
+		out = append(out, strings.Join([]string{r.catalogID.String, r.url, string(r.class), on}, "|"))
+	}
+	return out
+}
+
+func (f *fixture) want(want ...string) {
+	f.t.Helper()
+	if got := f.summary(); !slices.Equal(got, want) {
+		f.t.Errorf("lists = %q, want %q", got, want)
+	}
+}
+
+func TestStart_syncsCatalogue(t *testing.T) {
+	f := newFixture(t, ads, threat)
+	f.start(Seed{})
+	f.want("a|https://a.example/a.txt|ads|off", "t|https://t.example/t.txt|threat|off")
+	if n := len(f.opt.Filter.Lists()); n != 0 {
+		t.Errorf("the filter uses %d lists nobody switched on", n)
+	}
+
+	// t is in use, its URL and class change; a leaves the catalogue unused.
+	f.ok(f.SetEnabled(t.Context(), f.lists()[1].ID, true))
+	moved := threat
+	moved.URL, moved.Class = "https://t.example/new.txt", filter.Ads
+	f.catalogue(moved)
+	f.start(Seed{})
+	f.want("t|https://t.example/new.txt|ads|on")
+
+	// Gone from the catalogue but in use: the user's own now.
+	f.catalogue(ads)
+	f.start(Seed{})
+	f.want("|https://t.example/new.txt|ads|on", "a|https://a.example/a.txt|ads|off")
+	ls := f.lists()
+	if ls[0].Name != "Ads" || ls[1].CatalogID != "" || ls[1].Name != "https://t.example/new.txt" {
+		t.Errorf("lists = %+v", ls)
+	}
+}
+
+func TestStart_urlsMoveBetweenLists(t *testing.T) {
+	f := newFixture(t, ads, threat)
+	f.start(Seed{Lists: []string{"https://own.example/x.txt", "https://own.example/y.txt"}})
+	a, b := ads, threat
+	a.URL, b.URL = threat.URL, ads.URL // swapped
+	c := catalog.Entry{ID: "c", Class: filter.Threat, URL: "https://own.example/x.txt"}
+	f.catalogue(a, b, c)
+	f.start(Seed{})
+	f.want("a|https://t.example/t.txt|ads|off", "t|https://a.example/a.txt|threat|off",
+		"c|https://own.example/x.txt|threat|on", "|https://own.example/y.txt|ads|on")
+
+	a.URL = "https://own.example/y.txt"
+	f.catalogue(a, b, c)
+	f.start(Seed{})
+	f.want("a|https://own.example/y.txt|ads|on", "t|https://a.example/a.txt|threat|off",
+		"c|https://own.example/x.txt|threat|on")
+}
+
+func TestStart_seedsOnce(t *testing.T) {
+	f := newFixture(t, ads, threat)
+	seed := Seed{
+		Lists: []string{"https://own.example/x.txt", threat.URL, "https://own.example/x.txt"},
+		Allow: []string{"both.example", "good.example"}, Block: []string{"bad.example", "both.example"},
+	}
+	f.start(seed)
+	f.want("a|https://a.example/a.txt|ads|off", "t|https://t.example/t.txt|threat|on",
+		"|https://own.example/x.txt|ads|on")
+	allow, block, err := f.Rules(t.Context())
+	f.ok(err)
+	if !slices.Equal(allow, []string{"both.example", "good.example"}) || !slices.Equal(block, []string{"bad.example"}) {
+		t.Errorf("rules = %q, %q", allow, block)
+	}
+	if !f.opt.Filter.Match("bad.example").Blocked || f.opt.Filter.Match("both.example").Blocked {
+		t.Error("the filter does not have the seeded rules")
+	}
+	if strings.Contains(f.log.String(), "ignored") {
+		t.Errorf("warned on the first start: %s", &f.log)
+	}
+
+	f.ok(f.SetRules(t.Context(), nil, nil))
+	f.start(Seed{})
+	if f.log.Len() > 0 {
+		t.Errorf("warned without a seed: %s", &f.log)
+	}
+	f.start(Seed{Lists: []string{"https://own.example/new.txt"}, Block: []string{"bad.example"}})
+	if len(f.lists()) != 3 || f.opt.Filter.Match("bad.example").Blocked {
+		t.Error("seeded a second time")
+	}
+	if n := strings.Count(f.log.String(), "ignored after the first start"); n != 1 {
+		t.Errorf("%d warnings, want 1: %s", n, &f.log)
+	}
+}
+
+// listServer serves one rule per path: /name blocks name.
+func listServer(t *testing.T) *httptest.Server {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/broken" {
+			http.Error(w, "no", http.StatusInternalServerError)
+			return
+		}
+		_, _ = w.Write([]byte(strings.TrimPrefix(r.URL.Path, "/") + "\n"))
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+func (f *fixture) run() {
+	f.t.Helper()
+	ctx, cancel := context.WithCancel(f.t.Context())
+	done := make(chan struct{})
+	go func() { defer close(done); f.opt.Filter.Run(ctx) }()
+	f.t.Cleanup(func() { cancel(); <-done })
+}
+
+func (f *fixture) byID(id int64) List {
+	f.t.Helper()
+	ls := f.lists()
+	i := slices.IndexFunc(ls, func(l List) bool { return l.ID == id })
+	if i < 0 {
+		f.t.Fatalf("no list %d", id)
+	}
+	return ls[i]
+}
+
+func TestSwitching_reachesTheFilter(t *testing.T) {
+	srv := listServer(t)
+	f := newFixture(t, catalog.Entry{ID: "s", Name: "Served", Class: filter.Threat, URL: srv.URL + "/bad.example"})
+	f.start(Seed{})
+	f.run()
+	id := f.lists()[0].ID
+	match := f.opt.Filter.Match
+
+	f.ok(f.SetEnabled(t.Context(), id, true))
+	waittest.For(t, "the list to block", func() bool { return match("bad.example").Blocked })
+	if v := match("bad.example"); v.ListID != id || v.Class != filter.Threat {
+		t.Errorf("verdict = %+v", v)
+	}
+	// Stored after it blocks.
+	waittest.For(t, "the state to be stored", func() bool {
+		rows, err := readRows(t.Context(), f.st.DB)
+		return err == nil && rows[0].updated.Valid && rows[0].rules == 1
+	})
+
+	f.ok(f.SetEnabled(t.Context(), id, false))
+	if match("bad.example").Blocked || len(f.opt.Filter.Lists()) != 0 {
+		t.Error("a list switched off still blocks")
+	}
+	if l := f.byID(id); l.Enabled || l.Rules != 1 || l.UpdatedAt.IsZero() {
+		t.Errorf("a list switched off lost its state: %+v", l)
+	}
+	if err := f.SetEnabled(t.Context(), 99, true); !errors.Is(err, ErrNotFound) {
+		t.Errorf("unknown list: %v", err)
+	}
+}
+
+func TestUpdated_persistsFailure(t *testing.T) {
+	srv := listServer(t)
+	f := newFixture(t)
+	f.start(Seed{})
+	l, err := f.Add(t.Context(), srv.URL+"/broken", filter.Ads)
+	f.ok(err)
+	f.run()
+	waittest.For(t, "the error to be stored", func() bool {
+		rows, err := readRows(t.Context(), f.st.DB)
+		return err == nil && rows[0].err == "HTTP 500" && !rows[0].updated.Valid
+	})
+	if got := f.byID(l.ID); got.Error != "HTTP 500" || !got.UpdatedAt.IsZero() {
+		t.Errorf("list = %+v", got)
+	}
+
+	at := time.UnixMilli(1_800_000_000_000)
+	f.Updated(filter.ListState{ID: l.ID, Rules: 7, UpdatedAt: at})
+	f.ok(f.SetEnabled(t.Context(), l.ID, false))
+	if got := f.byID(l.ID); got.Error != "" || got.Rules != 7 || !got.UpdatedAt.Equal(at) {
+		t.Errorf("list = %+v", got)
+	}
+}
+
+func TestAddRemove(t *testing.T) {
+	f := newFixture(t, ads)
+	f.start(Seed{})
+	const secret = "https://me:pw@own.example/s3cret/x.txt?key=k3y"
+	l, err := f.Add(t.Context(), " "+secret+" ", filter.Threat)
+	f.ok(err)
+	if l.URL != "https://own.example/…/x.txt" || l.Name != l.URL || !l.Enabled || l.Class != filter.Threat {
+		t.Errorf("added %+v", l)
+	}
+	if ls := f.opt.Filter.Lists(); len(ls) != 1 || ls[0].ID != l.ID || ls[0].URL != l.URL {
+		t.Errorf("filter has %+v", ls)
+	}
+	if _, err := f.Add(t.Context(), secret, filter.Ads); !errors.Is(err, ErrExists) {
+		t.Errorf("same URL: %v", err)
+	}
+	for _, u := range []string{
+		"", "ftp://own.example/x", "own.example", "http://", "https://:80/s3cret", "http://%zz/s3cret",
+	} {
+		_, err := f.Add(t.Context(), u, filter.Ads)
+		if !errors.Is(err, ErrInvalid) || strings.Contains(err.Error(), "s3cret") {
+			t.Errorf("%q: %v", u, err)
+		}
+	}
+	if _, err := f.Add(t.Context(), "https://own.example/y", "other"); !errors.Is(err, ErrInvalid) {
+		t.Errorf("unknown class: %v", err)
+	}
+
+	f.ok(f.Remove(t.Context(), l.ID))
+	if len(f.opt.Filter.Lists()) != 0 {
+		t.Error("a removed list is still in use")
+	}
+	if err := f.Remove(t.Context(), l.ID); !errors.Is(err, ErrNotFound) {
+		t.Errorf("removed twice: %v", err)
+	}
+	if err := f.Remove(t.Context(), f.lists()[0].ID); !errors.Is(err, ErrCatalogue) {
+		t.Errorf("catalogue list: %v", err)
+	}
+	again, err := f.Add(t.Context(), secret, filter.Ads)
+	f.ok(err)
+	if again.ID <= l.ID {
+		t.Errorf("id %d of a removed list given again: its history would be the new one's", again.ID)
+	}
+}
+
+func TestSetRules(t *testing.T) {
+	f := newFixture(t)
+	f.start(Seed{})
+	f.ok(f.SetRules(t.Context(), []string{" Good.Example. ", "both.example"},
+		[]string{"both.example", "bad.example", "bad.example"}))
+	match := f.opt.Filter.Match
+	if v := match("www.both.example"); v.Blocked || !v.Allowed {
+		t.Errorf("both.example = %+v", v)
+	}
+	if !match("bad.example").Blocked || !match("good.example").Allowed {
+		t.Error("the filter does not have the rules")
+	}
+	if err := f.SetRules(t.Context(), nil, []string{"no domain"}); !errors.Is(err, ErrInvalid) {
+		t.Errorf("bad domain: %v", err)
+	}
+	allow, block, err := f.Rules(t.Context())
+	f.ok(err)
+	if !slices.Equal(allow, []string{"both.example", "good.example"}) || !slices.Equal(block, []string{"bad.example"}) {
+		t.Errorf("rules = %q, %q", allow, block)
+	}
+	f.ok(f.SetRules(t.Context(), nil, nil))
+	allow, block, err = f.Rules(t.Context())
+	if err != nil || allow == nil || block == nil || match("bad.example").Blocked {
+		t.Errorf("rules = %#v, %#v, %v", allow, block, err)
+	}
+}
+
+// A request cut off in between must not leave the filter behind the database.
+func TestChange_survivesCancel(t *testing.T) {
+	f := newFixture(t)
+	f.start(Seed{})
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	f.ok(f.SetRules(ctx, nil, []string{"bad.example"}))
+	if !f.opt.Filter.Match("bad.example").Blocked {
+		t.Error("the filter missed the change")
+	}
+}
+
+func TestBuiltInCatalogue(t *testing.T) {
+	f := newFixture(t)
+	f.entries = catalog.Entries
+	f.start(Seed{})
+	ls := f.lists()
+	if len(ls) != len(catalog.Entries()) {
+		t.Fatalf("%d lists", len(ls))
+	}
+	for i, e := range catalog.Entries() {
+		if ls[i].CatalogID != e.ID || ls[i].Enabled {
+			t.Errorf("list %d = %+v", i, ls[i])
+		}
+	}
+}

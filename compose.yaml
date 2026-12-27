@@ -4,7 +4,8 @@
 #   2. mkdir -p data && sudo chown 65532:65532 data
 #   3. docker compose pull && docker compose up -d
 #
-# DNS is on BIND_IP:53, the UI on http://BIND_IP:8080. The UI has no sign-in: home network only.
+# DNS is on BIND_IP:53, the UI on http://BIND_IP:8080. The first visit sets the password, so make it right away. Plain
+# http: home network only.
 services:
   homeguard:
     image: ghcr.io/trick77/homeguard:latest

@@ -6,8 +6,32 @@ import (
 	"time"
 )
 
+const secret = "0123456789abcdef0123456789abcdef"
+
+// load has a good secret unless vars set one.
 func load(vars map[string]string) (Config, error) {
-	return Load(func(k string) string { return vars[k] })
+	return Load(func(k string) string {
+		if v, ok := vars[k]; ok || k != "BACKEND_SECRET_KEY" {
+			return v
+		}
+		return secret
+	})
+}
+
+func TestLoad_secret(t *testing.T) {
+	c, err := load(map[string]string{"BACKEND_UPSTREAMS": "192.0.2.1"})
+	if err != nil || c.Secret != secret {
+		t.Errorf("secret = %q, %v", c.Secret, err)
+	}
+	for _, s := range []string{"", secret[1:]} {
+		_, err := load(map[string]string{"BACKEND_UPSTREAMS": "192.0.2.1", "BACKEND_SECRET_KEY": s})
+		if err == nil || !strings.Contains(err.Error(), "BACKEND_SECRET_KEY") {
+			t.Errorf("a secret of %d characters: %v", len(s), err)
+		}
+		if s != "" && err != nil && strings.Contains(err.Error(), s) {
+			t.Errorf("the error quotes the secret: %v", err)
+		}
+	}
 }
 
 func TestLoad_defaults(t *testing.T) {

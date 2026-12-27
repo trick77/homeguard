@@ -8,11 +8,19 @@ Filtering DNS proxy for a home network. Go backend (`backend/`), React UI (`ui/`
 - Fresh clone: `make hooks` before the first push (no Makefile: `go run github.com/trick77/ship@master hooks`; check, conform and init install it too); without the pre-push hook a push skips the gate.
 - Env vars: `BACKEND_*`, never the project name.
 - No README on purpose.
-- Never name other products (resolvers, blocklists, routers, comparable software) in code, docs, UI or commits; what the build needs is the exception. Hence no default upstream and no default blocklist.
-- UI has no sign-in: the API serves counters and list state only. Anything that says who asked for what (query log, clients) or changes settings needs kit/auth first.
+- Never name comparable software (other DNS filters) in code, docs, UI or commits. Resolvers, blocklists and routers may be named.
+- Every API route but `auth/*` and the probes sits behind the sign-in (`authn.Guard`); a new route goes inside it.
 
 ## Why it is this way
 
+- Two classes, never mixed: ads block silently, never notify; a threat blocks, opens an incident, notifies. A notification for an ad would train the owner to ignore them.
+- No catalogue list is on by itself: the owner switches them on.
+- Query log never slows DNS: buffer, then drop and count. Incidents do not depend on it: a dropped log entry never loses an incident.
+- "No anomalies detected." never while detection is blind (no threat list, list never loaded, entries dropped): then "Detection is limited."
+- Channel URLs hold credentials: AES-GCM in the database, key from `BACKEND_SECRET_KEY`, never in an API answer or log line.
+- Device = its MAC where the neighbour table is visible (native Linux, host network), else its IP. In the default compose the container sees only the bridge.
+- Stored names (database file, cookie, setting keys) never carry the product's name: a rename would lose data and sessions.
+- List ids are never given twice: query log and incidents keep a deleted list's id, the next list would inherit its history.
 - Container listens on 5353, published as 53: no capability needed.
 - Upstreams by IP only: resolving their names would need the DNS they provide. Blocklist downloads resolve through homeguard itself for the same reason, the host's resolver is often homeguard; unfiltered, or a list blocking its own host never gets its fix.
 - Testing against a public upstream: a home firewall may redirect port 53 to its own filter. An allowed name answered 0.0.0.0 with a TTL other than 10 is that filter's work, not ours.

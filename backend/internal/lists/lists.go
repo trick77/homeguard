@@ -1,0 +1,496 @@
+// Package lists owns the blocklists and the user's own rules in the database and keeps the filter in step with them.
+package lists
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/url"
+	"path"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/ncruces/go-sqlite3"
+	"github.com/trick77/ship/kit/logging"
+
+	"github.com/trick77/homeguard/internal/catalog"
+	"github.com/trick77/homeguard/internal/filter"
+	"github.com/trick77/homeguard/internal/store"
+)
+
+const (
+	keySeeded = "seeded"
+	// keyLastID holds the highest list id ever given: SQLite reuses a deleted one, and the query log and the
+	// incidents of the deleted list would turn into the next one's.
+	keyLastID = "last_list_id"
+
+	updateTimeout = 10 * time.Second // of storing one list's state
+)
+
+var (
+	// ErrNotFound is a list that does not exist.
+	ErrNotFound = errors.New("list not found")
+	// ErrExists is a new list whose URL is there already.
+	ErrExists = errors.New("a list with this URL exists")
+	// ErrCatalogue is the removal of a catalogue list.
+	ErrCatalogue = errors.New("a catalogue list can only be switched off")
+	// ErrInvalid wraps what is wrong with a new list or rule. The text is safe to show.
+	ErrInvalid = errors.New("invalid input")
+)
+
+// Options configures a Manager.
+type Options struct {
+	DB     *sql.DB
+	Filter *filter.Filter
+	Log    *slog.Logger
+}
+
+// Manager changes lists and rules. Safe for concurrent use.
+type Manager struct {
+	opt     Options
+	entries func() []catalog.Entry
+
+	// reload is held from the read of the database to the filter's change, so the last write always wins.
+	reload sync.Mutex
+}
+
+// Seed is what the environment configures. It counts on the very first start only.
+type Seed struct{ Lists, Allow, Block []string }
+
+// List is one blocklist with its state.
+type List struct {
+	ID          int64
+	CatalogID   string // "" for the user's own
+	Name        string // of the catalogue, or URL for an own list
+	Description string
+	URL         string // shortened, see display
+	Class       filter.Class
+	Enabled     bool
+	Recommended bool
+	Rules       int
+	UpdatedAt   time.Time // zero: never loaded
+	Error       string    // of the last download
+}
+
+// New returns a Manager; Start fills the filter.
+func New(o Options) *Manager { return &Manager{opt: o, entries: catalog.Entries} }
+
+// Start brings the catalogue into the database, imports seed on the very first start, and loads the filter.
+func (m *Manager) Start(ctx context.Context, seed Seed) error {
+	var seeded bool
+	err := m.tx(ctx, "start lists", func(tx *sql.Tx) error {
+		if err := syncCatalogue(ctx, tx, m.entries()); err != nil {
+			return err
+		}
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM setting WHERE key = ?)`, keySeeded).
+			Scan(&seeded); err != nil || seeded {
+			return err
+		}
+		if err := plant(ctx, tx, seed); err != nil {
+			return err
+		}
+		return setSetting(ctx, tx, keySeeded, "1")
+	})
+	if err != nil {
+		return err
+	}
+	if seeded && len(seed.Lists)+len(seed.Allow)+len(seed.Block) > 0 {
+		m.opt.Log.Warn("BACKEND_BLOCKLISTS, BACKEND_ALLOW and BACKEND_BLOCK are ignored after the first start: " +
+			"lists and rules are managed in the UI")
+	}
+	return m.Reload(ctx)
+}
+
+type row struct {
+	id        int64
+	catalogID sql.NullString
+	url       string
+	class     filter.Class
+	enabled   bool
+	rules     int
+	updated   sql.NullInt64
+	err       string
+}
+
+type querier interface {
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+}
+
+func readRows(ctx context.Context, db querier) ([]row, error) {
+	rows, err := db.QueryContext(ctx, `SELECT id, catalog_id, url, class, enabled, rules, updated_at, error
+		FROM list ORDER BY id`)
+	if err != nil {
+		return nil, fmt.Errorf("read lists: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var out []row
+	for rows.Next() {
+		var r row
+		if err := rows.Scan(&r.id, &r.catalogID, &r.url, &r.class, &r.enabled, &r.rules, &r.updated, &r.err); err != nil {
+			return nil, fmt.Errorf("read lists: %w", err)
+		}
+		out = append(out, r)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read lists: %w", err)
+	}
+	return out, nil
+}
+
+// syncCatalogue makes the catalogue's rows match entries. None is switched on by it, and none in use disappears: one
+// that left the catalogue becomes the user's own.
+func syncCatalogue(ctx context.Context, tx *sql.Tx, entries []catalog.Entry) error {
+	rows, err := readRows(ctx, tx)
+	if err != nil {
+		return err
+	}
+	listed := make(map[string]catalog.Entry, len(entries))
+	for _, e := range entries {
+		listed[e.ID] = e
+	}
+	known := make(map[string]row) // by catalogue id
+	own := make(map[string]row)   // by URL
+	for _, r := range rows {
+		e, ok := listed[r.catalogID.String]
+		switch {
+		case !r.catalogID.Valid:
+			own[r.url] = r
+		case !ok && r.enabled:
+			_, err = tx.ExecContext(ctx, `UPDATE list SET catalog_id = NULL WHERE id = ?`, r.id)
+			own[r.url] = r
+		case !ok:
+			_, err = tx.ExecContext(ctx, `DELETE FROM list WHERE id = ?`, r.id)
+		default:
+			known[e.ID] = r
+			if r.url != e.URL {
+				// Out of the way first: an entry may take over the URL another one gives up.
+				_, err = tx.ExecContext(ctx, `UPDATE list SET url = 'moving:' || catalog_id WHERE id = ?`, r.id)
+			}
+		}
+		if err != nil {
+			return fmt.Errorf("sync catalogue: %w", err)
+		}
+	}
+	for _, e := range entries {
+		if err := syncEntry(ctx, tx, e, known, own); err != nil {
+			return fmt.Errorf("sync catalogue entry %s: %w", e.ID, err)
+		}
+	}
+	return nil
+}
+
+func syncEntry(ctx context.Context, tx *sql.Tx, e catalog.Entry, known, own map[string]row) error {
+	r, isKnown := known[e.ID]
+	mine, isOwn := own[e.URL]
+	switch {
+	case isKnown && r.url == e.URL:
+		_, err := tx.ExecContext(ctx, `UPDATE list SET class = ? WHERE id = ?`, e.Class, r.id)
+		return err
+	case isKnown:
+		if isOwn {
+			if _, err := tx.ExecContext(ctx, `DELETE FROM list WHERE id = ?`, mine.id); err != nil {
+				return err
+			}
+		}
+		_, err := tx.ExecContext(ctx, `UPDATE list SET url = ?, class = ?, enabled = ?, rules = 0, updated_at = NULL,
+			error = '', stale_notified = 0 WHERE id = ?`, e.URL, e.Class, r.enabled || mine.enabled, r.id)
+		return err
+	case isOwn:
+		// The user had it before the catalogue did.
+		_, err := tx.ExecContext(ctx, `UPDATE list SET catalog_id = ?, class = ? WHERE id = ?`, e.ID, e.Class, mine.id)
+		return err
+	}
+	_, err := insert(ctx, tx, e.ID, e.URL, e.Class, false)
+	return err
+}
+
+// insert adds a list under an id no list had before; catalogID "" is an own one.
+func insert(ctx context.Context, tx *sql.Tx, catalogID, rawURL string, class filter.Class, on bool) (int64, error) {
+	var id int64
+	if err := tx.QueryRowContext(ctx, `SELECT 1 + max(
+		coalesce((SELECT CAST(value AS INTEGER) FROM setting WHERE key = ?), 0),
+		coalesce((SELECT max(id) FROM list), 0))`, keyLastID).Scan(&id); err != nil {
+		return 0, err
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO list (id, catalog_id, url, class, enabled)
+		VALUES (?, nullif(?, ''), ?, ?, ?)`, id, catalogID, rawURL, class, on); err != nil {
+		return 0, err
+	}
+	return id, setSetting(ctx, tx, keyLastID, id)
+}
+
+// setSetting stores value as text.
+func setSetting(ctx context.Context, tx *sql.Tx, key string, value any) error {
+	_, err := tx.ExecContext(ctx, `INSERT INTO setting (key, value) VALUES (?, CAST(? AS TEXT))
+		ON CONFLICT (key) DO UPDATE SET value = excluded.value`, key, value)
+	return err
+}
+
+func plant(ctx context.Context, tx *sql.Tx, seed Seed) error {
+	for _, u := range seed.Lists {
+		res, err := tx.ExecContext(ctx, `UPDATE list SET enabled = 1 WHERE url = ?`, u) // given twice, or in the catalogue
+		if err != nil {
+			return fmt.Errorf("seed lists: %w", err)
+		}
+		if n, err := res.RowsAffected(); err != nil || n > 0 {
+			if err != nil {
+				return fmt.Errorf("seed lists: %w", err)
+			}
+			continue
+		}
+		if _, err := insert(ctx, tx, "", u, filter.Ads, true); err != nil {
+			return fmt.Errorf("seed lists: %w", err)
+		}
+	}
+	return writeRules(ctx, tx, seed.Allow, seed.Block)
+}
+
+// Updated stores a list's state after a download, it is filter.Options.OnUpdate.
+func (m *Manager) Updated(s filter.ListState) {
+	ctx, cancel := context.WithTimeout(context.Background(), updateTimeout)
+	defer cancel()
+	at := sql.NullInt64{Int64: s.UpdatedAt.UnixMilli(), Valid: !s.UpdatedAt.IsZero()}
+	if _, err := m.opt.DB.ExecContext(ctx, `UPDATE list SET rules = ?, updated_at = ?, error = ? WHERE id = ?`,
+		s.Rules, at, s.Error, s.ID); err != nil {
+		m.opt.Log.Error("storing a list's state failed", "list", s.ID, logging.Err(err))
+	}
+}
+
+// Lists returns the catalogue's lists in its order, then the user's own. One in use carries the filter's state, which
+// knows of the copy loaded from disk before the first download.
+func (m *Manager) Lists(ctx context.Context) ([]List, error) {
+	rows, err := readRows(ctx, m.opt.DB)
+	if err != nil {
+		return nil, err
+	}
+	live := make(map[int64]filter.ListState)
+	for _, s := range m.opt.Filter.Lists() {
+		live[s.ID] = s
+	}
+	entries := m.entries()
+	out := make([]List, 0, len(rows))
+	order := make(map[int64]int, len(rows))
+	for _, r := range rows {
+		l := List{ID: r.id, URL: display(r.url), Class: r.class, Enabled: r.enabled, Rules: r.rules, Error: r.err}
+		if r.updated.Valid {
+			l.UpdatedAt = time.UnixMilli(r.updated.Int64)
+		}
+		if s, ok := live[r.id]; ok && r.enabled {
+			l.Rules, l.UpdatedAt, l.Error = s.Rules, s.UpdatedAt, s.Error
+		}
+		l.Name = l.URL
+		order[r.id] = len(entries)
+		if i := slices.IndexFunc(entries, func(e catalog.Entry) bool { return e.ID == r.catalogID.String }); i >= 0 {
+			e := entries[i]
+			l.CatalogID, l.Name, l.Description, l.Recommended = e.ID, e.Name, e.Description, e.Recommended
+			order[r.id] = i
+		}
+		out = append(out, l)
+	}
+	slices.SortStableFunc(out, func(a, b List) int { return order[a.ID] - order[b.ID] })
+	return out, nil
+}
+
+// display is rawURL without the places a paid list's key can be in: user info, query and all of the path but the
+// file. The filter shortens the same way but only for lists in use, and exports no function for it.
+func display(rawURL string) string {
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return "invalid URL"
+	}
+	dir, file := path.Split(u.Path)
+	if dir != "" && dir != "/" {
+		dir = "/…/"
+	}
+	return u.Scheme + "://" + u.Host + dir + file
+}
+
+// SetEnabled switches a list.
+func (m *Manager) SetEnabled(ctx context.Context, id int64, on bool) error {
+	return m.change(ctx, "switch list", func(ctx context.Context, tx *sql.Tx) error {
+		res, err := tx.ExecContext(ctx, `UPDATE list SET enabled = ? WHERE id = ?`, on, id)
+		if err != nil {
+			return err
+		}
+		if n, err := res.RowsAffected(); err != nil || n > 0 {
+			return err
+		}
+		return ErrNotFound
+	})
+}
+
+// Add stores a list of the user's own and switches it on. Its errors never quote the URL, which may hold a key.
+func (m *Manager) Add(ctx context.Context, rawURL string, class filter.Class) (List, error) {
+	rawURL = strings.TrimSpace(rawURL)
+	u, err := url.Parse(rawURL)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" {
+		return List{}, fmt.Errorf("%w: not an http(s) URL", ErrInvalid)
+	}
+	if class != filter.Ads && class != filter.Threat {
+		return List{}, fmt.Errorf("%w: the class is ads or threat", ErrInvalid)
+	}
+	var id int64
+	err = m.change(ctx, "add list", func(ctx context.Context, tx *sql.Tx) error {
+		var err error
+		id, err = insert(ctx, tx, "", rawURL, class, true)
+		if errors.Is(err, sqlite3.CONSTRAINT_UNIQUE) {
+			return ErrExists
+		}
+		return err
+	})
+	if err != nil {
+		return List{}, err
+	}
+	ls, err := m.Lists(context.WithoutCancel(ctx))
+	if err != nil {
+		return List{}, err
+	}
+	i := slices.IndexFunc(ls, func(l List) bool { return l.ID == id })
+	if i < 0 {
+		return List{}, ErrNotFound // removed again meanwhile
+	}
+	return ls[i], nil
+}
+
+// Remove deletes one of the user's own lists.
+func (m *Manager) Remove(ctx context.Context, id int64) error {
+	return m.change(ctx, "remove list", func(ctx context.Context, tx *sql.Tx) error {
+		var catalogued bool
+		err := tx.QueryRowContext(ctx, `SELECT catalog_id IS NOT NULL FROM list WHERE id = ?`, id).Scan(&catalogued)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		}
+		if err != nil {
+			return err
+		}
+		if catalogued {
+			return ErrCatalogue
+		}
+		_, err = tx.ExecContext(ctx, `DELETE FROM list WHERE id = ?`, id)
+		return err
+	})
+}
+
+// Rules returns the user's own domains, sorted.
+func (m *Manager) Rules(ctx context.Context) (allow, block []string, err error) {
+	rows, err := m.opt.DB.QueryContext(ctx, `SELECT domain, action FROM rule ORDER BY domain`)
+	if err != nil {
+		return nil, nil, fmt.Errorf("read rules: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	allow, block = []string{}, []string{}
+	for rows.Next() {
+		var domain, action string
+		if err := rows.Scan(&domain, &action); err != nil {
+			return nil, nil, fmt.Errorf("read rules: %w", err)
+		}
+		if action == store.ActionAllow {
+			allow = append(allow, domain)
+		} else {
+			block = append(block, domain)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, nil, fmt.Errorf("read rules: %w", err)
+	}
+	return allow, block, nil
+}
+
+// SetRules replaces the user's own domains; one in both is allowed.
+func (m *Manager) SetRules(ctx context.Context, allow, block []string) error {
+	allow, err := normalize(allow)
+	if err != nil {
+		return err
+	}
+	block, err = normalize(block)
+	if err != nil {
+		return err
+	}
+	return m.change(ctx, "set rules", func(ctx context.Context, tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM rule`); err != nil {
+			return err
+		}
+		return writeRules(ctx, tx, allow, block)
+	})
+}
+
+func normalize(domains []string) ([]string, error) {
+	out := make([]string, 0, len(domains))
+	for _, s := range domains {
+		d := filter.Normalize(strings.TrimSpace(s))
+		if !filter.ValidName(d) {
+			return nil, fmt.Errorf("%w: %q is not a domain", ErrInvalid, s)
+		}
+		out = append(out, d)
+	}
+	return out, nil
+}
+
+// writeRules writes allow last: it wins.
+func writeRules(ctx context.Context, tx *sql.Tx, allow, block []string) error {
+	for _, set := range []struct {
+		action  string
+		domains []string
+	}{{store.ActionBlock, block}, {store.ActionAllow, allow}} {
+		for _, d := range set.domains {
+			if _, err := tx.ExecContext(ctx, `INSERT INTO rule (domain, action) VALUES (?, ?)
+				ON CONFLICT (domain) DO UPDATE SET action = excluded.action`, d, set.action); err != nil {
+				return fmt.Errorf("write rules: %w", err)
+			}
+		}
+	}
+	return nil
+}
+
+// Reload hands the lists in use and the rules to the filter, after every change of them in the database.
+func (m *Manager) Reload(ctx context.Context) error {
+	m.reload.Lock()
+	defer m.reload.Unlock()
+	rows, err := readRows(ctx, m.opt.DB)
+	if err != nil {
+		return err
+	}
+	allow, block, err := m.Rules(ctx)
+	if err != nil {
+		return err
+	}
+	var specs []filter.ListSpec
+	for _, r := range rows {
+		if r.enabled {
+			specs = append(specs, filter.ListSpec{ID: r.id, URL: r.url, Class: r.class})
+		}
+	}
+	m.opt.Filter.SetRules(allow, block)
+	m.opt.Filter.SetLists(specs)
+	return nil
+}
+
+// change runs f in a transaction and reloads the filter. A caller that goes away in between must not leave the filter
+// behind the database, so ctx's end does not count.
+func (m *Manager) change(ctx context.Context, what string, f func(context.Context, *sql.Tx) error) error {
+	ctx = context.WithoutCancel(ctx)
+	if err := m.tx(ctx, what, func(tx *sql.Tx) error { return f(ctx, tx) }); err != nil {
+		return err
+	}
+	return m.Reload(ctx)
+}
+
+// tx runs f in a transaction, what names it in the error.
+func (m *Manager) tx(ctx context.Context, what string, f func(*sql.Tx) error) error {
+	tx, err := m.opt.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("%s: %w", what, err)
+	}
+	defer func() { _ = tx.Rollback() }() // no-op after the commit
+	if err := f(tx); err != nil {
+		return fmt.Errorf("%s: %w", what, err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("%s: %w", what, err)
+	}
+	return nil
+}

@@ -1,84 +1,322 @@
 package httpapi
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
+	"path/filepath"
+	"strings"
 	"testing"
 	"testing/fstest"
 	"time"
 
-	"github.com/trick77/ship/kit/version"
+	"github.com/trick77/toolkit/notify"
 
+	"github.com/trick77/homeguard/internal/authn"
 	"github.com/trick77/homeguard/internal/dnsproxy"
 	"github.com/trick77/homeguard/internal/filter"
+	"github.com/trick77/homeguard/internal/incident"
+	"github.com/trick77/homeguard/internal/lists"
+	"github.com/trick77/homeguard/internal/store"
 )
 
-func get(t *testing.T, path string) *httptest.ResponseRecorder {
+// t0 is half past an hour.
+var t0 = time.Date(2026, 3, 1, 12, 30, 0, 0, time.UTC)
+
+// fixture is the whole API on a real database; only the clock and the sending of messages are fakes.
+type fixture struct {
+	t       *testing.T
+	st      *store.Store
+	filter  *filter.Filter
+	lists   *lists.Manager
+	h       http.Handler
+	session *http.Cookie
+	log     *bytes.Buffer
+
+	dropped   uint64
+	droppedAt time.Time
+	sendErr   error
+	bodies    bytes.Buffer // every answer so far
+}
+
+func newFixture(t *testing.T) *fixture {
 	t.Helper()
-	log := slog.New(slog.DiscardHandler)
-	f := filter.New(filter.Options{Dir: t.TempDir(), Log: log})
-	f.SetLists([]filter.ListSpec{{ID: 1, URL: "https://lists.example/a.txt", Class: filter.Ads}})
-	f.SetRules(nil, []string{"ads.example"})
-	h := New(Options{
-		Log: log, Dist: fstest.MapFS{"index.html": {Data: []byte("INDEX")}}, StartedAt: time.Unix(1000, 0).UTC(),
-		Stats:  func() dnsproxy.Stats { return dnsproxy.Stats{Queries: 10, Blocked: 3, Cached: 4, Failed: 1} },
-		Filter: f,
+	t.Parallel() // the sign-in's bcrypt takes a second each under -race
+	st, err := store.Open(t.Context(), filepath.Join(t.TempDir(), store.FileName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	f := &fixture{t: t, st: st, log: &bytes.Buffer{}}
+	log := slog.New(slog.NewTextHandler(f.log, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	now := func() time.Time { return t0 }
+	f.filter = filter.New(filter.Options{
+		Dir: t.TempDir(), Refresh: time.Hour, Client: http.DefaultClient, Log: slog.New(slog.DiscardHandler),
+		OnUpdate: func(s filter.ListState) { f.lists.Updated(s) },
 	})
+	f.lists = lists.New(lists.Options{DB: st.DB, Filter: f.filter, Log: slog.New(slog.DiscardHandler)})
+	f.ok(f.lists.Start(t.Context(), lists.Seed{}))
+	tracker, err := incident.New(incident.Options{
+		DB: st.DB, Log: log, Now: now, Key: bytes.Repeat([]byte{7}, 32),
+		Device:       func(context.Context, netip.Addr, time.Time) (int64, error) { return 1, nil },
+		Send:         func(context.Context, string, notify.Message) error { return f.sendErr },
+		RulesChanged: func() { f.ok(f.lists.Reload(context.Background())) },
+	})
+	f.ok(err)
+	auth, err := authn.New(t.Context(), authn.Options{Store: st, Secret: strings.Repeat("s", 32), Log: log})
+	f.ok(err)
+	var ups []dnsproxy.Upstream
+	for _, s := range []string{"https://192.0.2.1/key/dns-query", "192.0.2.2"} {
+		u, err := dnsproxy.ParseUpstream(s)
+		f.ok(err)
+		ups = append(ups, u)
+	}
+	f.h = New(Options{
+		Log: log, Dist: fstest.MapFS{"index.html": {Data: []byte("INDEX")}}, DB: st.DB, Auth: auth,
+		Filter: f.filter, Lists: f.lists, Incidents: tracker, Upstreams: ups,
+		Dropped: func() (uint64, time.Time) { return f.dropped, f.droppedAt },
+		Version: "v1", StartedAt: t0.Add(-time.Hour), Now: now,
+	})
+	return f
+}
+
+// signedIn is a fixture whose calls carry a session.
+func signedIn(t *testing.T) *fixture {
+	t.Helper()
+	f := newFixture(t)
+	rec := f.call("POST", "auth/setup", `{"password":"correct horse"}`, http.StatusNoContent)
+	f.session = rec.Result().Cookies()[0]
+	return f
+}
+
+func (f *fixture) ok(err error) {
+	f.t.Helper()
+	if err != nil {
+		f.t.Fatal(err)
+	}
+}
+
+func (f *fixture) exec(query string, args ...any) {
+	f.t.Helper()
+	if _, err := f.st.DB.ExecContext(f.t.Context(), query, args...); err != nil {
+		f.t.Fatalf("%s: %v", query, err)
+	}
+}
+
+func (f *fixture) do(method, path, body string) *httptest.ResponseRecorder {
+	r := httptest.NewRequest(method, path, strings.NewReader(body))
+	r.RemoteAddr = "127.0.0.1:1000" // the probes answer this host only
+	if f.session != nil {
+		r.AddCookie(f.session)
+	}
 	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+	f.h.ServeHTTP(rec, r)
+	f.bodies.Write(rec.Body.Bytes())
 	return rec
 }
 
-func decode[T any](t *testing.T, rec *httptest.ResponseRecorder) T {
+// call calls an API route and wants its status; an error has to say what is wrong.
+func (f *fixture) call(method, path, body string, want int) *httptest.ResponseRecorder {
+	f.t.Helper()
+	rec := f.do(method, "/api/v1/"+path, body)
+	if rec.Code != want {
+		f.t.Fatalf("%s %s %s = %d %s, want %d", method, path, body, rec.Code, rec.Body, want)
+	}
+	if want >= 400 {
+		var b struct{ Error string }
+		if err := json.Unmarshal(rec.Body.Bytes(), &b); err != nil || b.Error == "" {
+			f.t.Errorf("%s %s: body %q carries no error", method, path, rec.Body)
+		}
+	}
+	return rec
+}
+
+func parse[T any](t *testing.T, rec *httptest.ResponseRecorder) T {
 	t.Helper()
 	var v T
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status = %d: %s", rec.Code, rec.Body)
-	}
 	if err := json.Unmarshal(rec.Body.Bytes(), &v); err != nil {
-		t.Fatal(err)
+		t.Fatalf("%v: %s", err, rec.Body)
 	}
 	return v
 }
 
-func TestStatus(t *testing.T) {
-	b := decode[statusBody](t, get(t, "/api/v1/status"))
-	if b.Version != version.String() || b.Queries != 10 || b.Blocked != 3 || b.Cached != 4 || b.Failed != 1 {
-		t.Errorf("status = %+v", b)
+func get[T any](f *fixture, path string) T {
+	f.t.Helper()
+	return parse[T](f.t, f.call("GET", path, "", http.StatusOK))
+}
+
+func at(before time.Duration) int64 { return t0.Add(-before).UnixMilli() }
+
+// household has two devices, the laptop with an open and a resolved incident.
+func (f *fixture) household() {
+	f.t.Helper()
+	f.exec(`INSERT INTO device (id, mac, name, first_seen, last_seen, queries, blocked, muted_until) VALUES
+		(1, '02:00:00:00:00:01', 'laptop', ?1, ?2, 20, 3, ?4), (2, NULL, '', ?1, ?3, 5, 0, ?3)`,
+		at(48*time.Hour), at(time.Minute), at(time.Hour), at(-time.Hour))
+	f.exec(`INSERT INTO device_addr (ip, device_id, last_seen) VALUES
+		('192.168.1.10', 1, ?1), ('2001:db8::10', 1, ?2), ('192.168.1.20', 2, ?1)`, at(time.Hour), at(time.Minute))
+	f.exec(`INSERT INTO incident (id, device_id, indicator, list_id, class, state, count, first_seen, last_seen) VALUES
+		(1, 1, 'bad.example', 5, 'threat', 'open', 3, ?1, ?2),
+		(2, 1, 'old.example', 999, 'threat', 'resolved', 1, ?1, ?1)`, at(2*time.Hour), at(time.Minute))
+}
+
+// query adds one row of the query log.
+func (f *fixture) query(age time.Duration, device any, name, result, rule string, listID any) {
+	f.t.Helper()
+	f.exec(`INSERT INTO query (ts, device_id, client_ip, name, qtype, result, cached, rcode, list_id, rule, answer_ip,
+		duration_ms) VALUES (?, ?, '192.168.1.10', ?, 1, ?, 0, 0, ?, ?, '', 12)`,
+		at(age), device, name, result, listID, rule)
+}
+
+var dataRoutes = []struct {
+	method, path, body string
+	want               int // with a session, in this order, on household
+}{
+	{"GET", "overview", "", 200},
+	{"GET", "incidents", "", 200},
+	{"GET", "incidents/1", "", 200},
+	{"POST", "incidents/1/resolve", "", 204},
+	{"POST", "incidents/1/allow", "", 204},
+	{"GET", "queries", "", 200},
+	{"GET", "devices", "", 200},
+	{"POST", "devices/1/mute", `{"hours":1}`, 204},
+	{"GET", "lists", "", 200},
+	{"POST", "lists", `{"url":"https://own.example/x.txt","class":"ads"}`, 201},
+	{"PUT", "lists/1", `{"enabled":true}`, 204},
+	{"DELETE", "lists/9", "", 204},
+	{"GET", "rules", "", 200},
+	{"PUT", "rules", `{"allow":[],"block":[]}`, 204},
+	{"GET", "channels", "", 200},
+	{"POST", "channels", `{"name":"phone","url":"ntfy://ntfy.example/topic"}`, 201},
+	{"PUT", "channels/1", `{"enabled":false}`, 204},
+	{"POST", "channels/1/test", "", 200},
+	{"DELETE", "channels/1", "", 204},
+	{"GET", "lookup?domain=x.example", "", 200},
+}
+
+func TestDataRoutes_needASession(t *testing.T) {
+	f := newFixture(t)
+	f.household()
+	for _, setup := range []bool{false, true} {
+		if setup { // signed out, not just never set up
+			f.call("POST", "auth/setup", `{"password":"correct horse"}`, http.StatusNoContent)
+		}
+		for _, r := range dataRoutes {
+			f.call(r.method, r.path, r.body, http.StatusUnauthorized)
+		}
+		f.call("GET", "nope", "", http.StatusUnauthorized)
 	}
-	if len(b.Lists) != 1 || b.Lists[0].URL != "https://lists.example/a.txt" || b.Lists[0].UpdatedAt != nil {
-		t.Errorf("lists = %+v", b.Lists)
+	if got, want := len(dataRoutes), len(api{}.patterns()); got != want {
+		t.Errorf("%d routes tested, the API has %d", got, want)
 	}
 }
 
-func TestLookup(t *testing.T) {
-	want := lookupBody{Domain: "x.ads.example", Blocked: true, Rule: "ads.example", Source: "block"}
-	if got := decode[lookupBody](t, get(t, "/api/v1/lookup?domain=X.Ads.example.")); got != want {
-		t.Errorf("lookup = %+v, want %+v", got, want)
+func TestDataRoutes_answerASession(t *testing.T) {
+	f := signedIn(t)
+	f.household()
+	for _, r := range dataRoutes {
+		f.call(r.method, r.path, r.body, r.want)
 	}
-	if got := decode[lookupBody](t, get(t, "/api/v1/lookup?domain=ok.example")); got.Blocked {
-		t.Errorf("lookup = %+v", got)
+}
+
+// The UI maps over every array, so an empty one must not be null.
+func TestEmptyArrays(t *testing.T) {
+	f := signedIn(t)
+	for path, keys := range map[string][]string{
+		"overview":  {"openIncidents", "topDevices", "topBlocked"},
+		"incidents": {"incidents"}, "queries": {"queries"}, "devices": {"devices"}, "channels": {"channels"},
+		"rules": {"allow", "block"},
+	} {
+		b := get[map[string]json.RawMessage](f, path)
+		for _, k := range keys {
+			if string(b[k]) != "[]" {
+				t.Errorf("%s: %s = %s, want []", path, k, b[k])
+			}
+		}
 	}
-	if rec := get(t, "/api/v1/lookup?domain=no%20domain"); rec.Code != http.StatusBadRequest {
-		t.Errorf("bad domain = %d, want 400", rec.Code)
+	f.household()
+	b := get[map[string]json.RawMessage](f, "incidents/2")
+	if string(b["lookups"]) != "[]" || string(b["deliveries"]) != "[]" {
+		t.Errorf("incident = %s", b)
+	}
+}
+
+func TestOpenRoutes(t *testing.T) {
+	f := newFixture(t)
+	if got := f.call("GET", "auth/state", "", 200).Body.String(); !strings.Contains(got, `"setup":false`) {
+		t.Errorf("state = %s", got)
+	}
+	if rec := f.do("GET", "/healthz", ""); rec.Code != http.StatusOK {
+		t.Errorf("/healthz = %d", rec.Code)
 	}
 }
 
 func TestRoot_servesUIWithSecurityHeaders(t *testing.T) {
-	rec := get(t, "/")
-	if rec.Code != http.StatusOK || rec.Body.String() != "INDEX" {
-		t.Errorf("/ = %d %q, want 200 and the shell", rec.Code, rec.Body.String())
-	}
-	if got := rec.Header().Get("Content-Security-Policy"); got != csp {
-		t.Errorf("CSP = %q, want %q", got, csp)
+	f := newFixture(t)
+	for _, path := range []string{"/", "/incidents"} {
+		rec := f.do("GET", path, "")
+		if rec.Code != http.StatusOK || rec.Body.String() != "INDEX" {
+			t.Errorf("%s = %d %q, want 200 and the shell", path, rec.Code, rec.Body.String())
+		}
+		if got := rec.Header().Get("Content-Security-Policy"); got != csp {
+			t.Errorf("CSP = %q, want %q", got, csp)
+		}
 	}
 }
 
 // An unknown API path must never come back as the UI's shell.
 func TestUnknownAPIRouteIs404(t *testing.T) {
-	if rec := get(t, "/api/v1/nope"); rec.Code != http.StatusNotFound {
-		t.Errorf("/api/v1/nope = %d, want 404", rec.Code)
+	f := signedIn(t)
+	for _, path := range []string{"/api/v1/nope", "/api/v1/status", "/api/nope"} {
+		if rec := f.do("GET", path, ""); rec.Code != http.StatusNotFound {
+			t.Errorf("%s = %d, want 404", path, rec.Code)
+		}
+	}
+}
+
+func TestBadInput(t *testing.T) {
+	f := signedIn(t)
+	f.household()
+	for _, r := range []struct {
+		method, path, body string
+		want               int
+	}{
+		{"GET", "incidents?state=other", "", 400},
+		{"GET", "incidents/99", "", 404},
+		{"GET", "incidents/x", "", 404},
+		{"POST", "incidents/99/resolve", "", 404},
+		{"POST", "incidents/99/allow", "", 404},
+		{"GET", "queries?before=x", "", 400},
+		{"GET", "queries?device=x", "", 400},
+		{"GET", "queries?result=x", "", 400},
+		{"POST", "devices/1/mute", `{"hours":721}`, 400},
+		{"POST", "devices/1/mute", `{"hours":-1}`, 400},
+		{"POST", "devices/1/mute", `{}`, 400},
+		{"POST", "devices/99/mute", `{"hours":1}`, 404},
+		{"POST", "lists", `{"url":"ftp://x.example/s3cret","class":"ads"}`, 400},
+		{"POST", "lists", `{"url":"https://x.example/","class":"x"}`, 400},
+		{"POST", "lists", `{`, 400},
+		{"PUT", "lists/1", `{}`, 400},
+		{"PUT", "lists/99", `{"enabled":true}`, 404},
+		{"DELETE", "lists/1", "", 409},
+		{"DELETE", "lists/99", "", 404},
+		{"PUT", "rules", `{"allow":["no domain"],"block":[]}`, 400},
+		{"PUT", "rules", `{"allow":[]}`, 400},
+		{"PUT", "rules", `{"allow":["` + strings.Repeat("a", maxBody) + `"],"block":[]}`, 413},
+		{"POST", "channels", `{"name":"","url":"ntfy://ntfy.example/s3cret"}`, 400},
+		{"POST", "channels", `{"name":"x","url":"nope://ntfy.example/s3cret"}`, 400},
+		{"PUT", "channels/99", `{"enabled":true}`, 404},
+		{"POST", "channels/99/test", "", 404},
+		{"DELETE", "channels/99", "", 404},
+		{"GET", "lookup?domain=no%20domain", "", 400},
+	} {
+		f.call(r.method, r.path, r.body, r.want)
+	}
+	if strings.Contains(f.bodies.String(), "s3cret") {
+		t.Error("an error quotes the URL")
 	}
 }
