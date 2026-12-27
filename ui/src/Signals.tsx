@@ -1,5 +1,396 @@
-import { PageHead } from "./ui";
+import { useState, useSyncExternalStore } from "react";
+
+import {
+  dismissSignal,
+  errorMessage,
+  getNormals,
+  getSignals,
+  markSignalNormal,
+  type Normal,
+  removeNormal,
+  type Signal,
+  type SignalFilter,
+  type SignalKind,
+  type SignalState,
+} from "./api";
+import {
+  counted,
+  deviceLabel,
+  formatDateTime,
+  formatInteger,
+  formatRelative,
+} from "./format";
+import { Link } from "./router";
+import {
+  announceSignalsChanged,
+  Button,
+  Empty,
+  ErrorBox,
+  PageHead,
+  Panel,
+  Pill,
+  Problem,
+  Remove,
+  Section,
+  Seg,
+  useAction,
+  usePoll,
+  useSignalsChanged,
+} from "./ui";
+
+const pollEvery = 5_000;
+
+const filters = [
+  { value: "open", label: "Open" },
+  { value: "closed", label: "Closed" },
+  { value: "all", label: "All" },
+] as const satisfies { value: SignalFilter; label: string }[];
+
+const kindLabels: Record<SignalKind, string> = {
+  new_destination: "New destination",
+  beacon: "Regular contact",
+  nx_burst: "Burst of unknown names",
+  lookup_data: "Data in lookups",
+  young_destination: "Young destination",
+};
+
+const closedLabels: Record<Exclude<SignalState, "open">, string> = {
+  dismissed: "dismissed",
+  normal: "marked normal",
+  escalated: "escalated",
+  expired: "expired",
+};
+
+// With the year and without the time: a domain is years old, or its day counts.
+const registered = new Intl.DateTimeFormat("en-GB", {
+  day: "numeric",
+  month: "short",
+  year: "numeric",
+});
+
+export function KindPill({ kind }: { kind: SignalKind }) {
+  return <Pill variant="warn">{kindLabels[kind]}</Pill>;
+}
+
+function subscribe(onChange: () => void) {
+  window.addEventListener("popstate", onChange);
+  return () => window.removeEventListener("popstate", onChange);
+}
+
+/**
+ * The device a link from the devices is about. Followed, not read once: the
+ * menu entry leads from it to all devices without leaving this view.
+ */
+function useLinkedDevice(): number | undefined {
+  const search = useSyncExternalStore(subscribe, () => window.location.search);
+  const id = Number(new URLSearchParams(search).get("device"));
+  return Number.isInteger(id) && id > 0 ? id : undefined;
+}
+
+function headline(
+  filter: SignalFilter,
+  total: number | undefined,
+  ofDevice: boolean,
+): string {
+  if (total === undefined) return "Signals";
+  if (filter === "open") {
+    if (total === 0)
+      return ofDevice
+        ? "Nothing looks unusual on this device."
+        : "Nothing looks unusual.";
+    return `${counted(total, "thing looks", "things look")} unusual.`;
+  }
+  if (total === 0) return "Signals";
+  return `${counted(total, filter === "closed" ? "closed signal" : "signal")}.`;
+}
 
 export function Signals() {
-  return <PageHead title="Signals" />;
+  const device = useLinkedDevice();
+  const [filter, setFilter] = useState<SignalFilter>("open");
+  const { data, error, reload } = usePoll(
+    (signal) => getSignals(filter, signal, device),
+    pollEvery,
+    `${filter} ${device}`,
+  );
+  const normals = usePoll(getNormals, pollEvery);
+  useSignalsChanged(reload);
+  useSignalsChanged(normals.reload);
+  const signals = data?.signals;
+  const problem = error ?? normals.error;
+
+  return (
+    <>
+      {problem && <ErrorBox>{errorMessage(problem)}</ErrorBox>}
+      <PageHead
+        title={headline(filter, data?.total, device !== undefined)}
+        sub={
+          signals || error
+            ? "A signal is behaviour that does not fit a device. Nothing is blocked; several signals on one device open an incident."
+            : "Loading …"
+        }
+      />
+      <div className="filters">
+        <Seg
+          label="State"
+          options={filters}
+          value={filter}
+          onChange={setFilter}
+        />
+        {device !== undefined && (
+          <p className="text-sm text-muted">
+            Only{" "}
+            {signals?.[0]
+              ? deviceLabel(signals[0].deviceName, signals[0].deviceIp)
+              : "one device"}
+            . <Link to="/signals">Show all devices</Link>
+          </p>
+        )}
+      </div>
+      {signals && (
+        <Panel>
+          {signals.length === 0 ? (
+            <Empty>
+              {filter === "open"
+                ? "No open signals."
+                : filter === "closed"
+                  ? "No closed signals."
+                  : "No signals."}
+            </Empty>
+          ) : (
+            <div className="table-scroll">
+              <table className="t cards">
+                <thead>
+                  <tr>
+                    <th>Device</th>
+                    <th>Signal</th>
+                    <th>What happened</th>
+                    <th>Domain</th>
+                    <th>First seen</th>
+                    <th>Last seen</th>
+                    <th className="num">Count</th>
+                    <th aria-label="State or actions" />
+                  </tr>
+                </thead>
+                <tbody>
+                  {signals.map((signal) => (
+                    <SignalRow key={signal.id} signal={signal} />
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </Panel>
+      )}
+      {data && data.signals.length < data.total && (
+        <p className="note">
+          Showing the latest {formatInteger(data.signals.length)}.
+        </p>
+      )}
+      <Section title="Marked as normal">
+        {normals.data && (
+          <Normals normals={normals.data} onRemoved={normals.reload} />
+        )}
+        <p className="note">
+          Homeguard learns what a device usually does on its first 7 active days
+          and raises no signals for it until then. Marking a signal as normal
+          closes it, and the same behaviour of that device raises no signal
+          again until you remove the entry here.
+        </p>
+      </Section>
+    </>
+  );
+}
+
+/** data-label: the column's title, for a card, which has no head. */
+function SignalRow({ signal }: { signal: Signal }) {
+  return (
+    <tr>
+      <DeviceCell of={signal} />
+      <td className="[grid-area:state]">
+        <KindPill kind={signal.kind} />
+      </td>
+      <td className="min-w-56 [grid-area:name]">
+        <span className="name">{signal.reason}</span>
+      </td>
+      <td className="min-w-40 [grid-area:list]">
+        <span className="mono name">{signal.subject || "–"}</span>
+        {signal.registeredAt && (
+          <small>
+            registered {registered.format(new Date(signal.registeredAt))}
+          </small>
+        )}
+      </td>
+      <td
+        className="whitespace-nowrap [grid-area:first]"
+        data-label="First seen"
+      >
+        {formatDateTime(signal.firstSeen)}
+      </td>
+      <td
+        className="whitespace-nowrap [grid-area:last]"
+        data-label="Last seen"
+        title={formatDateTime(signal.lastSeen)}
+      >
+        {formatRelative(signal.lastSeen)}
+      </td>
+      <td className="num [grid-area:count]" data-label="Count">
+        {formatInteger(signal.count)}
+      </td>
+      {/* In a card a line of its own below the others. */}
+      <td className="max-[819.98px]:mt-2 max-[819.98px]:[grid-area:7/1/auto/-1]">
+        {signal.state === "open" ? (
+          <Actions signal={signal} />
+        ) : (
+          <span className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
+            <Pill variant="muted">{closedLabels[signal.state]}</Pill>
+            {signal.incidentId !== null && (
+              <Link
+                to={`/incidents?id=${signal.incidentId}`}
+                className="text-[13px] whitespace-nowrap"
+              >
+                Show incident
+              </Link>
+            )}
+          </span>
+        )}
+      </td>
+    </tr>
+  );
+}
+
+function Actions({ signal }: { signal: Signal }) {
+  const action = useAction();
+  // Until the reload takes the signal away, it must not be sent again.
+  const [done, setDone] = useState(false);
+  const disabled = action.busy || done;
+  const about = describe(signal);
+
+  async function run(send: (id: number) => Promise<void>) {
+    if (!(await action.run(() => send(signal.id)))) return;
+    setDone(true);
+    // This view reloads on it as well.
+    announceSignalsChanged();
+  }
+
+  return (
+    <div className="flex flex-wrap gap-2 min-[820px]:w-max min-[820px]:max-w-56">
+      <Button
+        className="text-[13px]"
+        aria-label={`This is normal for this device: ${about}`}
+        disabled={disabled}
+        onClick={() => void run(markSignalNormal)}
+      >
+        This is normal for this device
+      </Button>
+      <Button
+        variant="plain"
+        aria-label={`Dismiss: ${about}`}
+        disabled={disabled}
+        onClick={() => void run(dismissSignal)}
+      >
+        Dismiss
+      </Button>
+      <Problem of={action} />
+    </div>
+  );
+}
+
+function Normals({
+  normals,
+  onRemoved,
+}: {
+  normals: Normal[];
+  onRemoved: () => void;
+}) {
+  if (normals.length === 0)
+    return <p className="text-sm text-muted">Nothing is marked as normal.</p>;
+  return (
+    <Panel>
+      <div className="table-scroll">
+        <table className="t cards">
+          <thead>
+            <tr>
+              <th>Device</th>
+              <th>Signal</th>
+              <th>Domain</th>
+              <th>Since</th>
+              <th aria-label="Remove" />
+            </tr>
+          </thead>
+          <tbody>
+            {normals.map((normal) => (
+              <NormalRow
+                key={normal.id}
+                normal={normal}
+                onRemoved={onRemoved}
+              />
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </Panel>
+  );
+}
+
+function NormalRow({
+  normal,
+  onRemoved,
+}: {
+  normal: Normal;
+  onRemoved: () => void;
+}) {
+  const action = useAction();
+  return (
+    <tr>
+      <DeviceCell of={normal} />
+      <td className="[grid-area:state]">
+        <Pill>{kindLabels[normal.kind]}</Pill>
+      </td>
+      <td className="[grid-area:name]">
+        {normal.subject ? (
+          <span className="mono name">{normal.subject}</span>
+        ) : (
+          <span className="text-muted">bursts of names that do not exist</span>
+        )}
+      </td>
+      <td className="whitespace-nowrap [grid-area:first]" data-label="Since">
+        {formatDateTime(normal.createdAt)}
+      </td>
+      {/* In a card a line of its own: the question needs the width. */}
+      <td className="max-[819.98px]:mt-1 max-[819.98px]:[grid-area:7/1/auto/-1] min-[820px]:text-right">
+        <Remove
+          name={describe(normal)}
+          question="Remove this entry?"
+          busy={action.busy}
+          onRemove={async () => {
+            const done = await action.run(() => removeNormal(normal.id));
+            if (done) onRemoved();
+            return done;
+          }}
+        />
+        <Problem of={action} />
+      </td>
+    </tr>
+  );
+}
+
+function DeviceCell({ of }: { of: Signal | Normal }) {
+  return (
+    // Wide enough for an IPv4 address on one line.
+    <td className="name [grid-area:device] min-[820px]:min-w-38">
+      {deviceLabel(of.deviceName, of.deviceIp)}
+      {of.deviceName && <small className="mono">{of.deviceIp}</small>}
+    </td>
+  );
+}
+
+/** For a button's label: one device may have several signals on one domain. */
+function describe({
+  kind,
+  subject,
+  deviceName,
+  deviceIp,
+}: Signal | Normal): string {
+  const what = subject ? `${kindLabels[kind]}, ${subject}` : kindLabels[kind];
+  return `${what} on ${deviceLabel(deviceName, deviceIp)}`;
 }

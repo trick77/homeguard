@@ -1,0 +1,330 @@
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
+
+import type { Normal, Signal } from "./api";
+import { navigate } from "./router";
+import { Signals } from "./Signals";
+import { useSignalsChanged } from "./ui";
+
+const signal = (change: Partial<Signal> = {}): Signal => ({
+  id: 1,
+  deviceId: 4,
+  deviceName: "garden-camera",
+  deviceIp: "192.168.1.52",
+  kind: "beacon",
+  subject: "telemetry.invalid",
+  reason: "Asks for telemetry.invalid every 5 minutes.",
+  state: "open",
+  count: 1_440,
+  firstSeen: new Date(2026, 11, 27, 9, 14).toISOString(),
+  lastSeen: new Date(2026, 11, 27, 21, 52).toISOString(),
+  incidentId: null,
+  registeredAt: null,
+  ...change,
+});
+
+const normal = (change: Partial<Normal> = {}): Normal => ({
+  id: 5,
+  deviceId: 6,
+  deviceName: "",
+  deviceIp: "192.168.1.60",
+  kind: "new_destination",
+  subject: "updates.invalid",
+  createdAt: new Date(2026, 11, 20, 8, 30).toISOString(),
+  ...change,
+});
+
+/** Keeps signals and normals and changes them as the real one would. */
+function stubBackend(signals: Signal[], normals: Normal[] = []) {
+  const backend = {
+    signals,
+    normals,
+    failing: false,
+    /** Those the answer leaves out. */
+    cutOff: 0,
+    calls: [] as string[],
+  };
+  const close = (id: number, state: Signal["state"]) => {
+    backend.signals = backend.signals.map((s) =>
+      s.id === id ? { ...s, state } : s,
+    );
+    return new Response(null, { status: 204 });
+  };
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (path: string, init: RequestInit) => {
+      const url = new URL(path, "http://homeguard.invalid");
+      const route = `${init.method} ${url.pathname.replace("/api/v1/", "")}`;
+      backend.calls.push(route + url.search);
+      if (init.method !== "GET" && backend.failing)
+        return Response.json({ error: "database is locked" }, { status: 500 });
+      const id = Number(/\d+/.exec(route)?.[0]);
+      if (route === "GET signals") {
+        const state = url.searchParams.get("state");
+        const device = url.searchParams.get("device");
+        const found = backend.signals.filter(
+          (s) =>
+            (state === "all" || (state === "open") === (s.state === "open")) &&
+            (!device || s.deviceId === Number(device)),
+        );
+        return Response.json({
+          signals: found,
+          total: found.length + backend.cutOff,
+        });
+      }
+      if (route === "GET normals")
+        return Response.json({ normals: backend.normals });
+      if (route === `POST signals/${id}/dismiss`) return close(id, "dismissed");
+      if (route === `POST signals/${id}/normal`) {
+        const { deviceId, deviceName, deviceIp, kind, subject } =
+          backend.signals.find((s) => s.id === id)!;
+        backend.normals = [
+          normal({ deviceId, deviceName, deviceIp, kind, subject }),
+        ];
+        return close(id, "normal");
+      }
+      if (route === `DELETE normals/${id}`) {
+        backend.normals = backend.normals.filter((n) => n.id !== id);
+        return new Response(null, { status: 204 });
+      }
+      return Response.json({ error: "not found" }, { status: 404 });
+    }),
+  );
+  return backend;
+}
+
+beforeEach(() => {
+  window.history.replaceState(null, "", "/signals");
+});
+afterEach(() => {
+  window.history.replaceState(null, "", "/");
+  vi.unstubAllGlobals();
+});
+
+const press = async (name: string) =>
+  fireEvent.click(await screen.findByRole("button", { name }));
+
+const beacon = "Regular contact, telemetry.invalid on garden-camera";
+
+test("lists the open signals", async () => {
+  stubBackend([
+    signal({ registeredAt: new Date(2026, 11, 14, 12).toISOString() }),
+    signal({
+      id: 2,
+      deviceName: "",
+      deviceIp: "192.168.1.77",
+      kind: "nx_burst",
+      subject: "",
+      reason: "Asked for 60 names that do not exist within an hour.",
+    }),
+  ]);
+  render(<Signals />);
+  expect(screen.getByText("Loading …")).toBeInTheDocument();
+  expect(
+    await screen.findByRole("heading", { name: "2 things look unusual." }),
+  ).toBeInTheDocument();
+
+  const first = within(screen.getByRole("row", { name: /garden-camera/ }));
+  expect(first.getByText("Regular contact")).toHaveClass("warn");
+  expect(
+    first.getByText("Asks for telemetry.invalid every 5 minutes."),
+  ).toBeInTheDocument();
+  expect(first.getByText("telemetry.invalid")).toHaveClass("mono");
+  expect(first.getByText("registered 14 Dec 2026")).toBeInTheDocument();
+  expect(first.getByText("1,440")).toBeInTheDocument();
+
+  const burst = within(screen.getByRole("row", { name: /192\.168\.1\.77/ }));
+  expect(burst.getByText("Burst of unknown names")).toHaveClass("warn");
+  expect(burst.getByText("–")).toBeInTheDocument();
+  expect(burst.queryByText(/^registered/)).not.toBeInTheDocument();
+  expect(
+    burst.getByRole("button", {
+      name: "Dismiss: Burst of unknown names on 192.168.1.77",
+    }),
+  ).toBeInTheDocument();
+});
+
+test("the filter asks for its signals, closed ones say how they ended", async () => {
+  const backend = stubBackend([
+    signal(),
+    signal({ id: 2, deviceName: "tv", state: "dismissed" }),
+    signal({ id: 3, deviceName: "nas", state: "normal" }),
+    signal({ id: 4, deviceName: "plug", state: "escalated", incidentId: 7 }),
+    signal({ id: 5, deviceName: "lamp", state: "expired" }),
+  ]);
+  render(<Signals />);
+  await screen.findByRole("heading", { name: "1 thing looks unusual." });
+  expect(screen.queryByText("tv")).not.toBeInTheDocument();
+
+  await press("Closed");
+  await screen.findByRole("heading", { name: "4 closed signals." });
+  for (const [device, state] of [
+    ["tv", "dismissed"],
+    ["nas", "marked normal"],
+    ["plug", "escalated"],
+    ["lamp", "expired"],
+  ] as const) {
+    const row = within(screen.getByRole("row", { name: RegExp(`^${device}`) }));
+    expect(row.getByText(state)).toHaveClass("muted");
+    expect(row.queryByRole("button")).not.toBeInTheDocument();
+  }
+  expect(screen.getByRole("link", { name: "Show incident" })).toHaveAttribute(
+    "href",
+    "/incidents?id=7",
+  );
+
+  await press("All");
+  await screen.findByRole("heading", { name: "5 signals." });
+  expect(backend.calls.filter((call) => call.includes("signals"))).toEqual([
+    "GET signals?state=open",
+    "GET signals?state=closed",
+    "GET signals?state=all",
+  ]);
+});
+
+test("?device= shows one device until all are asked for", async () => {
+  window.history.replaceState(null, "", "/signals?device=4");
+  const backend = stubBackend([
+    signal(),
+    signal({ id: 2, deviceId: 9, deviceName: "tv" }),
+  ]);
+  render(<Signals />);
+  expect(await screen.findByText(/^Only garden-camera/)).toBeInTheDocument();
+  expect(screen.queryByText("tv")).not.toBeInTheDocument();
+  expect(backend.calls).toContain("GET signals?state=open&device=4");
+
+  // As the menu entry does.
+  act(() => navigate("/signals"));
+  expect(await screen.findByText("tv")).toBeInTheDocument();
+  expect(screen.queryByText(/^Only/)).not.toBeInTheDocument();
+});
+
+test("a linked device without signals is not said of all", async () => {
+  window.history.replaceState(null, "", "/signals?device=9");
+  stubBackend([signal()]);
+  render(<Signals />);
+  expect(
+    await screen.findByRole("heading", {
+      name: "Nothing looks unusual on this device.",
+    }),
+  ).toBeInTheDocument();
+  expect(screen.getByText(/^Only one device/)).toBeInTheDocument();
+});
+
+test("empty lists say so", async () => {
+  stubBackend([]);
+  render(<Signals />);
+  expect(
+    await screen.findByRole("heading", { name: "Nothing looks unusual." }),
+  ).toBeInTheDocument();
+  expect(screen.getByText("No open signals.")).toBeInTheDocument();
+  expect(
+    await screen.findByText("Nothing is marked as normal."),
+  ).toBeInTheDocument();
+  await press("Closed");
+  expect(await screen.findByText("No closed signals.")).toBeInTheDocument();
+  await press("All");
+  expect(await screen.findByText("No signals.")).toBeInTheDocument();
+});
+
+test("counts those that are cut off and says so", async () => {
+  stubBackend([signal()]).cutOff = 1_300;
+  render(<Signals />);
+  expect(
+    await screen.findByRole("heading", { name: "1,301 things look unusual." }),
+  ).toBeInTheDocument();
+  expect(screen.getByText("Showing the latest 1.")).toBeInTheDocument();
+});
+
+test.each([
+  ["This is normal for this device", "POST signals/1/normal"],
+  ["Dismiss", "POST signals/1/dismiss"],
+])("%s takes the signal off the open list", async (name, call) => {
+  const backend = stubBackend([signal()]);
+  const announced = vi.fn();
+  function Counter() {
+    useSignalsChanged(announced);
+    return null;
+  }
+  render(
+    <>
+      <Signals />
+      <Counter />
+    </>,
+  );
+  await press(`${name}: ${beacon}`);
+  expect(await screen.findByText("No open signals.")).toBeInTheDocument();
+  expect(backend.calls.filter((c) => c.startsWith("POST"))).toEqual([call]);
+  expect(announced).toHaveBeenCalledTimes(1);
+});
+
+test("what was marked as normal is listed at once", async () => {
+  stubBackend([signal()]);
+  render(<Signals />);
+  await press(`This is normal for this device: ${beacon}`);
+  expect(
+    await screen.findByRole("button", { name: `Remove ${beacon}` }),
+  ).toBeInTheDocument();
+});
+
+test("lists what is normal and removes it", async () => {
+  const backend = stubBackend(
+    [],
+    [
+      normal(),
+      normal({ id: 6, deviceName: "nas", kind: "nx_burst", subject: "" }),
+    ],
+  );
+  render(<Signals />);
+  const row = within(await screen.findByRole("row", { name: /^192/ }));
+  expect(row.getByText("New destination")).toBeInTheDocument();
+  expect(row.getByText("updates.invalid")).toHaveClass("mono");
+  expect(row.getByText(/^20 Dec.* 08:30$/)).toBeInTheDocument();
+  expect(
+    within(screen.getByRole("row", { name: /^nas/ })).getByText(
+      "bursts of names that do not exist",
+    ),
+  ).toBeInTheDocument();
+
+  await press("Remove New destination, updates.invalid on 192.168.1.60");
+  await press("Yes");
+  await waitFor(() =>
+    expect(screen.queryByText("updates.invalid")).not.toBeInTheDocument(),
+  );
+  expect(screen.getByText("nas")).toBeInTheDocument();
+  expect(backend.calls).toContain("DELETE normals/5");
+});
+
+test("a failed action says why and can be tried again", async () => {
+  const backend = stubBackend([signal()], [normal()]);
+  backend.failing = true;
+  render(<Signals />);
+  await press(`Dismiss: ${beacon}`);
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "database is locked",
+  );
+  const dismiss = screen.getByRole("button", { name: `Dismiss: ${beacon}` });
+  await waitFor(() => expect(dismiss).toBeEnabled());
+
+  await press("Remove New destination, updates.invalid on 192.168.1.60");
+  await press("Yes");
+  await waitFor(() => expect(screen.getAllByRole("alert")).toHaveLength(2));
+  expect(screen.getByText("updates.invalid")).toBeInTheDocument();
+});
+
+test("a list that cannot be loaded says why, once", async () => {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () => Promise.reject(new TypeError("Failed to fetch"))),
+  );
+  render(<Signals />);
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "Homeguard is not answering.",
+  );
+});
