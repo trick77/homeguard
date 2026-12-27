@@ -33,6 +33,7 @@ import {
   Seg,
   usePoll,
   useSignalsChanged,
+  VerdictPill,
 } from "./ui";
 
 const pollEvery = 5_000;
@@ -289,9 +290,17 @@ function Detail({ id, onChanged }: { id: number; onChanged: () => void }) {
             </Block>
           </div>
           {data.kind === "behaviour" ? (
-            <Block title="Signals">
-              <IncidentSignals signals={data.signals} />
-            </Block>
+            <div className="flex min-w-0 flex-col gap-5">
+              {data.explanation && (
+                <Block title="What this could mean">
+                  <p className="name">{data.explanation}</p>
+                  <p className="mt-1 text-xs text-muted">Written by a model</p>
+                </Block>
+              )}
+              <Block title="Signals">
+                <IncidentSignals signals={data.signals} />
+              </Block>
+            </div>
           ) : (
             <Block title="Lookups">
               <Lookups lookups={data.lookups} />
@@ -321,6 +330,7 @@ function IncidentSignals({ signals }: { signals: IncidentDetail["signals"] }) {
         <li key={signal.id} className="grid gap-1">
           <p className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
             <KindPill kind={signal.kind} />
+            <VerdictPill verdict={signal.verdict} />
             <span
               className="text-xs text-muted"
               title={formatDateTime(signal.lastSeen)}
