@@ -7,7 +7,9 @@ import "github.com/trick77/homeguard/internal/filter"
 type row struct {
 	id        int64
 	catalogID string // "" for the user's own
-	url       string
+	name      string // "" for none
+	url       string // "" for a pasted one
+	pasted    bool   // it has content instead of a URL
 	class     filter.Class
 	enabled   bool
 	rules     int

@@ -21,6 +21,12 @@ const (
 	ResultThreatBlocked = "threat_blocked"
 )
 
+// Notes on a query, most have none (""): a rule would have blocked it but blocking was paused, or a rewrite answered it.
+const (
+	NotePaused    = "paused"
+	NoteRewritten = "rewritten"
+)
+
 // States of an incident.
 const (
 	IncidentOpen     = "open"

@@ -272,6 +272,62 @@ func TestModelMigration(t *testing.T) {
 	}
 }
 
+// 0004 rebuilds list and extends query: what 0003 held stays as it was, list ids above all, which the query log and
+// the incidents keep.
+func TestDNSMigration(t *testing.T) {
+	path := filepath.Join(t.TempDir(), FileName)
+	old := openAt(t, path, "0001_init.sql", "0002_behaviour.sql", "0003_model.sql")
+	old.exec(t, `INSERT INTO list (id, catalog_id, url, class, enabled, rules, updated_at, error, stale_notified) VALUES
+		(1, 'cat', 'https://lists.example/1', 'ads', 0, 0, NULL, '', 0),
+		(2, NULL, 'https://lists.example/2', 'threat', 1, 20, 21, 'e', 1),
+		(5, NULL, 'https://lists.example/5', 'ads', 1, 50, 51, '', 0)`)
+	old.exec(t, `INSERT INTO setting (key, value) VALUES ('last_list_id', '7')`)
+	old.exec(t, addDevice, 1)
+	old.exec(t, addQuery, 1, ResultAllowed)
+	queries := []string{
+		`SELECT id, catalog_id, url, class, enabled, rules, updated_at, error, stale_notified FROM list ORDER BY id`,
+		`SELECT * FROM setting`,
+		`SELECT id, ts, device_id, client_ip, name, qtype, result, cached, rcode, list_id, rule, answer_ip, duration_ms
+			FROM query`,
+	}
+	var before [][]string
+	for _, q := range queries {
+		before = append(before, old.rows(t, q))
+	}
+	if err := old.DB.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	st := open(t, path)
+	for i, q := range queries {
+		if got := st.rows(t, q); len(got) == 0 || !slices.Equal(got, before[i]) {
+			t.Errorf("%s\n got %v\nwant %v", q, got, before[i])
+		}
+	}
+	for query, want := range map[string][]string{
+		`SELECT name = '', content FROM list`: {"[1 <nil>]", "[1 <nil>]", "[1 <nil>]"},
+		`SELECT note = '' FROM query`:         {"[1]"},
+	} {
+		if got := st.rows(t, query); !slices.Equal(got, want) {
+			t.Errorf("%s = %v, want %v", query, got, want)
+		}
+	}
+
+	const addList = `INSERT INTO list (url, content, class) VALUES (?, ?, ?)`
+	st.exec(t, addList, "https://lists.example/allow", nil, "allow")
+	for range 2 { // any number without a URL
+		st.exec(t, addList, nil, "a.example", ClassAds)
+	}
+	st.refused(t, sqlite3.CONSTRAINT_CHECK, addList, "https://lists.example/both", "a.example", ClassAds)
+	st.refused(t, sqlite3.CONSTRAINT_CHECK, addList, nil, nil, ClassAds)
+	st.refused(t, sqlite3.CONSTRAINT_UNIQUE, addList, "https://lists.example/2", nil, ClassAds)
+
+	const addRewrite = `INSERT INTO rewrite (domain, answer) VALUES (?, ?)`
+	st.exec(t, addRewrite, "nas.example", "192.0.2.1")
+	st.exec(t, addRewrite, "nas.example", "2001:db8::1")
+	st.refused(t, sqlite3.CONSTRAINT_UNIQUE, addRewrite, "nas.example", "192.0.2.1")
+}
+
 func TestOneOpenSignal(t *testing.T) {
 	st := fresh(t)
 	st.exec(t, addDevice, 1)
@@ -330,6 +386,8 @@ func TestEnumerations(t *testing.T) {
 		{`INSERT INTO rule (domain, action) VALUES (?1, ?1)`, []string{ActionAllow, ActionBlock}},
 		{`INSERT INTO query_hour (hour, result, cached, count) VALUES (1, ?, 0, 1)`,
 			[]string{ResultAllowed, ResultAdBlocked, ResultThreatBlocked}},
+		{`INSERT INTO query (ts, client_ip, name, qtype, result, cached, rcode, duration_ms, note)
+			VALUES (1, '192.0.2.1', 'a.example', 1, 'allowed', 0, 0, 1, ?)`, []string{"", NotePaused, NoteRewritten}},
 		{`INSERT INTO incident (device_id, indicator, kind, class, state, count, first_seen, last_seen)
 			VALUES (1, 'kind ' || ?1, ?1, 'threat', 'open', 1, 1, 1)`, []string{IncidentKindList, IncidentKindBehaviour}},
 		{`INSERT INTO signal (device_id, kind, state, first_seen, last_seen) VALUES (1, ?, 'open', 1, 1)`, signalKinds},
