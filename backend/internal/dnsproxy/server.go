@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/netip"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -47,11 +48,15 @@ type Options struct {
 	Log       *slog.Logger
 }
 
-// Stats counts queries since the start.
+// failedWindow is what Stats.FailedLately covers: long enough to be seen, and a single failure is over soon.
+const failedWindow = 10 * time.Minute
+
+// Stats counts queries since the start. Failed ones are those no upstream answered; the home network's own resolver
+// does not count, detection works without it.
 type Stats struct {
 	Queries, Blocked, Cached, Failed uint64
-	// LastFailed is when a query last got no answer from any upstream, zero for never.
-	LastFailed time.Time
+	FailedLately                     uint64    // the part of Failed within the last 10 minutes
+	LastFailed                       time.Time // zero for never
 }
 
 // Server answers DNS queries.
@@ -61,13 +66,20 @@ type Server struct {
 	local *pool
 	cache *cache
 
-	queries, blocked, cached, failed atomic.Uint64
-	lastFailed                       atomic.Int64 // unix ms, 0 for never
+	queries, blocked, cached atomic.Uint64
+
+	failMu       sync.Mutex // guards what follows
+	failed       uint64
+	lastFailed   time.Time
+	failedLately recent
 }
 
 // New returns a Server; Run serves it.
 func New(o Options) *Server {
-	s := &Server{opt: o, up: &pool{ups: o.Upstreams, log: o.Log}, cache: newCache(o.CacheSize)}
+	s := &Server{
+		opt: o, up: &pool{ups: o.Upstreams, log: o.Log}, cache: newCache(o.CacheSize),
+		failedLately: newRecent(failedWindow, time.Now()),
+	}
 	if o.Local.Upstream != nil {
 		s.local = &pool{ups: []Upstream{o.Local.Upstream}, log: o.Log}
 	}
@@ -76,14 +88,21 @@ func New(o Options) *Server {
 
 // Stats returns the counters.
 func (s *Server) Stats() Stats {
-	last := s.lastFailed.Load() // before the count, so that a time never comes with a count of none
-	st := Stats{
-		Queries: s.queries.Load(), Blocked: s.blocked.Load(), Cached: s.cached.Load(), Failed: s.failed.Load(),
+	s.failMu.Lock()
+	defer s.failMu.Unlock()
+	return Stats{
+		Queries: s.queries.Load(), Blocked: s.blocked.Load(), Cached: s.cached.Load(),
+		Failed: s.failed, FailedLately: s.failedLately.count(time.Now()), LastFailed: s.lastFailed,
 	}
-	if last != 0 {
-		st.LastFailed = time.UnixMilli(last)
-	}
-	return st
+}
+
+func (s *Server) countFailure() {
+	s.failMu.Lock()
+	defer s.failMu.Unlock()
+	now := time.Now()
+	s.failed++
+	s.failedLately.add(now, 1)
+	s.lastFailed = now
 }
 
 // Run serves pc and l until ctx ends (nil) or one of them fails.
@@ -278,8 +297,9 @@ func (s *Server) resolve(ctx context.Context, req *dns.Msg, by Matcher) (*dns.Ms
 		return s.block(req), blockedBy(v, false)
 	}
 	resp, cached := s.forward(ctx, s.up, req, name)
-	if !v.Allowed {
-		if alias := s.blockedAlias(resp); alias.Blocked {
+	// The owner and a threat list vouch for all behind the name, an ads list's exception only says that it is no ad.
+	if !v.Allowed || v.Class == filter.Ads {
+		if alias := s.blockedAlias(resp); alias.Blocked && (!v.Allowed || alias.Class == filter.Threat) {
 			return s.block(req), blockedBy(alias, cached)
 		}
 	}
@@ -324,8 +344,9 @@ func (s *Server) forward(ctx context.Context, to *pool, req *dns.Msg, name strin
 	q.SetEdns0(ednsSize, k.do)
 	m, err := to.Exchange(ctx, q)
 	if err != nil {
-		s.failed.Add(1)
-		s.lastFailed.Store(time.Now().UnixMilli())
+		if to == s.up {
+			s.countFailure()
+		}
 		s.opt.Log.Warn("no upstream answered", logging.Err(err))
 		return status(req, dns.RcodeServerFailure), false
 	}

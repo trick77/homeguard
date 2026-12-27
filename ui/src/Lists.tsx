@@ -387,7 +387,9 @@ function DomainPanel({
 
   async function submit(event: FormEvent) {
     event.preventDefault();
-    const domain = text.trim().toLowerCase();
+    // As the backend writes it, or it is not found on the other list and stays
+    // on both.
+    const domain = text.trim().toLowerCase().replace(/\.$/, "");
     if (/\s/.test(domain) || !domain.includes("."))
       return setProblem("Enter a domain like shop.example.");
     setProblem(undefined);

@@ -60,14 +60,12 @@ func TestOverview_states(t *testing.T) {
 		t.Errorf("lists = %+v, %+v", b.Lists, b.Checks)
 	}
 
-	f.dropped, f.droppedAt = 12, t0.Add(-59*time.Minute)
+	f.dropped = 12
 	if b = f.wantOverview("degraded", "Log entries were dropped in the last hour"); b.Dropped != 12 {
 		t.Errorf("dropped = %d, want 12", b.Dropped)
 	}
-	f.droppedAt = t0.Add(-time.Hour)
-	if b = f.wantOverview("calm"); b.Dropped != 0 {
-		t.Errorf("dropped = %d an hour later, want 0", b.Dropped)
-	}
+	f.dropped = 0
+	f.wantOverview("calm")
 
 	l, err := f.lists.Add(t.Context(), "https://never.example/x.txt", filter.Threat)
 	f.ok(err)
@@ -109,19 +107,18 @@ func TestOverview_droppedThreats(t *testing.T) {
 func TestOverview_upstream(t *testing.T) {
 	f := signedIn(t)
 	f.serveList(filter.Threat, "bad.example")
-	since := t0.Add(-time.Hour).Local().Format("2 Jan 15:04")
 	check := func(want checkBody) {
 		t.Helper()
 		if got := get[overviewBody](f, "overview").Checks[2]; got != want {
 			t.Errorf("check = %+v, want %+v", got, want)
 		}
 	}
-	f.dns = dnsproxy.Stats{Failed: 1, LastFailed: t0.Add(-9 * time.Minute)}
+	f.dns = dnsproxy.Stats{Failed: 40, FailedLately: 1, LastFailed: t0}
 	f.wantOverview("degraded", "An upstream did not answer in the last 10 minutes")
-	check(checkBody{"upstream", "warn", "Upstream: 1 query got no answer since " + since})
-	f.dns.Failed = 3
-	check(checkBody{"upstream", "warn", "Upstream: 3 queries got no answer since " + since})
-	f.dns.LastFailed = t0.Add(-10 * time.Minute)
+	check(checkBody{"upstream", "warn", "Upstream: 1 query got no answer in the last 10 minutes"})
+	f.dns.FailedLately = 3
+	check(checkBody{"upstream", "warn", "Upstream: 3 queries got no answer in the last 10 minutes"})
+	f.dns.FailedLately = 0
 	f.wantOverview("calm")
 	check(checkBody{"upstream", "ok", "Upstream: answering"})
 }
@@ -188,6 +185,19 @@ func TestOverview_numbers(t *testing.T) {
 	}
 	if b.Version != "v1" || !b.StartedAt.Equal(t0.Add(-time.Hour)) {
 		t.Errorf("version %q, started %v", b.Version, b.StartedAt)
+	}
+}
+
+// Right after the start the chart has a bar and the lists next to it must have the query too.
+func TestOverview_keepsNoEmptyTopLists(t *testing.T) {
+	f := signedIn(t)
+	f.exec(`INSERT INTO device (id, name, first_seen, last_seen) VALUES (1, 'laptop', 1, 1)`)
+	if b := get[overviewBody](f, "overview"); len(b.TopDevices) != 0 || len(b.TopBlocked) != 0 {
+		t.Fatalf("top lists = %+v, %+v before the first query", b.TopDevices, b.TopBlocked)
+	}
+	f.query(0, 1, "ok.example", "allowed", "", nil)
+	if b := get[overviewBody](f, "overview"); len(b.TopDevices) != 1 {
+		t.Errorf("top devices = %+v, want the first query's", b.TopDevices)
 	}
 }
 

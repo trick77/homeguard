@@ -174,6 +174,29 @@ func TestBlock_aliasOfABlockedName(t *testing.T) {
 	}
 }
 
+// Who allowed the name decides what may hide behind it.
+func TestBlock_aliasOfAnAllowedName(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		allowed filter.Verdict
+		target  filter.Class
+		want    event.Result
+	}{
+		{"ads exception, threat", filter.Verdict{Allowed: true, Class: filter.Ads}, filter.Threat, event.ThreatBlocked},
+		{"ads exception, ad", filter.Verdict{Allowed: true, Class: filter.Ads}, filter.Ads, event.Allowed},
+		{"threat exception", filter.Verdict{Allowed: true, Class: filter.Threat}, filter.Threat, event.Allowed},
+		{"owner", filter.Verdict{Allowed: true}, filter.Threat, event.Allowed},
+	} {
+		events, report := reportTo()
+		s := newTestServer(records(t, "a.shop.example. 60 IN CNAME c.evil.example.", "c.evil.example. 60 IN A 192.0.2.1"),
+			matcher{"a.shop.example": tc.allowed, "c.evil.example": {Blocked: true, Class: tc.target}}, report)
+		ask(s, query("a.shop.example."))
+		if got := nextEvent(t, events); got.Result != tc.want {
+			t.Errorf("%s = %+v, want %s", tc.name, got, tc.want)
+		}
+	}
+}
+
 // reportTo makes the server report to the returned channel.
 func reportTo() (chan event.Event, func(*Options)) {
 	events := make(chan event.Event, 100) // more than any test asks: Record must not block
@@ -405,6 +428,46 @@ func TestNoUpstream(t *testing.T) {
 			t.Errorf("stats = %+v, want one failure at %v", st, failedAt)
 		}
 	})
+}
+
+func TestStats_failedLately(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		up := &fake{fn: broken}
+		s := newTestServer(up, nil)
+		want := func(lately, total uint64) {
+			t.Helper()
+			if st := s.Stats(); st.FailedLately != lately || st.Failed != total {
+				t.Errorf("stats = %+v, want %d of %d failures lately", st, lately, total)
+			}
+		}
+		want(0, 0)
+		ask(s, query("a.example."))
+		ask(s, query("a.example."))
+		time.Sleep(failedWindow / 2)
+		ask(s, query("a.example."))
+		want(3, 3)
+		time.Sleep(failedWindow / 2)
+		want(1, 3)
+		// Long after, in the same place of the ring as the last one.
+		time.Sleep(100*failedWindow + failedWindow/2)
+		want(0, 3)
+		ask(s, query("a.example."))
+		want(1, 4)
+	})
+}
+
+// A router that is away is no gap in the protection.
+func TestStats_localFailuresDoNotCount(t *testing.T) {
+	local := &fake{fn: broken}
+	s := newTestServer(records(t), nil, func(o *Options) {
+		o.Local = Local{Domains: []string{"home.arpa"}, Upstream: local}
+	})
+	if m := ask(s, query("nas.home.arpa.")); m.Rcode != dns.RcodeServerFailure || local.calls == 0 {
+		t.Fatalf("answer = %v after %d calls, want the local upstream's failure", m, local.calls)
+	}
+	if st := s.Stats(); st != (Stats{Queries: 1}) {
+		t.Errorf("stats = %+v, want no failure", st)
+	}
 }
 
 func TestExtendedRcodeBecomesServfail(t *testing.T) {

@@ -362,12 +362,22 @@ func host(rawURL string) string {
 
 // Resolve closes an incident; the next hit opens a new one. Resolving it again changes nothing.
 func (t *Tracker) Resolve(ctx context.Context, id int64) error {
-	err := affected(t.opt.DB.ExecContext(ctx, `UPDATE incident SET state = ?, resolved_at = coalesce(resolved_at, ?)
-		WHERE id = ?`, store.IncidentResolved, t.opt.Now().UnixMilli(), id))
-	if err != nil {
-		return fmt.Errorf("resolve incident: %w", err)
-	}
-	return nil
+	return t.tx(ctx, "resolve incident", func(tx *sql.Tx) error {
+		if err := affected(tx.ExecContext(ctx, `UPDATE incident SET state = ?, resolved_at = coalesce(resolved_at, ?)
+			WHERE id = ?`, store.IncidentResolved, t.opt.Now().UnixMilli(), id)); err != nil {
+			return err
+		}
+		return dropDeliveries(ctx, tx, "incident resolved", id, nil, nil)
+	})
+}
+
+// dropDeliveries gives up the pending deliveries of the incidents with this id, indicator or device, nil matches none:
+// a channel that was down for hours would bring them after the owner dealt with it.
+func dropDeliveries(ctx context.Context, tx *sql.Tx, why string, id, indicator, deviceID any) error {
+	_, err := tx.ExecContext(ctx, `UPDATE delivery SET state = ?, error = ? WHERE state = ? AND incident_id IN
+		(SELECT id FROM incident WHERE id = ? OR indicator = ? OR device_id = ?)`,
+		store.DeliveryFailed, why, store.DeliveryPending, id, indicator, deviceID)
+	return err
 }
 
 // Allow writes an allow rule for an incident's indicator and closes the open incidents about it on every device.
@@ -385,9 +395,11 @@ func (t *Tracker) Allow(ctx context.Context, id int64) error {
 			ON CONFLICT (domain) DO UPDATE SET action = excluded.action`, indicator, store.ActionAllow); err != nil {
 			return err
 		}
-		_, err = tx.ExecContext(ctx, `UPDATE incident SET state = ?, resolved_at = ? WHERE indicator = ? AND state = ?`,
-			store.IncidentResolved, t.opt.Now().UnixMilli(), indicator, store.IncidentOpen)
-		return err
+		if _, err := tx.ExecContext(ctx, `UPDATE incident SET state = ?, resolved_at = ? WHERE indicator = ? AND state = ?`,
+			store.IncidentResolved, t.opt.Now().UnixMilli(), indicator, store.IncidentOpen); err != nil {
+			return err
+		}
+		return dropDeliveries(ctx, tx, "name allowed", nil, indicator, nil)
 	})
 	if err == nil && t.opt.RulesChanged != nil {
 		t.opt.RulesChanged()
@@ -398,10 +410,15 @@ func (t *Tracker) Allow(ctx context.Context, id int64) error {
 // Mute stops notifications about a device for d, 0 starts them again. Its incidents are counted all the same.
 func (t *Tracker) Mute(ctx context.Context, deviceID int64, d time.Duration) error {
 	until := sql.NullInt64{Int64: t.opt.Now().Add(d).UnixMilli(), Valid: d > 0}
-	if err := affected(t.opt.DB.ExecContext(ctx, `UPDATE device SET muted_until = ? WHERE id = ?`, until, deviceID)); err != nil {
-		return fmt.Errorf("mute device: %w", err)
-	}
-	return nil
+	return t.tx(ctx, "mute device", func(tx *sql.Tx) error {
+		if err := affected(tx.ExecContext(ctx, `UPDATE device SET muted_until = ? WHERE id = ?`, until, deviceID)); err != nil {
+			return err
+		}
+		if !until.Valid {
+			return nil
+		}
+		return dropDeliveries(ctx, tx, "device muted", nil, nil, deviceID)
+	})
 }
 
 // tx runs f in a transaction, what names it in the error.

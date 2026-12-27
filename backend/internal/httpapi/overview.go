@@ -21,11 +21,8 @@ const (
 	// topsFor is how long the top lists are kept: they take a scan of a day's queries (0.5 s at 700k rows), and the UI
 	// polls every 5 s.
 	topsFor = time.Minute
-	// droppedFor is how long lost log entries and threats count: then the last hour's picture is whole again.
+	// droppedFor is how long lost threats count, as lost log entries do: then the last hour's picture is whole again.
 	droppedFor = time.Hour
-	// upstreamFailedFor is how long a query without an answer counts: long enough to be seen, and a single one is over
-	// soon.
-	upstreamFailedFor = 10 * time.Minute
 )
 
 // States of the overview, the worst one wins.
@@ -99,13 +96,10 @@ func (a api) overview(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	b.Lists = countLists(ls)
-	if total, last := a.Dropped(); total > 0 && now.Sub(last) < droppedFor {
-		b.Dropped = total
-	}
+	b.Dropped, _ = a.Dropped()
 	threats, lastLost := a.Incidents.Dropped()
-	dns := a.DNS()
-	upstreamFailed := dns.Failed > 0 && now.Sub(dns.LastFailed) < upstreamFailedFor
-	b.Reasons = blindSpots(ls, b.Dropped > 0, threats > 0 && now.Sub(lastLost) < droppedFor, upstreamFailed)
+	unanswered := a.DNS().FailedLately
+	b.Reasons = blindSpots(ls, b.Dropped > 0, threats > 0 && now.Sub(lastLost) < droppedFor, unanswered > 0)
 	if len(b.Reasons) > 0 {
 		b.State = stateDegraded
 	}
@@ -124,9 +118,7 @@ func (a api) overview(w http.ResponseWriter, r *http.Request) error {
 	if open > 0 {
 		b.State = stateAlarm
 	}
-	b.Checks = []checkBody{
-		namesCheck(open, devices), listsCheck(b.Lists), upstreamCheck(upstreamFailed, dns.Failed, a.StartedAt),
-	}
+	b.Checks = []checkBody{namesCheck(open, devices), listsCheck(b.Lists), upstreamCheck(unanswered)}
 	if b.OpenIncidents, err = a.readIncidents(ctx, overviewIncidents, "i.state = ?", store.IncidentOpen); err != nil {
 		return err
 	}
@@ -139,7 +131,7 @@ func (a api) overview(w http.ResponseWriter, r *http.Request) error {
 	return ok(w, b)
 }
 
-// topLists is the last answer of tops.
+// topLists is the last answer of tops that was not empty.
 type topLists struct {
 	mu      sync.Mutex
 	at      time.Time // zero before the first one
@@ -166,7 +158,10 @@ func (a api) tops(ctx context.Context, now time.Time) ([]topDevice, []topBlocked
 	if err != nil {
 		return nil, nil, err
 	}
-	t.at, t.devices, t.blocked = now, devices, blocked
+	// Empty ones cost nothing to read, and kept they would deny a fresh start's first queries for a minute.
+	if len(devices) > 0 || len(blocked) > 0 {
+		t.at, t.devices, t.blocked = now, devices, blocked
+	}
 	return devices, blocked, nil
 }
 
@@ -235,17 +230,17 @@ func listsCheck(c listCounts) checkBody {
 	return b
 }
 
-// upstreamCheck names the n queries that got no answer since the start while the last of them is recent.
-func upstreamCheck(failed bool, n uint64, since time.Time) checkBody {
-	if !failed {
+// upstreamCheck names the n queries of dnsproxy.Stats.FailedLately.
+func upstreamCheck(n uint64) checkBody {
+	if n == 0 {
 		return checkBody{ID: "upstream", State: "ok", Text: "Upstream: answering"}
 	}
 	noun := "queries"
 	if n == 1 {
 		noun = "query"
 	}
-	return checkBody{ID: "upstream", State: "warn", Text: fmt.Sprintf("Upstream: %d %s got no answer since %s",
-		n, noun, since.Local().Format("2 Jan 15:04"))}
+	return checkBody{ID: "upstream", State: "warn", Text: fmt.Sprintf(
+		"Upstream: %d %s got no answer in the last 10 minutes", n, noun)}
 }
 
 func counted(n int, noun string) string {

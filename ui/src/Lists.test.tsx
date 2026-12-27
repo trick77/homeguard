@@ -358,6 +358,26 @@ test("own domains are sent in full and stand on one list only", async () => {
   ]);
 });
 
+test("a domain with the root dot is the one on the other list", async () => {
+  const backend = stubBackend([list(1)], {
+    allow: ["shop.example"],
+    block: [],
+  });
+  render(<Lists />);
+  await screen.findByText("shop.example");
+  const [, block] = ownDomains().getAllByLabelText("Domain");
+  type(block!, "localhost.");
+  press("Block domain");
+  expect(ownDomains().getByRole("alert")).toHaveTextContent("Enter a domain");
+
+  type(block!, " Shop.Example. ");
+  press("Block domain");
+  await waitFor(() => expect(block).toHaveValue(""));
+  expect(backend.sent("PUT rules")).toEqual([
+    { allow: [], block: ["shop.example"] },
+  ]);
+});
+
 test("a change of the own domains keeps a rule written elsewhere", async () => {
   const backend = stubBackend([list(1)], { allow: ["a.example"], block: [] });
   render(<Lists />);

@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/trick77/homeguard/internal/event"
@@ -181,6 +182,33 @@ func TestFullBuffer(t *testing.T) {
 	close(release)
 	stop()
 	want(t, db, 3, `SELECT count(*) FROM query`)
+}
+
+func TestDropped_countsTheLastHour(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		l := newLog(nil, nil)
+		want := func(n uint64) {
+			t.Helper()
+			if got, _ := l.Dropped(); got != n {
+				t.Errorf("dropped = %d, want %d", got, n)
+			}
+		}
+		want(0)
+		l.drop(300)
+		time.Sleep(30 * time.Minute)
+		l.drop(2)
+		l.drop(1)
+		want(303)
+		time.Sleep(29 * time.Minute)
+		want(303)
+		time.Sleep(time.Minute)
+		want(3)
+		// Long after, in the same place of the ring as the last ones.
+		time.Sleep(48*time.Hour + 30*time.Minute)
+		want(0)
+		l.drop(5)
+		want(5)
+	})
 }
 
 func TestFailedWrite(t *testing.T) {
