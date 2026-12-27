@@ -1,0 +1,231 @@
+import { render, screen, within } from "@testing-library/react";
+
+import type { Incident, Overview as OverviewData } from "./api";
+import { Overview } from "./Overview";
+
+const minutesAgo = (minutes: number) =>
+  new Date(Date.now() - minutes * 60_000 - 10_000).toISOString();
+const day = 24 * 60;
+
+const incident = (change: Partial<Incident> = {}): Incident => ({
+  id: 7,
+  deviceId: 1,
+  deviceName: "garden-camera",
+  deviceIp: "192.168.1.52",
+  indicator: "update-node7.invalid",
+  listId: 3,
+  listName: "Botnet control servers",
+  class: "threat",
+  state: "open",
+  count: 37,
+  firstSeen: minutesAgo(40),
+  lastSeen: minutesAgo(4),
+  muted: false,
+  ...change,
+});
+
+const calm: OverviewData = {
+  state: "calm",
+  checks: [
+    { id: "names", state: "ok", text: "Names: no lookup of a known threat" },
+    { id: "lists", state: "warn", text: "Lists: 1 download failed" },
+  ],
+  reasons: [],
+  openIncidents: [],
+  hours: Array.from({ length: 24 }, (_, index) => ({
+    hour: new Date(2026, 11, 27, index).toISOString(),
+    allowed: 100,
+    adBlocked: 10,
+    threatBlocked: 0,
+    cached: 60,
+  })),
+  totals: {
+    queries: 48_211,
+    adBlocked: 9_874,
+    threatBlocked: 0,
+    cached: 29_409,
+  },
+  topDevices: [
+    { id: 1, name: "tv", ip: "192.168.1.21", queries: 200, blocked: 68 },
+    { id: 2, name: "", ip: "192.168.1.99", queries: 10, blocked: 0 },
+  ],
+  topBlocked: [
+    { name: "ads.example", class: "ads", count: 2_114 },
+    { name: "update-node7.invalid", class: "threat", count: 37 },
+  ],
+  upstreams: [
+    { address: "192.0.2.53:853", encrypted: true },
+    { address: "198.51.100.53:53", encrypted: false },
+  ],
+  lists: { total: 5, current: 5, failed: 0 },
+  dropped: 0,
+  lastThreatAt: minutesAgo(12 * day),
+  version: "0.2.0",
+  startedAt: minutesAgo(day),
+};
+
+function show(change: Partial<OverviewData> = {}) {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () => Response.json({ ...calm, ...change })),
+  );
+  return render(<Overview />);
+}
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
+const headline = (name: string) =>
+  screen.findByRole("heading", { level: 1, name });
+
+test("calm", async () => {
+  const { container } = show();
+  expect(screen.getByText("Loading …")).toBeInTheDocument();
+  expect(await headline("No anomalies detected.")).toBeInTheDocument();
+  expect(
+    screen.getByText("No threat for 12 days. 5 of 5 lists up to date."),
+  ).toBeInTheDocument();
+  expect(screen.getByText("No open incidents.")).toBeInTheDocument();
+  expect(container.querySelector("h1 .dot")).toHaveClass("ok");
+  expect(
+    screen.getByText("Lists: 1 download failed").previousSibling,
+  ).toHaveClass("warn");
+  expect(
+    screen.getByText(/^48,211 queries/, { selector: "p" }),
+  ).toHaveTextContent(
+    "48,211 queries, 9,874 ads blocked, no threats, 61% from cache",
+  );
+  expect(screen.queryByText(/dropped/)).not.toBeInTheDocument();
+  expect(screen.getByText(/^Version 0\.2\.0, started/)).toBeInTheDocument();
+});
+
+test("calm without any threat ever, and right after one", async () => {
+  const { unmount } = show({ lastThreatAt: null });
+  expect(await screen.findByText(/^No threat seen so far\./)).toBeVisible();
+  unmount();
+  show({ lastThreatAt: new Date().toISOString() });
+  expect(
+    await screen.findByText(/^The last threat was just now\./),
+  ).toBeVisible();
+});
+
+test("degraded names its reasons", async () => {
+  const { container } = show({
+    state: "degraded",
+    reasons: ["no threat list is switched on", "Log entries were dropped."],
+    lists: { total: 5, current: 4, failed: 1 },
+    dropped: 312,
+  });
+  expect(await headline("Detection is limited.")).toBeInTheDocument();
+  expect(container.querySelector("h1 .dot")).toHaveClass("warn");
+  expect(
+    screen.getByText(
+      "No threat list is switched on. Log entries were dropped.",
+    ),
+  ).toBeInTheDocument();
+  expect(
+    screen.getByText("4 of 5 lists up to date, 1 download failed."),
+  ).toBeInTheDocument();
+  expect(
+    screen.getByText("312 log entries dropped in the last hour."),
+  ).toBeInTheDocument();
+});
+
+test("alarm with one incident links to it", async () => {
+  const { container } = show({
+    state: "alarm",
+    openIncidents: [incident()],
+    totals: { ...calm.totals, threatBlocked: 37 },
+  });
+  expect(
+    await headline("garden-camera is asking for a known threat."),
+  ).toBeInTheDocument();
+  expect(container.querySelector("h1 .dot")).toHaveClass("bad");
+  expect(
+    screen.getByText("garden-camera, last 4 minutes ago. 1 open incident."),
+  ).toBeInTheDocument();
+  expect(screen.getByRole("link", { name: "View" })).toHaveAttribute(
+    "href",
+    "/incidents?id=7",
+  );
+  expect(screen.getByText("37 threats blocked")).toBeInTheDocument();
+});
+
+test("alarm with several incidents of one device", async () => {
+  show({
+    state: "alarm",
+    openIncidents: [incident(), incident({ id: 8, indicator: "b.invalid" })],
+  });
+  expect(
+    await headline("garden-camera is asking for known threats."),
+  ).toBeInTheDocument();
+});
+
+test("alarm with several devices names the latest below", async () => {
+  show({
+    state: "alarm",
+    openIncidents: [
+      incident(),
+      incident({
+        id: 8,
+        deviceId: 2,
+        deviceName: "",
+        deviceIp: "192.168.1.34",
+        lastSeen: minutesAgo(1),
+      }),
+    ],
+  });
+  expect(
+    await headline("2 devices are asking for known threats."),
+  ).toBeInTheDocument();
+  expect(
+    screen.getByText("192.168.1.34, last 1 minute ago. 2 open incidents."),
+  ).toBeInTheDocument();
+});
+
+test("lists devices, names and upstreams", async () => {
+  show();
+  const row = async (name: RegExp) =>
+    within(await screen.findByRole("row", { name }));
+  expect((await row(/^tv/)).getByText("34%")).toBeInTheDocument();
+  expect((await row(/^192\.168\.1\.99/)).getByText("0%")).toBeInTheDocument();
+  expect((await row(/^ads\.example/)).getByText("Ads & tracking")).toHaveClass(
+    "muted",
+  );
+  expect((await row(/^update-node7/)).getByText("Threat")).toHaveClass("bad");
+  expect(screen.getByText("192.0.2.53:853").parentElement).toHaveTextContent(
+    "encrypted",
+  );
+  expect(screen.getByText("198.51.100.53:53").parentElement).toHaveTextContent(
+    "plain",
+  );
+});
+
+test("a fresh start has empty panels", async () => {
+  show({
+    topDevices: [],
+    topBlocked: [],
+    upstreams: [],
+    checks: [],
+    lists: { total: 0, current: 0, failed: 0 },
+  });
+  expect(await screen.findByText("No queries yet.")).toBeInTheDocument();
+  expect(screen.getByText("Nothing blocked yet.")).toBeInTheDocument();
+  expect(screen.getByText("No upstream is set.")).toBeInTheDocument();
+  expect(screen.getByText("No list is switched on.")).toBeInTheDocument();
+});
+
+test("shows why nothing could be loaded", async () => {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () =>
+      Response.json({ error: "database is locked" }, { status: 500 }),
+    ),
+  );
+  render(<Overview />);
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "database is locked",
+  );
+  expect(screen.queryByText("Loading …")).not.toBeInTheDocument();
+});
