@@ -226,11 +226,13 @@ func blockedBy(v filter.Verdict, cached bool) decision {
 	return d
 }
 
-// passedBy is the decision of a blocking verdict while blocking is paused.
-func passedBy(v filter.Verdict, cached bool) decision {
+// pass lets resp through despite a blocking verdict, while blocking is paused. Its TTLs are cut, or the clients' caches
+// would keep the name working long after the pause. resp is the client's own, the cache keeps another copy.
+func pass(resp *dns.Msg, v filter.Verdict, cached bool) (*dns.Msg, decision) {
+	eachTTL(resp, func(ttl time.Duration) time.Duration { return min(ttl, blockedTTL*time.Second) })
 	d := blockedBy(v, cached)
 	d.result, d.passed = event.Allowed, d.result
-	return d
+	return resp, d
 }
 
 // newEvent describes the answer resp to req; who asked and when is left to the caller.
@@ -369,14 +371,20 @@ func (s *Server) answer(ctx context.Context, req *dns.Msg, name string, by Match
 	}
 	resp, cached := s.forward(ctx, s.up, req, name)
 	if v.Blocked {
-		return resp, passedBy(v, cached)
+		// A block would have ended here, but now the client gets the whole chain: an ad's name must not hide a threat.
+		if v.Class != filter.Threat {
+			if alias := s.blockedAlias(resp); alias.Class == filter.Threat {
+				v = alias
+			}
+		}
+		return pass(resp, v, cached)
 	}
 	// The owner and a threat list vouch for all behind the name, the exception of an ads or allow list only says that
 	// it is no ad.
 	if !v.Allowed || v.Class == filter.Ads || v.Class == filter.Allow {
 		if alias := s.blockedAlias(resp); alias.Blocked && (!v.Allowed || alias.Class == filter.Threat) {
 			if paused {
-				return resp, passedBy(alias, cached)
+				return pass(resp, alias, cached)
 			}
 			return s.block(req), blockedBy(alias, cached)
 		}

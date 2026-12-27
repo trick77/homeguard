@@ -65,6 +65,26 @@ func TestIncidents(t *testing.T) {
 	}
 }
 
+func TestIncidents_passed(t *testing.T) {
+	f := signedIn(t)
+	f.household()
+	f.signals() // a behaviour incident too
+	f.exec(`UPDATE incident SET passed_at = 1 WHERE id = 1`)
+	want := map[int64]bool{1: true, 2: false, 3: false}
+	is := get[incidentsBody](f, "incidents?state=all").Incidents
+	if len(is) != len(want) {
+		t.Errorf("%d incidents, want %d", len(is), len(want))
+	}
+	for _, i := range is {
+		if i.Passed != want[i.ID] {
+			t.Errorf("incident %d: passed = %v", i.ID, i.Passed)
+		}
+	}
+	if !get[incidentDetail](f, "incidents/1").Passed {
+		t.Error("the detail does not say so")
+	}
+}
+
 func TestIncidents_countsThoseCutOff(t *testing.T) {
 	f := signedIn(t)
 	f.household()

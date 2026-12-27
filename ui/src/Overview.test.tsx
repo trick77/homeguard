@@ -22,6 +22,7 @@ const incident = (change: Partial<Incident> = {}): Incident => ({
   count: 37,
   firstSeen: minutesAgo(40),
   lastSeen: minutesAgo(4),
+  passed: false,
   muted: false,
   ...change,
 });

@@ -1483,6 +1483,26 @@ func TestPrune(t *testing.T) {
 	})
 }
 
+// A signal goes with its incident: only once that is resolved.
+func TestPrune_signalsOfAnOpenIncident(t *testing.T) {
+	inBubble(t, func(_ *testing.T, r *rig) {
+		r.exec(`INSERT INTO incident (id, device_id, indicator, kind, class, state, count, first_seen, last_seen) VALUES
+			(1, 1, 'behaviour', 'behaviour', 'threat', 'open', 1, 1, 1),
+			(2, 1, 'behaviour', 'behaviour', 'threat', 'resolved', 1, 1, 1)`)
+		r.exec(`INSERT INTO signal (id, device_id, kind, subject, state, first_seen, last_seen, closed_at, incident_id) VALUES
+			(1, 1, 'beacon', 'a', 'escalated', 1, 1, ?1, 1), (2, 1, 'beacon', 'b', 'normal', 1, 1, ?1, 1),
+			(3, 1, 'beacon', 'c', 'escalated', 1, 1, ?1, 2), (4, 1, 'beacon', 'd', 'escalated', 1, 1, ?1, NULL)`,
+			time.Now().Add(-91*day).UnixMilli())
+		r.start() // prunes at once
+		r.want(2, `SELECT count(*) FROM signal`)
+		r.want(2, `SELECT count(*) FROM signal WHERE incident_id = 1`)
+		r.exec(`UPDATE incident SET state = 'resolved'`)
+		time.Sleep(pruneEvery)
+		synctest.Wait()
+		r.want(0, `SELECT count(*) FROM signal`)
+	})
+}
+
 func TestSetKeepSignals(t *testing.T) {
 	inBubble(t, func(_ *testing.T, r *rig) {
 		now := time.Now()

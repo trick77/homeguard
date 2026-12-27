@@ -90,6 +90,7 @@ type incidentBody struct {
 	Count      int64     `json:"count"`
 	FirstSeen  time.Time `json:"firstSeen"`
 	LastSeen   time.Time `json:"lastSeen"`
+	Passed     bool      `json:"passed"` // a pause let a lookup through; never for kind behaviour
 	Muted      bool      `json:"muted"`
 }
 

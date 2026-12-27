@@ -248,6 +248,7 @@ func (t *Tracker) handle(ctx context.Context, e event.Event, now time.Time) erro
 		}
 		_, queued, err = trackHit(ctx, tx, hit{
 			deviceID: deviceID, kind: store.IncidentKindList, indicator: indicator, listID: e.ListID, at: at,
+			passed: e.Passed == event.ThreatBlocked,
 		}, now, func(name string) (string, string) {
 			// Devices choose their names themselves, and the asked name is the attacker's.
 			device := notify.Plain(name, maxDeviceText)
@@ -276,22 +277,27 @@ type hit struct {
 	kind, indicator string
 	listID          int64 // 0 is none
 	at              time.Time
+	passed          bool // a pause let it through
 }
 
 // trackHit counts h on the open incident of its device and indicator, or opens one, and queues the notification that
 // message makes from the device's stored name, unless the device is muted or was notified lately: about the indicator,
-// or for behaviour about the same open incident.
+// or for behaviour about the same open incident. A notification that said "blocked" does not count for a hit that
+// passed: the owner believes the device is safe.
 // It returns the incident and the number of queued deliveries: the caller wakes the delivery loop after the commit.
 func trackHit(ctx context.Context, tx *sql.Tx, h hit, now time.Time, message func(name string) (title, body string)) (id, queued int64, err error) {
 	var (
 		name            string
 		muted, notified sql.NullInt64
+		notifiedPassed  bool
 	)
 	// All behaviour incidents of a device share one indicator: a resolved one says nothing about the next.
-	err = tx.QueryRowContext(ctx, `SELECT name, muted_until, (SELECT max(notified_at) FROM incident
-			WHERE device_id = device.id AND indicator = ? AND (? <> ? OR state = ?))
-		FROM device WHERE id = ?`, h.indicator, h.kind, store.IncidentKindBehaviour, store.IncidentOpen, h.deviceID).
-		Scan(&name, &muted, &notified)
+	err = tx.QueryRowContext(ctx, `SELECT d.name, d.muted_until, i.notified_at, coalesce(i.notified_passed, 0)
+		FROM device d LEFT JOIN incident i ON i.id = (SELECT id FROM incident
+			WHERE device_id = d.id AND indicator = ? AND (? <> ? OR state = ?) AND notified_at IS NOT NULL
+			ORDER BY notified_at DESC, id DESC LIMIT 1)
+		WHERE d.id = ?`, h.indicator, h.kind, store.IncidentKindBehaviour, store.IncidentOpen, h.deviceID).
+		Scan(&name, &muted, &notified, &notifiedPassed)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, 0, ErrNotFound
 	}
@@ -299,20 +305,23 @@ func trackHit(ctx context.Context, tx *sql.Tx, h hit, now time.Time, message fun
 		return 0, 0, err
 	}
 	if err := tx.QueryRowContext(ctx, `INSERT INTO incident
-		(device_id, kind, indicator, list_id, class, state, count, first_seen, last_seen)
-		VALUES (?1, ?2, ?3, ?4, ?5, ?6, 1, ?7, ?7)
+		(device_id, kind, indicator, list_id, class, state, count, first_seen, last_seen, passed_at)
+		VALUES (?1, ?2, ?3, ?4, ?5, ?6, 1, ?7, ?7, ?8)
 		ON CONFLICT (device_id, indicator) WHERE state = 'open'
-		DO UPDATE SET count = count + 1, last_seen = max(last_seen, excluded.last_seen)
+		DO UPDATE SET count = count + 1, last_seen = max(last_seen, excluded.last_seen),
+			passed_at = max(coalesce(passed_at, excluded.passed_at), coalesce(excluded.passed_at, passed_at))
 		RETURNING id`,
 		h.deviceID, h.kind, h.indicator, sql.NullInt64{Int64: h.listID, Valid: h.listID != 0}, store.ClassThreat,
-		store.IncidentOpen, h.at.UnixMilli()).Scan(&id); err != nil {
+		store.IncidentOpen, h.at.UnixMilli(), sql.NullInt64{Int64: h.at.UnixMilli(), Valid: h.passed}).
+		Scan(&id); err != nil {
 		return 0, 0, err
 	}
 	if muted.Valid && muted.Int64 > now.UnixMilli() {
 		return id, 0, nil
 	}
 	// Abs: after the clock was set back, a time far in the future must not silence the device until then.
-	if notified.Valid && now.Sub(time.UnixMilli(notified.Int64)).Abs() < renotifyAfter {
+	lately := notified.Valid && now.Sub(time.UnixMilli(notified.Int64)).Abs() < renotifyAfter
+	if lately && (notifiedPassed || !h.passed) {
 		return id, 0, nil
 	}
 	title, body := message(name)
@@ -320,7 +329,8 @@ func trackHit(ctx context.Context, tx *sql.Tx, h hit, now time.Time, message fun
 	if err != nil || queued == 0 {
 		return id, 0, err
 	}
-	_, err = tx.ExecContext(ctx, `UPDATE incident SET notified_at = ? WHERE id = ?`, now.UnixMilli(), id)
+	_, err = tx.ExecContext(ctx, `UPDATE incident SET notified_at = ?, notified_passed = ? WHERE id = ?`,
+		now.UnixMilli(), h.passed, id)
 	return id, queued, err
 }
 

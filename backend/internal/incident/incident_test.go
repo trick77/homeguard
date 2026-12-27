@@ -288,6 +288,52 @@ func TestThreatWhilePaused(t *testing.T) {
 	f.count(1, `SELECT count(*) FROM incident WHERE count = 3`)
 }
 
+// "Blocked" is no news about a hit that passes, "not blocked" covers whatever follows it.
+func TestPassedAfterABlockedNotification(t *testing.T) {
+	f := newFixture(t)
+	f.channel("a", urlA)
+	at := func(d time.Duration, passed bool, sent int) {
+		t.Helper()
+		f.now = t0.Add(d)
+		e := threat(laptop4, "bad.example", f.now)
+		if passed {
+			e.Result, e.Passed = event.Allowed, event.ThreatBlocked
+		}
+		f.Record(e)
+		f.process()
+		f.deliver()
+		f.wantSent(sent, 0)
+		title := "Threat blocked on laptop"
+		if sent == 2 {
+			title = "Threat not blocked on laptop"
+		}
+		if got := f.sent[len(f.sent)-1].Title; got != title {
+			t.Errorf("after %s: last message = %q, want %q", d, got, title)
+		}
+	}
+	at(0, false, 1)
+	f.count(1, `SELECT count(*) FROM incident WHERE passed_at IS NULL AND notified_passed = 0`)
+	at(time.Minute, true, 2)
+	at(2*time.Minute, true, 2)
+	at(3*time.Minute, false, 2)
+	f.count(1, `SELECT count(*) FROM incident WHERE count = 4 AND notified_passed = 1 AND passed_at = ?`,
+		t0.Add(2*time.Minute).UnixMilli())
+	at(4*time.Minute, true, 2) // the last message still is "not blocked"
+	at(time.Minute+renotifyAfter, false, 3)
+
+	// Also when the incident that was told about is resolved.
+	f.exec(`UPDATE incident SET state = 'resolved'`)
+	f.now = f.now.Add(time.Minute)
+	e := threat(laptop4, "bad.example", f.now)
+	e.Result, e.Passed = event.Allowed, event.ThreatBlocked
+	f.Record(e)
+	f.process()
+	f.deliver()
+	f.wantSent(4, 0)
+	f.count(2, `SELECT count(*) FROM incident`)
+	f.count(1, `SELECT count(*) FROM incident WHERE state = 'open' AND passed_at = ?`, f.now.UnixMilli())
+}
+
 func TestRepeatsAndRenotify(t *testing.T) {
 	f := newFixture(t)
 	f.channel("a", urlA)

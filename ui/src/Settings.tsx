@@ -182,7 +182,7 @@ const ranges: Record<NumberSetting, [name: string, lo: number, hi: number]> = {
   cacheMinTtl: ["The minimum TTL", 0, 3_600],
   cacheMaxTtl: ["The maximum TTL", 60, 604_800],
   keepQueriesDays: ["The days queries are kept", 1, 365],
-  keepHistoryDays: ["The days counters and signals are kept", 7, 730],
+  keepHistoryDays: ["The days counters and signals are kept", 14, 730],
 };
 
 const maxExempt = 64;

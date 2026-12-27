@@ -293,16 +293,20 @@ func (a api) reasons(ctx context.Context, ls []lists.List) ([]string, error) {
 	logs, _ := a.Dropped()
 	threats, lastLost := a.Incidents.Dropped()
 	unwatched, _ := a.Behaviour.Dropped()
+	stats := a.DNS()
 	reasons := blindSpots(ls, logs > 0, threats > 0 && a.Now().Sub(lastLost) < droppedFor, unwatched > 0,
-		a.DNS().FailedLately > 0)
+		stats.FailedLately > 0, stats.LimitedLately)
 	if s := unratedReason(model.Status); s != "" {
 		reasons = append(reasons, s)
 	}
 	return reasons, nil
 }
 
-// blindSpots says why no open incident does not mean that nothing happened.
-func blindSpots(ls []lists.List, logDropped, threatsDropped, behaviourDropped, upstreamFailed bool) []string {
+// blindSpots says why no open incident does not mean that nothing happened. limited is the queries that the rate limit
+// dropped lately: they reach neither the filter nor the log.
+func blindSpots(
+	ls []lists.List, logDropped, threatsDropped, behaviourDropped, upstreamFailed bool, limited uint64,
+) []string {
 	reasons := []string{}
 	threatLists := 0
 	for _, l := range ls {
@@ -328,6 +332,9 @@ func blindSpots(ls []lists.List, logDropped, threatsDropped, behaviourDropped, u
 	}
 	if upstreamFailed {
 		reasons = append(reasons, "An upstream did not answer in the last 10 minutes")
+	}
+	if limited > 0 {
+		reasons = append(reasons, "The rate limit dropped "+countedQueries(limited)+" in the last 10 minutes, unseen")
 	}
 	return reasons
 }

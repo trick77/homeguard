@@ -46,6 +46,7 @@ type Log struct {
 	ch    chan event.Event
 	wake  chan struct{} // tells Run to prune now
 	grace time.Duration
+	chunk int // rows, see pruneChunk
 
 	// The writer's own: when it last warned.
 	writeWarned, deviceWarned time.Time
@@ -69,7 +70,7 @@ func New(o Options) *Log {
 	}
 	return &Log{
 		opt: o, ch: make(chan event.Event, o.Buffer), wake: make(chan struct{}, 1), grace: shutdownGrace,
-		dropped: newRecent(time.Hour, time.Now()), keep: o.Keep, keepHours: o.KeepHours,
+		chunk: pruneChunk, dropped: newRecent(time.Hour, time.Now()), keep: o.Keep, keepHours: o.KeepHours,
 	}
 }
 
@@ -127,7 +128,9 @@ func (l *Log) Run(ctx context.Context) {
 	prune := time.NewTicker(pruneEvery)
 	defer prune.Stop()
 
-	l.prune(ctx, time.Now()) // not only after an hour: a process restarted more often would never get there
+	table := 0 // to prune next. At the start, not only after an hour: a process restarted more often would never get there
+	always := make(chan struct{})
+	close(always)
 	batch := make([]event.Event, 0, batchSize)
 	add := func(e event.Event) {
 		if batch = append(batch, e); len(batch) >= batchSize {
@@ -135,13 +138,20 @@ func (l *Log) Run(ctx context.Context) {
 			batch = batch[:0]
 		}
 	}
+	// Only what is queued now: Record may go on.
+	addQueued := func() {
+		for range len(l.ch) {
+			add(<-l.ch)
+		}
+	}
 	for {
+		var pruning <-chan struct{} // ready while there is something to prune, else never
+		if table < len(pruned) {
+			pruning = always
+		}
 		select {
 		case <-ctx.Done():
-			// Only what is queued now: Record may go on.
-			for range len(l.ch) {
-				add(<-l.ch)
-			}
+			addQueued()
 			l.flush(wctx, batch)
 			return
 		case e := <-l.ch:
@@ -150,9 +160,13 @@ func (l *Log) Run(ctx context.Context) {
 			l.flush(wctx, batch)
 			batch = batch[:0]
 		case <-prune.C:
-			l.prune(ctx, time.Now())
+			table = 0
 		case <-l.wake:
-			l.prune(ctx, time.Now())
+			table = 0
+		case <-pruning:
+			// The queue first: a long backlog of old rows must not let it fill up.
+			addQueued()
+			table = l.pruneNext(ctx, table, time.Now())
 		}
 	}
 }
@@ -262,35 +276,45 @@ func note(e event.Event) string {
 	return ""
 }
 
-// prune deletes what is older than the retention.
-func (l *Log) prune(ctx context.Context, now time.Time) {
-	l.mu.Lock()
-	keep, keepHours := l.keep, l.keepHours
-	l.mu.Unlock()
-	for _, p := range []struct {
-		query string
-		keep  time.Duration
-	}{
-		{`DELETE FROM query WHERE id IN (SELECT id FROM query WHERE ts < ? ORDER BY ts LIMIT ?)`, keep},
-		{`DELETE FROM query_hour WHERE (hour, result, cached) IN
-			(SELECT hour, result, cached FROM query_hour WHERE hour < ? LIMIT ?)`, keepHours},
-	} {
-		if err := l.deleteChunks(ctx, p.query, now.Add(-p.keep)); err != nil && ctx.Err() == nil {
-			l.opt.Log.Warn("deleting old queries failed", "err", err)
-		}
-	}
+// pruned is the tables with a retention. query deletes at most a number of rows from before a time.
+var pruned = [...]struct {
+	query string
+	keep  func(*Log) time.Duration // the caller holds mu
+}{
+	{
+		`DELETE FROM query WHERE id IN (SELECT id FROM query WHERE ts < ? ORDER BY ts LIMIT ?)`,
+		func(l *Log) time.Duration { return l.keep },
+	},
+	{
+		`DELETE FROM query_hour WHERE (hour, result, cached) IN
+			(SELECT hour, result, cached FROM query_hour WHERE hour < ? LIMIT ?)`,
+		func(l *Log) time.Duration { return l.keepHours },
+	},
 }
 
-func (l *Log) deleteChunks(ctx context.Context, query string, before time.Time) error {
-	for {
-		res, err := l.opt.DB.ExecContext(ctx, query, before.UnixMilli(), pruneChunk)
-		if err != nil {
-			return err
-		}
-		if n, err := res.RowsAffected(); err != nil || n < pruneChunk {
-			return err
-		}
+// pruneNext deletes one chunk of what is older than the retention from a table of pruned and returns the table to go on
+// with: the same after a full chunk, the next one after a smaller one or a failure.
+func (l *Log) pruneNext(ctx context.Context, table int, now time.Time) int {
+	p := pruned[table]
+	l.mu.Lock()
+	keep := p.keep(l) // read for every chunk: a longer retention saves what is not deleted yet
+	l.mu.Unlock()
+	n, err := l.deleteChunk(ctx, p.query, now.Add(-keep))
+	if err != nil && ctx.Err() == nil {
+		l.opt.Log.Warn("deleting old queries failed", "err", err)
 	}
+	if err != nil || n < int64(l.chunk) {
+		return table + 1
+	}
+	return table
+}
+
+func (l *Log) deleteChunk(ctx context.Context, query string, before time.Time) (int64, error) {
+	res, err := l.opt.DB.ExecContext(ctx, query, before.UnixMilli(), l.chunk)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
 }
 
 // warn logs at most once per warnEvery: a broken disk fails every second.

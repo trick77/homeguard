@@ -523,7 +523,7 @@ test("changes how long queries and counters are kept", async () => {
   const history = "Keep hourly counters and closed signals for";
   for (const [label, value, problem] of [
     ["Keep queries for", "0", "from 1 to 365."],
-    [history, "6", "from 7 to 730."],
+    [history, "13", "from 14 to 730."],
   ] as const) {
     const before = (retention.getByLabelText(label) as HTMLInputElement).value;
     type(label, value);

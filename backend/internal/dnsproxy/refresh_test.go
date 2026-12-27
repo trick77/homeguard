@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -282,6 +283,73 @@ func TestSettings_changeWhileServing(t *testing.T) {
 	s.background.stop()
 	if n := len(s.cache.refreshing); n != 0 {
 		t.Errorf("%d refreshes still noted", n)
+	}
+}
+
+// A block ends at the name, a pause lets the whole chain through: the threat in it must not hide behind an ad.
+func TestPause_threatBehindAnAd(t *testing.T) {
+	ad := filter.Verdict{Blocked: true, Class: filter.Ads, ListID: 3, Rule: "ads.example"}
+	threat := filter.Verdict{Blocked: true, Class: filter.Threat, ListID: 4, Rule: "evil.example"}
+	for _, tc := range []struct {
+		what         string
+		name, target filter.Verdict
+		passed       event.Result
+		list         int64
+	}{
+		{"threat behind an ad", ad, threat, event.ThreatBlocked, 4},
+		{"threat behind the owner's rule", filter.Verdict{Blocked: true}, threat, event.ThreatBlocked, 4},
+		{"ad behind an ad", ad, filter.Verdict{Blocked: true, Class: filter.Ads, ListID: 5}, event.AdBlocked, 3},
+		{"nothing behind an ad", ad, filter.Verdict{}, event.AdBlocked, 3},
+		{"ad behind a threat", threat, ad, event.ThreatBlocked, 4},
+	} {
+		events, report := reportTo()
+		s := newTestServer(records(t, "a.example. 60 IN CNAME b.example.", "b.example. 60 IN A 192.0.2.1"),
+			matcher{"a.example": tc.name, "b.example": tc.target}, report)
+		s.SetPause(time.Now().Add(time.Hour))
+		for _, cached := range []bool{false, true} {
+			ask(s, query("a.example."))
+			e := nextEvent(t, events)
+			if e.Result != event.Allowed || e.Passed != tc.passed || e.ListID != tc.list || e.Cached != cached {
+				t.Errorf("%s = %+v", tc.what, e)
+			}
+		}
+	}
+}
+
+// The clients ask again once the pause is over, the cache keeps the answer as long as ever.
+func TestPause_shortTTL(t *testing.T) {
+	clock := newClock()
+	up := &fake{fn: func(q *dns.Msg) (*dns.Msg, error) {
+		m := new(dns.Msg).SetReply(q)
+		name := q.Question[0].Name
+		m.Answer = []dns.RR{rr(t, name+" 600 IN CNAME evil.example."), rr(t, "evil.example. 300 IN A 192.0.2.1")}
+		m.Ns = []dns.RR{rr(t, "example. 900 IN NS ns.example.")}
+		return m, nil
+	}}
+	m := matcher{"ads.example": {Blocked: true, Class: filter.Ads}, "evil.example": {Blocked: true, Class: filter.Threat}}
+	s := newTestServer(up, m, func(o *Options) { o.Now = clock.now })
+	s.SetPause(clock.now().Add(time.Hour))
+	ttls := func(what, name string, want ...uint32) {
+		t.Helper()
+		var got []uint32
+		r := ask(s, query(name))
+		for _, rr := range append(r.Answer, r.Ns...) {
+			got = append(got, rr.Header().Ttl)
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("%s: TTLs = %v, want %v", what, got, want)
+		}
+	}
+	for _, name := range []string{"ads.example.", "alias.example."} {
+		ttls(name, name, 10, 10, 10)
+		ttls(name+" from the cache", name, 10, 10, 10)
+	}
+	clock.add(295 * time.Second)
+	ttls("less than that left", "ads.example.", 10, 5, 10)
+	delete(m, "evil.example")
+	ttls("no longer on a list", "alias.example.", 305, 5, 605)
+	if up.calls != 2 {
+		t.Errorf("upstream calls = %d, want 2", up.calls)
 	}
 }
 
