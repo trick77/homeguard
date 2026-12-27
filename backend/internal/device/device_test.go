@@ -358,15 +358,67 @@ func TestNameDue(t *testing.T) {
 	step(t0.Add(nameAge), 1, "printer.example")
 	answer = ""
 	later := t0.Add(nameAge + time.Second)
-	step(later, 2, "printer.example")
-	step(later, 2, "printer.example") // a lookup without a name counts as checked
+	step(later, 3, "printer.example") // both addresses
+	step(later, 3, "printer.example") // a lookup without a name counts as checked
 	answer = "other.example"
 	later = later.Add(nameAge + time.Second)
 	failure = errors.New("timeout")
-	step(later, 3, "printer.example")
-	step(later, 4, "printer.example") // no answer is asked for again in the next round
+	step(later, 5, "printer.example")
+	step(later, 7, "printer.example") // no answer is asked for again in the next round
 	failure = nil
-	step(later, 5, "other.example")
+	step(later, 8, "other.example")
+}
+
+func TestNameDue_triesTheDevicesAddresses(t *testing.T) {
+	addr := func(n int) netip.Addr { return netip.AddrFrom4([4]byte{192, 0, 2, byte(n)}) }
+	for _, tc := range []struct {
+		name      string
+		age       time.Duration // of address 1, the named one
+		more      int           // later addresses without a name
+		broken    int           // the address that gets no answer, 0 for none
+		wantAsked int
+		wantName  string
+		checked   bool
+	}{
+		{"behind one without a name", time.Hour, 1, 0, 2, "printer.example", true},
+		{"behind one without an answer", time.Hour, 2, 3, 3, "printer.example", true},
+		{"no answer about the named one", time.Hour, 1, 1, 2, "", false},
+		{"seen too long ago", nameAddrAge + time.Second, 1, 0, 1, "", true},
+		{"behind too many", time.Hour, nameAddrsMax, 0, nameAddrsMax, "", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t)
+			for i := range tc.more + 1 {
+				at := t0.Add(-tc.age)
+				if i > 0 {
+					at = t0.Add(time.Duration(i-tc.more) * time.Minute)
+				}
+				f.macs[addr(i+1)] = macA
+				f.resolve(addr(i+1), at)
+			}
+			f.wantDevices(1)
+			var asked []netip.Addr
+			f.opt.PTR = func(_ context.Context, ip netip.Addr) (string, bool, error) {
+				asked = append(asked, ip)
+				if ip == addr(tc.broken) {
+					return "", false, errors.New("timeout")
+				}
+				return "printer.example.", ip == addr(1), nil
+			}
+			if err := f.nameDue(t.Context(), t0); err != nil {
+				t.Fatal(err)
+			}
+			if len(asked) != tc.wantAsked || asked[0] != addr(tc.more+1) {
+				t.Errorf("asked for %v, want %d from the most recent on", asked, tc.wantAsked)
+			}
+			if name := query[string](f, `SELECT name FROM device`); name != tc.wantName {
+				t.Errorf("name = %q, want %q", name, tc.wantName)
+			}
+			if got := query[bool](f, `SELECT name_checked_at IS NOT NULL FROM device`); got != tc.checked {
+				t.Errorf("checked = %v, want %v", got, tc.checked)
+			}
+		})
+	}
 }
 
 func TestNameDueCancelled(t *testing.T) {
@@ -384,7 +436,7 @@ func TestNameDueCancelled(t *testing.T) {
 
 func TestRun(t *testing.T) {
 	f := newFixture(t)
-	f.resolve(ip1, t0)
+	f.resolve(ip1, time.Now()) // Run goes by the real clock
 	f.opt.PTR = func(context.Context, netip.Addr) (string, bool, error) { return "tv.example", true, nil }
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()

@@ -49,7 +49,7 @@ type Log struct {
 	writeWarned, deviceWarned time.Time
 
 	mu          sync.Mutex // never held over anything slow, Record takes it
-	dropped     uint64
+	dropped     recent
 	lastDropped time.Time
 }
 
@@ -64,7 +64,10 @@ func New(o Options) *Log {
 	if o.KeepHours <= 0 {
 		o.KeepHours = defaultKeepHours
 	}
-	return &Log{opt: o, ch: make(chan event.Event, o.Buffer), grace: shutdownGrace}
+	return &Log{
+		opt: o, ch: make(chan event.Event, o.Buffer), grace: shutdownGrace,
+		dropped: newRecent(time.Hour, time.Now()),
+	}
 }
 
 // Record queues e for the writer. It never blocks: with a full buffer the event is dropped and counted.
@@ -76,18 +79,19 @@ func (l *Log) Record(e event.Event) {
 	}
 }
 
-// Dropped returns how many events were lost to a full buffer or a failed write, and when the last one was.
-func (l *Log) Dropped() (total uint64, last time.Time) {
+// Dropped returns how many events were lost to a full buffer or a failed write within the last hour, and when the last
+// one ever was.
+func (l *Log) Dropped() (lastHour uint64, last time.Time) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	return l.dropped, l.lastDropped
+	return l.dropped.count(time.Now()), l.lastDropped
 }
 
 func (l *Log) drop(n int) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	l.dropped += uint64(max(n, 0))
 	l.lastDropped = time.Now()
+	l.dropped.add(l.lastDropped, uint64(max(n, 0)))
 }
 
 // Run writes events and deletes old rows until ctx ends, then writes what is still queued. Call it once.

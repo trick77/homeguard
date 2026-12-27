@@ -63,7 +63,7 @@ type Options struct {
 // Verdict is the decision about one name.
 type Verdict struct {
 	Blocked bool
-	Allowed bool   // an allow rule matched: a blocked CNAME target does not count either
+	Allowed bool   // an allow rule matched; one of class Ads vouches for no more than that the name is no ad
 	Rule    string // the domain of the rule that decided, "" for none
 	Source  string // "allow", "block" or the list's ListState.URL
 	Class   Class  // of the list that decided, "" for a configured rule
@@ -227,21 +227,26 @@ func display(rawURL string) string {
 	return u.Scheme + "://" + u.Host + dir + file
 }
 
-// Match decides about a normalized name. The configured domains win over the lists, allow over block; a list's
-// exception counts for all of them, except against an important rule. A blocked name that a threat list has too is
-// that list's, whatever blocked it: only a threat raises an alarm.
+// Match decides about a normalized name. The configured domains win over the lists, allow over block. A list's
+// exception counts for the other lists too, except against an important rule; one of an ads list never counts against
+// a threat list: it keeps a site working, it does not vouch for it. A name that the threat lists block is theirs,
+// whatever else blocks it: only a threat raises an alarm.
 func (f *Filter) Match(name string) Verdict {
 	f.mu.RLock()
 	defer f.mu.RUnlock()
-	v := f.decide(name)
-	if v.Blocked && v.Class != Threat {
-		for _, l := range f.threats {
-			for _, of := range []rules{l.set.importantBlock, l.set.block} {
-				if r := of.match(name); r != "" {
-					return l.verdict(true, r)
-				}
-			}
-		}
+	if r := f.allow.match(name); r != "" {
+		return Verdict{Allowed: true, Rule: r, Source: "allow"}
+	}
+	threat := decide(f.threats, name)
+	if threat.Blocked {
+		return threat
+	}
+	if r := f.block.match(name); r != "" {
+		return Verdict{Blocked: true, Rule: r, Source: "block"}
+	}
+	v := decide(f.lists, name)
+	if v.Allowed && threat.Allowed {
+		return threat // it vouches for more than an ads list's exception, whichever of the two comes first
 	}
 	return v
 }
@@ -253,14 +258,8 @@ func (l *list) verdict(blocked bool, rule string) Verdict {
 	}
 }
 
-// decide is Match without the look at the threat lists. The caller holds mu.
-func (f *Filter) decide(name string) Verdict {
-	if r := f.allow.match(name); r != "" {
-		return Verdict{Allowed: true, Rule: r, Source: "allow"}
-	}
-	if r := f.block.match(name); r != "" {
-		return Verdict{Blocked: true, Rule: r, Source: "block"}
-	}
+// decide is the verdict of these lists among themselves, the zero Verdict for none. The caller holds Filter.mu.
+func decide(lists []*list, name string) Verdict {
 	for _, step := range []struct {
 		of      func(*Set) rules
 		blocked bool
@@ -270,7 +269,7 @@ func (f *Filter) decide(name string) Verdict {
 		{func(s *Set) rules { return s.allow }, false},
 		{func(s *Set) rules { return s.block }, true},
 	} {
-		for _, l := range f.lists {
+		for _, l := range lists {
 			if r := step.of(l.set).match(name); r != "" {
 				return l.verdict(step.blocked, r)
 			}

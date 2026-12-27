@@ -430,6 +430,50 @@ func TestMatch_threatBeatsAds(t *testing.T) {
 	}
 }
 
+// An ads list's exception keeps a site working, it does not say that a threat list is wrong.
+func TestMatch_exceptionsAcrossClasses(t *testing.T) {
+	a := newServer(t, `@@||cdn.example^
+@@||forced.example^$important
+@@||free.example^
+@@||both.example^
+||fine.example^
+||hard.example^$important`)
+	b := newServer(t, `||cdn.example^
+||forced.example^
+||own.example^
+||fixed.example^
+@@||fixed.example^
+||strict.example^$important
+@@||strict.example^
+@@||both.example^
+@@||fine.example^
+@@||hard.example^`)
+	f := New(options(t))
+	f.SetLists([]ListSpec{{ID: 1, URL: a.URL, Class: Ads}, {ID: 2, URL: b.URL, Class: Threat}})
+	f.SetRules([]string{"own.example"}, nil)
+	if !updateAll(t, f) {
+		t.Fatal("update failed")
+	}
+	verdict := func(blocked bool, rule string) Verdict {
+		return Verdict{Blocked: blocked, Allowed: !blocked, Rule: rule, Source: b.URL, Class: Threat, ListID: 2}
+	}
+	for name, want := range map[string]Verdict{
+		"cdn.example":    verdict(true, "cdn.example"),
+		"forced.example": verdict(true, "forced.example"),
+		"strict.example": verdict(true, "strict.example"),
+		"fixed.example":  verdict(false, "fixed.example"),
+		"both.example":   verdict(false, "both.example"), // not the ads list's, which comes first
+		"fine.example":   verdict(false, "fine.example"),
+		"hard.example":   {Blocked: true, Rule: "hard.example", Source: a.URL, Class: Ads, ListID: 1},
+		"free.example":   {Allowed: true, Rule: "free.example", Source: a.URL, Class: Ads, ListID: 1},
+		"own.example":    {Allowed: true, Rule: "own.example", Source: "allow"},
+	} {
+		if got := f.Match(name); got != want {
+			t.Errorf("%s = %+v, want %+v", name, got, want)
+		}
+	}
+}
+
 func TestSetRules_replaces(t *testing.T) {
 	f := New(options(t))
 	f.SetRules([]string{"a.example"}, []string{"b.example"})

@@ -38,12 +38,11 @@ type fixture struct {
 	session *http.Cookie
 	log     *bytes.Buffer
 
-	now       time.Time // t0 unless a test moves it
-	dropped   uint64
-	droppedAt time.Time
-	dns       dnsproxy.Stats
-	sendErr   error
-	bodies    bytes.Buffer // every answer so far
+	now     time.Time // t0 unless a test moves it
+	dropped uint64
+	dns     dnsproxy.Stats
+	sendErr error
+	bodies  bytes.Buffer // every answer so far
 }
 
 func newFixture(t *testing.T) *fixture {
@@ -83,7 +82,7 @@ func newFixture(t *testing.T) *fixture {
 		Log: log, Dist: fstest.MapFS{"index.html": {Data: []byte("INDEX")}}, DB: st.DB, Auth: auth,
 		Filter: f.filter, Lists: f.lists, Incidents: tracker, Upstreams: ups,
 		DNS:     func() dnsproxy.Stats { return f.dns },
-		Dropped: func() (uint64, time.Time) { return f.dropped, f.droppedAt },
+		Dropped: func() (uint64, time.Time) { return f.dropped, t0 },
 		Version: "v1", StartedAt: t0.Add(-time.Hour), Now: now,
 	})
 	return f

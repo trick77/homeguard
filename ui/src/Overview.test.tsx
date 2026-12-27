@@ -156,6 +156,40 @@ test("alarm with one incident links to it", async () => {
   expect(screen.getByText("37 threats blocked")).toBeInTheDocument();
 });
 
+test("an open incident is a card on a narrow page", async () => {
+  show({
+    state: "alarm",
+    openIncidents: [incident()],
+    openIncidentCount: 1,
+    openDeviceCount: 1,
+  });
+  const view = await screen.findByRole("link", { name: "View" });
+  // The stylesheet stacks a table of this class, and forgets one with a width.
+  expect(view.closest("table")).toHaveAttribute("class", "t cards");
+  const cells = [...view.closest("tr")!.cells];
+  expect(cells.map((cell) => cell.dataset.label)).toEqual([
+    undefined,
+    undefined,
+    "List",
+    "Count",
+    "First seen",
+    "Last seen",
+    undefined,
+  ]);
+  const areas = cells.map(
+    (cell) => /grid-area:(\w+)/.exec(cell.className)?.[1],
+  );
+  expect(areas).toEqual([
+    "device",
+    "name",
+    "list",
+    "count",
+    "first",
+    "last",
+    "details",
+  ]);
+});
+
 test("alarm with several incidents of one device", async () => {
   show({
     state: "alarm",

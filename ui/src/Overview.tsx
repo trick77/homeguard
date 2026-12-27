@@ -179,7 +179,7 @@ function OpenIncidents({ incidents }: { incidents: Incident[] }) {
   return (
     <Panel>
       <div className="table-scroll">
-        <table className="t min-w-[860px]">
+        <table className="t cards">
           <thead>
             <tr>
               <th>Device</th>
@@ -193,28 +193,37 @@ function OpenIncidents({ incidents }: { incidents: Incident[] }) {
           </thead>
           <tbody>
             {incidents.map((incident) => (
+              // data-label: the column's title, for a card, which has no head.
               <tr key={incident.id}>
-                <td>
+                <td className="name [grid-area:device]">
                   {deviceLabel(incident.deviceName, incident.deviceIp)}
                   {incident.deviceName && (
                     <small className="mono">{incident.deviceIp}</small>
                   )}
                 </td>
-                <td>
+                <td className="[grid-area:name]">
                   <span className="name">{incident.indicator}</span>
                 </td>
-                <td>{incident.listName}</td>
-                <td className="num">{formatInteger(incident.count)}</td>
-                <td className="whitespace-nowrap">
+                <td className="name [grid-area:list]" data-label="List">
+                  {incident.listName}
+                </td>
+                <td className="num [grid-area:count]" data-label="Count">
+                  {formatInteger(incident.count)}
+                </td>
+                <td
+                  className="whitespace-nowrap [grid-area:first]"
+                  data-label="First seen"
+                >
                   {formatDateTime(incident.firstSeen)}
                 </td>
                 <td
-                  className="whitespace-nowrap"
+                  className="whitespace-nowrap [grid-area:last]"
+                  data-label="Last seen"
                   title={formatDateTime(incident.lastSeen)}
                 >
                   {formatRelative(incident.lastSeen)}
                 </td>
-                <td>
+                <td className="self-end justify-self-end [grid-area:details]">
                   <Link to={`/incidents?id=${incident.id}`}>View</Link>
                 </td>
               </tr>

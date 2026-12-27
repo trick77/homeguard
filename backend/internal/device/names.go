@@ -13,6 +13,9 @@ const (
 	// nameAge is how long a lookup's outcome holds, a name or none.
 	nameAge     = 24 * time.Hour
 	nameTimeout = 5 * time.Second
+	// The addresses worth a lookup: often only one has a name, a temporary IPv6 address never does.
+	nameAddrAge  = 7 * 24 * time.Hour
+	nameAddrsMax = 5
 )
 
 // Run names devices until ctx ends.
@@ -37,56 +40,80 @@ func (d *Devices) Run(ctx context.Context) {
 
 // nameDue looks up the name of every device not checked within nameAge.
 func (d *Devices) nameDue(ctx context.Context, now time.Time) error {
-	type due struct {
-		id int64
-		ip string
-	}
 	// Read to the end first: a lookup may take seconds, and the read would stay open all along.
-	var devices []due
-	// A device whose addresses all moved on has nothing to look up. With max() SQLite takes ip from the same row.
-	rows, err := d.opt.DB.QueryContext(ctx, `SELECT d.id, a.ip, max(a.last_seen) FROM device d
-		JOIN device_addr a ON a.device_id = d.id
-		WHERE d.name_checked_at IS NULL OR d.name_checked_at < ?
-		GROUP BY d.id`, now.Add(-nameAge).UnixMilli())
+	due, err := d.unnamed(ctx, now)
 	if err != nil {
 		return err
 	}
-	defer func() { _ = rows.Close() }()
-	for rows.Next() {
-		var v due
-		var last int64
-		if err := rows.Scan(&v.id, &v.ip, &last); err != nil {
-			return err
-		}
-		devices = append(devices, v)
-	}
-	if err := rows.Err(); err != nil {
-		return err
-	}
-
-	for _, v := range devices {
-		ip, err := netip.ParseAddr(v.ip)
-		if err != nil {
-			d.opt.Log.Warn("device has an invalid address", "device", v.id, "err", err)
-			continue
-		}
-		name, err := d.ptr(ctx, ip)
+	for id, ips := range due {
+		ip, name, ok := d.lookUp(ctx, id, ips)
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		if err != nil {
-			// Not an outcome worth a day: the resolver may answer the next round.
-			d.opt.Log.Debug("no answer about a device's name", "device", v.id, "err", err)
+		if !ok {
 			continue
 		}
 		// Only while the address is still the device's: it may have moved, or the id been reused, during the lookup.
 		if _, err := d.opt.DB.ExecContext(ctx, `UPDATE device SET name = coalesce(nullif(?, ''), name), name_checked_at = ?
 			WHERE id = ? AND EXISTS (SELECT 1 FROM device_addr a WHERE a.ip = ? AND a.device_id = device.id)`,
-			name, now.UnixMilli(), v.id, v.ip); err != nil {
+			name, now.UnixMilli(), id, ip); err != nil {
 			return fmt.Errorf("store name: %w", err)
 		}
 	}
 	return nil
+}
+
+// unnamed returns the addresses to ask about by device id, the most recent first. A device whose addresses all moved
+// on is left out.
+func (d *Devices) unnamed(ctx context.Context, now time.Time) (map[int64][]string, error) {
+	rows, err := d.opt.DB.QueryContext(ctx, `SELECT id, ip FROM (
+			SELECT d.id, a.ip, row_number() OVER (PARTITION BY d.id ORDER BY a.last_seen DESC, a.ip) AS n
+			FROM device d JOIN device_addr a ON a.device_id = d.id
+			WHERE (d.name_checked_at IS NULL OR d.name_checked_at < ?) AND a.last_seen >= ?)
+		WHERE n <= ? ORDER BY id, n`, now.Add(-nameAge).UnixMilli(), now.Add(-nameAddrAge).UnixMilli(), nameAddrsMax)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	out := make(map[int64][]string)
+	for rows.Next() {
+		var (
+			id int64
+			ip string
+		)
+		if err := rows.Scan(&id, &ip); err != nil {
+			return nil, err
+		}
+		out[id] = append(out[id], ip)
+	}
+	return out, rows.Err()
+}
+
+// lookUp asks about one device's addresses until one has a name, and returns that one. name is "" when none has one.
+// ok is false without an outcome worth a day: no name, but not every address got an answer, the next round may.
+func (d *Devices) lookUp(ctx context.Context, id int64, ips []string) (ip, name string, ok bool) {
+	ok = true
+	for _, ip := range ips {
+		if ctx.Err() != nil {
+			return "", "", false
+		}
+		addr, err := netip.ParseAddr(ip)
+		if err != nil {
+			d.opt.Log.Warn("device has an invalid address", "device", id, "err", err)
+			ok = false
+			continue
+		}
+		name, err := d.ptr(ctx, addr)
+		if err != nil {
+			d.opt.Log.Debug("no answer about a device's name", "device", id, "err", err)
+			ok = false
+			continue
+		}
+		if name != "" {
+			return ip, name, true
+		}
+	}
+	return ips[0], "", ok
 }
 
 // ptr returns the name of ip, "" for none.

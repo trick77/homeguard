@@ -447,6 +447,41 @@ func TestResolve(t *testing.T) {
 	}
 }
 
+// The channel is down while the owner deals with an incident: once it is back, only the others' messages come.
+func TestDealtWithIsNotDelivered(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		act     func(*fixture) error
+		dropped int
+		why     string
+	}{
+		{"resolve", func(f *fixture) error { return f.Resolve(f.t.Context(), 1) }, 1, "incident resolved"},
+		{"allow", func(f *fixture) error { return f.Allow(f.t.Context(), 1) }, 2, "name allowed"}, // on both devices
+		{"mute", func(f *fixture) error { return f.Mute(f.t.Context(), 1, time.Hour) }, 2, "device muted"},
+		{"unmute", func(f *fixture) error { return f.Mute(f.t.Context(), 1, 0) }, 0, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t)
+			f.channel("a", urlA)
+			f.fail[urlA] = errors.New("down")
+			f.hit(laptop4, "bad.example") // incident 1
+			f.hit(laptop4, "worse.example")
+			f.hit(tv, "bad.example")
+			f.hit(tv, "worse.example")
+			f.count(4, `SELECT count(*) FROM delivery WHERE state = 'pending'`)
+
+			f.ok(tc.act(f))
+			f.count(tc.dropped, `SELECT count(*) FROM delivery WHERE state = 'failed' AND error = ?`, tc.why)
+			delete(f.fail, urlA)
+			f.now = t0.Add(firstBackoff)
+			f.deliver()
+			f.wantSent(4-tc.dropped, 0)
+			f.ok(tc.act(f)) // again: what was sent stays sent
+			f.count(4-tc.dropped, `SELECT count(*) FROM delivery WHERE state = 'sent'`)
+		})
+	}
+}
+
 func TestStaleList(t *testing.T) {
 	f := newFixture(t)
 	f.channel("a", urlA)
