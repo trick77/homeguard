@@ -1,4 +1,4 @@
-.PHONY: build fe-build run test tidy
+.PHONY: build fe-build run sim test tidy
 
 tidy:
 	cd backend && go mod tidy
@@ -18,6 +18,11 @@ build: fe-build
 
 run:
 	cd backend && go run ./cmd/homeguard
+
+# A homeguard on its own fake network: simulated devices, upstream and lists, with a week of history, and traffic that
+# sets off the detections (a beacon after a good 2 hours). Linux only; SIM_ARGS="-h" lists the flags. UI on :8080.
+sim: build
+	cd backend && go run ./cmd/sim $(SIM_ARGS)
 
 # ship:begin (owned by ship init)
 # The gate: everything CI checks, configured in ship.yaml. ship's branch stable (the newest master its CI passed), as

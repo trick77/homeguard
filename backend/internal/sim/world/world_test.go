@@ -69,6 +69,17 @@ func TestNew_deviceCount(t *testing.T) {
 	})
 }
 
+func TestAll_withoutV6(t *testing.T) {
+	w := mustNew(t, 1, 12)
+	w.V6 = nil
+	if !slices.Equal(w.All(), w.Devices) {
+		t.Error("All() is not Devices alone")
+	}
+	if got, ok := w.PTR(netip.IPv6Loopback()); ok {
+		t.Errorf("PTR(::1) = %q, want none", got)
+	}
+}
+
 func TestDevices_kinds(t *testing.T) {
 	kinds := []Kind{Laptop, Phone, TV, Sensor, Camera, Printer, Speaker, Tablet, Console, Computer}
 	eachWorld(t, func(t *testing.T, w *World, _ int) {
