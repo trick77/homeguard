@@ -4,6 +4,7 @@ import {
   announceIncidentsChanged,
   announceSignalsChanged,
   Button,
+  deviceKindLabel,
   Empty,
   OpenBadge,
   PageHead,
@@ -15,6 +16,7 @@ import {
   useIncidentsChanged,
   usePoll,
   useSignalsChanged,
+  VerdictPill,
 } from "./ui";
 
 test("head, section and panel name their content", () => {
@@ -106,6 +108,44 @@ test("the open badge shows a count and nothing for none", () => {
   expect(container).toBeEmptyDOMElement();
   rerender(<OpenBadge count={undefined} />);
   expect(container).toBeEmptyDOMElement();
+});
+
+test.each([
+  ["likely_harmless", "Likely harmless", "muted"],
+  ["unclear", "Unclear", "warn"],
+  ["likely_malicious", "Likely malicious", "warn"],
+] as const)(
+  "the verdict %s is a pill, never red",
+  (verdict, label, variant) => {
+    render(<VerdictPill verdict={verdict} />);
+    expect(screen.getByText(label)).toHaveClass(`pill ${variant}`, {
+      exact: true,
+    });
+  },
+);
+
+test("no verdict, no pill", () => {
+  const { container } = render(<VerdictPill verdict={null} />);
+  expect(container).toBeEmptyDOMElement();
+});
+
+test.each([
+  ["phone", "probably a phone"],
+  ["tablet", "probably a tablet"],
+  ["computer", "probably a computer"],
+  ["tv", "probably a TV"],
+  ["speaker", "probably a speaker"],
+  ["camera", "probably a camera"],
+  ["console", "probably a games console"],
+  ["printer", "probably a printer"],
+  ["appliance", "probably an appliance"],
+  ["network", "probably network equipment"],
+  ["wearable", "probably a wearable"],
+  ["server", "probably a server"],
+  ["other", ""],
+  ["", ""],
+])("the device kind %j reads %j", (kind, label) => {
+  expect(deviceKindLabel(kind)).toBe(label);
 });
 
 describe("usePoll", () => {

@@ -48,6 +48,27 @@ export interface Upstream {
   encrypted: boolean;
 }
 
+/** Counted by Homeguard, never by the model. */
+export interface SummaryFacts {
+  queries: number;
+  adBlocked: number;
+  threatBlocked: number;
+  incidentsOpened: number;
+  incidentsResolved: number;
+  signals: number;
+  /** Part of signals. */
+  dampedSignals: number;
+  newDevices: number;
+}
+
+export interface Summary {
+  /** The Monday the week began, YYYY-MM-DD. */
+  week: string;
+  /** The model's paragraph; "" without one. */
+  text: string;
+  facts: SummaryFacts;
+}
+
 export interface Overview {
   state: "calm" | "degraded" | "notice" | "alarm";
   checks: Check[];
@@ -60,10 +81,15 @@ export interface Overview {
   openBehaviourIncidentCount: number;
   /** Devices with an open incident. */
   openDeviceCount: number;
+  /** Without damped ones; so are the two below. */
   openSignalCount: number;
   /** Devices with an open signal. */
   signalDeviceCount: number;
   latestSignal: Signal | null;
+  /** Open, but rated likely harmless in time. */
+  dampedSignalCount: number;
+  /** Of the last full week; null before the first one. */
+  summary: Summary | null;
   learningDevices: number;
   watchedDevices: number;
   /** 24, oldest first. */
@@ -128,6 +154,8 @@ export interface IncidentDetail extends Incident {
   lookups: IncidentLookup[];
   /** Empty for kind list. */
   signals: Signal[];
+  /** What a behaviour incident could mean, written by a model. */
+  explanation: string | null;
   deliveries: Delivery[];
 }
 
@@ -140,6 +168,9 @@ export type SignalKind =
 
 export type SignalState =
   "open" | "dismissed" | "normal" | "escalated" | "expired";
+
+/** The model's rating of a signal. */
+export type Verdict = "likely_harmless" | "unclear" | "likely_malicious";
 
 export interface Signal {
   id: number;
@@ -159,14 +190,20 @@ export interface Signal {
   incidentId: number | null;
   /** When the domain was registered, if that was looked up. */
   registeredAt: string | null;
+  /** null: not rated. */
+  verdict: Verdict | null;
+  /** Rated likely harmless in time, so it counts for nothing. */
+  damped: boolean;
 }
 
 export type SignalFilter = "open" | "closed" | "all";
 
 export interface SignalPage {
   signals: Signal[];
-  /** Of the filter. */
+  /** Of the filter, damped ones included. */
   total: number;
+  /** Why detection is limited; empty when it is not. */
+  reasons: string[];
 }
 
 /** What the owner marked as normal for a device. */
@@ -187,6 +224,24 @@ export interface BehaviourSettings {
   digestHour: number;
   /** Look up when a suspicious domain was registered. */
   rdap: boolean;
+  /** Send a summary of the week on Mondays. */
+  weeklySummary: boolean;
+}
+
+/** budget: the day's calls or tokens are used up. */
+export type ModelStatus = "ok" | "missing" | "failing" | "budget";
+
+export interface ModelState {
+  /** Rates signals and guesses what a device is. */
+  model: string;
+  /** Writes explanations and the weekly summary. */
+  textModel: string;
+  status: ModelStatus;
+  textStatus: ModelStatus;
+  lastError: string;
+  lastOkAt: string | null;
+  callsToday: number;
+  dailyCalls: number;
 }
 
 export interface Query {
@@ -227,6 +282,8 @@ export interface Device {
   vendor: string;
   /** The device made its MAC up, so it has no vendor. */
   randomMac: boolean;
+  /** Guessed by the model, e.g. "tv"; "" when unknown. See deviceKindLabel. */
+  kind: string;
   addresses: string[];
   firstSeen: string;
   lastSeen: string;
@@ -427,11 +484,15 @@ export const setBehaviour = ({
   sensitivity,
   digestHour,
   rdap,
+  weeklySummary,
 }: BehaviourSettings) =>
   request<BehaviourSettings>("behaviour", {
     method: "PUT",
-    body: { sensitivity, digestHour, rdap },
+    body: { sensitivity, digestHour, rdap, weeklySummary },
   });
+
+export const getModel = (signal?: AbortSignal) =>
+  request<ModelState>("model", { signal });
 
 export const getQueries = (
   { before, result, device, q }: QueryFilter = {},

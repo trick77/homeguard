@@ -446,6 +446,19 @@ body {
       padding: 14px 16px;
       border-top: 1px solid var(--color-border-soft);
     }
+    /* Devices: every cell names its area, [grid-area:device] and so on, and all
+       but device and behaviour carry a data-label. */
+    table.t.cards.devices > tbody > tr {
+      grid-template:
+        "device behaviour" auto
+        "addresses addresses" auto
+        "mac mac" auto
+        "queries blocked" auto
+        "first first" auto
+        "last last" auto
+        "incidents incidents" auto
+        "notifications notifications" auto / minmax(0, 1fr) auto;
+    }
     table.t.cards > tbody > tr:first-child {
       border-top: 0;
     }
@@ -525,6 +538,20 @@ body {
   }
   .pill.bad::before {
     background: var(--color-danger);
+  }
+
+  /* A signal that counts for nothing: it steps back, pills included, but what
+     can be done about it does not. Works in a card as well. */
+  table.t tr.damped > td {
+    color: var(--color-muted);
+  }
+  table.t tr.damped .pill {
+    border-color: var(--color-border);
+    background: none;
+    color: var(--color-muted);
+  }
+  table.t tr.damped .btn:not(.plain) {
+    color: var(--color-ink);
   }
 
   /* Controls */

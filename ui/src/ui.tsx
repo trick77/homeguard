@@ -8,7 +8,7 @@ import {
   useState,
 } from "react";
 
-import { errorMessage } from "./api";
+import { errorMessage, type Verdict } from "./api";
 import { formatInteger } from "./format";
 
 export type State = "ok" | "warn" | "bad";
@@ -104,6 +104,40 @@ export function Pill({
       {children}
     </span>
   );
+}
+
+const verdicts: Record<Verdict, { variant: "muted" | "warn"; label: string }> =
+  {
+    likely_harmless: { variant: "muted", label: "Likely harmless" },
+    unclear: { variant: "warn", label: "Unclear" },
+    likely_malicious: { variant: "warn", label: "Likely malicious" },
+  };
+
+/** The model's guess, so never red; nothing for a signal without one. */
+export function VerdictPill({ verdict }: { verdict: Verdict | null }) {
+  if (!verdict) return null;
+  const { variant, label } = verdicts[verdict];
+  return <Pill variant={variant}>{label}</Pill>;
+}
+
+const deviceKinds: Record<string, string> = {
+  phone: "probably a phone",
+  tablet: "probably a tablet",
+  computer: "probably a computer",
+  tv: "probably a TV",
+  speaker: "probably a speaker",
+  camera: "probably a camera",
+  console: "probably a games console",
+  printer: "probably a printer",
+  appliance: "probably an appliance",
+  network: "probably network equipment",
+  wearable: "probably a wearable",
+  server: "probably a server",
+};
+
+/** To stand beside the vendor; "" for a kind that says nothing. */
+export function deviceKindLabel(kind: string): string {
+  return deviceKinds[kind] ?? "";
 }
 
 export function Button({
