@@ -26,7 +26,7 @@ const (
 	countRetry = 10 * time.Second
 	// rateAgainEvery is how often the signals without a verdict are looked through for one to ask about again.
 	rateAgainEvery = 10 * time.Minute
-	// maxTried bounds the signals whose failed tries are remembered.
+	// maxTried bounds the signals, and the incidents, whose failed tries are remembered.
 	maxTried   = 4096
 	topDomains = 20 // of a device, told to the model
 
@@ -44,10 +44,15 @@ const (
 	explainSignals = 20
 )
 
-// rateAgainAfter is the wait after each failed try to get a signal rated, the last failure is the end of it. A signal
-// the model can never rate would use up the daily calls otherwise. Together longer than a day: a used up budget is no
+// backoff is the wait after each failed try to get an answer about one thing, the last failure is the end of it. What
+// the model can never answer would use up the daily calls otherwise. Together longer than a day: a used up budget is no
 // reason to give up.
-var rateAgainAfter = [...]time.Duration{10 * time.Minute, time.Hour, 6 * time.Hour, day}
+type backoff [4]time.Duration
+
+var (
+	rateAgainAfter    = backoff{10 * time.Minute, time.Hour, 6 * time.Hour, day}
+	explainAgainAfter = backoff{explainRetry, 3 * time.Hour, 12 * time.Hour, day}
+)
 
 // VerdictInput is all the model gets to see of a signal: no address, no name of a device, no time.
 type VerdictInput struct {
@@ -199,7 +204,7 @@ func (e *Engine) verdictLoop(ctx, wctx context.Context) {
 		if ok {
 			delete(tried, id)
 		} else {
-			tried.failed(id)
+			tried.failed(id, rateAgainAfter)
 		}
 		return ok
 	}
@@ -236,7 +241,8 @@ func (e *Engine) verdictLoop(ctx, wctx context.Context) {
 	}
 }
 
-// tries holds the signals that got no verdict so far, by id. It is the verdict loop's own.
+// tries holds what got no answer so far, by id: the signals without a verdict, or the incidents without an explanation.
+// Each belongs to one loop alone.
 type tries map[int64]try
 
 type try struct {
@@ -244,34 +250,34 @@ type try struct {
 	again    time.Time // not before
 }
 
-func (t tries) failed(id int64) {
+func (t tries) failed(id int64, wait backoff) {
 	last, ok := t[id]
 	if !ok && len(t) >= maxTried {
 		return // due says that it is not asked about again
 	}
-	if last.failures < len(rateAgainAfter) {
-		last.again = time.Now().Add(rateAgainAfter[last.failures])
+	if last.failures < len(wait) {
+		last.again = time.Now().Add(wait[last.failures])
 	}
 	last.failures++
 	t[id] = last
 }
 
-// due says whether a signal may be asked about. With no room left to remember another one, only those known are.
+// due says whether an id may be asked about. With no room left to remember another one, only those known are.
 func (t tries) due(id int64) bool {
 	last, ok := t[id]
 	if !ok {
 		return len(t) < maxTried
 	}
-	return last.failures <= len(rateAgainAfter) && !time.Now().Before(last.again)
+	return last.failures <= len(backoff{}) && !time.Now().Before(last.again)
 }
 
-// keep forgets all signals but these, the ones still without a verdict.
+// keep forgets all but these, the ones still without an answer.
 func (t tries) keep(ids []int64) {
-	unrated := make(map[int64]struct{}, len(ids))
+	open := make(map[int64]struct{}, len(ids))
 	for _, id := range ids {
-		unrated[id] = struct{}{}
+		open[id] = struct{}{}
 	}
-	maps.DeleteFunc(t, func(id int64, _ try) bool { _, ok := unrated[id]; return !ok })
+	maps.DeleteFunc(t, func(id int64, _ try) bool { _, ok := open[id]; return !ok })
 }
 
 // backlog returns the signals without a verdict that are open or part of an open incident: first those that still wait
@@ -461,33 +467,60 @@ func (e *Engine) liftDamping(ctx context.Context, domain string) ([]signal, erro
 		e.opt.Now().UnixMilli(), domain, store.SignalOpen)
 }
 
-// explanation is an incident whose explanation failed once.
-type explanation struct {
-	incident int64
-	at       time.Time // of the second try
-}
-
-// describeLoop has the model write what nothing waits for: what a device is, and what an incident could mean.
+// describeLoop has the model write what nothing waits for: what a device is, and what an incident could mean. The queue
+// only makes a new incident's explanation come at once, the database says which ones lack theirs.
 func (e *Engine) describeLoop(ctx, wctx context.Context) {
 	minute := time.NewTicker(kindEvery)
 	defer minute.Stop()
-	var failed []explanation // in the order of their second try
-	tried := map[int64]time.Time{}
+	unexplained, tried := tries{}, map[int64]time.Time{}
+	explainNew := func(id int64) {
+		delete(unexplained, id) // of a deleted incident, whose id SQLite gave again
+		if !e.explain(ctx, wctx, id) {
+			unexplained.failed(id, explainAgainAfter)
+		}
+	}
+	e.explainOpen(ctx, wctx, unexplained)
 	e.guessKind(ctx, wctx, tried)
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case id := <-e.unexplained:
-			if !e.explain(ctx, wctx, id) && len(failed) < explainBuffer {
-				failed = append(failed, explanation{id, time.Now().Add(explainRetry)})
-			}
+			explainNew(id)
 		case <-minute.C:
-			for len(failed) > 0 && time.Until(failed[0].at) <= 0 {
-				e.explain(ctx, wctx, failed[0].incident)
-				failed = failed[1:]
+			// The queue first, or a failure on one of them would be tried twice in a row.
+			for range len(e.unexplained) {
+				explainNew(<-e.unexplained)
 			}
+			e.explainOpen(ctx, wctx, unexplained)
 			e.guessKind(ctx, wctx, tried)
+		}
+	}
+}
+
+// explainOpen has every open incident without an explanation explained that is due. One whose signals are all gone has
+// nothing to explain it from.
+func (e *Engine) explainOpen(ctx, wctx context.Context, tried tries) {
+	if e.opt.Explain == nil || e.opt.Explained == nil {
+		return
+	}
+	ids, err := selectAll(ctx, e.opt.DB, func(rows *sql.Rows) (id int64, err error) { return id, rows.Scan(&id) },
+		`SELECT id FROM incident i WHERE state = ? AND kind = ? AND explanation IS NULL
+			AND EXISTS (SELECT 1 FROM signal s WHERE s.incident_id = i.id) ORDER BY id`,
+		store.IncidentOpen, store.IncidentKindBehaviour)
+	if err != nil {
+		if ctx.Err() == nil {
+			e.opt.Log.Warn("looking for incidents without an explanation failed", logging.Err(err))
+		}
+		return
+	}
+	tried.keep(ids)
+	for _, id := range ids {
+		if ctx.Err() != nil {
+			return
+		}
+		if tried.due(id) && !e.explain(ctx, wctx, id) {
+			tried.failed(id, explainAgainAfter)
 		}
 	}
 }
@@ -552,7 +585,8 @@ func (e *Engine) guessKindOf(ctx, wctx context.Context, id int64) (asked bool, e
 	return true, err
 }
 
-// queueExplanation has an incident that was just opened explained.
+// queueExplanation has an incident that was just opened explained at once, or with the next look at the open ones when
+// too many wait.
 func (e *Engine) queueExplanation(incident int64) {
 	if e.opt.Explain == nil || e.opt.Explained == nil {
 		return
@@ -560,7 +594,6 @@ func (e *Engine) queueExplanation(incident int64) {
 	select {
 	case e.unexplained <- incident:
 	default:
-		e.opt.Log.Debug("too many incidents wait for their explanation, one skipped")
 	}
 }
 

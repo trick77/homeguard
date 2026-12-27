@@ -247,11 +247,13 @@ func merge(ctx context.Context, tx *sql.Tx, from, to int64) (merged bool, err er
 			FROM device_domain f WHERE device_domain.device_id = ?2 AND f.device_id = ?1
 			AND f.domain = device_domain.domain`,
 		`UPDATE OR IGNORE device_domain SET device_id = ?2 WHERE device_id = ?1`,
-		// digested_at too, or the next digest tells of the signal again. One that counts on either side still counts.
+		// digested_at too, or the next digest tells of the signal again. One that counts on either side still counts;
+		// one that waits for its verdict does not yet, and leaves the other damped.
 		`UPDATE signal SET count = signal.count + f.count, first_seen = min(signal.first_seen, f.first_seen),
 			last_seen = max(signal.last_seen, f.last_seen),
 			digested_at = nullif(max(coalesce(signal.digested_at, 0), coalesce(f.digested_at, 0)), 0),
-			damped = min(signal.damped, f.damped),
+			damped = iif((signal.counted_at IS NOT NULL AND signal.damped = 0)
+				OR (f.counted_at IS NOT NULL AND f.damped = 0), 0, max(signal.damped, f.damped)),
 			counted_at = coalesce(min(signal.counted_at, f.counted_at), signal.counted_at, f.counted_at),
 			verdict = coalesce(signal.verdict, f.verdict),
 			verdict_at = iif(signal.verdict IS NULL, f.verdict_at, signal.verdict_at)

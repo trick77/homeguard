@@ -327,6 +327,8 @@ func TestMergeKeepsTheVerdict(t *testing.T) {
 		{"ghost waiting", row{0, 7, nil, nil}, waiting, "0 7 - -"},
 		{"known damped", row{1, 5, "likely_harmless", 5}, row{0, 7, "unclear", 7}, "0 5 likely_harmless 5"},
 		{"ghost damped", row{0, 7, nil, nil}, row{1, 5, "likely_harmless", 5}, "0 5 likely_harmless 5"},
+		{"known damped, ghost waiting", row{1, 5, "likely_harmless", 5}, waiting, "1 5 likely_harmless 5"},
+		{"known waiting, ghost damped", waiting, row{1, 5, "likely_harmless", 5}, "1 5 likely_harmless 5"},
 		{"both damped", row{1, 7, "likely_harmless", 7}, row{1, 5, "likely_harmless", 5}, "1 5 likely_harmless 7"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

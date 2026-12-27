@@ -1902,7 +1902,7 @@ func TestTries(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		tried := tries{}
 		for id := range int64(maxTried + 1) {
-			tried.failed(id)
+			tried.failed(id, rateAgainAfter)
 		}
 		time.Sleep(rateAgainAfter[0])
 		if len(tried) != maxTried || !tried.due(0) || tried.due(maxTried) {
@@ -2101,7 +2101,7 @@ func TestExplanation(t *testing.T) {
 		r.record(query(1, "b.com", now))
 		r.want(2, `SELECT count FROM incident`)
 
-		// After an error once more, and that is it.
+		// After an error once more, and then not for a good while.
 		r.record(query(2, "c.com", now))
 		r.record(burst(2, now)...)
 		waittest.Done(t, "model asked for the second", asked)
@@ -2118,6 +2118,58 @@ func TestExplanation(t *testing.T) {
 		synctest.Wait()
 		if len(asked) != 0 || len(explained.all()) != 1 {
 			t.Errorf("asked %d more times, explained %q", len(asked), explained.all())
+		}
+	})
+}
+
+func TestExplanation_afterAnOutage(t *testing.T) {
+	inBubble(t, func(t *testing.T, r *rig) {
+		r.opt.Registered = nil
+		start := time.Now()
+		var minutes notes[int] // of the calls
+		var up atomic.Bool
+		r.opt.Explain = func(context.Context, ExplainInput) (string, error) {
+			minutes.add(int(time.Since(start).Minutes()))
+			if !up.Load() {
+				return "", errors.New("no")
+			}
+			return "It may.", nil
+		}
+		r.opt.Explained = func(ctx context.Context, id int64, text string) error {
+			_, err := r.e.write(ctx, `UPDATE incident SET explanation = ? WHERE id = ?`, text, id)
+			return err
+		}
+		// None of these is asked about: a resolved one, an explained one, one of a list, one without signals.
+		r.exec(`INSERT INTO incident (id, device_id, indicator, kind, class, state, count, first_seen, last_seen, explanation)
+			VALUES (5, 2, 'behaviour', 'behaviour', 'threat', 'resolved', 1, 1, 1, NULL),
+			(6, 2, 'behaviour', 'behaviour', 'threat', 'open', 1, 1, 1, 'Known.'),
+			(7, 2, 'bad.com', 'list', 'threat', 'open', 1, 1, 1, NULL),
+			(8, 3, 'behaviour', 'behaviour', 'threat', 'open', 1, 1, 1, NULL)`)
+		r.exec(`INSERT INTO signal (device_id, kind, subject, state, first_seen, last_seen, counted_at, incident_id) VALUES
+			(2, 'beacon', 'e.com', 'escalated', ?1, ?1, ?1, 5), (2, 'beacon', 'f.com', 'escalated', ?1, ?1, ?1, 6),
+			(2, 'beacon', 'g.com', 'escalated', ?1, ?1, ?1, 7)`, start.UnixMilli())
+		r.start()
+		r.record(query(1, "a.com", start))
+		r.record(burst(1, start)...)
+		time.Sleep(5 * day)
+		synctest.Wait()
+		if want := []int{0, 30, 210, 930, 2370}; !slices.Equal(minutes.all(), want) {
+			t.Fatalf("asked after minutes %v, want %v", minutes.all(), want)
+		}
+		// A restart loses nothing: it asks at once, and later again.
+		r.stop()
+		r.start()
+		if n := len(minutes.all()); n != 6 {
+			t.Errorf("asked %d times after a restart, want 6", n)
+		}
+		up.Store(true)
+		time.Sleep(explainRetry + kindEvery)
+		synctest.Wait()
+		r.want(1, `SELECT count(*) FROM incident WHERE device_id = 1 AND explanation = 'It may.'`)
+		time.Sleep(2 * day)
+		synctest.Wait()
+		if n := len(minutes.all()); n != 7 {
+			t.Errorf("asked %d times in all, want 7", n)
 		}
 	})
 }
