@@ -285,7 +285,7 @@ func TestRun_noBinary(t *testing.T) {
 func TestStartHomeguard_exits(t *testing.T) {
 	var log bytes.Buffer
 	exited := make(chan error, 1)
-	stop, err := startHomeguard(t.Context(), os.Args[0], []string{childMode + "=exit"}, &log,
+	stop, err := startHomeguard(t.Context(), os.Args[0], []string{childMode + "=exit", "GOCOVERDIR=" + t.TempDir()}, &log,
 		func(err error) { exited <- err })
 	if err != nil {
 		t.Fatal(err)
@@ -311,7 +311,7 @@ func TestStartHomeguard_stops(t *testing.T) {
 	log := make(signalWriter, 10)
 	exited := make(chan error, 1)
 	ctx, cancel := context.WithCancel(t.Context())
-	stop, err := startHomeguard(ctx, os.Args[0], []string{childMode + "=wait"}, log, func(err error) { exited <- err })
+	stop, err := startHomeguard(ctx, os.Args[0], []string{childMode + "=wait", "GOCOVERDIR=" + t.TempDir()}, log, func(err error) { exited <- err })
 	if err != nil {
 		t.Fatal(err)
 	}

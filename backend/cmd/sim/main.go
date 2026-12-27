@@ -17,7 +17,6 @@ import (
 	"net/netip"
 	"os"
 	"os/exec"
-	"os/signal"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -26,6 +25,7 @@ import (
 	"time"
 
 	"github.com/trick77/ship/kit/httpx"
+	kitrun "github.com/trick77/ship/kit/run"
 
 	"github.com/trick77/homeguard/internal/sim/fakenet"
 	"github.com/trick77/homeguard/internal/sim/seed"
@@ -82,7 +82,7 @@ func main() {
 		return
 	}
 	if err == nil {
-		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		ctx, stop := kitrun.Context(context.Background())
 		err = run(ctx, cfg, os.Stdout, os.Stderr)
 		stop()
 	}
