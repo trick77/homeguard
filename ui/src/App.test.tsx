@@ -36,7 +36,8 @@ function stubBackend(start: { setup: boolean; signedIn: boolean }) {
     logoutFails: false,
     password: "correct horse",
     open: 0,
-    openSignals: 0,
+    /** Not damped; undefined: the overview does not answer. */
+    openSignals: undefined as number | undefined,
     calls: [] as string[],
   };
   const none = () => new Response(null, { status: 204 });
@@ -73,7 +74,8 @@ function stubBackend(start: { setup: boolean; signedIn: boolean }) {
             : fail(401);
         case "GET signals?state=open":
           return signedIn
-            ? Response.json({ signals: [], total: backend.openSignals })
+            ? // More than the badge shows: the damped ones are in it.
+              Response.json({ signals: [], total: 9, reasons: [] })
             : fail(401);
         case "GET incidents/7":
           return Response.json({
@@ -86,7 +88,9 @@ function stubBackend(start: { setup: boolean; signedIn: boolean }) {
           backend.open--;
           return none();
         case "GET overview":
-          return new Promise<Response>(() => {});
+          return backend.openSignals === undefined
+            ? new Promise<Response>(() => {})
+            : Response.json({ openSignalCount: backend.openSignals });
         default:
           return fail(404);
       }
@@ -161,8 +165,8 @@ test("a 401 from a data call returns to sign-in", async () => {
   expect([...backend.calls].sort()).toEqual([
     "GET auth/state",
     "GET incidents?state=open",
-    "GET overview",
-    "GET signals?state=open",
+    "GET overview", // of the view
+    "GET overview", // of the signals badge
   ]);
   backend.signedIn = false;
   // Hold the app's own look at the session back, so the 401 brings the news.
@@ -233,11 +237,12 @@ test("the badge follows an incident action at once", async () => {
   expect(screen.getByRole("link", { name: "Incidents" })).toBeInTheDocument();
 });
 
-test("the signals badge is ochre, follows a change at once and goes at 0", async () => {
+test("the signals badge is ochre, leaves out damped ones, follows a change at once and goes at 0", async () => {
   vi.useFakeTimers(); // no time passes, so no poll can bring the new count
   const backend = stubBackend({ setup: true, signedIn: true });
   backend.open = 1;
   backend.openSignals = 3;
+  window.history.replaceState(null, "", "/signals");
   render(<App />);
   const settle = async () => {
     for (let i = 0; i < 5; i++) await act(() => vi.advanceTimersByTimeAsync(0));

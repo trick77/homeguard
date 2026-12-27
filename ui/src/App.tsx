@@ -4,7 +4,7 @@ import {
   errorMessage,
   getAuthState,
   getIncidents,
-  getSignals,
+  getOverview,
   setOnUnauthorized,
   signOut,
 } from "./api";
@@ -88,7 +88,8 @@ function TopBar({ onSignedOut }: { onSignedOut: () => void }) {
   );
   useIncidentsChanged(incidents.reload);
   const signals = usePoll(
-    async (signal) => (await getSignals("open", signal)).total,
+    // Not the total of the open signals: that one holds the damped ones too.
+    async (signal) => (await getOverview(signal)).openSignalCount,
     pollEvery,
   );
   useSignalsChanged(signals.reload);
