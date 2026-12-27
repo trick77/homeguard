@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -21,13 +22,15 @@ func TestParseUpstream(t *testing.T) {
 	for in, want := range map[string]string{
 		"192.0.2.1": "192.0.2.1:53", "192.0.2.1:5353": "192.0.2.1:5353",
 		"2001:db8::1": "[2001:db8::1]:53", "[2001:db8::1]": "[2001:db8::1]:53", "[2001:db8::1]:54": "[2001:db8::1]:54",
-		"https://192.0.2.1/dns-query": "https://192.0.2.1/dns-query",
-		"dns.example":                 "", "https://dns.example/dns-query": "", "https://%zz": "", "tls://192.0.2.1": "",
+		"https://192.0.2.1/KEY/dns-query?key=KEY": "https://192.0.2.1",
+		"dns.example": "", "https://dns.example/dns-query": "", "https://%zz": "", "tls://192.0.2.1": "",
 	} {
 		u, err := ParseUpstream(in)
 		switch {
 		case want == "" && err == nil:
 			t.Errorf("%s passed as %s", in, u)
+		case want == "" && strings.Contains(err.Error(), in):
+			t.Errorf("the error quotes the value: %v", err)
 		case want != "" && (err != nil || u.String() != want):
 			t.Errorf("%s = %v, %v, want %s", in, u, err, want)
 		}
@@ -146,6 +149,7 @@ func TestPool_standInUntilThePreferredOneIsDueAgain(t *testing.T) {
 		p.log = slog.New(slog.NewTextHandler(&logged, nil))
 		ask := func(wantPreferred, wantSecond int) {
 			t.Helper()
+			time.Sleep(time.Millisecond) // one after the other, not at once
 			if _, err := p.Exchange(t.Context(), query("a.example.")); err != nil {
 				t.Fatal(err)
 			}
@@ -177,6 +181,39 @@ func TestPool_standInUntilThePreferredOneIsDueAgain(t *testing.T) {
 		ask(8, 8)
 		ask(9, 8)
 	})
+}
+
+func TestPool_parallelFailuresCountOnce(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p := newPool(slowUpstream{}, serial(&fake{fn: reply(dns.RcodeSuccess)}))
+		var wg sync.WaitGroup
+		for range 2 * maxFailures {
+			wg.Go(func() { _, _ = p.Exchange(t.Context(), query("a.example.")) })
+		}
+		wg.Wait()
+		if p.failures != 1 || p.first != 0 {
+			t.Errorf("failures, first = %d, %d, want 1, 0", p.failures, p.first)
+		}
+	})
+}
+
+// slowUpstream never answers in time.
+type slowUpstream struct{}
+
+func (slowUpstream) String() string { return "slow" }
+
+func (slowUpstream) Exchange(ctx context.Context, _ *dns.Msg) (*dns.Msg, error) {
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+func TestHTTPS_errorsHideTheKey(t *testing.T) {
+	srv := httptest.NewTLSServer(http.NotFoundHandler())
+	u := newHTTPS(srv.URL+"/dns-query?key=SECRET", srv.Client().Transport)
+	srv.Close()
+	if _, err := u.Exchange(t.Context(), query("a.example.")); err == nil || strings.Contains(err.Error(), "SECRET") {
+		t.Errorf("err = %v", err)
+	}
 }
 
 func TestPool_anUnhelpfulAnswerAsksTheNextAndKeepsTheOrder(t *testing.T) {

@@ -9,11 +9,12 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"mime"
 	"net/http"
 	"net/url"
 	"os"
+	"path"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -27,9 +28,11 @@ const (
 	downloadTimeout = 2 * time.Minute
 	// retryAfter is the wait after a failed download.
 	retryAfter = 5 * time.Minute
-	// A list in use with at least bigList rules is not replaced by one with less than a tenth of them.
+	// A list in use with at least bigList rules is not replaced at once by one with less than a tenth of them.
 	bigList = 1000
 )
+
+var errCollapsed = errors.New("far fewer rules than before, kept the old ones until the next update")
 
 // Options configures a Filter.
 type Options struct {
@@ -52,7 +55,7 @@ type Verdict struct {
 
 // ListState describes one blocklist.
 type ListState struct {
-	URL       string // without user info and query, where a paid list's key is: this goes to the UI and the log
+	URL       string // shortened, see display: this goes to the UI and the log
 	Rules     int
 	Skipped   int
 	UpdatedAt time.Time // of the copy in use; zero while there is none
@@ -60,9 +63,10 @@ type ListState struct {
 }
 
 type list struct {
-	url   string
-	set   *Set
-	state ListState
+	url       string
+	set       *Set
+	state     ListState
+	collapsed bool // the last download was refused with errCollapsed
 }
 
 // Filter matches names against the configured domains and blocklists. Safe for concurrent use.
@@ -90,13 +94,17 @@ func New(o Options) *Filter {
 	return f
 }
 
-// display is rawURL without what may be secret in it.
+// display is rawURL without the places a paid list's key can be in: user info, query and all of the path but the file.
 func display(rawURL string) string {
 	u, err := url.Parse(rawURL)
 	if err != nil {
 		return "invalid URL"
 	}
-	return (&url.URL{Scheme: u.Scheme, Host: u.Host, Path: u.Path}).String()
+	dir, file := path.Split(u.Path)
+	if dir != "" && dir != "/" {
+		dir = "/…/"
+	}
+	return u.Scheme + "://" + u.Host + dir + file
 }
 
 // Match decides about a normalized name. The configured domains win over the lists, allow over block; a list's
@@ -149,11 +157,7 @@ func (f *Filter) Run(ctx context.Context) {
 		var next time.Time
 		for i := range due {
 			if !time.Now().Before(due[i]) {
-				wait := f.opt.Refresh
-				if !f.update(ctx, i) {
-					wait = min(wait, retryAfter)
-				}
-				due[i] = time.Now().Add(wait)
+				due[i] = time.Now().Add(f.update(ctx, i))
 			}
 			if next.IsZero() || due[i].Before(next) {
 				next = due[i]
@@ -165,16 +169,22 @@ func (f *Filter) Run(ctx context.Context) {
 	}
 }
 
-// update downloads list i and reports success. A failed one keeps its last good rules: stale protection beats none.
-func (f *Filter) update(ctx context.Context, i int) bool {
+// update downloads list i and returns the wait until the next time. A failed one keeps its last good rules: stale
+// protection beats none.
+func (f *Filter) update(ctx context.Context, i int) time.Duration {
 	f.mu.RLock()
 	l := f.lists[i]
 	f.mu.RUnlock()
-	set, err := f.download(ctx, l.url, l.set.Rules())
+	wait := f.opt.Refresh
+	set, err := f.download(ctx, l)
 	if ctx.Err() != nil {
-		return false
+		return wait
 	}
+	l.collapsed = errors.Is(err, errCollapsed)
 	if err != nil {
+		if !l.collapsed {
+			wait = min(wait, retryAfter)
+		}
 		l.state.Error = err.Error()
 		f.opt.Log.Warn("blocklist update failed", "url", l.state.URL, logging.Err(err))
 	} else {
@@ -185,20 +195,16 @@ func (f *Filter) update(ctx context.Context, i int) bool {
 	f.mu.Lock()
 	f.lists[i] = l
 	f.mu.Unlock()
-	return err == nil
+	return wait
 }
 
-// download fetches and stores a list; inUse is the number of rules it would replace.
-func (f *Filter) download(ctx context.Context, rawURL string, inUse int) (*Set, error) {
+// download fetches and stores the next copy of l.
+func (f *Filter) download(ctx context.Context, l list) (*Set, error) {
 	ctx, cancel := context.WithTimeout(ctx, downloadTimeout)
 	defer cancel()
-	body, err := f.fetch(ctx, rawURL)
+	body, err := f.fetch(ctx, l.url)
 	if err != nil {
-		// url.Error repeats the URL, with the secrets display leaves out.
-		if ue, ok := errors.AsType[*url.Error](err); ok {
-			err = ue.Err
-		}
-		return nil, err
+		return nil, withoutURL(err)
 	}
 	set, err := Parse(bytes.NewReader(body))
 	if err != nil {
@@ -208,13 +214,26 @@ func (f *Filter) download(ctx context.Context, rawURL string, inUse int) (*Set, 
 	if set.Rules() == 0 {
 		return nil, errors.New("no usable rule in the answer")
 	}
-	if inUse >= bigList && set.Rules() < inUse/10 {
-		return nil, fmt.Errorf("only %d rules instead of %d, kept the old ones", set.Rules(), inUse)
+	// Still that small a Refresh later: then the list was rebuilt, not broken for a moment.
+	if inUse := l.set.Rules(); inUse >= bigList && set.Rules() < inUse/10 && !l.collapsed {
+		return nil, errCollapsed
 	}
-	if err := fsx.WriteFileAtomic(f.path(rawURL), body, 0o600); err != nil {
-		f.opt.Log.Warn("blocklist not stored, a restart starts without it", "url", display(rawURL), logging.Err(err))
+	if err := fsx.WriteFileAtomic(f.path(l.url), body, 0o600); err != nil {
+		f.opt.Log.Warn("blocklist not stored, a restart starts without it", "url", l.state.URL, logging.Err(err))
 	}
 	return set, nil
+}
+
+// withoutURL is a download's error without the URLs in it, which display would have shortened.
+func withoutURL(err error) error {
+	if ue, ok := errors.AsType[*url.Error](err); ok {
+		err = ue.Err
+	}
+	// net/http quotes a Location it cannot parse; it has no type to tell it by.
+	if strings.Contains(err.Error(), "Location") {
+		return errors.New("broken redirect")
+	}
+	return err
 }
 
 func (f *Filter) fetch(ctx context.Context, rawURL string) ([]byte, error) {
@@ -237,8 +256,8 @@ func (f *Filter) fetch(ctx context.Context, rawURL string) ([]byte, error) {
 	if len(body) > maxListBytes {
 		return nil, fmt.Errorf("larger than %d MiB", maxListBytes>>20)
 	}
-	mt, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type"))
-	if mt == "text/html" || bytes.HasPrefix(bytes.TrimSpace(body), []byte("<")) {
+	// By the body: a script that prints a list often leaves the type at text/html.
+	if bytes.HasPrefix(bytes.TrimSpace(body), []byte("<")) {
 		return nil, errors.New("a web page, not a list")
 	}
 	return body, nil

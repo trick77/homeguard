@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -108,11 +109,10 @@ func options(t *testing.T, urls ...string) Options {
 
 // updateAll downloads every list once and reports whether all succeeded.
 func updateAll(t *testing.T, f *Filter) bool {
-	ok := true
 	for i := range f.opt.Lists {
-		ok = f.update(t.Context(), i) && ok
+		f.update(t.Context(), i)
 	}
-	return ok
+	return !slices.ContainsFunc(f.Lists(), func(l ListState) bool { return l.Error != "" })
 }
 
 func TestMatch_importantRules(t *testing.T) {
@@ -141,7 +141,36 @@ func TestUpdate_refusesAListThatCollapsed(t *testing.T) {
 		t.Fatal("update failed")
 	}
 	s.body.Store("Sorry, back soon.\nlists.example\n")
-	if updateAll(t, f) || f.Lists()[0].Rules != bigList {
+	if wait := f.update(t.Context(), 0); wait != f.opt.Refresh {
+		t.Errorf("next try after %v, want the normal refresh", wait)
+	}
+	if st := f.Lists()[0]; st.Rules != bigList || st.Error == "" {
+		t.Errorf("state = %+v", st)
+	}
+	if !updateAll(t, f) || f.Lists()[0].Rules != 1 {
+		t.Errorf("the list that stayed small was refused again: %+v", f.Lists()[0])
+	}
+}
+
+func TestUpdate_aListSentAsHTML(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = w.Write([]byte("||ads.example^"))
+	}))
+	defer srv.Close()
+	if f := New(options(t, srv.URL)); !updateAll(t, f) {
+		t.Errorf("refused: %+v", f.Lists()[0])
+	}
+}
+
+func TestSecretsInARedirectStayInside(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Location", "/%zz?token=SECRET")
+		w.WriteHeader(http.StatusFound)
+	}))
+	defer srv.Close()
+	f := New(options(t, srv.URL))
+	if updateAll(t, f) || strings.Contains(f.Lists()[0].Error, "SECRET") {
 		t.Errorf("state = %+v", f.Lists()[0])
 	}
 }
@@ -149,7 +178,7 @@ func TestUpdate_refusesAListThatCollapsed(t *testing.T) {
 func TestSecretsInAURLStayInside(t *testing.T) {
 	s := newServer(t, "||ads.example^")
 	var logged bytes.Buffer
-	o := options(t, strings.Replace(s.URL, "http://", "http://user:SECRET@", 1)+"/pro.txt?token=SECRET")
+	o := options(t, strings.Replace(s.URL, "http://", "http://user:SECRET@", 1)+"/SECRET/pro.txt?token=SECRET")
 	o.Log = slog.New(slog.NewTextHandler(&logged, nil))
 	f := New(o)
 	if !updateAll(t, f) {
@@ -160,7 +189,7 @@ func TestSecretsInAURLStayInside(t *testing.T) {
 		t.Fatal("update of a closed server succeeded")
 	}
 	st := f.Lists()[0]
-	if st.URL != s.URL+"/pro.txt" || f.Match("ads.example").Source != st.URL {
+	if st.URL != s.URL+"/…/pro.txt" || f.Match("ads.example").Source != st.URL {
 		t.Errorf("URL = %s", st.URL)
 	}
 	if strings.Contains(st.Error+logged.String(), "SECRET") || st.Error == "" {
