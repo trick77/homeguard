@@ -143,6 +143,24 @@ func TestListsCheck(t *testing.T) {
 	}
 }
 
+func TestBehaviourCheck_learning(t *testing.T) {
+	for _, tc := range []struct {
+		watched, learning int
+		want              string
+	}{
+		{0, 0, "Behaviour: no device seen yet"},
+		{0, 1, "Behaviour: 1 device still learning"},
+		{0, 3, "Behaviour: 3 devices still learning"},
+		{1, 3, "Behaviour: watching 1 device, 3 still learning"},
+		{2, 0, "Behaviour: watching 2 devices"},
+	} {
+		got := behaviourCheck(overviewBody{WatchedDevices: tc.watched, LearningDevices: tc.learning}, 0)
+		if want := (checkBody{"behaviour", "ok", tc.want}); got != want {
+			t.Errorf("%d watched, %d learning = %+v, want %+v", tc.watched, tc.learning, got, want)
+		}
+	}
+}
+
 func TestOverview_numbers(t *testing.T) {
 	f := signedIn(t)
 	f.household()

@@ -29,6 +29,14 @@ type digestSignal struct {
 	registered time.Time // of the domain, zero when unknown
 }
 
+// learningRow is how far a device's profile is, as stored.
+// Table: device
+type learningRow struct {
+	learned    *int64 // unix ms, nil while learning
+	activeDays int
+	lastDay    *int // yyyymmdd, nil before the first one
+}
+
 // normalKey is what raises no signal on a device.
 // Table: normal
 type normalKey struct {

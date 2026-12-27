@@ -50,7 +50,7 @@ func run() error {
 		return fmt.Errorf("only %d entries, expected at least %d: %s left as it is", len(names), minEntries, target)
 	}
 	text := render(names)
-	if err := os.WriteFile(target, []byte(text), 0o644); err != nil {
+	if err := os.WriteFile(target, []byte(text), 0o644); err != nil { //nolint:gosec // a checked-in data file, read by everyone
 		return err
 	}
 	log.Printf("%s: %d entries, %d bytes", target, len(names), len(text))
@@ -68,7 +68,7 @@ func download() (map[string]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("%s: %s", source, resp.Status)
 	}

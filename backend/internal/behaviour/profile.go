@@ -68,19 +68,22 @@ func (e *Engine) profile(ctx context.Context, id int64) (*profile, error) {
 		normal: map[normalKey]struct{}{}, beacons: map[string][]time.Time{}, lookups: map[string]*Window{},
 		dirtyDomains: map[string]struct{}{},
 	}
-	var learned, lastDay sql.NullInt64
+	var row learningRow
 	err := e.opt.DB.QueryRowContext(ctx, `SELECT learned_at, active_days, last_active_day FROM device WHERE id = ?`, id).
-		Scan(&learned, &p.activeDays, &lastDay)
+		Scan(&row.learned, &row.activeDays, &row.lastDay)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, fmt.Errorf("read device: %w", err)
 	}
-	if learned.Valid {
-		p.learned = time.UnixMilli(learned.Int64)
+	p.activeDays = row.activeDays
+	if row.learned != nil {
+		p.learned = time.UnixMilli(*row.learned)
 	}
-	p.lastDay = int(lastDay.Int64)
+	if row.lastDay != nil {
+		p.lastDay = *row.lastDay
+	}
 	if err := e.loadDomains(ctx, p); err != nil {
 		return nil, fmt.Errorf("read profile: %w", err)
 	}
