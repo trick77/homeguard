@@ -5,6 +5,7 @@ import (
 	"container/list"
 	"math"
 	"slices"
+	"strings"
 	"time"
 	"unicode/utf8"
 
@@ -112,11 +113,12 @@ func Quiet(newPerDay []int, t Thresholds) bool {
 type BeaconResult struct {
 	Count    int           // calls, merged queries counted once
 	Interval time.Duration // median
-	Span     time.Duration // first call to last
+	Span     time.Duration // first call to last, without the long silences
 }
 
-// Beacon says whether the latest queries for one domain, those since the last long silence, come at nearly equal
-// intervals, as a program calling home does. The times need no order and are left as they are.
+// Beacon says whether the queries for one domain come at nearly equal intervals, as a program calling home does. A long
+// silence parts them into runs. Those with the rhythm of the latest one count together and the silences not at all: a
+// device asleep at night would otherwise hide a slow beacon for good. The times need no order and are left as they are.
 func Beacon(times []time.Time, t Thresholds) (BeaconResult, bool) {
 	sorted := slices.SortedFunc(slices.Values(times), time.Time.Compare)
 	var calls []time.Time
@@ -125,23 +127,28 @@ func Beacon(times []time.Time, t Thresholds) (BeaconResult, bool) {
 			calls = append(calls, at)
 		}
 	}
-	// Only the latest run counts: one long silence, of a laptop asleep, would hide the regularity for days.
-	var intervals []time.Duration // of the run, sorted
-	first := 0
-	for i := 1; i < len(calls); i++ {
-		interval := calls[i].Sub(calls[i-1])
-		if len(intervals) > 0 && interval > beaconGap*median(intervals) {
-			first, intervals = i, intervals[:0]
-			continue
-		}
-		at, _ := slices.BinarySearch(intervals, interval)
-		intervals = slices.Insert(intervals, at, interval)
-	}
-	calls = calls[first:]
-	if len(calls) < max(t.BeaconQueries, 2) {
+	runs := beaconRuns(calls)
+	if len(runs) == 0 {
 		return BeaconResult{}, false
 	}
-	span := calls[len(calls)-1].Sub(calls[0])
+	rhythm := median(runs[len(runs)-1])
+	var intervals []time.Duration // of all runs with that rhythm
+	var span time.Duration
+	count := 0
+	for _, run := range runs {
+		if (median(run) - rhythm).Abs().Seconds() > t.BeaconVariation*rhythm.Seconds() {
+			continue
+		}
+		count += len(run) + 1
+		intervals = append(intervals, run...)
+		for _, d := range run {
+			span += d
+		}
+	}
+	if count < t.BeaconQueries {
+		return BeaconResult{}, false
+	}
+	slices.Sort(intervals)
 	mean := span.Seconds() / float64(len(intervals))
 	var squares float64
 	for _, d := range intervals {
@@ -155,7 +162,31 @@ func Beacon(times []time.Time, t Thresholds) (BeaconResult, bool) {
 		usual < t.BeaconMinInterval || usual > t.BeaconMaxInterval {
 		return BeaconResult{}, false
 	}
-	return BeaconResult{Count: len(calls), Interval: usual, Span: span}, true
+	return BeaconResult{Count: count, Interval: usual, Span: span}, true
+}
+
+// beaconRuns parts ordered calls at the long silences and returns the intervals of each run, sorted. A call with a long
+// silence on both sides is no run.
+func beaconRuns(calls []time.Time) [][]time.Duration {
+	var runs [][]time.Duration
+	var run []time.Duration
+	for i := 1; i < len(calls); i++ {
+		interval := calls[i].Sub(calls[i-1])
+		if len(run) > 0 && interval > beaconGap*median(run) {
+			runs, run = append(runs, run), nil
+			continue
+		}
+		// After a run's first call nothing tells a silence from an interval yet, only the next interval does.
+		if len(run) == 1 && run[0] > beaconGap*interval {
+			run = run[:0]
+		}
+		at, _ := slices.BinarySearch(run, interval)
+		run = slices.Insert(run, at, interval)
+	}
+	if len(run) > 0 {
+		runs = append(runs, run)
+	}
+	return runs
 }
 
 // median of sorted durations, at least one.
@@ -180,9 +211,17 @@ func DataLabel(name, registrable string) bool {
 	const (
 		minLength  = 24
 		minEntropy = 3.5
+		// Hex tops out at 4 bits per character: of random labels of 24 only about 45 % reach 3.5.
+		minHexEntropy = 3.0
 	)
 	p := Prefix(name, registrable)
-	return utf8.RuneCountInString(p) >= minLength && Entropy(p) >= minEntropy
+	if utf8.RuneCountInString(p) < minLength {
+		return false
+	}
+	if strings.Trim(p, "0123456789abcdefABCDEF") == "" {
+		return Entropy(p) >= minHexEntropy
+	}
+	return Entropy(p) >= minEntropy
 }
 
 // Young says whether a domain was registered only recently. A date in the future is a mistake, not a young domain.

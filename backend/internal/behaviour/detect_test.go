@@ -1,6 +1,7 @@
 package behaviour
 
 import (
+	"math/rand/v2"
 	"slices"
 	"strconv"
 	"strings"
@@ -131,17 +132,26 @@ func TestBeacon_afterASilence(t *testing.T) {
 	}
 	hourly := nightly(time.Hour)
 	// First seen in the evening, 6 calls before the first night.
-	if n := found(hourly[10:], Normal); n != 6+12 {
-		t.Errorf("hourly with silent nights found after %d calls, want 18", n)
+	if n := found(hourly[10:], Normal); n != 12 {
+		t.Errorf("hourly with silent nights found after %d calls, want 12", n)
 	}
-	// What is reported is the run alone.
-	want := BeaconResult{Count: 16, Interval: time.Hour, Span: 15 * time.Hour}
+	// Whatever the hour of the first call, even the last one before the night.
+	for first := range 16 {
+		times := hourly[first:]
+		n := found(times, Low)
+		// One call more where a night leaves a single call, which is no run.
+		if n < 24 || n > 25 || times[n-1].Sub(times[0]) > 48*time.Hour {
+			t.Errorf("low, first call at hour %d: found after %d calls", first, n)
+		}
+	}
+	// The nights are not part of the span.
+	want := BeaconResult{Count: 7 * 16, Interval: time.Hour, Span: 7 * 15 * time.Hour}
 	if got, ok := Beacon(hourly, For(Normal)); !ok || got != want {
 		t.Errorf("got %+v, %v, want %+v", got, ok, want)
 	}
-	// A run has to be long enough by itself: 10 calls within an hour, three times a day.
-	if n := found(nightly(append(slices.Repeat([]time.Duration{6 * m}, 9), 5*time.Hour)...), High); n != 0 {
-		t.Errorf("short runs found after %d calls", n)
+	// 10 calls within 54 min, three times a day: the third call of the third run completes 2 h.
+	if n := found(nightly(append(slices.Repeat([]time.Duration{6 * m}, 9), 5*time.Hour)...), High); n != 23 {
+		t.Errorf("short runs found after %d calls, want 23", n)
 	}
 	// 13 calls, a gap, 13 calls: only a gap of more than 3 intervals parts them.
 	for gap, want := range map[time.Duration]bool{30 * m: false, 31 * m: true} {
@@ -154,6 +164,42 @@ func TestBeacon_afterASilence(t *testing.T) {
 	for _, l := range []Level{Low, Normal, High} {
 		if n := found(human, l); n != 0 {
 			t.Errorf("%s: human traffic is a beacon after %d calls", l, n)
+		}
+	}
+}
+
+func TestBeacon_rhythm(t *testing.T) {
+	const s, m = time.Second, time.Minute
+	type run struct {
+		n        int
+		interval time.Duration
+	}
+	for _, c := range []struct {
+		name string
+		runs []run // 8 h apart
+		want int   // calls at Low, 0 for no beacon
+	}{
+		{"one run", []run{{24, 10 * m}}, 24},
+		{"same rhythm", []run{{13, 10 * m}, {13, 10 * m}}, 26},
+		{"5 % slower before", []run{{13, 630 * s}, {13, 10 * m}}, 26},
+		{"5 % faster before", []run{{13, 570 * s}, {13, 10 * m}}, 26},
+		{"6 % slower before", []run{{13, 636 * s}, {13, 10 * m}}, 0},
+		{"another rhythm", []run{{13, 20 * m}, {13, 10 * m}}, 0},
+		{"another rhythm between", []run{{13, 10 * m}, {13, 20 * m}, {13, 10 * m}}, 26},
+		{"another rhythm last", []run{{30, 10 * m}, {5, 20 * m}}, 0},
+		{"single call between", []run{{13, 10 * m}, {1, 0}, {13, 10 * m}}, 26},
+		{"single call last", []run{{24, 10 * m}, {1, 0}}, 24},
+	} {
+		var times []time.Time
+		at := start
+		for _, r := range c.runs {
+			for i := range r.n {
+				times = append(times, at.Add(time.Duration(i)*r.interval))
+			}
+			at = times[len(times)-1].Add(8 * time.Hour)
+		}
+		if got, ok := Beacon(times, For(Low)); ok != (c.want > 0) || got.Count != c.want {
+			t.Errorf("%s: got %+v, %v, want %d calls", c.name, got, ok, c.want)
 		}
 	}
 }
@@ -216,6 +262,12 @@ func TestDataLabel(t *testing.T) {
 		{"long, few letters", "test-test-test-test-test-test", false},
 		// 8 letters 3 times each are 3 bits.
 		{"too regular", strings.Repeat("abcdefgh", 3), false},
+		{"3 bits of hex", strings.Repeat("01234567", 3), true},
+		{"3 bits of upper case hex", strings.Repeat("89ABCDEF", 3), true},
+		{"3 bits of hex over labels", "012345670123.456701234567", true},
+		{"3 bits and one letter beyond hex", strings.Repeat("01234567", 3) + "g", false},
+		{"23 hex digits", "9f86d081884c7d659a2feaa", false},
+		{"hex, mostly one digit", "00000000000000000000a1b2", false},
 	} {
 		if got := DataLabel(c.prefix+".example.com", "example.com"); got != c.want {
 			t.Errorf("%s: DataLabel = %v, entropy %.2f", c.name, got, Entropy(strings.ReplaceAll(c.prefix, ".", "")))
@@ -223,6 +275,24 @@ func TestDataLabel(t *testing.T) {
 	}
 	if DataLabel("abcdefghijklmnopqrstuvwxyz.com", "abcdefghijklmnopqrstuvwxyz.com") {
 		t.Error("the registrable domain itself counts as data")
+	}
+}
+
+func TestDataLabel_randomHex(t *testing.T) {
+	const labels = 10_000
+	rnd := rand.New(rand.NewPCG(1, 2))
+	passed := 0
+	for range labels {
+		label := make([]byte, 24)
+		for i := range label {
+			label[i] = "0123456789abcdef"[rnd.IntN(16)]
+		}
+		if DataLabel(string(label)+".example.com", "example.com") {
+			passed++
+		}
+	}
+	if passed < labels*99/100 {
+		t.Errorf("%d of %d random hex labels count as data, want 99 %%", passed, labels)
 	}
 }
 
