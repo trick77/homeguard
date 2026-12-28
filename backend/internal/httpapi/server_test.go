@@ -112,7 +112,7 @@ func newFixture(t *testing.T) *fixture {
 		OnUpdate: func(s filter.ListState) { f.lists.Updated(s) },
 	})
 	f.lists = lists.New(lists.Options{DB: st.DB, Filter: f.filter, Log: slog.New(slog.DiscardHandler)})
-	f.ok(f.lists.Start(t.Context(), lists.Seed{}))
+	f.ok(f.lists.Start(t.Context()))
 	tracker, err := incident.New(incident.Options{
 		DB: st.DB, Log: log, Now: now, Key: bytes.Repeat([]byte{7}, 32),
 		Device:       func(context.Context, netip.Addr, time.Time) (int64, error) { return 1, nil },

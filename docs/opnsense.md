@@ -48,7 +48,9 @@ The path of a query is fixed:
    sysrc -f /etc/rc.conf.d/homeguard homeguard_enable=YES && service homeguard start
    ```
 
-5. Open `http://<router>:8080` and set the password at once: whoever comes first sets it.
+5. Open `http://<router>:8080` and set the password at once: whoever comes first sets it. Then switch on the
+   lists you want, one against threats among them: until then nothing is blocked. The domains always allowed or blocked
+   are on the same page.
 6. System > Settings > General: remove the DNS servers, turn off "Allow DNS server list to be overridden by DHCP/PPP on
    WAN" and "Do not use the local DNS service as a nameserver for this system", save. `/etc/resolv.conf` then names
    127.0.0.1 alone. A server left there is asked past homeguard.

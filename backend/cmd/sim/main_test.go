@@ -185,7 +185,7 @@ func TestParseFlags_help(t *testing.T) {
 
 func TestChildEnv(t *testing.T) {
 	t.Setenv("LLMWIRE_ZAI_API_KEY", "x")
-	t.Setenv("BACKEND_BLOCKLISTS", "https://lists.example/a.txt")
+	t.Setenv("BACKEND_CLIENTS", "2001:db8::/56")
 	t.Setenv("BACKEND_LLM_MODEL", "x")
 	t.Setenv("TZ", "Europe/Zurich")
 	const upstream = "127.0.0.1:41234"
