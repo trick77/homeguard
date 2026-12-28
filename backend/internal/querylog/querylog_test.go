@@ -580,21 +580,29 @@ func TestNote(t *testing.T) {
 	db := openDB(t)
 	l := newLog(db, nil)
 	for _, c := range []struct {
-		name      string
-		passed    event.Result
-		rewritten bool
-		note      string
+		name       string
+		result     event.Result
+		passed     event.Result
+		rewritten  bool
+		safeSearch bool
+		note       string
 	}{
-		{"paused.example", event.AdBlocked, false, store.NotePaused},
-		{"rewritten.example", "", true, store.NoteRewritten},
-		{"both.example", event.ThreatBlocked, true, store.NotePaused},
-		{"neither.example", "", false, ""},
+		{"paused.example", event.Allowed, event.AdBlocked, false, false, store.NotePaused},
+		{"rewritten.example", event.Allowed, "", true, false, store.NoteRewritten},
+		{"both.example", event.Allowed, event.ThreatBlocked, true, false, store.NotePaused},
+		{"neither.example", event.Allowed, "", false, false, ""},
+		{"safe.example", event.Allowed, "", false, true, store.NoteSafeSearch},
+		{"unsafe.example", event.AdBlocked, "", false, true, store.NoteSafeSearch}, // an engine without a safe mode
+		{"paused-safe.example", event.Allowed, event.AdBlocked, false, true, store.NotePaused},
+		{"rewritten-safe.example", event.Allowed, "", true, true, store.NoteRewritten},
 	} {
-		e := ev(t0, event.Allowed, false)
-		e.Name, e.Passed, e.Rewritten = c.name, c.passed, c.rewritten
+		e := ev(t0, c.result, false)
+		e.Name, e.Passed, e.Rewritten, e.SafeSearch = c.name, c.passed, c.rewritten, c.safeSearch
 		l.flush(t.Context(), []event.Event{e})
-		want(t, db, 1, `SELECT count(*) FROM query WHERE name = ? AND result = 'allowed' AND note = ?`, c.name, c.note)
+		want(t, db, 1, `SELECT count(*) FROM query WHERE name = ? AND result = ? AND note = ?`,
+			c.name, string(c.result), c.note)
 	}
-	want(t, db, 4, `SELECT count FROM query_hour WHERE result = 'allowed'`)
-	want(t, db, 0, `SELECT blocked FROM device`)
+	want(t, db, 7, `SELECT count FROM query_hour WHERE result = 'allowed'`)
+	want(t, db, 1, `SELECT count FROM query_hour WHERE result = 'ad_blocked'`)
+	want(t, db, 1, `SELECT blocked FROM device`)
 }
