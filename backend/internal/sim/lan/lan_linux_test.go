@@ -84,7 +84,11 @@ func play(mode string) (exitCode int, err error) {
 		}
 		defer func() { _ = c.Close() }()
 		return 7, json.NewEncoder(c).Encode(seen{Inside(), os.Args[1:], os.Getenv("LAN_TEST_VALUE"), os.Getuid(), len(links)})
-	case "stop":
+	case "stop", "die":
+		if mode == "die" {
+			stop() // no handler: SIGTERM ends it the hard way
+			ctx = context.Background()
+		}
 		c, err := l.Accept()
 		if err != nil {
 			return 0, err
@@ -188,7 +192,7 @@ type exit struct {
 }
 
 // start runs a child in a mode and returns the channel of its end.
-func start(t *testing.T, ctx context.Context, mode string, f *os.File, args ...string) <-chan exit {
+func start(ctx context.Context, t *testing.T, mode string, f *os.File, args ...string) <-chan exit {
 	t.Helper()
 	env := append(childEnv(mode, t.TempDir()), "LAN_TEST_VALUE=a value")
 	exited := make(chan exit, 1)
@@ -206,7 +210,8 @@ func wantExit(t *testing.T, exited <-chan exit, code int) {
 	}
 }
 
-// waitReady returns once the child in mode stop has its signal handler. The connection ends with the child.
+// waitReady returns once the child in mode stop has its signal handler, in mode die has none any more. The
+// connection ends with the child.
 func waitReady(t *testing.T, addr string) net.Conn {
 	t.Helper()
 	c := dial(t, addr)
@@ -222,7 +227,7 @@ func TestReexec(t *testing.T) {
 		t.Error("inside before Reexec")
 	}
 	addr, f := listen(t)
-	exited := start(t, waittest.Context(t), "tell", f, "-one", "two words")
+	exited := start(waittest.Context(t), t, "tell", f, "-one", "two words")
 	var got seen
 	if err := json.NewDecoder(dial(t, addr)).Decode(&got); err != nil {
 		t.Fatal(err)
@@ -236,23 +241,12 @@ func TestReexec(t *testing.T) {
 	wantExit(t, exited, 7)
 }
 
-func TestReexec_passesSignalOn(t *testing.T) {
-	needNamespace(t)
-	addr, f := listen(t)
-	exited := start(t, waittest.Context(t), "stop", f)
-	waitReady(t, addr)
-	if err := syscall.Kill(os.Getpid(), syscall.SIGTERM); err != nil {
-		t.Fatal(err)
-	}
-	wantExit(t, exited, stoppedCode)
-}
-
 func TestReexec_contextEnds(t *testing.T) {
 	needNamespace(t)
 	addr, f := listen(t)
 	ctx, cancel := context.WithCancel(waittest.Context(t))
 	defer cancel()
-	exited := start(t, ctx, "stop", f)
+	exited := start(ctx, t, "stop", f)
 	waitReady(t, addr)
 	cancel()
 	wantExit(t, exited, stoppedCode)
@@ -260,17 +254,13 @@ func TestReexec_contextEnds(t *testing.T) {
 
 func TestReexec_childDiesOfSignal(t *testing.T) {
 	needNamespace(t)
-	if signal.Ignored(syscall.SIGINT) {
-		t.Skip("run in the background of a shell")
-	}
 	addr, f := listen(t)
-	exited := start(t, waittest.Context(t), "stop", f)
+	ctx, cancel := context.WithCancel(waittest.Context(t))
+	defer cancel()
+	exited := start(ctx, t, "die", f)
 	waitReady(t, addr)
-	// This child has no handler for SIGINT.
-	if err := syscall.Kill(os.Getpid(), syscall.SIGINT); err != nil {
-		t.Fatal(err)
-	}
-	wantExit(t, exited, 128+int(syscall.SIGINT))
+	cancel()
+	wantExit(t, exited, 128+int(syscall.SIGTERM))
 }
 
 func TestReexec_childDiesWithParent(t *testing.T) {
@@ -297,7 +287,7 @@ func TestForward_intoNamespace(t *testing.T) {
 	addr, f := listen(t)
 	ctx, cancel := context.WithCancel(waittest.Context(t))
 	defer cancel()
-	exited := start(t, ctx, "forward", f)
+	exited := start(ctx, t, "forward", f)
 	for _, message := range []string{"first", strings.Repeat("long", 1<<18)} {
 		if got := ask(t, addr, message); got != "inside: "+message {
 			t.Errorf("answer of %d bytes, want %d", len(got), len("inside: "+message))

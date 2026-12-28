@@ -9,7 +9,6 @@ import (
 	"net/netip"
 	"os"
 	"os/exec"
-	"os/signal"
 	"runtime"
 	"slices"
 	"strings"
@@ -60,24 +59,14 @@ func namespaceAttr() *syscall.SysProcAttr {
 // the program's name, env its whole environment but for the mark Inside looks for. It has this process's stdin, stdout
 // and stderr, and files as descriptors 3 and up; the caller still closes its own.
 //
-// SIGINT, SIGTERM and SIGHUP are passed on, except those this process ignores (nohup). The child is in a process group
-// of its own, where Ctrl-C reaches it through Reexec only, not twice; so it cannot read from the terminal. When ctx
-// ends it gets SIGTERM, unless a signal was passed on before, and is killed if that does not end it. ctx may be one
-// that the same signals end.
+// The end of ctx is the shutdown signal: Reexec handles none itself, so the caller's signals have to end ctx. The child
+// then gets SIGTERM, once, and is killed if that does not end it. It is in a process group of its own, where Ctrl-C
+// does not reach it directly; so it cannot read from the terminal.
 //
 // The exit code of a child that a signal ended is 128 and the signal, as in a shell. err is about a child that did not
 // run.
 func Reexec(ctx context.Context, args, env []string, files []*os.File) (exitCode int, err error) {
-	// Before the start, or one that comes in between would end this process alone.
-	signals := make(chan os.Signal, 8)
-	for _, s := range []os.Signal{os.Interrupt, syscall.SIGTERM, syscall.SIGHUP} {
-		if !signal.Ignored(s) {
-			signal.Notify(signals, s)
-		}
-	}
-	defer signal.Stop(signals)
-
-	// The loop below ends the child, not the context.
+	// The end of ctx is handled below: exec would kill the child at once.
 	cmd := exec.CommandContext(context.WithoutCancel(ctx), "/proc/self/exe", args...) //nolint:gosec // this very program
 	cmd.Args[0] = os.Args[0]
 	cmd.Env = append(slices.Clone(env), insideEnv+"=1")
@@ -95,33 +84,19 @@ func Reexec(ctx context.Context, args, env []string, files []*os.File) (exitCode
 	exited := make(chan error, 1)
 	go func() { exited <- cmd.Wait() }()
 
-	var (
-		ended     = ctx.Done()
-		kill      <-chan time.Time
-		signalled bool
-		skip      bool // the next signal: it may be the one that ended ctx
-	)
-	for {
-		select {
-		case err := <-exited:
-			return exitStatus(err)
-		case s := <-signals:
-			if skip {
-				skip = false
-				continue
-			}
-			signalled = true
-			_ = cmd.Process.Signal(s) // fails only when it is gone
-		case <-ended:
-			ended, kill = nil, time.After(killDelay)
-			if !signalled {
-				skip = true
-				_ = cmd.Process.Signal(syscall.SIGTERM)
-			}
-		case <-kill:
-			_ = cmd.Process.Kill()
-		}
+	select {
+	case err := <-exited:
+		return exitStatus(err)
+	case <-ctx.Done():
 	}
+	_ = cmd.Process.Signal(syscall.SIGTERM) // fails only when it is gone
+	select {
+	case err := <-exited:
+		return exitStatus(err)
+	case <-time.After(killDelay):
+	}
+	_ = cmd.Process.Kill()
+	return exitStatus(<-exited)
 }
 
 // exitStatus makes an exit code of what Wait returned.
