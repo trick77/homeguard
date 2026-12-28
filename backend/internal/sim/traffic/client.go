@@ -1,5 +1,5 @@
-// Package traffic sends the DNS questions of the simulated home network: every device asks from its own source
-// address, an everyday baseline plus the staged scenarios.
+// Package traffic sends the DNS questions of the simulated home network: every device asks from its own addresses,
+// the everyday mix plus the staged scenarios.
 package traffic
 
 import (
@@ -13,8 +13,6 @@ import (
 	"time"
 
 	"github.com/miekg/dns"
-
-	"github.com/trick77/homeguard/internal/sim/world"
 )
 
 const (
@@ -27,16 +25,16 @@ const (
 	floodBreak   = time.Millisecond
 )
 
-// Asker sends one question from a device and returns the answer's rcode.
+// Asker sends one question from an address of a device and returns the answer's rcode.
 type Asker interface {
-	Ask(ctx context.Context, from *world.Device, name string, qtype uint16, tcp bool) (rcode int, err error)
+	Ask(ctx context.Context, from netip.Addr, name string, qtype uint16, tcp bool) (rcode int, err error)
 }
 
 // Flooder is what an Asker may implement to ask faster than the answers come.
 type Flooder interface {
-	// Flood sends n questions from a device, for the addresses of name(0) to name(n-1) in any order, and waits for no
+	// Flood sends n questions from an address, for the addresses of name(0) to name(n-1) in any order, and waits for no
 	// answer: many may never reach the server. It returns early when ctx ends, which is no error.
-	Flood(ctx context.Context, from *world.Device, n int, name func(i int) string) (sent int, err error)
+	Flood(ctx context.Context, from netip.Addr, n int, name func(i int) string) (sent int, err error)
 }
 
 // asker is the Asker that sends over the network.
@@ -45,22 +43,26 @@ type asker struct {
 	timeout          time.Duration
 }
 
-// NewAsker returns the network Asker. server4 ("127.0.0.1:<port>") answers the devices with an IPv4 address, server6
-// ("[::1]:<port>") those with an IPv6 one. Every question goes out on a socket of its own, bound to the device's
-// address.
+// NewAsker returns the network Asker. server4 ("192.168.1.1:53") answers what comes from an IPv4 address, server6
+// ("[fd7a:6c61:6e00:1::1]:53") what comes from an IPv6 one. Every question goes out on a socket of its own, bound to
+// the address it is from: the host has to have it.
 func NewAsker(server4, server6 string) Asker {
 	return &asker{server4: server4, server6: server6, timeout: askTimeout}
 }
 
+// server returns the one that answers an address of from's family.
+func (a *asker) server(from netip.Addr) string {
+	if from.Is6() {
+		return a.server6
+	}
+	return a.server4
+}
+
 // Ask implements Asker.
 func (a *asker) Ask(
-	ctx context.Context, from *world.Device, name string, qtype uint16, tcp bool,
+	ctx context.Context, from netip.Addr, name string, qtype uint16, tcp bool,
 ) (rcode int, err error) {
-	server := a.server4
-	if from.Addr.Is6() {
-		server = a.server6
-	}
-	local := netip.AddrPortFrom(from.Addr, 0)
+	local := netip.AddrPortFrom(from, 0)
 	c := dns.Client{
 		Net:     "udp",
 		Dialer:  &net.Dialer{LocalAddr: net.UDPAddrFromAddrPort(local), Timeout: a.timeout},
@@ -70,9 +72,9 @@ func (a *asker) Ask(
 		c.Net = "tcp"
 		c.Dialer.LocalAddr = net.TCPAddrFromAddrPort(local)
 	}
-	conn, err := c.DialContext(ctx, server)
+	conn, err := c.DialContext(ctx, a.server(from))
 	if err != nil {
-		return 0, fmt.Errorf("dial from %s: %w", from.Addr, err)
+		return 0, fmt.Errorf("dial from %s: %w", from, err)
 	}
 	defer func() { _ = conn.Close() }()
 	// The client obeys the context's deadline only, not its cancellation: closing the socket ends the wait.
@@ -85,20 +87,16 @@ func (a *asker) Ask(
 		if ctx.Err() != nil {
 			err = ctx.Err()
 		}
-		return 0, fmt.Errorf("ask from %s: %w", from.Addr, err)
+		return 0, fmt.Errorf("ask from %s: %w", from, err)
 	}
 	return r.Rcode, nil
 }
 
 // Flood implements Flooder. The answers stay unread, the kernel drops them with the socket.
 func (a *asker) Flood(
-	ctx context.Context, from *world.Device, n int, name func(i int) string,
+	ctx context.Context, from netip.Addr, n int, name func(i int) string,
 ) (sent int, err error) {
-	server := a.server4
-	if from.Addr.Is6() {
-		server = a.server6
-	}
-	d := net.Dialer{LocalAddr: net.UDPAddrFromAddrPort(netip.AddrPortFrom(from.Addr, 0)), Timeout: a.timeout}
+	d := net.Dialer{LocalAddr: net.UDPAddrFromAddrPort(netip.AddrPortFrom(from, 0)), Timeout: a.timeout}
 	var (
 		wg   sync.WaitGroup
 		errs [floodSockets]error
@@ -106,10 +104,10 @@ func (a *asker) Flood(
 	)
 	for worker := range floodSockets {
 		wg.Go(func() {
-			conn, err := d.DialContext(ctx, "udp", server)
+			conn, err := d.DialContext(ctx, "udp", a.server(from))
 			if err != nil {
 				if ctx.Err() == nil {
-					errs[worker] = fmt.Errorf("dial from %s: %w", from.Addr, err)
+					errs[worker] = fmt.Errorf("dial from %s: %w", from, err)
 				}
 				return
 			}
@@ -123,7 +121,7 @@ func (a *asker) Flood(
 					_, err = conn.Write(q)
 				}
 				if err != nil {
-					errs[worker] = fmt.Errorf("flood from %s: %w", from.Addr, err)
+					errs[worker] = fmt.Errorf("flood from %s: %w", from, err)
 					return
 				}
 				out.Add(1)
@@ -132,17 +130,4 @@ func (a *asker) Flood(
 	}
 	wg.Wait()
 	return int(out.Load()), errors.Join(errs[:]...)
-}
-
-// Probe reports whether this host lets a socket send from addr: nil when it does. Linux owns all of 127.0.0.0/8,
-// other systems only 127.0.0.1.
-func Probe(addr netip.Addr) error {
-	conn, err := net.ListenUDP("udp", net.UDPAddrFromAddrPort(netip.AddrPortFrom(addr, 0)))
-	if err != nil {
-		return fmt.Errorf("send from %s: %w", addr, err)
-	}
-	if err := conn.Close(); err != nil {
-		return fmt.Errorf("send from %s: %w", addr, err)
-	}
-	return nil
 }

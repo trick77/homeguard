@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/netip"
 	"slices"
 	"strconv"
 	"strings"
@@ -24,6 +25,8 @@ const (
 	NXBurst        = "nx_burst"
 	LookupData     = "lookup_data"
 	Beacon         = "beacon"
+	Rotate         = "rotate"
+	Guest          = "guest"
 	Flood          = "flood"
 )
 
@@ -44,6 +47,11 @@ const (
 	beaconGap    = 5 * time.Minute
 	beaconJitter = 2 * time.Second
 
+	defaultRotate = 10 * time.Minute // a real device takes a day
+	rotateAgain   = 3 * time.Second  // after the router learned the new address
+
+	guestStart = 3 * time.Minute
+
 	// The flood is over and worked off before the next scenario begins: what is asked meanwhile may get lost with it.
 	floodStart     = 40 * time.Second
 	floodQuestions = 400_000
@@ -55,7 +63,7 @@ const (
 
 // DefaultScenarios returns every scenario but Flood.
 func DefaultScenarios() []string {
-	return []string{Ads, Threat, NewDestination, NXBurst, LookupData, Beacon}
+	return []string{Ads, Threat, NewDestination, NXBurst, LookupData, Beacon, Rotate, Guest}
 }
 
 func allScenarios() []string { return append(DefaultScenarios(), Flood) }
@@ -91,30 +99,46 @@ func checkScenario(name string) error {
 	return nil
 }
 
-// Options says what Run sends.
+// Options says what Run sends, and how it changes the network it sends in.
 type Options struct {
 	World     *world.World
 	Asker     Asker
-	Scenarios []string // names of scenarios; empty: the baseline only
-	Rate      float64  // speed of the baseline, 1 = default; <= 0 means 1
+	Scenarios []string // names of scenarios; empty: the everyday mix only
+	Rate      float64  // speed of the everyday mix, 1 = default; <= 0 means 1
 	Seed      int64    // for jitter and choices
+
+	// Join makes an address usable as a source; nil: nothing to do.
+	Join func(addr netip.Addr) error
+	// Heard puts an address into the router's neighbour table; nil: nothing to do.
+	Heard func(addr netip.Addr, mac string) error
+	// TempStart is the index of the temporary address (world.Device.Temp) the Apple devices have at the start. It is
+	// usable and known to the router already.
+	TempStart int
+	// Rotate is how often the scenario Rotate takes the next temporary address; <= 0 means 10 minutes.
+	Rotate time.Duration
+
 	// Logf gets the scenario stages and the counted errors, from several goroutines at once; nil: silent.
 	Logf func(format string, args ...any)
 }
 
 // runner is one Run.
 type runner struct {
-	world    *world.World
-	asker    Asker
-	on       map[string]bool // the chosen scenarios
-	rate     float64
-	seed     int64
-	logf     func(format string, args ...any)
-	failures atomic.Int64
+	world     *world.World
+	asker     Asker
+	on        map[string]bool // the chosen scenarios
+	rate      float64
+	seed      int64
+	join      func(addr netip.Addr) error
+	heard     func(addr netip.Addr, mac string) error
+	tempStart int
+	phoneTemp atomic.Int64 // index of the phone's current temporary address
+	rotation  time.Duration
+	logf      func(format string, args ...any)
+	failures  atomic.Int64
 }
 
-// Run sends the baseline of every device and the chosen scenarios until ctx ends, then returns nil. Options it cannot
-// work with are an error at once.
+// Run sends the everyday mix of every device and the chosen scenarios until ctx ends, then returns nil. Options it
+// cannot work with are an error at once.
 func Run(ctx context.Context, o Options) error {
 	if o.World == nil {
 		return errors.New("traffic: no world")
@@ -122,11 +146,25 @@ func Run(ctx context.Context, o Options) error {
 	if o.Asker == nil {
 		return errors.New("traffic: no asker")
 	}
-	r := &runner{
-		world: o.World, asker: o.Asker, on: map[string]bool{}, rate: o.Rate, seed: o.Seed, logf: o.Logf,
+	if o.TempStart < 0 {
+		return fmt.Errorf("traffic: no temporary address %d", o.TempStart)
 	}
+	r := &runner{
+		world: o.World, asker: o.Asker, on: map[string]bool{}, rate: o.Rate, seed: o.Seed,
+		join: o.Join, heard: o.Heard, tempStart: o.TempStart, rotation: o.Rotate, logf: o.Logf,
+	}
+	r.phoneTemp.Store(int64(o.TempStart))
 	if r.rate <= 0 {
 		r.rate = 1
+	}
+	if r.join == nil {
+		r.join = func(netip.Addr) error { return nil }
+	}
+	if r.heard == nil {
+		r.heard = func(netip.Addr, string) error { return nil }
+	}
+	if r.rotation <= 0 {
+		r.rotation = defaultRotate
 	}
 	for _, name := range o.Scenarios {
 		if err := checkScenario(name); err != nil {
@@ -137,12 +175,11 @@ func Run(ctx context.Context, o Options) error {
 
 	var wg sync.WaitGroup
 	for i, d := range r.world.All() {
-		rng := newRand(r.seed, baselineStream+uint64(i)) //nolint:gosec // an index is never negative
-		wg.Go(func() { r.baseline(ctx, d, rng) })
+		wg.Go(func() { r.play(ctx, d, i) })
 	}
 	for name, script := range map[string]func(context.Context){
 		Ads: r.ads, Threat: r.threat, NewDestination: r.newDestination, NXBurst: r.nxBurst,
-		LookupData: r.lookupData, Beacon: r.beacon, Flood: r.flood,
+		LookupData: r.lookupData, Beacon: r.beacon, Rotate: r.rotate, Guest: r.guest, Flood: r.flood,
 	} {
 		if r.on[name] {
 			wg.Go(func() { script(ctx) })
@@ -152,15 +189,15 @@ func Run(ctx context.Context, o Options) error {
 	return nil
 }
 
-// ads only tells: the questions are part of the baseline.
+// ads only tells: the questions are part of the mix.
 func (r *runner) ads(ctx context.Context) {
-	r.log(ctx, "%s: every device that is not quiet asks names of the ads list in %.0f %% of its questions: "+
-		"expect them blocked, no incident", Ads, adShare*100)
+	r.log(ctx, "%s: every device that is not quiet asks names of the ads list in about 8 %% of its questions: "+
+		"expect them blocked, no incident", Ads)
 }
 
 func (r *runner) threat(ctx context.Context) {
 	r.repeat(ctx, stage{
-		scenario: Threat, from: r.world.Phone(), start: threatStart,
+		scenario: Threat, from: stable(r.world.Phone()), start: threatStart,
 		expect: "threat_blocked and an open incident",
 	}, r.world.Scenarios.Threat, func() time.Duration { return threatGap })
 }
@@ -168,7 +205,7 @@ func (r *runner) threat(ctx context.Context) {
 func (r *runner) newDestination(ctx context.Context) {
 	name := r.world.Scenarios.NewDestination
 	s := stage{
-		scenario: NewDestination, from: r.world.Sensor(), start: newDestinationStart,
+		scenario: NewDestination, from: stable(r.world.Sensor()), start: newDestinationStart,
 		what:   name + " once",
 		expect: "a new_destination signal, no incident",
 	}
@@ -182,7 +219,7 @@ func (r *runner) newDestination(ctx context.Context) {
 func (r *runner) beacon(ctx context.Context) {
 	rng := newRand(r.seed, beaconStream)
 	r.repeat(ctx, stage{
-		scenario: Beacon, from: r.world.TV(), start: beaconStart,
+		scenario: Beacon, from: stable(r.world.TV()), start: beaconStart,
 		expect: "a beacon signal after a good 2 hours",
 	}, r.world.Scenarios.Beacon, func() time.Duration {
 		return beaconGap - beaconJitter + time.Duration(rng.Int64N(int64(2*beaconJitter)+1))
@@ -192,7 +229,7 @@ func (r *runner) beacon(ctx context.Context) {
 func (r *runner) nxBurst(ctx context.Context) {
 	names := r.world.Scenarios.NXDomains
 	r.once(ctx, stage{
-		scenario: NXBurst, from: r.world.Laptop(), start: nxStart,
+		scenario: NXBurst, from: stable(r.world.Laptop()), start: nxStart,
 		what:   fmt.Sprintf("%d names that do not exist, one every %s", len(names), nxGap),
 		expect: "an nx_burst signal",
 	}, names, nxGap)
@@ -201,20 +238,83 @@ func (r *runner) nxBurst(ctx context.Context) {
 func (r *runner) lookupData(ctx context.Context) {
 	names := r.world.Scenarios.LookupNames
 	r.once(ctx, stage{
-		scenario: LookupData, from: r.world.Laptop(), start: lookupStart,
+		scenario: LookupData, from: stable(r.world.Laptop()), start: lookupStart,
 		what: fmt.Sprintf("%d names with data in them below %s, one every %s",
 			len(names), r.world.Scenarios.LookupDomain, lookupGap),
 		expect: "a lookup_data signal and, with nx_burst, a behaviour incident",
 	}, names, lookupGap)
 }
 
+// rotate gives the phone its next temporary address again and again.
+func (r *runner) rotate(ctx context.Context) {
+	phone := r.world.Phone()
+	rng := newRand(r.seed, rotateStream)
+	next := time.Now()
+	for index := r.tempStart + 1; ; index++ {
+		next = next.Add(r.rotation)
+		if !pause(ctx, time.Until(next)) {
+			return
+		}
+		from := source{phone.Name, phone.Temp(index)}
+		if err := r.join(from.addr); err != nil {
+			r.stopped(ctx, Rotate, from, err)
+			return
+		}
+		r.started(ctx, stage{
+			scenario: Rotate, from: from,
+			what: "from its new temporary address", expect: "the same device after the merge",
+		})
+		// Any of its names, never a fixed one: that would be a beacon.
+		ask := func() { r.ask(ctx, from, phone.Names[rng.IntN(len(phone.Names))], dns.TypeA, false) }
+		ask()
+		// Only now, on purpose: the phone knows the router's MAC and asks without a new neighbour search, the router
+		// learns the address when it answers. So homeguard sees the first question without a MAC and has to merge.
+		if err := r.heard(from.addr, phone.MAC); err != nil {
+			r.stopped(ctx, Rotate, from, err)
+			return
+		}
+		if !pause(ctx, rotateAgain) {
+			return
+		}
+		ask()
+		r.phoneTemp.Store(int64(index))
+	}
+}
+
+// guest lets a device join that homeguard has never seen.
+func (r *runner) guest(ctx context.Context) {
+	guest := r.world.Guest
+	s := stage{
+		scenario: Guest, from: stable(guest), start: guestStart,
+		what: "for the first time", expect: "a new device in the default profile, learning",
+	}
+	if !pause(ctx, s.start) {
+		return
+	}
+	for _, addr := range guest.Addrs() {
+		if err := r.join(addr); err != nil {
+			r.stopped(ctx, Guest, source{guest.Name, addr}, err)
+			return
+		}
+	}
+	// Before its first question: a new device has to search the router, which learns the address from that.
+	for _, addr := range guest.Addrs() {
+		if err := r.heard(addr, guest.MAC); err != nil {
+			r.stopped(ctx, Guest, source{guest.Name, addr}, err)
+			return
+		}
+	}
+	r.started(ctx, s)
+	r.play(ctx, guest, len(r.world.Devices))
+}
+
 func (r *runner) flood(ctx context.Context) {
 	domain := r.world.Scenarios.FloodDomain
 	s := stage{
-		scenario: Flood, from: r.world.Laptop(), start: floodStart,
+		scenario: Flood, from: stable(r.world.Laptop()), start: floodStart,
 		what: fmt.Sprintf("%d questions for %d names below %s, as fast as it can",
 			floodQuestions, floodNames, domain),
-		expect: "dropped > 0 in the overview",
+		expect: "the overview to name the queries the rate limit dropped, most of them",
 	}
 	name := func(i int) string { return strconv.Itoa(i%floodNames+1) + "." + domain }
 	if !pause(ctx, s.start) {
@@ -222,7 +322,7 @@ func (r *runner) flood(ctx context.Context) {
 	}
 	r.started(ctx, s)
 	if f, ok := r.asker.(Flooder); ok {
-		if sent, err := f.Flood(ctx, s.from, floodQuestions, name); err != nil {
+		if sent, err := f.Flood(ctx, s.from.addr, floodQuestions, name); err != nil {
 			r.log(ctx, "%s: only %d of %d questions sent: %v", Flood, sent, floodQuestions, err)
 			return
 		}
@@ -233,7 +333,7 @@ func (r *runner) flood(ctx context.Context) {
 }
 
 // askAll is the flood of an Asker that is no Flooder: as many questions at once as there are workers.
-func (r *runner) askAll(ctx context.Context, from *world.Device, n int, name func(i int) string) {
+func (r *runner) askAll(ctx context.Context, from source, n int, name func(i int) string) {
 	var (
 		wg   sync.WaitGroup
 		next atomic.Int64
@@ -252,10 +352,21 @@ func (r *runner) askAll(ctx context.Context, from *world.Device, n int, name fun
 	wg.Wait()
 }
 
+// source is who asks, and from which of its addresses.
+type source struct {
+	device string // its name
+	addr   netip.Addr
+}
+
+// stable is the device with the address that never changes.
+func stable(d *world.Device) source { return source{d.Name, d.V4} }
+
+func (s source) String() string { return fmt.Sprintf("%s (%s)", s.device, s.addr) }
+
 // stage is what the log says of a scenario, and when it begins.
 type stage struct {
 	scenario string
-	from     *world.Device
+	from     source
 	start    time.Duration // after the start of Run
 	what     string        // what is asked
 	expect   string        // the effect in the product
@@ -292,21 +403,26 @@ func (r *runner) once(ctx context.Context, s stage, names []string, gap time.Dur
 }
 
 func (r *runner) started(ctx context.Context, s stage) {
-	r.log(ctx, "%s: %s (%s) asks %s: expect %s", s.scenario, s.from.Name, s.from.Addr, s.what, s.expect)
+	r.log(ctx, "%s: %s asks %s: expect %s", s.scenario, s.from, s.what, s.expect)
 }
 
 func (r *runner) done(ctx context.Context, s stage) {
-	r.log(ctx, "%s: %s (%s) is done asking %s: expect %s", s.scenario, s.from.Name, s.from.Addr, s.what, s.expect)
+	r.log(ctx, "%s: %s is done asking %s: expect %s", s.scenario, s.from, s.what, s.expect)
+}
+
+// stopped tells that the network did not take an address.
+func (r *runner) stopped(ctx context.Context, scenario string, from source, err error) {
+	r.log(ctx, "%s: stopped, no address for %s: %v", scenario, from, err)
 }
 
 // ask sends one question; a failed one is counted, the first and then every failuresPerLog-th logged.
-func (r *runner) ask(ctx context.Context, from *world.Device, name string, qtype uint16, tcp bool) {
-	_, err := r.asker.Ask(ctx, from, name, qtype, tcp)
+func (r *runner) ask(ctx context.Context, from source, name string, qtype uint16, tcp bool) {
+	_, err := r.asker.Ask(ctx, from.addr, name, qtype, tcp)
 	if err == nil || ctx.Err() != nil {
 		return
 	}
 	if n := r.failures.Add(1); n == 1 || n%failuresPerLog == 0 {
-		r.log(ctx, "failed questions: %d, the latest %s from %s (%s): %v", n, name, from.Name, from.Addr, err)
+		r.log(ctx, "failed questions: %d, the latest %s from %s: %v", n, name, from, err)
 	}
 }
 
