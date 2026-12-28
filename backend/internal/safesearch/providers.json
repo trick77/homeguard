@@ -1,0 +1,38 @@
+{
+  "search": [
+    { "name": "Google", "target": "forcesafesearch.google.com", "googleDomains": true },
+    { "name": "Bing", "target": "strict.bing.com", "names": ["www.bing.com"] },
+    { "name": "DuckDuckGo", "target": "safe.duckduckgo.com", "names": ["duckduckgo.com"] },
+    { "name": "Brave Search", "target": "forcesafe.search.brave.com", "names": ["search.brave.com"] },
+    { "name": "Ecosia", "target": "strict-safe-search.ecosia.org", "names": ["www.ecosia.org"] }
+  ],
+  "youtube": {
+    "names": [
+      "www.youtube.com",
+      "m.youtube.com",
+      "youtubei.googleapis.com",
+      "youtube.googleapis.com",
+      "www.youtube-nocookie.com"
+    ],
+    "strict": "restrict.youtube.com",
+    "moderate": "restrictmoderate.youtube.com"
+  },
+  "blocked": [
+    "search.yahoo.com",
+    "yandex.com",
+    "yandex.ru",
+    "ya.ru",
+    "startpage.com",
+    "qwant.com",
+    "baidu.com",
+    "search.aol.com",
+    "ask.com",
+    "mojeek.com",
+    "kagi.com",
+    "dogpile.com",
+    "metager.org",
+    "metager.de",
+    "html.duckduckgo.com",
+    "lite.duckduckgo.com"
+  ]
+}
