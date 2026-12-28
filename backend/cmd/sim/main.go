@@ -125,7 +125,7 @@ func parseFlags(args []string, help io.Writer) (config, error) {
 		"go on with the data of the last run, seeded anew if there is none or its seeding was cut short;\n"+
 			"give the same -seed, -devices, -lists and -password")
 	flags.StringVar(&cfg.homeguard, "homeguard", "../bin/homeguard", "`path` of the homeguard binary")
-	flags.StringVar(&cfg.http, "http", "127.0.0.1:8080", "`address` of homeguard's UI and API")
+	flags.StringVar(&cfg.http, "http", "127.0.0.1:3080", "`address` of homeguard's UI and API")
 	flags.StringVar(&dns, "dns", ":5354", "`:port` of homeguard's DNS, on all addresses")
 	flags.StringVar(&cfg.lists, "lists", "127.0.0.1:8081", "`address` of the list and notification server")
 	flags.StringVar(&cfg.password, "password", "simulator-password", "`password` of the UI, at least 10 characters")

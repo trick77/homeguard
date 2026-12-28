@@ -4,8 +4,8 @@
 #   2. mkdir -p data && sudo chown 65532:65532 data
 #   3. docker compose pull && docker compose up -d
 #
-# DNS is on BIND_IP:53, the UI on http://BIND_IP:8080. The first visit sets the password, so make it right away. Plain
-# http: home network only.
+# DNS is on BIND_IP:53, the UI on http://BIND_IP:3080 (DNS_PORT and UI_PORT in .env). The first visit sets the password,
+# so make it right away. Plain http: home network only.
 services:
   homeguard:
     image: ghcr.io/trick77/homeguard:latest
@@ -24,13 +24,13 @@ services:
       TZ: ${TZ:-Europe/Zurich}
       # Named here too, so that an update without it stops here and not with a container that cannot start.
       BACKEND_SECRET_KEY: ${BACKEND_SECRET_KEY:?set BACKEND_SECRET_KEY in .env, see .env.example}
-      BACKEND_ADDR: ":8080"
+      BACKEND_ADDR: ":3080"
       BACKEND_DNS_ADDR: ":5353"
       BACKEND_DATA_DIR: /data
     ports:
-      - "${BIND_IP:?set BIND_IP in .env, this host's address in the home network}:53:5353/udp"
-      - "${BIND_IP}:53:5353/tcp"
-      - "${BIND_IP}:8080:8080/tcp"
+      - "${BIND_IP:?set BIND_IP in .env, this host's address in the home network}:${DNS_PORT:-53}:5353/udp"
+      - "${BIND_IP}:${DNS_PORT:-53}:5353/tcp"
+      - "${BIND_IP}:${UI_PORT:-3080}:3080/tcp"
     volumes:
       - ./data:/data
     healthcheck:

@@ -142,7 +142,7 @@ func parse(t *testing.T, args ...string) config {
 
 func TestParseFlags(t *testing.T) {
 	cfg := parse(t)
-	if cfg.dnsPort != "5354" || cfg.http != "127.0.0.1:8080" || cfg.lists != "127.0.0.1:8081" ||
+	if cfg.dnsPort != "5354" || cfg.http != "127.0.0.1:3080" || cfg.lists != "127.0.0.1:8081" ||
 		!slices.Equal(cfg.scenarios, traffic.DefaultScenarios()) {
 		t.Errorf("defaults: %+v", cfg)
 	}
