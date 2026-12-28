@@ -4,11 +4,13 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -52,13 +54,44 @@ type fixture struct {
 	bodies  bytes.Buffer // every answer so far
 }
 
-// countingProxy is the DNS server without its listeners.
+// countingProxy is the DNS server without its listeners, and with cache in place of its own.
 type countingProxy struct {
 	*dnsproxy.Server
 	cleared int
+	cache   []dnsproxy.CacheEntry
+	calls   []string // on cache
 }
 
 func (p *countingProxy) ClearCache() { p.cleared++; p.Server.ClearCache() }
+
+func (p *countingProxy) SearchCache(text string, limit int) (matches int, entries []dnsproxy.CacheEntry) {
+	p.calls = append(p.calls, "search "+text)
+	for _, e := range p.cache {
+		if !strings.Contains(e.Name, text) {
+			continue
+		}
+		if matches++; matches <= limit {
+			entries = append(entries, e)
+		}
+	}
+	return matches, entries
+}
+
+func (p *countingProxy) RemoveCacheEntry(name string, qtype uint16) int {
+	p.calls = append(p.calls, fmt.Sprintf("remove %s %d", name, qtype))
+	return p.remove(func(e dnsproxy.CacheEntry) bool { return e.Name == name && e.Qtype == qtype })
+}
+
+func (p *countingProxy) RemoveCacheMatching(text string) int {
+	p.calls = append(p.calls, "remove all "+text)
+	return p.remove(func(e dnsproxy.CacheEntry) bool { return strings.Contains(e.Name, text) })
+}
+
+func (p *countingProxy) remove(match func(dnsproxy.CacheEntry) bool) int {
+	before := len(p.cache)
+	p.cache = slices.DeleteFunc(p.cache, match)
+	return before - len(p.cache)
+}
 
 func newFixture(t *testing.T) *fixture {
 	t.Helper()
@@ -267,7 +300,10 @@ var dataRoutes = []struct {
 	{"DELETE", "pause", "", 200},
 	{"GET", "dns", "", 200},
 	{"PUT", "dns", dnsJSON, 200},
+	{"GET", "dns/cache?search=x", "", 200},
 	{"POST", "dns/cache/clear", "", 204},
+	{"DELETE", "dns/cache/entries?search=x", "", 200},
+	{"GET", "statistics", "", 200},
 	{"GET", "rewrites", "", 200},
 	{"POST", "rewrites", `{"domain":"nas.example","answer":"192.0.2.1"}`, 201},
 	{"DELETE", "rewrites/1", "", 204},
@@ -309,6 +345,7 @@ func TestEmptyArrays(t *testing.T) {
 		"incidents": {"incidents"}, "queries": {"queries"}, "devices": {"devices"}, "channels": {"channels"},
 		"rules": {"allow", "block"}, "signals": {"signals", "reasons"}, "normals": {"normals"},
 		"dns": {"rateLimitExempt"}, "rewrites": {"rewrites"}, "lookup?domain=x.example": {"rewrite"},
+		"dns/cache?search=x": {"entries"}, "statistics": {"types", "codes", "topNames", "lists"},
 	} {
 		b := get[map[string]json.RawMessage](f, path)
 		for _, k := range keys {

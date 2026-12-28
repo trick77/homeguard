@@ -1,0 +1,225 @@
+package httpapi
+
+import (
+	"fmt"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/trick77/homeguard/internal/dnsproxy"
+	"github.com/trick77/homeguard/internal/filter"
+	"github.com/trick77/homeguard/internal/stats"
+)
+
+// statisticsTop is how many query types and response codes are named, the rest is summed up as "other".
+const statisticsTop = 6
+
+type sinceBody struct { // null: no data in the range
+	Answers   *time.Time `json:"answers"`
+	Names     *time.Time `json:"names"`
+	Upstreams *time.Time `json:"upstreams"`
+}
+
+type cacheStatsBody struct {
+	Entries      int    `json:"entries"`
+	Size         int    `json:"size"`
+	Evicted      uint64 `json:"evicted"` // this and the next two: since the server's start
+	ServedStale  uint64 `json:"servedStale"`
+	Refreshed    uint64 `json:"refreshed"`
+	FromCache    int64  `json:"fromCache"` // this and the next: in the range
+	FromUpstream int64  `json:"fromUpstream"`
+}
+
+type bucketBody struct {
+	Start           time.Time `json:"start"`
+	FromCache       int64     `json:"fromCache"`
+	FromUpstream    int64     `json:"fromUpstream"`
+	UpstreamClassMs *int64    `json:"upstreamClassMs"` // a time class as all below, null: nothing measured
+	Limited         int64     `json:"limited"`
+}
+
+type timesBody struct {
+	MedianMs *int64 `json:"medianMs"`
+	P95Ms    *int64 `json:"p95Ms"`
+}
+
+type responseTimeBody struct {
+	Cache    timesBody `json:"cache"`
+	Upstream timesBody `json:"upstream"`
+}
+
+type typeCount struct {
+	Type  string `json:"type"`
+	Count int64  `json:"count"`
+}
+
+type codeCount struct {
+	Code  string `json:"code"`
+	Count int64  `json:"count"`
+}
+
+type nameCount struct {
+	Name  string `json:"name"`
+	Count int64  `json:"count"`
+}
+
+type listCount struct {
+	ID    int64        `json:"id"`   // 0: the owner's own rules
+	Name  string       `json:"name"` // "" for those and for a removed list
+	Class filter.Class `json:"class"`
+	Count int64        `json:"count"`
+}
+
+type upstreamStatsBody struct {
+	upstreamBody
+	Queries  int64  `json:"queries"`
+	Failed   int64  `json:"failed"`
+	MedianMs *int64 `json:"medianMs"`
+}
+
+type clientCount struct {
+	Address string `json:"address"`
+	Count   int64  `json:"count"`
+}
+
+type rateLimitBody struct {
+	Dropped int64        `json:"dropped"`
+	Top     *clientCount `json:"top"` // null: none
+}
+
+type statisticsBody struct {
+	Step         string              `json:"step"` // how the UI bundles the buckets: hour or day
+	StartedAt    time.Time           `json:"startedAt"`
+	Since        sinceBody           `json:"since"`
+	Cache        cacheStatsBody      `json:"cache"`
+	Buckets      []bucketBody        `json:"buckets"` // every hour of the range
+	ResponseTime responseTimeBody    `json:"responseTime"`
+	Types        []typeCount         `json:"types"`
+	Codes        []codeCount         `json:"codes"`
+	TopNames     []nameCount         `json:"topNames"`
+	Lists        []listCount         `json:"lists"`
+	Upstreams    []upstreamStatsBody `json:"upstreams"`
+	RateLimit    rateLimitBody       `json:"rateLimit"`
+}
+
+// statistics reads the hourly counters only, never the query log: a scan of 30 days would take many seconds.
+func (a api) statistics(w http.ResponseWriter, r *http.Request) error {
+	span, step := day, "hour"
+	if q := r.URL.Query(); q.Has("range") {
+		switch q.Get("range") {
+		case "24h":
+		case "7d":
+			span, step = 7*day, "day"
+		case "30d":
+			span, step = 30*day, "day"
+		default:
+			return badRequest("range is 24h, 7d or 30d")
+		}
+	}
+	until := a.Now().UTC().Truncate(time.Hour).Add(time.Hour) // the current hour included
+	rep, err := stats.Read(r.Context(), a.DB, until.Add(-span), until)
+	if err != nil {
+		return fmt.Errorf("read the statistics: %w", err)
+	}
+	names, err := a.listNames(r.Context())
+	if err != nil {
+		return err
+	}
+	now := a.DNS()
+	b := statisticsBody{
+		Step: step, StartedAt: a.StartedAt.UTC(),
+		Since: sinceBody{
+			Answers: optional(rep.SinceAnswers), Names: optional(rep.SinceNames), Upstreams: optional(rep.SinceUpstreams),
+		},
+		Cache: cacheStatsBody{
+			Entries: now.CacheEntries, Size: now.CacheSize, Evicted: now.Evicted, ServedStale: now.ServedStale,
+			Refreshed: now.Refreshed, FromCache: rep.FromCache, FromUpstream: rep.FromUpstream,
+		},
+		Buckets:      make([]bucketBody, 0, len(rep.Hours)),
+		ResponseTime: responseTimeBody{Cache: newTimesBody(rep.Cache), Upstream: newTimesBody(rep.Upstream)},
+		Types:        []typeCount{},
+		Codes:        []codeCount{},
+		TopNames:     make([]nameCount, 0, len(rep.Names)),
+		Lists:        make([]listCount, 0, len(rep.Lists)),
+		Upstreams:    upstreamStats(a.Upstreams, rep.Upstreams),
+		RateLimit:    rateLimitBody{Dropped: rep.Limited},
+	}
+	for _, h := range rep.Hours {
+		b.Buckets = append(b.Buckets, bucketBody{
+			Start: h.Start.UTC(), FromCache: h.FromCache, FromUpstream: h.FromUpstream,
+			UpstreamClassMs: timeClass(h.UpstreamClass), Limited: h.Limited,
+		})
+	}
+	for _, c := range topCounts(rep.Types, qtypeName) {
+		b.Types = append(b.Types, typeCount{Type: c.Name, Count: c.Count})
+	}
+	for _, c := range topCounts(rep.Codes, rcodeName) {
+		b.Codes = append(b.Codes, codeCount{Code: c.Name, Count: c.Count})
+	}
+	for _, n := range rep.Names {
+		b.TopNames = append(b.TopNames, nameCount(n))
+	}
+	for _, l := range rep.Lists {
+		class := filter.Ads
+		if l.Threat {
+			class = filter.Threat
+		}
+		b.Lists = append(b.Lists, listCount{ID: l.ListID, Name: names[l.ListID], Class: class, Count: l.Count})
+	}
+	if t := rep.TopLimited; t != nil {
+		b.RateLimit.Top = &clientCount{Address: t.Address, Count: t.Count}
+	}
+	return ok(w, b)
+}
+
+// topCounts names the first statisticsTop of cs, which are the most frequent, and sums up the rest.
+func topCounts(cs []stats.Count, name func(int) string) []nameCount {
+	var out []nameCount
+	var rest int64
+	for i, c := range cs {
+		if i < statisticsTop {
+			out = append(out, nameCount{Name: name(c.Key), Count: c.Count})
+		} else {
+			rest += c.Count
+		}
+	}
+	if rest > 0 {
+		out = append(out, nameCount{Name: "other", Count: rest})
+	}
+	return out
+}
+
+// upstreamStats has a row per configured upstream. Those that are shown alike are counted as one, so they share a row.
+func upstreamStats(configured []dnsproxy.Upstream, counts []stats.UpstreamCount) []upstreamStatsBody {
+	byAddress := make(map[string]stats.UpstreamCount, len(counts))
+	for _, c := range counts {
+		byAddress[c.Address] = c
+	}
+	out := make([]upstreamStatsBody, 0, len(configured))
+	seen := make(map[string]bool, len(configured))
+	for _, u := range configured {
+		s := u.String()
+		if seen[s] {
+			continue
+		}
+		seen[s] = true
+		c := byAddress[s]
+		out = append(out, upstreamStatsBody{
+			upstreamBody: upstreamBody{Address: s, Encrypted: strings.HasPrefix(s, "https://")},
+			Queries:      c.Queries, Failed: c.Failed, MedianMs: timeClass(c.Median),
+		})
+	}
+	return out
+}
+
+func newTimesBody(t stats.Times) timesBody {
+	return timesBody{MedianMs: timeClass(t.Median), P95Ms: timeClass(t.P95)}
+}
+
+// timeClass is a time class, or null in JSON for nothing measured.
+func timeClass(ms int64) *int64 {
+	if ms == 0 {
+		return nil
+	}
+	return &ms
+}

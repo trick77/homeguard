@@ -6,19 +6,33 @@ import (
 	"math"
 	"net/http"
 	"net/netip"
+	"net/url"
+	"strconv"
+	"strings"
 	"time"
 
+	"github.com/miekg/dns"
 	"github.com/trick77/ship/kit/httpx"
 
 	"github.com/trick77/homeguard/internal/dnsconf"
 	"github.com/trick77/homeguard/internal/dnsproxy"
+	"github.com/trick77/homeguard/internal/filter"
 )
 
-const day = 24 * time.Hour
+const (
+	day = 24 * time.Hour
+	// cacheMatches is how many answers a search of the cache shows.
+	cacheMatches = 50
+	// maxName is the longest name there is.
+	maxName = 253
+)
 
 // Proxy is what the API needs of the running DNS server besides its counters.
 type Proxy interface {
 	ClearCache()
+	SearchCache(text string, limit int) (matches int, entries []dnsproxy.CacheEntry)
+	RemoveCacheEntry(name string, qtype uint16) int
+	RemoveCacheMatching(text string) int
 	LookupRewrite(name string) []dnsproxy.Rewrite
 }
 
@@ -71,7 +85,8 @@ type dnsSettings struct {
 
 type dnsBody struct {
 	dnsSettings
-	QueryRows int64 `json:"queryRows"` // about how many the query log has
+	QueryRows    int64 `json:"queryRows"`    // about how many the query log has
+	CacheEntries int   `json:"cacheEntries"` // now
 }
 
 func (a api) dns(w http.ResponseWriter, r *http.Request) error {
@@ -91,7 +106,7 @@ func (a api) dns(w http.ResponseWriter, r *http.Request) error {
 			CacheMinTTL: &minTTL, CacheMaxTTL: &maxTTL, CacheOptimistic: &s.CacheOptimistic,
 			KeepQueriesDays: &queries, KeepHistoryDays: &history,
 		},
-		QueryRows: rows,
+		QueryRows: rows, CacheEntries: a.DNS().CacheEntries,
 	})
 }
 
@@ -155,6 +170,86 @@ func times(n int, unit time.Duration) time.Duration {
 func (a api) clearCache(w http.ResponseWriter, _ *http.Request) error {
 	a.Proxy.ClearCache()
 	return done(w, nil)
+}
+
+type cacheEntryBody struct {
+	Name    string `json:"name"`
+	Type    string `json:"type"`
+	Answer  string `json:"answer"` // "" for a negative one
+	More    int    `json:"more"`   // further records
+	State   string `json:"state"`
+	Seconds int    `json:"seconds"` // left, for a stale one since it expired
+}
+
+type cacheSearchBody struct {
+	Matches int              `json:"matches"` // all of them
+	Entries []cacheEntryBody `json:"entries"` // the first cacheMatches
+}
+
+func (a api) searchCache(w http.ResponseWriter, r *http.Request) error {
+	text, err := namePart(r.URL.Query(), "search")
+	if err != nil {
+		return err
+	}
+	matches, entries := a.Proxy.SearchCache(text, cacheMatches)
+	b := cacheSearchBody{Matches: matches, Entries: make([]cacheEntryBody, 0, len(entries))}
+	for _, e := range entries {
+		b.Entries = append(b.Entries, cacheEntryBody{
+			Name: e.Name, Type: qtypeName(int(e.Qtype)), Answer: e.Answer, More: e.More, State: e.State, Seconds: e.Seconds,
+		})
+	}
+	return ok(w, b)
+}
+
+type removedBody struct {
+	Removed int `json:"removed"`
+}
+
+// removeCached forgets one answer, or all whose name contains a text.
+func (a api) removeCached(w http.ResponseWriter, r *http.Request) error {
+	q := r.URL.Query()
+	one, matching := q.Has("name") || q.Has("type"), q.Has("search")
+	if one == matching {
+		return badRequest("either name and type or search is needed")
+	}
+	if matching {
+		text, err := namePart(q, "search") // never empty: that would match everything
+		if err != nil {
+			return err
+		}
+		return ok(w, removedBody{Removed: a.Proxy.RemoveCacheMatching(text)})
+	}
+	name, err := namePart(q, "name")
+	if err != nil {
+		return err
+	}
+	qtype, known := parseQtype(q.Get("type"))
+	if !known {
+		return badRequest("type is not a query type")
+	}
+	return ok(w, removedBody{Removed: a.Proxy.RemoveCacheEntry(name, qtype)})
+}
+
+// namePart reads a name or a part of one from a parameter, normalized. It need not be a valid domain.
+func namePart(q url.Values, param string) (string, error) {
+	s := filter.Normalize(strings.TrimSpace(q.Get(param)))
+	if s == "" || len(s) > maxName {
+		return "", badRequest(fmt.Sprintf("%s is 1 to %d characters", param, maxName))
+	}
+	return s, nil
+}
+
+// parseQtype is the reverse of qtypeName.
+func parseQtype(s string) (qtype uint16, known bool) {
+	if t, found := dns.StringToType[s]; found {
+		return t, true
+	}
+	number, found := strings.CutPrefix(s, "TYPE")
+	if !found {
+		return 0, false
+	}
+	n, err := strconv.ParseUint(number, 10, 16)
+	return uint16(n), err == nil
 }
 
 type rewriteBody struct {
