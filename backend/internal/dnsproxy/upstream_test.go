@@ -23,16 +23,30 @@ func TestParseUpstream(t *testing.T) {
 		"192.0.2.1": "192.0.2.1:53", "192.0.2.1:5353": "192.0.2.1:5353",
 		"2001:db8::1": "[2001:db8::1]:53", "[2001:db8::1]": "[2001:db8::1]:53", "[2001:db8::1]:54": "[2001:db8::1]:54",
 		"https://192.0.2.1/KEY/dns-query?key=KEY": "https://192.0.2.1",
-		"dns.example": "", "https://dns.example/dns-query": "", "https://%zz": "", "tls://192.0.2.1": "",
+		"tls://192.0.2.1":                         "tls://192.0.2.1:853", "tls://192.0.2.1:8853": "tls://192.0.2.1:8853",
+		"tls://2001:db8::1": "tls://[2001:db8::1]:853", "tls://[2001:db8::1]:54": "tls://[2001:db8::1]:54",
+		"dns.example": "", "https://dns.example/dns-query": "", "https://%zz": "",
+		"tls://dns.example": "", "tls://192.0.2.1/x": "", "tls://": "", "quic://192.0.2.1": "",
 	} {
 		u, err := ParseUpstream(in)
 		switch {
 		case want == "" && err == nil:
 			t.Errorf("%s passed as %s", in, u)
-		case want == "" && strings.Contains(err.Error(), in):
+		case want == "" && in != "tls://" && strings.Contains(err.Error(), in):
 			t.Errorf("the error quotes the value: %v", err)
 		case want != "" && (err != nil || u.String() != want):
 			t.Errorf("%s = %v, %v, want %s", in, u, err, want)
+		case want != "":
+			if u.Encrypted() != strings.Contains(in, "://") {
+				t.Errorf("%s: encrypted = %v", in, u.Encrypted())
+			}
+			// What the database keeps reads back as the same one.
+			if again, err := ParseUpstream(u.Address()); err != nil || again.Address() != u.Address() {
+				t.Errorf("%s is stored as %s, which reads as %v, %v", in, u.Address(), again, err)
+			}
+			if strings.Contains(in, "KEY") && u.Address() != in {
+				t.Errorf("%s lost something: %s", in, u.Address())
+			}
 		}
 	}
 }
@@ -126,7 +140,9 @@ type fake struct {
 	fn    func(q *dns.Msg) (*dns.Msg, error)
 }
 
-func (*fake) String() string { return "fake" }
+func (*fake) String() string  { return "fake" }
+func (*fake) Address() string { return "fake" }
+func (*fake) Encrypted() bool { return false }
 
 func (f *fake) Exchange(_ context.Context, q *dns.Msg) (*dns.Msg, error) {
 	f.calls++
@@ -200,7 +216,9 @@ func TestPool_parallelFailuresCountOnce(t *testing.T) {
 // slowUpstream never answers in time.
 type slowUpstream struct{}
 
-func (slowUpstream) String() string { return "slow" }
+func (slowUpstream) String() string  { return "slow" }
+func (slowUpstream) Address() string { return "slow" }
+func (slowUpstream) Encrypted() bool { return false }
 
 func (slowUpstream) Exchange(ctx context.Context, _ *dns.Msg) (*dns.Msg, error) {
 	<-ctx.Done()

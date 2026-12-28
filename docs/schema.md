@@ -2,7 +2,7 @@
 
 # Database schema
 
-22 tables; the diagram is at the end. Go types are the `model.go` structs whose rows they hold.
+23 tables; the diagram is at the end. Go types are the `model.go` structs whose rows they hold.
 
 ## addr_info
 
@@ -514,6 +514,22 @@ Go types:
 | `text` | TEXT | no | `''` |  |
 | `created_at` | INTEGER | no |  |  |
 
+## upstream
+
+Go types:
+
+- `dnsconf.Upstream` (internal/dnsconf): Upstream is one resolver queries are forwarded to. Its address may hold an account's key: show and log String.
+
+| Column | Type | Null | Default | PK |
+| --- | --- | --- | --- | --- |
+| `id` | INTEGER | no |  | 1 |
+| `position` | INTEGER | no |  |  |
+| `address` | TEXT | no |  |  |
+
+Indexes:
+
+- `sqlite_autoindex_upstream_1` (`address`) unique
+
 ## verdict
 
 Go types:
@@ -770,6 +786,11 @@ erDiagram
         TEXT facts
         TEXT text
         INTEGER created_at
+    }
+    upstream {
+        INTEGER id PK
+        INTEGER position
+        TEXT address
     }
     verdict {
         TEXT kind PK

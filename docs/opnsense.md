@@ -4,7 +4,7 @@ A package for amd64. Every command runs as root in the router's shell.
 
 The path of a query is fixed:
 
-- Clients and the router itself (127.0.0.1) ask homeguard on port 53, homeguard asks `BACKEND_UPSTREAMS`.
+- Clients and the router itself (127.0.0.1) ask homeguard on port 53, homeguard asks its upstreams.
 - Local names and reverse lookups go from homeguard to Unbound on port 53530.
 
 ## Install
@@ -26,8 +26,9 @@ The path of a query is fixed:
 
    Then `service configd status`: not running, `service configd start`. The GUI starts and stops services through it.
 
-3. Fill in `/usr/local/etc/homeguard/homeguard.env`, every line is explained there. `BACKEND_UPSTREAMS` is required.
-   `BACKEND_LOCAL_UPSTREAM` is set to Unbound on port 53530, `BACKEND_LOCAL_DOMAINS` is the router's own domain. The
+3. Fill in `/usr/local/etc/homeguard/homeguard.env`, every line is explained there. `BACKEND_UPSTREAMS` is required
+   for the first start, for example `tls://192.0.2.1`; afterwards it is ignored, the upstreams are managed in the UI
+   under Settings > DNS. `BACKEND_LOCAL_UPSTREAM` is set to Unbound on port 53530, `BACKEND_LOCAL_DOMAINS` is the router's own domain. The
    secret key is generated, leave it alone.
 
    `BACKEND_DNS_ADDR=:53` is enough for a router with one address per interface that redirects nothing. Name the

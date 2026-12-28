@@ -172,9 +172,10 @@ func TestLoad_reportsEveryFault(t *testing.T) {
 			t.Errorf("error lacks %s: %v", want, err)
 		}
 	}
+	// None is a fault of the first start only, which the database knows.
 	for _, s := range []string{"", ",", " , "} {
-		if _, err := load(map[string]string{"BACKEND_UPSTREAMS": s}); err == nil {
-			t.Errorf("BACKEND_UPSTREAMS=%q passed", s)
+		if c, err := load(map[string]string{"BACKEND_UPSTREAMS": s}); err != nil || len(c.Upstreams) != 0 {
+			t.Errorf("BACKEND_UPSTREAMS=%q = %v, %v", s, c.Upstreams, err)
 		}
 	}
 	if _, err := load(map[string]string{"BACKEND_UPSTREAMS": "192.0.2.1", "BACKEND_LOCAL_UPSTREAM": "router"}); err == nil {

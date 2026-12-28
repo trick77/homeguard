@@ -21,7 +21,9 @@ type timed struct {
 	fn   func(*dns.Msg) (*dns.Msg, error)
 }
 
-func (u *timed) String() string { return u.name }
+func (u *timed) String() string  { return u.name }
+func (u *timed) Address() string { return u.name }
+func (*timed) Encrypted() bool   { return false }
 
 func (u *timed) Exchange(_ context.Context, q *dns.Msg) (*dns.Msg, error) {
 	time.Sleep(u.took)
@@ -74,6 +76,25 @@ func TestTakeCounters_upstreams(t *testing.T) {
 	})
 }
 
+// Neither what was counted before SetUpstreams nor what is under way during it is lost.
+func TestTakeCounters_acrossSetUpstreams(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		one := &timed{"one", 12 * time.Millisecond, reply(dns.RcodeSuccess)}
+		s := newTestServer(one, nil)
+		ask(s, query("a.example."))
+		done := make(chan struct{})
+		go func() { defer close(done); ask(s, query("a.example.")) }()
+		synctest.Wait() // it is at the old upstream
+		s.SetUpstreams([]Upstream{&timed{"two", 30 * time.Millisecond, reply(dns.RcodeSuccess)}})
+		ask(s, query("a.example."))
+		<-done
+		want := []UpstreamCounters{{"one", 2, 0, map[int]uint64{12: 2}}, {"two", 1, 0, map[int]uint64{30: 1}}}
+		if got := s.TakeCounters().Upstreams; !reflect.DeepEqual(got, want) {
+			t.Errorf("counted %+v, want %+v", got, want)
+		}
+	})
+}
+
 // What the end of the query cut off is not the upstream's failure, and the next one is not asked any more.
 func TestExchange_endOfTheQuery(t *testing.T) {
 	const total = attemptTimeout + time.Second
@@ -97,7 +118,7 @@ func TestExchange_endOfTheQuery(t *testing.T) {
 			defer cancel()
 			third := &fake{fn: reply(dns.RcodeSuccess)}
 			p := newPool(slowUpstream{}, tc.second, third)
-			p.count = newAttempts(p.ups)
+			p.count = &attempts{}
 			if m, err := p.Exchange(ctx, query("a.example.")); !errors.Is(err, tc.want) {
 				t.Errorf("%s: answer = %v, %v, want %v", tc.what, m, err, tc.want)
 			}
@@ -116,9 +137,9 @@ func TestExchange_endOfTheQuery(t *testing.T) {
 }
 
 func TestAttempts_longOnesShareAPlace(t *testing.T) {
-	a := newAttempts([]Upstream{&fake{}})
+	a := &attempts{}
 	for _, took := range []time.Duration{5 * time.Second, 5001 * time.Millisecond, time.Minute} {
-		a.add(0, took, true)
+		a.add(&fake{}, took, true)
 	}
 	if got := a.take()[0].Millis; !maps.Equal(got, map[int]uint64{5000: 1, 5001: 2}) {
 		t.Errorf("millis = %v", got)

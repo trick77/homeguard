@@ -155,7 +155,7 @@ func wire(ctx context.Context, cfg config.Config, st *store.Store, log *slog.Log
 		OnPolicyPause: func(policy int64, until time.Time) { proxy.SetPolicyPause(policy, until) },
 	})
 	proxy = dnsproxy.New(dnsproxy.Options{
-		Upstreams: cfg.Upstreams, Local: cfg.Local, Clients: cfg.Clients, CacheSize: cfg.CacheSize,
+		Local: cfg.Local, Clients: cfg.Clients, CacheSize: cfg.CacheSize,
 		Matcher: f, Policy: func(client netip.Addr) int64 { return devices.Policy(client) },
 		Recorder: event.Func(func(e event.Event) { recorder.Record(e) }), Log: log,
 	})
@@ -203,8 +203,10 @@ func wire(ctx context.Context, cfg config.Config, st *store.Store, log *slog.Log
 	if err := manager.Start(ctx); err != nil {
 		return nil, err
 	}
-	conf := newDNSConf(cfg, st, log, proxy, queries, engine)
-	if err := conf.Start(ctx); err != nil { // before the listeners serve: a pause or a rewrite survives a restart
+	prober := dnsproxy.NewProber(nil)
+	conf := newDNSConf(cfg, st, log, proxy, prober, queries, engine)
+	// Before the listeners serve: a pause or a rewrite survives a restart, and until then the proxy has no upstream.
+	if err := conf.Start(ctx); err != nil {
 		return nil, err
 	}
 	signIn, err := authn.New(ctx, authn.Options{Store: st, Secret: cfg.Secret, Log: log})
@@ -218,12 +220,12 @@ func wire(ctx context.Context, cfg config.Config, st *store.Store, log *slog.Log
 	return &app{
 		proxy: proxy,
 		background: []func(context.Context){
-			f.Run, devices.Run, queries.Run, tracker.Run, engine.Run, models.Run, addresses.Run,
+			f.Run, devices.Run, queries.Run, tracker.Run, engine.Run, models.Run, addresses.Run, prober.Run,
 		},
 		statistics: stats.New(stats.Options{DB: st.DB, Take: proxy.TakeCounters, Log: log}).Run,
 		handler: httpapi.New(httpapi.Options{
 			Log: log, Dist: web.Dist(), DB: st.DB, Auth: signIn, Filter: f, Lists: manager, Devices: devices,
-			Incidents: tracker, Behaviour: engine, DNSConf: conf, Proxy: proxy, Upstreams: cfg.Upstreams, DNS: proxy.Stats,
+			Incidents: tracker, Behaviour: engine, DNSConf: conf, Proxy: proxy, DNSSEC: prober.State, DNS: proxy.Stats,
 			Dropped: queries.Dropped, Model: models.State, AddrInfo: addresses, Version: version.String(),
 			StartedAt: time.Now(),
 		}),
@@ -243,11 +245,15 @@ func newAddrInfo(cfg config.Config, st *store.Store, log *slog.Logger, t http.Ro
 
 // newDNSConf hands the owner's DNS settings to whoever they are for.
 func newDNSConf(
-	cfg config.Config, st *store.Store, log *slog.Logger, proxy *dnsproxy.Server, queries *querylog.Log,
-	engine *behaviour.Engine,
+	cfg config.Config, st *store.Store, log *slog.Logger, proxy *dnsproxy.Server, prober *dnsproxy.Prober,
+	queries *querylog.Log, engine *behaviour.Engine,
 ) *dnsconf.Conf {
 	return dnsconf.New(dnsconf.Options{
-		DB: st.DB, Log: log, CacheSize: cfg.CacheSize,
+		DB: st.DB, Log: log, CacheSize: cfg.CacheSize, Upstreams: cfg.Upstreams,
+		OnUpstreams: func(ups []dnsproxy.Upstream) {
+			proxy.SetUpstreams(ups)
+			prober.SetUpstreams(ups)
+		},
 		OnSettings: func(s dnsconf.Settings) {
 			proxy.SetRateLimit(s.RateLimit, s.RateLimitExempt)
 			proxy.SetCache(dnsproxy.CacheOptions{

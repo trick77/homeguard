@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/trick77/homeguard/internal/dnsconf"
 	"github.com/trick77/homeguard/internal/dnsproxy"
 	"github.com/trick77/homeguard/internal/filter"
 	"github.com/trick77/homeguard/internal/lists"
@@ -157,18 +158,21 @@ func TestStatistics(t *testing.T) {
 
 // Two accounts at one provider differ only in the path, which is not shown.
 func TestUpstreamStats_shownAlike(t *testing.T) {
-	var ups []dnsproxy.Upstream
-	for _, s := range []string{"192.0.2.2", "https://192.0.2.1/one/dns-query", "https://192.0.2.1/two/dns-query"} {
+	var ups []dnsconf.Upstream
+	for _, s := range []string{
+		"192.0.2.2", "https://192.0.2.1/one/dns-query", "https://192.0.2.1/two/dns-query", "tls://192.0.2.3",
+	} {
 		u, err := dnsproxy.ParseUpstream(s)
 		if err != nil {
 			t.Fatal(err)
 		}
-		ups = append(ups, u)
+		ups = append(ups, dnsconf.Upstream{Upstream: u})
 	}
 	got := upstreamStats(ups, []stats.UpstreamCount{{Address: ups[1].String(), Queries: 5, Failed: 1}})
 	want := []upstreamStatsBody{
 		{upstreamBody: upstreamBody{ups[0].String(), false}},
 		{upstreamBody: upstreamBody{ups[1].String(), true}, Queries: 5, Failed: 1},
+		{upstreamBody: upstreamBody{ups[3].String(), true}},
 	}
 	if !slices.Equal(got, want) {
 		t.Errorf("upstreams = %+v, want %+v", got, want)

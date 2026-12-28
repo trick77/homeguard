@@ -74,7 +74,9 @@ type serialUpstream struct {
 
 func serial(up Upstream) *serialUpstream { return &serialUpstream{up: up} }
 
-func (s *serialUpstream) String() string { return s.up.String() }
+func (s *serialUpstream) String() string  { return s.up.String() }
+func (s *serialUpstream) Address() string { return s.up.Address() }
+func (s *serialUpstream) Encrypted() bool { return s.up.Encrypted() }
 
 func (s *serialUpstream) Exchange(ctx context.Context, q *dns.Msg) (*dns.Msg, error) {
 	s.mu.Lock()
