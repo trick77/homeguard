@@ -31,12 +31,6 @@ type Count struct {
 	Count int64
 }
 
-// NameCount is how often a name was asked for.
-type NameCount struct {
-	Name  string
-	Count int64
-}
-
 // ListCount is how often a list blocked. ListID 0 is the owner's own rules.
 type ListCount struct {
 	ListID int64

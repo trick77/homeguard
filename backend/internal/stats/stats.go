@@ -100,7 +100,7 @@ func (c *Collector) take() {
 	taken := c.opt.Take()
 	add := func(kind, key string, n uint64) {
 		if n > 0 {
-			c.pending[counter{kind, key}] += int64(n)
+			c.pending[counter{kind, key}] += int64(n) //nolint:gosec // a count of queries, far below the limit
 		}
 	}
 	for _, u := range taken.Upstreams {
@@ -118,7 +118,7 @@ func (c *Collector) take() {
 		if addr.IsValid() {
 			key = addr.String()
 		}
-		c.limited[key] += int64(n)
+		c.limited[key] += int64(n) //nolint:gosec // a count of queries, far below the limit
 	}
 	c.foldLimited()
 }
