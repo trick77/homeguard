@@ -3,6 +3,7 @@ package device
 import (
 	"context"
 	"database/sql"
+	"fmt"
 	"slices"
 	"strconv"
 	"strings"
@@ -118,6 +119,22 @@ func (d *Devices) match(ctx context.Context, tx *sql.Tx, id int64, key string, n
 		return merged{}, false, err
 	}
 	return merged{from: newer.id, to: older.id, known: k}, true, nil
+}
+
+// NotSame takes back the suggestion that a device is one already known, for good: the owner said they are different.
+func (d *Devices) NotSame(ctx context.Context, id int64) error {
+	d.mu.Lock() // a match under way would write its suggestion, or merge the two, after the owner's word
+	defer d.mu.Unlock()
+	res, err := d.opt.DB.ExecContext(ctx, `UPDATE device SET same_as = NULL, same_as_off = 1 WHERE id = ?`, id)
+	if err != nil {
+		return fmt.Errorf("decline a suggestion: %w", err)
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return fmt.Errorf("decline a suggestion: %w", err)
+	} else if n == 0 {
+		return ErrNotFound
+	}
+	return nil
 }
 
 // claimant is a device that reported a certain name.

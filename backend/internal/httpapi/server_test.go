@@ -348,6 +348,8 @@ var dataRoutes = []struct {
 	{"PUT", "devices/1/policy", `{"policy":2}`, 204},
 	{"DELETE", "policies/2", "", 204},
 	{"PUT", "devices/1/name", `{"name":"Laptop"}`, 204},
+	{"DELETE", "devices/1/same-as", "", 204},
+	{"POST", "devices/2/merge", `{"into":1}`, 204},
 	{"DELETE", "devices/1", "", 204},
 	{"GET", "upstreams", "", 200},
 	{"POST", "upstreams", `{"address":"tls://192.0.2.3"}`, 201},
@@ -382,6 +384,107 @@ func TestDataRoutes_answerASession(t *testing.T) {
 	for _, r := range dataRoutes {
 		f.call(r.method, r.path, r.body, r.want)
 	}
+}
+
+// macs adds to household three MACs of the laptop, one of the other device, and device 3: too old for the list, and
+// suggested to be the other device.
+func (f *fixture) macs() {
+	f.t.Helper()
+	f.exec(`INSERT INTO device_mac (mac, device_id, first_seen, last_seen, joined) VALUES
+		('02:00:00:00:00:04', 1, ?1, ?2, 'owner'), ('02:00:00:00:00:03', 1, ?1, ?2, 'name'),
+		('02:00:00:00:00:01', 1, ?2, ?3, 'seen'), ('02:00:00:00:00:02', 2, ?2, ?2, 'seen')`,
+		at(48*time.Hour), at(time.Hour), at(time.Minute))
+	f.exec(`INSERT INTO device (id, name, first_seen, last_seen) VALUES (3, 'phone', ?1, ?1)`, at(8*24*time.Hour))
+	f.exec(`UPDATE device SET same_as = 3 WHERE id = 2`)
+}
+
+// macNames are the MACs of a device with how they came to it, in the API's order.
+func macNames(d deviceBody) []string {
+	var out []string
+	for _, m := range d.MACs {
+		out = append(out, m.MAC+" "+m.Joined)
+	}
+	return out
+}
+
+func TestDevices_macsAndSameAs(t *testing.T) {
+	f := signedIn(t)
+	f.household()
+	f.macs()
+	f.exec(`INSERT INTO device (id, first_seen, last_seen) VALUES (4, ?1, ?1)`, at(2*time.Hour))
+	ds := get[devicesBody](f, "devices").Devices
+	if len(ds) != 3 || ds[0].ID != 1 || ds[1].ID != 2 || ds[2].ID != 4 {
+		t.Fatalf("devices = %+v", ds)
+	}
+	if got, want := macNames(ds[0]), []string{
+		"02:00:00:00:00:01 seen", "02:00:00:00:00:03 name", "02:00:00:00:00:04 owner",
+	}; !slices.Equal(got, want) {
+		t.Errorf("MACs = %q, want %q", got, want)
+	}
+	if m := ds[0].MACs[0]; !m.FirstSeen.Equal(t0.Add(-time.Hour)) || !m.LastSeen.Equal(t0.Add(-time.Minute)) {
+		t.Errorf("seen from %v to %v", m.FirstSeen, m.LastSeen)
+	}
+	if ds[2].MACs == nil {
+		t.Error("no MACs is null, want []")
+	}
+	if ds[0].SameAs != nil {
+		t.Errorf("suggestion = %+v, want none", ds[0].SameAs)
+	}
+	if s := ds[1].SameAs; s == nil || s.ID != 3 || s.Name != "phone" || !s.LastSeen.Equal(t0.Add(-8*24*time.Hour)) {
+		t.Errorf("suggestion = %+v", s)
+	}
+}
+
+func TestDevices_merge(t *testing.T) {
+	f := signedIn(t)
+	f.household()
+	f.macs()
+	for _, r := range []struct {
+		path, body string
+		want       int
+	}{
+		{"devices/2/merge", `{"into":2}`, 400},
+		{"devices/2/merge", `{}`, 400},
+		{"devices/2/merge", `{"into":0}`, 400},
+		{"devices/2/merge", `{"into":99}`, 404},
+		{"devices/99/merge", `{"into":1}`, 404},
+		{"devices/x/merge", `{"into":1}`, 404},
+	} {
+		f.call("POST", r.path, r.body, r.want)
+	}
+	if ds := get[devicesBody](f, "devices").Devices; len(ds) != 2 {
+		t.Fatalf("a refused merge left %+v", ds)
+	}
+
+	f.call("POST", "devices/2/merge", `{"into":1}`, 204)
+	ds := get[devicesBody](f, "devices").Devices
+	if len(ds) != 1 || ds[0].ID != 1 || ds[0].Name != "laptop" || ds[0].Queries != 25 {
+		t.Fatalf("devices = %+v", ds)
+	}
+	if got, want := macNames(ds[0]), []string{
+		"02:00:00:00:00:01 seen", "02:00:00:00:00:02 owner", "02:00:00:00:00:03 name", "02:00:00:00:00:04 owner",
+	}; !slices.Equal(got, want) {
+		t.Errorf("MACs = %q, want %q", got, want)
+	}
+	f.call("POST", "devices/2/merge", `{"into":1}`, 404)
+}
+
+func TestDevices_declineSameAs(t *testing.T) {
+	f := signedIn(t)
+	f.household()
+	f.macs()
+	f.call("DELETE", "devices/2/same-as", "", 204)
+	if d := get[devicesBody](f, "devices").Devices[1]; d.ID != 2 || d.SameAs != nil {
+		t.Errorf("device = %+v", d)
+	}
+	var off string
+	f.ok(f.st.DB.QueryRowContext(t.Context(), `SELECT group_concat(id || ':' || same_as_off, ' ' ORDER BY id) FROM device`).
+		Scan(&off))
+	if off != "1:0 2:1 3:0" {
+		t.Errorf("declined = %s", off)
+	}
+	f.call("DELETE", "devices/99/same-as", "", 404)
+	f.call("DELETE", "devices/x/same-as", "", 404)
 }
 
 // The UI maps over every array, so an empty one must not be null.

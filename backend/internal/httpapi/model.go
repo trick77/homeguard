@@ -13,9 +13,11 @@ type deviceBody struct {
 	ID            int64        `json:"id"`
 	Name          string       `json:"name"`      // "" for none
 	NameOwner     bool         `json:"nameOwner"` // the owner chose it, no reverse lookup did
-	MAC           string       `json:"mac"`       // "" for unknown
+	MAC           string       `json:"mac"`       // the last seen one, "" for unknown
 	Vendor        string       `json:"vendor"`    // of the MAC, "" for unknown
 	RandomMAC     bool         `json:"randomMac"` // made up by the device, so it has no vendor
+	MACs          []deviceMAC  `json:"macs"`      // all of them, the last seen one first
+	SameAs        *sameAsBody  `json:"sameAs"`    // null: no suggestion
 	Kind          string       `json:"kind"`      // guessed by the model, "" for unknown
 	Addresses     []string     `json:"addresses"`
 	FirstSeen     time.Time    `json:"firstSeen"`
@@ -27,6 +29,24 @@ type deviceBody struct {
 	Learning      learningBody `json:"learning"`
 	MutedUntil    *time.Time   `json:"mutedUntil"` // null unless in the future
 	Policy        int64        `json:"policy"`     // its id
+}
+
+// deviceMAC is one MAC of a device.
+// Table: device_mac
+type deviceMAC struct {
+	MAC       string    `json:"mac"`
+	FirstSeen time.Time `json:"firstSeen"`
+	LastSeen  time.Time `json:"lastSeen"`
+	Joined    string    `json:"joined"` // how it came to the device: seen, name or owner
+}
+
+// sameAsBody is the device another one may well be. It carries what the UI shows: the list leaves out one not seen for
+// long.
+// Table: device
+type sameAsBody struct {
+	ID       int64     `json:"id"`
+	Name     string    `json:"name"` // "" for none
+	LastSeen time.Time `json:"lastSeen"`
 }
 
 // policyBody is a policy as the API lists it.

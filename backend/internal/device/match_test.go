@@ -2,6 +2,7 @@ package device
 
 import (
 	"context"
+	"errors"
 	"net/netip"
 	"strings"
 	"testing"
@@ -247,6 +248,36 @@ func TestMatch_onlyNewKeys(t *testing.T) {
 		t.Fatal("the second round did not reach the device")
 	}
 	f.wantSameAs(newer, 0)
+}
+
+// The owner's "different device" outlasts a new name that both report.
+func TestNotSame(t *testing.T) {
+	f := newMatchFixture(t)
+	known := f.knownDevice(ip1, vendorMAC, "maxs-phone.lan", t0)
+	later := t0.Add(time.Hour)
+	newer := f.knownDevice(ip2, macB, "maxs-phone.lan", later)
+	f.wantSameAs(newer, known)
+
+	if err := f.NotSame(t.Context(), newer); err != nil {
+		t.Fatal(err)
+	}
+	f.wantSameAs(newer, 0)
+
+	f.ptr[ip1], f.ptr[ip2] = "annas-phone.lan", "annas-phone.lan"
+	f.exec(`UPDATE device SET name_checked_at = NULL`)
+	f.nameRound(later)
+	for _, id := range []int64{known, newer} {
+		if got := f.claims(id); got != "annasphone maxsphone" { // the round did reach it
+			t.Fatalf("keys of device %d = %q", id, got)
+		}
+	}
+	f.wantDevices(2)
+	f.wantSameAs(newer, 0)
+	f.wantSameAs(known, 0)
+
+	if err := f.NotSame(t.Context(), 99); !errors.Is(err, ErrNotFound) {
+		t.Errorf("unknown device: %v", err)
+	}
 }
 
 // Merged by the owner while its lookup is on the way: the names belong to nobody any more.
