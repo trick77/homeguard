@@ -347,6 +347,20 @@ func inNamespace(t *testing.T) bool {
 	return false
 }
 
+func TestProbeIPv6(t *testing.T) {
+	if !inNamespace(t) { // where Available has passed
+		return
+	}
+	// The namespace's own switch, not the host's.
+	if err := os.WriteFile("/proc/sys/net/ipv6/conf/default/disable_ipv6", []byte("1"), 0o600); err != nil {
+		t.Skipf("cannot switch IPv6 off here: %v", err)
+	}
+	err := probeIPv6(exec.CommandContext(waittest.Context(t), "ip", "-batch", "-"))
+	if err == nil || !strings.Contains(err.Error(), "needs IPv6, this kernel has it switched off") {
+		t.Errorf("error %v, want one that names IPv6", err)
+	}
+}
+
 func TestSetup(t *testing.T) {
 	if !inNamespace(t) {
 		return

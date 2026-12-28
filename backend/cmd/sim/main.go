@@ -69,7 +69,7 @@ const (
 )
 
 const usage = `Runs homeguard on a simulated home network and sends traffic until Ctrl-C.
-Needs Linux with unprivileged user namespaces and ip of iproute2, but no root.
+Needs Linux with IPv6 and unprivileged user namespaces, and ip of iproute2, but no root.
 
 The network is 192.168.1.0/24 and fd7a:6c61:6e00:1::/64 in a network namespace of its own. Every device has its
 addresses and its MAC address there, homeguard is the router's address. The namespace has no route out: nothing leaves
@@ -152,7 +152,7 @@ func parseFlags(args []string, help io.Writer) (config, error) {
 	flags.StringVar(&cfg.data, "data", "data/sim", "data `directory`, deleted and seeded anew at every start")
 	flags.BoolVar(&cfg.keep, "keep", false,
 		"go on with the data of the last run, seeded anew if there is none or its seeding was cut short;\n"+
-			"give the same -seed, -devices and -password")
+			"give the same -seed, -devices and -password; a guest that joined then is known already")
 	flags.StringVar(&cfg.homeguard, "homeguard", "../bin/homeguard", "`path` of the homeguard binary")
 	flags.StringVar(&cfg.http, "http", "127.0.0.1:3080", "`address` of homeguard's UI and API on this host")
 	flags.StringVar(&cfg.password, "password", "simulator-password", "`password` of the UI, at least 10 characters")
@@ -211,7 +211,7 @@ func checkAddr(addr string) error {
 // lan.Available. It leaves the data directory alone.
 func runOutside(ctx context.Context, cfg config, args []string, available func() error) (exitCode int, err error) {
 	if err := available(); err != nil {
-		return 0, fmt.Errorf("the simulated LAN needs Linux with unprivileged user namespaces and iproute2: %w", err)
+		return 0, fmt.Errorf("the simulated LAN needs Linux with IPv6, unprivileged user namespaces and iproute2: %w", err)
 	}
 	if _, err := findHomeguard(cfg.homeguard); err != nil {
 		return 0, err
@@ -317,6 +317,18 @@ func simulate(ctx context.Context, cfg config, out *printer, stderr io.Writer) e
 		return err
 	}
 	defer unlock()
+	// Kept data knows more of the phone's temporary addresses: one of them again would be no rotation.
+	phoneTemp, guestKnown, err := seed.Known(ctx, filepath.Join(data, store.FileName), w)
+	if err != nil {
+		return err
+	}
+	phone := w.Phone()
+	if err := network.AddAddr(ctx, phone.Temp(phoneTemp)); err != nil {
+		return err
+	}
+	if err := network.AddNeighbour(ctx, phone.Temp(phoneTemp), phone.MAC); err != nil {
+		return err
+	}
 
 	upstream, err := fakenet.ListenUpstream(w, insideUpstream)
 	if err != nil {
@@ -368,15 +380,17 @@ func simulate(ctx context.Context, cfg config, out *printer, stderr io.Writer) e
 		defer cancel()
 	}
 	if err := traffic.Run(trafficCtx, traffic.Options{
-		World:     w,
-		Asker:     traffic.NewAsker(net.JoinHostPort(world.Router4.String(), "53"), net.JoinHostPort(world.Router6.String(), "53")),
-		Scenarios: cfg.scenarios,
-		Rate:      cfg.rate,
-		Seed:      cfg.seed,
-		Join:      func(addr netip.Addr) error { return network.AddAddr(trafficCtx, addr) },
-		Heard:     func(addr netip.Addr, mac string) error { return network.AddNeighbour(trafficCtx, addr, mac) },
-		TempStart: seed.TodayTemp,
-		Rotate:    cfg.rotate,
+		World:      w,
+		Asker:      traffic.NewAsker(net.JoinHostPort(world.Router4.String(), "53"), net.JoinHostPort(world.Router6.String(), "53")),
+		Scenarios:  cfg.scenarios,
+		Rate:       cfg.rate,
+		Seed:       cfg.seed,
+		Join:       func(addr netip.Addr) error { return network.AddAddr(trafficCtx, addr) },
+		Heard:      func(addr netip.Addr, mac string) error { return network.AddNeighbour(trafficCtx, addr, mac) },
+		TempStart:  phoneTemp,
+		OtherTemp:  seed.TodayTemp,
+		GuestKnown: guestKnown,
+		Rotate:     cfg.rotate,
 		Logf: func(format string, args ...any) {
 			out.printf("%s %s", time.Now().Format(time.TimeOnly), fmt.Sprintf(format, args...))
 		},

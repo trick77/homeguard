@@ -32,10 +32,10 @@ type question struct {
 
 // event is something that happened to an address.
 type event struct {
-	what string // join, heard or ask
+	what string // join, heard, ask or log
 	at   time.Duration
-	addr netip.Addr
-	mac  string // of heard
+	addr netip.Addr // the zero Addr of log
+	mac  string     // of heard
 }
 
 // recorder is an Asker and a network without one, and the log of the run.
@@ -81,6 +81,7 @@ func (r *recorder) logf(format string, args ...any) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.lines = append(r.lines, fmt.Sprintf(format, args...))
+	r.events = append(r.events, event{what: "log", at: time.Since(r.start)})
 }
 
 // asked returns the questions for which match is true, in the order they came.
@@ -327,7 +328,7 @@ func TestRun_playsTheMix(t *testing.T) {
 	of := owners(w)
 	// Slower than any gap within a step: were an answer waited for, the times would not be the mix's.
 	rec := &recorder{latency: askTimeout}
-	rec.run(t, Options{World: w, Scenarios: []string{Ads}, Seed: 1, TempStart: 6}, lasts)
+	rec.run(t, Options{World: w, Scenarios: []string{Ads}, Seed: 1, TempStart: 8, OtherTemp: 6}, lasts)
 
 	got := map[*world.Device]map[key][]netip.Addr{}
 	for _, q := range rec.questions {
@@ -368,7 +369,11 @@ func TestRun_playsTheMix(t *testing.T) {
 			}
 			step = mix.Next()
 		}
-		if all := rec.askedFrom(append(d.Addrs(), d.Temp(6))...); len(all) != asked {
+		temp := d.Temp(6)
+		if d == w.Phone() {
+			temp = d.Temp(8)
+		}
+		if all := rec.askedFrom(append(d.Addrs(), temp)...); len(all) != asked {
 			t.Errorf("%s asked %d questions, its mix has %d", d.Name, len(all), asked)
 		}
 		switch share := v6 / steps; {
@@ -502,25 +507,40 @@ func TestRun_guest(t *testing.T) {
 	rec := record(t, Options{World: w, Scenarios: []string{Guest}, Seed: 1}, 2*time.Hour)
 
 	at := 3 * time.Minute
-	got := rec.eventsOf(guest.Addrs()...)
+	got := rec.eventsOf(append(guest.Addrs(), netip.Addr{})...) // the guest's line is the only one
 	want := []event{
 		{"join", at, guest.V4, ""},
 		{"join", at, guest.V6, ""},
 		{"heard", at, guest.V4, guest.MAC},
 		{"heard", at, guest.V6, guest.MAC},
+		{"log", at, netip.Addr{}, ""},
+		{"ask", at, guest.V4, ""}, // at once, not with the first step of the mix
+		{"ask", at + 3*time.Second, guest.V4, ""},
 	}
 	if len(got) < len(want) || !slices.Equal(got[:len(want)], want) {
 		t.Fatalf("%+v, want it to begin with %+v", got, want)
 	}
-	for _, addr := range guest.Addrs() {
-		if len(rec.askedFrom(addr)) == 0 {
-			t.Errorf("no question from %s", addr)
-		}
+	if q := rec.askedFrom(guest.V4)[0]; q.qtype != dns.TypeA || !slices.Contains(guest.Names, q.name) {
+		t.Errorf("first asked %s, type %d, want an address of a name of the guest", q.name, q.qtype)
+	}
+	if len(rec.askedFrom(guest.V6)) == 0 {
+		t.Errorf("no question from %s", guest.V6)
+	}
+	if n := len(rec.askedFrom(guest.Addrs()...)); n < 10 {
+		t.Errorf("the guest asked %d questions, want its mix after the first two", n)
 	}
 	line := fmt.Sprintf("guest: %s (%s) asks ", guest.Name, guest.V4)
 	if lines := rec.logged(line); len(lines) != 1 ||
 		!strings.HasSuffix(lines[0], "expect a new device in the default profile, learning") {
 		t.Errorf("logged %q, want one line %q", rec.lines, line)
+	}
+}
+
+func TestRun_guestKnown(t *testing.T) {
+	w := newWorld(t)
+	rec := record(t, Options{World: w, Scenarios: []string{Guest}, Seed: 1, GuestKnown: true}, 4*time.Minute)
+	if len(rec.lines) != 1 || !strings.HasSuffix(rec.lines[0], "expect the guest from the last run again, no new device") {
+		t.Errorf("logged %q, want one line that expects no new device", rec.lines)
 	}
 }
 
@@ -673,6 +693,7 @@ func TestRun_refusesBadOptions(t *testing.T) {
 		"no asker":             {World: w},
 		"unknown scenario":     {World: w, Asker: &recorder{}, Scenarios: []string{Threat, "storm"}},
 		"no temporary address": {World: w, Asker: &recorder{}, TempStart: -1},
+		"none of the others":   {World: w, Asker: &recorder{}, OtherTemp: -1},
 	} {
 		if err := Run(waittest.Context(t), o); err == nil {
 			t.Errorf("%s: no error", what)

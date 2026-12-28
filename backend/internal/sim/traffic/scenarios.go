@@ -48,7 +48,7 @@ const (
 	beaconJitter = 2 * time.Second
 
 	defaultRotate = 10 * time.Minute // a real device takes a day
-	rotateAgain   = 3 * time.Second  // after the router learned the new address
+	rotateAgain   = 3 * time.Second  // after the router learned the new address; the guest's too
 
 	guestStart = 3 * time.Minute
 
@@ -111,9 +111,11 @@ type Options struct {
 	Join func(addr netip.Addr) error
 	// Heard puts an address into the router's neighbour table; nil: nothing to do.
 	Heard func(addr netip.Addr, mac string) error
-	// TempStart is the index of the temporary address (world.Device.Temp) the Apple devices have at the start. It is
-	// usable and known to the router already.
-	TempStart int
+	// TempStart is the index of the temporary address (world.Device.Temp) the phone has at the start, OtherTemp the one
+	// the other Apple devices have all along. Both are usable and known to the router already.
+	TempStart, OtherTemp int
+	// GuestKnown says that homeguard knows the guest from an earlier run.
+	GuestKnown bool
 	// Rotate is how often the scenario Rotate takes the next temporary address; <= 0 means 10 minutes.
 	Rotate time.Duration
 
@@ -123,18 +125,20 @@ type Options struct {
 
 // runner is one Run.
 type runner struct {
-	world     *world.World
-	asker     Asker
-	on        map[string]bool // the chosen scenarios
-	rate      float64
-	seed      int64
-	join      func(addr netip.Addr) error
-	heard     func(addr netip.Addr, mac string) error
-	tempStart int
-	phoneTemp atomic.Int64 // index of the phone's current temporary address
-	rotation  time.Duration
-	logf      func(format string, args ...any)
-	failures  atomic.Int64
+	world      *world.World
+	asker      Asker
+	on         map[string]bool // the chosen scenarios
+	rate       float64
+	seed       int64
+	join       func(addr netip.Addr) error
+	heard      func(addr netip.Addr, mac string) error
+	tempStart  int
+	otherTemp  int
+	phoneTemp  atomic.Int64 // index of the phone's current temporary address
+	guestKnown bool
+	rotation   time.Duration
+	logf       func(format string, args ...any)
+	failures   atomic.Int64
 }
 
 // Run sends the everyday mix of every device and the chosen scenarios until ctx ends, then returns nil. Options it
@@ -146,12 +150,13 @@ func Run(ctx context.Context, o Options) error {
 	if o.Asker == nil {
 		return errors.New("traffic: no asker")
 	}
-	if o.TempStart < 0 {
-		return fmt.Errorf("traffic: no temporary address %d", o.TempStart)
+	if first := min(o.TempStart, o.OtherTemp); first < 0 {
+		return fmt.Errorf("traffic: no temporary address %d", first)
 	}
 	r := &runner{
 		world: o.World, asker: o.Asker, on: map[string]bool{}, rate: o.Rate, seed: o.Seed,
-		join: o.Join, heard: o.Heard, tempStart: o.TempStart, rotation: o.Rotate, logf: o.Logf,
+		join: o.Join, heard: o.Heard, tempStart: o.TempStart, otherTemp: o.OtherTemp, guestKnown: o.GuestKnown,
+		rotation: o.Rotate, logf: o.Logf,
 	}
 	r.phoneTemp.Store(int64(o.TempStart))
 	if r.rate <= 0 {
@@ -281,12 +286,15 @@ func (r *runner) rotate(ctx context.Context) {
 	}
 }
 
-// guest lets a device join that homeguard has never seen.
+// guest lets a device join that homeguard has never seen, or not since an earlier run.
 func (r *runner) guest(ctx context.Context) {
 	guest := r.world.Guest
 	s := stage{
 		scenario: Guest, from: stable(guest), start: guestStart,
 		what: "for the first time", expect: "a new device in the default profile, learning",
+	}
+	if r.guestKnown {
+		s.what, s.expect = "for the first time in this run", "the guest from the last run again, no new device"
 	}
 	if !pause(ctx, s.start) {
 		return
@@ -305,6 +313,15 @@ func (r *runner) guest(ctx context.Context) {
 		}
 	}
 	r.started(ctx, s)
+	// At once, as the log says: the mix begins with a pause of up to minutes.
+	ask := func() { r.ask(ctx, s.from, guest.Names[0], dns.TypeA, false) }
+	ask()
+	// Homeguard may have read the neighbour table just before the guest was in it, and reads it again only after a
+	// moment. Until the address asks once more, the guest would be two devices: this one and that of its IPv6 address.
+	if !pause(ctx, rotateAgain) {
+		return
+	}
+	ask()
 	r.play(ctx, guest, len(r.world.Devices))
 }
 

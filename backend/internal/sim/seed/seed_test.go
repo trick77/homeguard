@@ -313,6 +313,47 @@ func TestWrite_addresses(t *testing.T) {
 	}
 }
 
+func TestKnown(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t, fewDevices)
+	phone, guest := w.Phone(), w.Guest
+	addAddr := func(addr netip.Addr) string {
+		return `INSERT INTO device_addr (ip, device_id, last_seen) VALUES ('` + addr.String() + `', 1, 1)`
+	}
+	dropToday := `DELETE FROM device_addr WHERE ip = '` + phone.Temp(TodayTemp).String() + `'`
+	for name, c := range map[string]struct {
+		stmts []string
+		temp  int
+		guest bool
+	}{
+		"fresh":            {nil, TodayTemp, false},
+		"without today's":  {[]string{dropToday}, TodayTemp, false},
+		"rotated":          {[]string{addAddr(phone.Temp(TodayTemp + 1)), addAddr(phone.Temp(TodayTemp + 2))}, TodayTemp + 2, false},
+		"rotated, no 6th":  {[]string{dropToday, addAddr(phone.Temp(TodayTemp + 1))}, TodayTemp + 1, false},
+		"guest by its MAC": {[]string{`INSERT INTO device (mac, name, first_seen, last_seen) VALUES ('` + guest.MAC + `', '', 1, 1)`}, TodayTemp, true},
+		"guest by IPv4":    {[]string{addAddr(guest.V4)}, TodayTemp, true},
+		"guest by IPv6":    {[]string{addAddr(guest.V6)}, TodayTemp, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			path := filepath.Join(t.TempDir(), store.FileName)
+			if err := Write(t.Context(), path, w, afternoon(t), testLists); err != nil {
+				t.Fatal(err)
+			}
+			db := open(t, path)
+			for _, stmt := range c.stmts {
+				if _, err := db.ExecContext(t.Context(), stmt); err != nil {
+					t.Fatal(err)
+				}
+			}
+			temp, known, err := Known(t.Context(), path, w)
+			if err != nil || temp != c.temp || known != c.guest {
+				t.Errorf("Known = %d, %v, %v, want %d, %v", temp, known, err, c.temp, c.guest)
+			}
+		})
+	}
+}
+
 func TestWrite_usedDatabase(t *testing.T) {
 	now := afternoon(t)
 	for name, stmt := range map[string]string{
