@@ -40,6 +40,7 @@ import (
 	"github.com/trick77/homeguard/internal/oui"
 	"github.com/trick77/homeguard/internal/querylog"
 	"github.com/trick77/homeguard/internal/rdap"
+	"github.com/trick77/homeguard/internal/safesearch"
 	"github.com/trick77/homeguard/internal/stats"
 	"github.com/trick77/homeguard/internal/store"
 	"github.com/trick77/homeguard/web"
@@ -155,6 +156,7 @@ func wire(ctx context.Context, cfg config.Config, st *store.Store, log *slog.Log
 	manager = lists.New(lists.Options{
 		DB: st.DB, Filter: f, Log: log,
 		OnPolicyPause: func(policy int64, until time.Time) { proxy.SetPolicyPause(policy, until) },
+		OnSafeSearch:  func(by map[int64]safesearch.Choice) { proxy.SetSafeSearch(safeSearch(by)) },
 	})
 	proxy = dnsproxy.New(dnsproxy.Options{
 		Local: cfg.Local, Clients: cfg.Clients, CacheSize: cfg.CacheSize,
@@ -236,6 +238,16 @@ func wire(ctx context.Context, cfg config.Config, st *store.Store, log *slog.Log
 			}),
 		}),
 	}, nil
+}
+
+// safeSearch turns the policies' choices into the names the proxy redirects and blocks. Every policy stays in it, also
+// one with nothing on: the proxy gives a policy it does not know the default one's.
+func safeSearch(by map[int64]safesearch.Choice) map[int64]dnsproxy.SafeSearch {
+	out := make(map[int64]dnsproxy.SafeSearch, len(by))
+	for policy, c := range by {
+		out[policy] = dnsproxy.SafeSearch{Redirect: safesearch.Redirects(c), Block: safesearch.Blocked(c)}
+	}
+	return out
 }
 
 // newAddrInfo reaches the address gateway through t.

@@ -182,6 +182,8 @@ type lookupBody struct {
 	Rewrite []string `json:"rewrite"`
 	// RewriteTarget is the verdict on the name in Rewrite, which the lists still apply to; null without one.
 	RewriteTarget *targetBody `json:"rewriteTarget"`
+	// SafeSearch counts only without a rewrite and unless Blocked; null when it does nothing.
+	SafeSearch *safeSearchLookup `json:"safeSearch"`
 }
 
 type targetBody struct { // as in lookupBody
@@ -206,6 +208,7 @@ func (a api) lookup(w http.ResponseWriter, r *http.Request) error {
 	}
 	b := lookupBody{
 		Domain: d, Blocked: v.Blocked, Rule: v.Rule, Source: v.Source, Class: v.Class, Rewrite: []string{},
+		SafeSearch: a.lookupSafeSearch(policy, d),
 	}
 	for _, rw := range a.Proxy.LookupRewrite(d) {
 		b.Rewrite = append(b.Rewrite, rw.Answer)
