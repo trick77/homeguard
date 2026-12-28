@@ -1,0 +1,45 @@
+#!/bin/sh
+#
+# PROVIDE: homeguard
+# REQUIRE: NETWORKING
+# KEYWORD: shutdown
+#
+# Settings, in /etc/rc.conf.d/homeguard:
+#   homeguard_enable    YES starts it at boot (default NO)
+#   homeguard_env_file  the configuration (default /usr/local/etc/homeguard/homeguard.env)
+
+# shellcheck source=/dev/null
+. /etc/rc.subr
+
+name=homeguard
+# shellcheck disable=SC2034 # read by rc.subr
+rcvar=homeguard_enable
+
+load_rc_config "$name"
+
+: "${homeguard_enable:=NO}"
+# rc.subr loads this file into the environment of the command.
+: "${homeguard_env_file:=/usr/local/etc/homeguard/homeguard.env}"
+
+# The pid is the supervisor's: it passes a stop on to homeguard, while a killed homeguard would only be started again.
+pidfile=/var/run/homeguard.pid
+
+# Runs as root: only root may bind port 53.
+# shellcheck disable=SC2034 # read by rc.subr
+command=/usr/sbin/daemon
+# shellcheck disable=SC2034 # read by rc.subr
+command_args="-c -f -r -P ${pidfile} -S -T homeguard /usr/local/sbin/homeguard"
+
+# shellcheck disable=SC2034 # read by rc.subr
+start_precmd=homeguard_prestart
+
+# shellcheck disable=SC2317,SC2329 # called by rc.subr
+homeguard_prestart()
+{
+	if [ ! -r "$homeguard_env_file" ]; then
+		warn "$homeguard_env_file is missing: copy /usr/local/etc/homeguard/homeguard.env.sample and fill it in"
+		return 1
+	fi
+}
+
+run_rc_command "$1"

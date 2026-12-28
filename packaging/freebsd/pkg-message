@@ -1,0 +1,10 @@
+homeguard is installed. After a first install:
+
+1. Free port 53: move the router's own resolver (Unbound) to port 53530.
+2. Fill in /usr/local/etc/homeguard/homeguard.env, BACKEND_UPSTREAMS at least.
+3. sysrc -f /etc/rc.conf.d/homeguard homeguard_enable=YES
+4. service homeguard start
+5. Open http://<router>:8080 and set the password at once, the first visit asks for it.
+
+Full steps, update and removal:
+https://github.com/trick77/homeguard/blob/master/docs/opnsense.md
