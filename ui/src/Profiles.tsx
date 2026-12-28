@@ -6,13 +6,18 @@ import {
   deletePolicy,
   errorMessage,
   getPolicies,
+  getSafeSearch,
   pausePolicy,
   pauses,
   type Policy,
   renamePolicy,
   resumePolicy,
   type Rules,
+  type SafeSearch,
   setPolicyRules,
+  setPolicySafeSearch,
+  setPolicyYouTube,
+  type YouTubeLevel,
 } from "./api";
 import { counted, formatUntil } from "./format";
 import { DomainPanels, SaveOrCancel } from "./Lists";
@@ -26,16 +31,31 @@ import {
   Problem,
   Remove,
   Section,
+  Seg,
+  stamped,
+  Switch,
   TextField,
   useAction,
   usePoll,
+  useSwitch,
 } from "./ui";
 
 const pollEvery = 5_000;
 
 /** The API and the code call a profile a policy, see api.ts. */
 export function Profiles() {
-  const { data: policies, error, reload } = usePoll(getPolicies, pollEvery);
+  const {
+    data,
+    error: policiesError,
+    reload,
+  } = usePoll((signal) => stamped(getPolicies(signal)), pollEvery);
+  const policies = data?.value;
+  // It never changes: the later rounds are for a first one that failed.
+  const { data: safeSearch, error: safeSearchError } = usePoll(
+    getSafeSearch,
+    60_000,
+  );
+  const error = policiesError ?? (safeSearch ? undefined : safeSearchError);
   return (
     <>
       {error && <ErrorBox>{errorMessage(error)}</ErrorBox>}
@@ -45,11 +65,17 @@ export function Profiles() {
         sub={
           policies
             ? "A profile decides which ads and exceptions lists count for its devices, and has allowed and blocked domains of its own. Threat lists apply to every profile."
-            : !error && "Loading …"
+            : !policiesError && "Loading …"
         }
       />
-      {policies?.map((policy) => (
-        <Profile key={policy.id} policy={policy} reload={reload} />
+      {data?.value.map((policy) => (
+        <Profile
+          key={policy.id}
+          policy={policy}
+          at={data.at}
+          safeSearch={safeSearch}
+          reload={reload}
+        />
       ))}
       {policies && (
         <Section
@@ -69,13 +95,36 @@ export function Profiles() {
             in the default profile. So make the default profile the strict one,
             and give your own devices a more permissive one.
           </p>
+          <p className="note">
+            A device with its own encrypted DNS or a VPN gets past Safe Search
+            and the YouTube setting, and so do apps that use fixed addresses. A
+            change shows once the caches of the devices expire, within minutes.
+          </p>
         </Section>
       )}
     </>
   );
 }
 
-function Profile({ policy, reload }: { policy: Policy; reload: () => void }) {
+const youtubeLevels = [
+  { value: "", label: "Off" },
+  { value: "moderate", label: "Moderate" },
+  { value: "strict", label: "Strict" },
+] as const satisfies { value: YouTubeLevel; label: string }[];
+
+function Profile({
+  policy,
+  at,
+  safeSearch,
+  reload,
+}: {
+  policy: Policy;
+  /** Of the answer policy comes from, see useSwitch. */
+  at: number;
+  /** undefined until it is there. */
+  safeSearch: SafeSearch | undefined;
+  reload: () => void;
+}) {
   const { id, name, pausedUntil } = policy;
   const action = useAction();
   const [renaming, setRenaming] = useState(false);
@@ -92,6 +141,11 @@ function Profile({ policy, reload }: { policy: Policy; reload: () => void }) {
     if (done) reload();
     return done;
   };
+
+  const safeSearchSwitch = useSwitch(policy.safeSearch, at, action, {
+    send: (on) => setPolicySafeSearch(id, on),
+    onDone: reload,
+  });
 
   // A change sends both lists: it builds on the domains as they are now, or
   // one written elsewhere meanwhile is lost.
@@ -189,10 +243,49 @@ function Profile({ policy, reload }: { policy: Policy; reload: () => void }) {
         {pausedUntil !== null && (
           <p role="status" className="text-sm text-ochre">
             Paused until {formatUntil(pausedUntil)}. Nothing is blocked for its
-            devices, threats are still reported.
+            devices, threats are still reported. Safe Search stays on.
           </p>
         )}
         {action.problem && <ErrorBox>{action.problem}</ErrorBox>}
+        <fieldset disabled={action.busy} className="min-w-0">
+          <Panel>
+            <ul className="rows">
+              <li>
+                <div className="min-w-0 flex-[1_1_220px]">
+                  <p>Safe Search</p>
+                  {safeSearch && (
+                    <p className="text-[13px] text-muted">
+                      {safeSearch.enforced.join(", ")} answer with their safe
+                      mode. Other search engines are blocked while it is on (
+                      {counted(safeSearch.blocked.length, "domain")}).
+                    </p>
+                  )}
+                </div>
+                <Switch
+                  label={`Safe Search for ${name}`}
+                  {...safeSearchSwitch}
+                />
+              </li>
+              <li>
+                <div className="min-w-0 flex-[1_1_220px]">
+                  <p>YouTube</p>
+                  <p className="text-[13px] text-muted">
+                    Restricted Mode hides videos and comments; Strict hides
+                    more.
+                  </p>
+                </div>
+                <Seg
+                  label={`YouTube for ${name}`}
+                  options={youtubeLevels}
+                  value={policy.youtube}
+                  onChange={(level) =>
+                    void run(() => setPolicyYouTube(id, level))
+                  }
+                />
+              </li>
+            </ul>
+          </Panel>
+        </fieldset>
         <DomainPanels rules={policy} busy={action.busy} change={changeRules} />
       </div>
       <p className="note">

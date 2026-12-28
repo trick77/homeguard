@@ -37,13 +37,53 @@ const policy = (id: number, name: string): Policy => ({
   lists: [],
   pausedUntil: null,
   devices: 0,
+  safeSearch: false,
+  youtube: "",
 });
 
 const lookups: Record<
   string,
-  Omit<DomainLookup, "domain" | "rewrite" | "rewriteTarget"> &
-    Partial<Pick<DomainLookup, "rewrite" | "rewriteTarget">>
+  Pick<DomainLookup, "blocked" | "rule" | "source" | "class"> &
+    Partial<Pick<DomainLookup, "rewrite" | "rewriteTarget" | "safeSearch">>
 > = {
+  "search.example": {
+    blocked: false,
+    // An own allowed domain does not lift the redirect.
+    rule: "search.example",
+    source: "allow",
+    class: "",
+    safeSearch: {
+      action: "redirect",
+      provider: "Example",
+      target: "safe.search.example",
+    },
+  },
+  "unsafe.example": {
+    blocked: false,
+    rule: "",
+    source: "",
+    class: "",
+    safeSearch: { action: "block", provider: "", target: "" },
+  },
+  "blocked-search.example": {
+    blocked: true,
+    rule: "blocked-search.example",
+    source: "Banners",
+    class: "ads",
+    safeSearch: { action: "block", provider: "", target: "" },
+  },
+  "rewritten-search.example": {
+    blocked: false,
+    rule: "",
+    source: "",
+    class: "",
+    rewrite: ["192.168.1.10"],
+    safeSearch: {
+      action: "redirect",
+      provider: "Example",
+      target: "safe.search.example",
+    },
+  },
   "to-fine.example": {
     blocked: true,
     rule: "to-fine.example",
@@ -186,6 +226,7 @@ function stubBackend(
           domain,
           rewrite: [],
           rewriteTarget: null,
+          safeSearch: null,
           ...(lookups[domain] ?? {
             blocked: false,
             rule: "",
@@ -867,6 +908,26 @@ test.each([
   [
     "to-own.example",
     "to-own.example is rewritten to own.example, which is blocked by your own domains (rule own.example).",
+    "",
+  ],
+  [
+    "search.example",
+    "search.example is answered with Example's Safe Search address (safe.search.example).",
+    "",
+  ],
+  [
+    "unsafe.example",
+    "unsafe.example is blocked by Safe Search: this search engine has no safe mode that can be enforced.",
+    "",
+  ],
+  [
+    "blocked-search.example",
+    "blocked-search.example is blocked by Banners (rule blocked-search.example)",
+    "Ads & tracking",
+  ],
+  [
+    "rewritten-search.example",
+    "rewritten-search.example is rewritten to 192.168.1.10. Lists do not apply.",
     "",
   ],
 ])("checks the name %s", async (name, sentence, pill) => {
