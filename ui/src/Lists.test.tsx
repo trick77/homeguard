@@ -157,6 +157,7 @@ function stubBackend(
         });
         return none();
       }
+      if (/^POST lists\/\d+\/refresh$/.test(call)) return none();
       const id = Number(/^\w+ lists\/(\d+)$/.exec(call)?.[1]);
       if (call.startsWith("PUT lists/")) {
         const { content, name, ...part } = body;
@@ -603,6 +604,96 @@ test("adds and removes a rewrite", async () => {
   press("Yes");
   expect(await rewrites.findByText("No rewrite yet.")).toBeInTheDocument();
   expect(backend.sent("DELETE rewrites/1")).toHaveLength(1);
+});
+
+test("only a list with a URL that is on can be updated now", async () => {
+  stubBackend([
+    list(1, { enabled: true }),
+    list(2),
+    list(3, { enabled: true, catalogId: null }),
+    list(4, { enabled: true, catalogId: null, url: "", pasted: true }),
+  ]);
+  render(<Lists />);
+  await screen.findByText(/^3 lists on/);
+  expect(
+    screen
+      .getAllByRole("button", { name: /^Update now/ })
+      .map((button) => button.getAttribute("aria-label")),
+  ).toEqual(["Update now: List 1", "Update now: List 3"]);
+});
+
+describe("Update now", () => {
+  const refresh = "POST lists/1/refresh";
+  const idle = () => screen.queryByRole("button", { name: /^Update now/ });
+  const pending = () => screen.queryByRole("button", { name: /^Updating/ });
+  const pass = async (ms: number) => {
+    await act(() => vi.advanceTimersByTimeAsync(ms));
+    // An answer takes a few turns after the timer that asked for it.
+    for (let i = 0; i < 5; i++) await act(() => vi.advanceTimersByTimeAsync(0));
+  };
+  const start = async (more: Partial<BlockList> = {}) => {
+    vi.useFakeTimers();
+    const backend = stubBackend([list(1, { enabled: true, ...more })]);
+    const view = render(<Lists />);
+    await pass(0);
+    return { backend, ...view };
+  };
+
+  test("is pending until the download shows", async () => {
+    const { backend } = await start();
+    press("Update now: List 1");
+    await pass(0);
+    expect(backend.sent(refresh)).toEqual([undefined]);
+    expect(pending()).toBeDisabled();
+    // Not through at the first look, but at the page's next one.
+    await pass(2_000);
+    expect(backend.sent("GET lists")).toHaveLength(2);
+    expect(pending()).toBeDisabled();
+    backend.lists = [
+      { ...backend.lists[0]!, updatedAt: new Date().toISOString() },
+    ];
+    await pass(10_000);
+    expect(backend.sent("GET lists")).toHaveLength(3);
+    expect(pending()).not.toBeInTheDocument();
+    expect(idle()).toBeEnabled();
+  });
+
+  test("ends with a failed download, which is shown", async () => {
+    const { backend } = await start();
+    press("Update now: List 1");
+    backend.lists = [{ ...backend.lists[0]!, error: "timeout" }];
+    await pass(2_000);
+    expect(screen.getByText(/^Last download failed: timeout/)).toBeVisible();
+    expect(idle()).toBeEnabled();
+  });
+
+  test("ends by itself when nothing changes", async () => {
+    const { backend } = await start({ error: "timeout" });
+    press("Update now: List 1");
+    await pass(29_000);
+    expect(pending()).toBeDisabled();
+    await pass(1_000);
+    expect(idle()).toBeEnabled();
+    expect(backend.sent(refresh)).toHaveLength(1);
+  });
+
+  test("says why it was refused", async () => {
+    const { backend } = await start();
+    backend.failing.add(refresh);
+    press("Update now: List 1");
+    await pass(0);
+    expect(screen.getByRole("alert")).toHaveTextContent(`${refresh} failed`);
+    expect(idle()).toBeEnabled();
+  });
+
+  test("leaves no timer behind", async () => {
+    const { unmount } = await start();
+    press("Update now: List 1");
+    await pass(0);
+    expect(pending()).toBeInTheDocument();
+    unmount();
+    expect(vi.getTimerCount()).toBe(0);
+  });
 });
 
 test("removes an own list after asking, never one of the catalogue", async () => {

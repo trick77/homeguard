@@ -8,10 +8,12 @@ import {
 
 import type { Device, Policy } from "./api";
 import { Devices } from "./Devices";
+import { useIncidentsChanged, useSignalsChanged } from "./ui";
 
 const device = (change: Partial<Device>): Device => ({
   id: 1,
   name: "garden-camera",
+  nameOwner: false,
   mac: "02:00:00:00:00:52",
   addresses: ["192.168.1.52"],
   firstSeen: new Date(2026, 11, 1, 9, 30).toISOString(),
@@ -45,6 +47,8 @@ function stubBackend(devices: Device[], policies = [policy(1, "Default")]) {
     devices,
     muteFails: false,
     policyFails: false,
+    /** Why a rename or a removal is refused. */
+    refusal: "",
     /** The next answer to a change of the profile waits for it. */
     gate: undefined as Promise<void> | undefined,
     calls: [] as string[],
@@ -56,7 +60,28 @@ function stubBackend(devices: Device[], policies = [policy(1, "Default")]) {
       if (call === "GET devices")
         return Response.json({ devices: backend.devices });
       if (call === "GET policies") return Response.json({ policies });
-      backend.calls.push(`${call} ${init.body as string}`);
+      backend.calls.push(init.body ? `${call} ${init.body as string}` : call);
+      const own = /^(?:DELETE devices\/(\d+)|PUT devices\/(\d+)\/name)$/.exec(
+        call,
+      );
+      if (own) {
+        if (backend.refusal)
+          return Response.json({ error: backend.refusal }, { status: 400 });
+        const [, removed, renamed] = own;
+        if (removed)
+          backend.devices = backend.devices.filter(
+            ({ id }) => id !== Number(removed),
+          );
+        else {
+          const { name } = JSON.parse(init.body as string) as Device;
+          backend.devices = backend.devices.map((device) =>
+            device.id === Number(renamed)
+              ? { ...device, name, nameOwner: name !== "" }
+              : device,
+          );
+        }
+        return new Response(null, { status: 204 });
+      }
       const of = /^PUT devices\/(\d+)\/policy$/.exec(call)?.[1];
       if (of) {
         await backend.gate;
@@ -112,7 +137,9 @@ test("lists what is known about each device", async () => {
     "/incidents",
   );
   const unnamed = within(screen.getByRole("row", { name: /^10\.0\.0\.1/ }));
-  expect(unnamed.getAllByRole("cell")[0]).toHaveTextContent(/^10\.0\.0\.1$/);
+  expect(unnamed.getAllByRole("cell")[0]).toHaveTextContent(
+    /^10\.0\.0\.1RenameRemove$/,
+  );
   expect(unnamed.getAllByRole("cell")[0]).toHaveClass("text-muted");
   expect(unnamed.getByText("not visible")).toBeInTheDocument();
   expect(unnamed.getByText("10.0.0.3")).toBeInTheDocument();
@@ -300,6 +327,101 @@ test("a refused profile goes back and says why", async () => {
   fireEvent.change(choice, { target: { value: "2" } });
   expect(await screen.findByRole("alert")).toHaveTextContent("no such profile");
   expect(choice).toHaveDisplayValue("Default");
+});
+
+const press = (name: string) =>
+  fireEvent.click(screen.getByRole("button", { name }));
+
+test("renames a device, empty for the automatic name", async () => {
+  const backend = stubBackend([device({})]);
+  render(<Devices />);
+  await screen.findByRole("table");
+  const field = () => screen.getByLabelText(/^New name/);
+  const type = (value: string) =>
+    fireEvent.change(field(), { target: { value } });
+
+  // Unchanged: a name that was looked up stays one.
+  press("Rename garden-camera");
+  expect(field()).toHaveValue("garden-camera");
+  expect(field()).toHaveFocus();
+  expect(screen.queryByText(/about 2 minutes/)).not.toBeInTheDocument();
+  press("Save");
+  expect(screen.queryByLabelText(/^New name/)).not.toBeInTheDocument();
+  expect(
+    screen.getByRole("button", { name: "Rename garden-camera" }),
+  ).toHaveFocus();
+  press("Rename garden-camera");
+  type("Never sent");
+  press("Cancel");
+  expect(screen.queryByLabelText(/^New name/)).not.toBeInTheDocument();
+  expect(backend.calls).toEqual([]);
+
+  press("Rename garden-camera");
+  type(" Terrace ");
+  backend.refusal = "the name is longer than 80 characters";
+  press("Save");
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "the name is longer than 80 characters",
+  );
+  expect(field()).toHaveValue(" Terrace ");
+  backend.refusal = "";
+  press("Save");
+  await screen.findByRole("button", { name: "Rename Terrace" });
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+
+  press("Rename Terrace");
+  expect(screen.getByText(/about 2 minutes/)).toBeInTheDocument();
+  type("");
+  press("Save");
+  await screen.findByRole("button", { name: "Rename 192.168.1.52" });
+  expect(backend.calls).toEqual([
+    'PUT devices/1/name {"name":"Terrace"}',
+    'PUT devices/1/name {"name":"Terrace"}',
+    'PUT devices/1/name {"name":""}',
+  ]);
+});
+
+test("removes a device after asking, and says that its incidents and signals went", async () => {
+  const backend = stubBackend([device({}), device({ id: 2, name: "tablet" })]);
+  const incidents = vi.fn();
+  const signals = vi.fn();
+  function Counts() {
+    useIncidentsChanged(incidents);
+    useSignalsChanged(signals);
+    return null;
+  }
+  render(
+    <>
+      <Counts />
+      <Devices />
+    </>,
+  );
+  await screen.findByRole("table");
+  press("Remove garden-camera");
+  expect(screen.getByText(/^Remove this device\?/)).toHaveTextContent(
+    "the query log stays",
+  );
+  press("No");
+  expect(screen.queryByText(/^Remove this device\?/)).not.toBeInTheDocument();
+  expect(backend.calls).toEqual([]);
+
+  backend.refusal = "no such device";
+  press("Remove garden-camera");
+  press("Yes");
+  expect(await screen.findByRole("alert")).toHaveTextContent("no such device");
+  expect(incidents).not.toHaveBeenCalled();
+  expect(signals).not.toHaveBeenCalled();
+
+  backend.refusal = "";
+  press("Yes");
+  expect(
+    await screen.findByText("1 device asked in the last 7 days."),
+  ).toBeInTheDocument();
+  expect(screen.queryByText("garden-camera")).not.toBeInTheDocument();
+  expect(screen.getByText("tablet")).toBeInTheDocument();
+  expect(incidents).toHaveBeenCalledOnce();
+  expect(signals).toHaveBeenCalledOnce();
+  expect(backend.calls).toEqual(["DELETE devices/1", "DELETE devices/1"]);
 });
 
 test("no devices yet", async () => {

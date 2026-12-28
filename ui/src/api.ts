@@ -333,7 +333,10 @@ export interface QueryPage {
 
 export interface Device {
   id: number;
+  /** "" for none. */
   name: string;
+  /** The owner gave the name; otherwise it was looked up. */
+  nameOwner: boolean;
   mac: string;
   /** Of the MAC; "" when unknown. */
   vendor: string;
@@ -786,6 +789,14 @@ export const muteDevice = (id: number, hours: number) =>
 export const setDevicePolicy = (id: number, policy: number) =>
   request<void>(`devices/${id}/policy`, { method: "PUT", body: { policy } });
 
+/** "" gives it back to the reverse lookup, which takes about 2 minutes. */
+export const renameDevice = (id: number, name: string) =>
+  request<void>(`devices/${id}/name`, { method: "PUT", body: { name } });
+
+/** With its incidents, signals and what was learned; the query log stays. */
+export const deleteDevice = (id: number) =>
+  request<void>(`devices/${id}`, { method: "DELETE" });
+
 /** The default one first. */
 export const getPolicies = (signal?: AbortSignal) =>
   request<{ policies: Policy[] }>("policies", { signal }).then(
@@ -833,6 +844,13 @@ export const getLists = (signal?: AbortSignal) =>
 /** An ads or allow list: in the default policy only. */
 export const setListEnabled = (id: number, enabled: boolean) =>
   request<void>(`lists/${id}`, { method: "PUT", body: { enabled } });
+
+/**
+ * Only for a list with a URL that is on. Does not wait for the download: its
+ * result shows in updatedAt and error.
+ */
+export const refreshList = (id: number) =>
+  request<void>(`lists/${id}/refresh`, { method: "POST" });
 
 /** Own lists only, like the two below; "" restores the derived name. */
 export const renameList = (id: number, name: string) =>
