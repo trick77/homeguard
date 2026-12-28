@@ -381,6 +381,9 @@ func TestPrepareData_locked(t *testing.T) {
 }
 
 func TestCheckDNSFree(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("elsewhere a port taken on one address may still be free on all, and the simulator runs on Linux only")
+	}
 	pc, err := net.ListenPacket("udp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
