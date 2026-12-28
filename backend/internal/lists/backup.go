@@ -121,10 +121,15 @@ func (m *Manager) Backup(ctx context.Context, tx *sql.Tx) (Backup, error) {
 		return Backup{}, err
 	}
 	for name, id := range ids {
-		p := PolicyBackup{Name: name, Default: id == filter.DefaultPolicy, Lists: []ListRef{}}
+		var safeSearch bool
+		var youTube string
 		if err := tx.QueryRowContext(ctx, `SELECT safe_search, youtube FROM policy WHERE id = ?`, id).
-			Scan(&p.SafeSearch, &p.YouTube); err != nil {
+			Scan(&safeSearch, &youTube); err != nil {
 			return Backup{}, fmt.Errorf("read safe search: %w", err)
+		}
+		p := PolicyBackup{
+			Name: name, Default: id == filter.DefaultPolicy, Lists: []ListRef{},
+			SafeSearch: &safeSearch, YouTube: &youTube,
 		}
 		p.Allow, p.Block = domains[id].both()
 		for _, u := range used {
