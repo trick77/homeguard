@@ -33,6 +33,11 @@ Filtering DNS proxy for a home network. Go backend (`backend/`), React UI (`ui/`
 - Threat lists are never per policy: detection stays the same for every device, "Detection is limited." stays a statement about the whole network.
 - An allow list counts against ads lists only, never a threat list: a third party must not unlock a threat, the owner's own allow domains do.
 - A pause lets everything through but still reports: a threat hit opens its incident and notifies, saying it was not blocked. What a list would have blocked stays out of the device profile.
+- Safe Search redirects, never inspects: only the exact names a provider documents, never those below (a provider warns its subdomains break). They ship in the binary, never downloaded: a foreign file would redirect answers.
+- Search engines without a safe-search name are blocked while it is on, else switching the engine bypasses it (owner's decision).
+- A pause does not lift Safe Search: a redirect blocks nothing; the blocked engines do pass (owner's decision). The owner's allow domain lifts only such a block, never the redirect; the owner's rewrite and every block win over the redirect.
+- Safe Search fails closed: safe-search name does not resolve → SERVFAIL, never the unfiltered address. Every other record type of a redirected name is empty: a browser would take the real address from the HTTPS record.
+- Safe Search limits, accepted: own encrypted DNS, a VPN, an app with pinned addresses, a device in the wrong profile after a MAC change get past it.
 - Upstreams by IP only: resolving their names would need the DNS they provide. Blocklist downloads resolve through homeguard itself, unfiltered: the host's resolver is often homeguard, and a list blocking its own host would never get its fix.
 - Upstreams live in the database, the env seeds the first start only (owner's decision). DNSSEC state is shown, not enforced.
 - Testing against a public upstream: a home firewall may redirect port 53 to its own filter. An allowed name answered 0.0.0.0 with a TTL other than 10 is that filter's work, not ours.
