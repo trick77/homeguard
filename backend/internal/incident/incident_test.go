@@ -1265,3 +1265,44 @@ func TestRunDrains(t *testing.T) {
 	f.deliver()
 	f.wantSent(2, 0)
 }
+
+func (f *fixture) restore(cs []CheckedChannel) []string {
+	f.t.Helper()
+	tx, err := f.st.DB.BeginTx(f.t.Context(), nil)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	skipped, err := f.RestoreTx(f.t.Context(), tx, cs)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		f.t.Fatal(err)
+	}
+	return skipped
+}
+
+// A channel that stays what it is keeps its deliveries, one that goes somewhere else by now does not.
+func TestRestoreChannels(t *testing.T) {
+	f := newFixture(t)
+	for name, url := range map[string]string{"same": urlA, "moved": urlA, "gone": urlA} {
+		c, err := f.AddChannel(t.Context(), name, url)
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.exec(`INSERT INTO delivery (kind, channel_id, title, body, state, created_at, next_at)
+			VALUES ('digest', ?, ?, '', 'pending', 1, 1)`, c.ID, name)
+	}
+	cs := []CheckedChannel{
+		{"same", false, f.box.Seal(urlA)}, {"moved", true, f.box.Seal(urlB)}, {"new", true, f.box.Seal(urlB)},
+		{"locked", true, []byte("sealed with another key")},
+	}
+	if skipped := f.restore(cs); !slices.Equal(skipped, []string{"locked"}) {
+		t.Errorf("skipped = %q", skipped)
+	}
+	f.count(3, `SELECT count(*) FROM channel`)
+	f.count(1, `SELECT count(*) FROM channel WHERE name = 'same' AND enabled = 0`)
+	f.count(1, `SELECT count(*) FROM delivery`)
+	f.count(1, `SELECT count(*) FROM delivery WHERE title = 'same' AND state = 'failed'`)
+}

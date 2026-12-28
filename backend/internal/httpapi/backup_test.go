@@ -1,0 +1,81 @@
+package httpapi
+
+import (
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/trick77/homeguard/internal/backup"
+)
+
+// backupJSON is about the smallest configuration there is.
+const backupJSON = `{"version":1,
+	"lists":{"catalogue":[],"own":[],"allow":[],"block":["ads.example"],
+		"policies":[{"name":"Home","default":true,"allow":[],"block":[],"lists":[]}]},
+	"dns":{"settings":{"rateLimit":20,"rateLimitExempt":[],"cacheSize":100,"cacheMinTtl":0,"cacheMaxTtl":600,
+		"cacheOptimistic":true,"keepQueriesDays":7,"keepHistoryDays":30},
+		"rewrites":[],"upstreams":["192.0.2.9"]},
+	"behaviour":{"sensitivity":"normal","digestHour":8,"rdap":true,"weeklySummary":true},
+	"devices":[],"channels":[]}`
+
+func TestBackup(t *testing.T) {
+	f := signedIn(t)
+	f.household()
+	f.call("PUT", "devices/1/name", `{"name":"Laptop"}`, 204)
+	f.call("POST", "channels", `{"name":"phone","url":"ntfy://alice:s3cretpass@ntfy.example/t0pic-name"}`, 201)
+
+	rec := f.call("GET", "backup", "", 200)
+	for name, want := range map[string]string{
+		"Content-Type": "application/json", "Cache-Control": "no-store",
+		"Content-Disposition": `attachment; filename="backup-2026-03-01.json"`,
+	} {
+		if got := rec.Header().Get(name); got != want {
+			t.Errorf("%s = %q, want %q", name, got, want)
+		}
+	}
+	file := rec.Body.String()
+	if !strings.Contains(file, "https://192.0.2.1/key/dns-query") || strings.Contains(file, "ntfy.example") {
+		t.Errorf("backup = %s", file)
+	}
+
+	// From here on every answer is one that must not hold a key.
+	f.bodies.Reset()
+	const nothing = `{"skippedChannels":[],"skippedLists":[],"skippedDevices":[],"notReloaded":[]}`
+	if got := strings.TrimSpace(f.call("POST", "backup", backupJSON, 200).Body.String()); got != nothing {
+		t.Errorf("report = %s, want %s", got, nothing)
+	}
+	if us := get[upstreamsBody](f, "upstreams").Upstreams; len(us) != 1 || us[0].Address != "192.0.2.9:53" {
+		t.Errorf("upstreams = %+v", us)
+	}
+	if got := get[rulesBody](f, "rules").Block; !slices.Equal(got, []string{"ads.example"}) {
+		t.Errorf("block = %q", got)
+	}
+	if is := get[incidentsBody](f, "incidents?state=all").Incidents; len(is) != 2 {
+		t.Errorf("%d incidents left of 2", len(is))
+	}
+	f.call("POST", "backup", file, 200)
+	if cs := get[channelsBody](f, "channels").Channels; len(cs) != 1 || cs[0].Service != "ntfy" {
+		t.Errorf("channels = %+v", cs)
+	}
+
+	for body, want := range map[string]string{
+		strings.Replace(file, "https://192.0.2.1/key/", "https://dns.example/key/", 1): "upstream 1: ",
+		strings.Replace(file, `"version":1`, `"version":2`, 1):                         "version 2 is unknown",
+		strings.Replace(file, `"name":"phone"`, `"name":""`, 1):                        `channel 1 "": `,
+	} {
+		if got := f.call("POST", "backup", body, 400).Body.String(); !strings.Contains(got, strings.ReplaceAll(want, `"`, `\"`)) {
+			t.Errorf("error = %s, want %q in it", got, want)
+		}
+	}
+	foreign := parse[backup.Document](t, rec)
+	enc := foreign.Channels[0].URLEnc
+	r := parse[backup.Report](t, f.call("POST", "backup", strings.Replace(file, enc, "AAAA"+enc[4:], 1), 200))
+	if !slices.Equal(r.SkippedChannels, []string{"phone"}) {
+		t.Errorf("report = %+v", r)
+	}
+	for _, s := range []string{"s3cretpass", "t0pic-name", "/key/", enc} {
+		if strings.Contains(f.bodies.String(), s) || strings.Contains(f.log.String(), s) {
+			t.Errorf("%q got out", s)
+		}
+	}
+}

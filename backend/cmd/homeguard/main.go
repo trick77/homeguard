@@ -23,6 +23,7 @@ import (
 
 	"github.com/trick77/homeguard/internal/addrinfo"
 	"github.com/trick77/homeguard/internal/authn"
+	"github.com/trick77/homeguard/internal/backup"
 	"github.com/trick77/homeguard/internal/behaviour"
 	"github.com/trick77/homeguard/internal/config"
 	"github.com/trick77/homeguard/internal/device"
@@ -229,6 +230,9 @@ func wire(ctx context.Context, cfg config.Config, st *store.Store, log *slog.Log
 			Incidents: tracker, Behaviour: engine, DNSConf: conf, Proxy: proxy, DNSSEC: prober.State, DNS: proxy.Stats,
 			Dropped: queries.Dropped, Model: models.State, AddrInfo: addresses, Version: version.String(),
 			StartedAt: time.Now(),
+			Backup: backup.New(backup.Options{
+				DB: st.DB, Log: log, Lists: manager, DNSConf: conf, Devices: devices, Behaviour: engine, Incidents: tracker,
+			}),
 		}),
 	}, nil
 }

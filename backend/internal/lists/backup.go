@@ -1,0 +1,517 @@
+package lists
+
+import (
+	"cmp"
+	"context"
+	"database/sql"
+	"fmt"
+	"slices"
+	"time"
+
+	"github.com/trick77/homeguard/internal/filter"
+)
+
+// Backup is what a backup holds of the lists, the own domains and the policies. A nil slice or pointer is a part that is
+// missing in the file, which is a fault: taken for an empty one it would delete what is there.
+type Backup struct {
+	Catalogue []CatalogueBackup `json:"catalogue"` // by id
+	Own       []OwnBackup       `json:"own"`
+	Allow     []string          `json:"allow"` // for every policy
+	Block     []string          `json:"block"`
+	Policies  []PolicyBackup    `json:"policies"` // the default one first, then by name
+}
+
+// CatalogueBackup is one list of the catalogue.
+type CatalogueBackup struct {
+	ID      string `json:"id"`
+	Enabled *bool  `json:"enabled"` // an ads or allow list: in at least one policy
+}
+
+// OwnBackup is one list of the owner's own: URL, in full, or Content.
+type OwnBackup struct {
+	Name    string       `json:"name"`
+	URL     string       `json:"url,omitempty"`
+	Content string       `json:"content,omitempty"`
+	Class   filter.Class `json:"class"`
+	Enabled *bool        `json:"enabled"` // as in CatalogueBackup
+}
+
+// PolicyBackup is one policy.
+type PolicyBackup struct {
+	Name    string    `json:"name"`
+	Default bool      `json:"default"`
+	Allow   []string  `json:"allow"`
+	Block   []string  `json:"block"`
+	Lists   []ListRef `json:"lists"`
+}
+
+// ListRef names a list within the file: a catalogue list by CatalogID, an own one by URL, a pasted one by Name and Class.
+type ListRef struct {
+	CatalogID string       `json:"catalogId,omitempty"`
+	URL       string       `json:"url,omitempty"`
+	Name      string       `json:"name,omitempty"`
+	Class     filter.Class `json:"class,omitempty"`
+	Number    int          `json:"number,omitempty"` // 2 for the second pasted one of the same name and class, and so on
+}
+
+func (r ListRef) compare(o ListRef) int {
+	return cmp.Or(cmp.Compare(r.CatalogID, o.CatalogID), cmp.Compare(r.URL, o.URL), cmp.Compare(r.Name, o.Name),
+		cmp.Compare(r.Class, o.Class), cmp.Compare(r.Number, o.Number))
+}
+
+// refs hands out the ListRef of one list after the other; their order numbers pasted ones of the same name and class.
+type refs map[ListRef]int
+
+func (n refs) of(r row) ListRef {
+	switch {
+	case r.catalogID != "":
+		return ListRef{CatalogID: r.catalogID}
+	case !r.pasted:
+		return ListRef{URL: r.url}
+	}
+	ref := ListRef{Name: r.name, Class: r.class}
+	n[ref]++
+	if n[ref] > 1 {
+		ref.Number = n[ref]
+	}
+	return ref
+}
+
+// Backup reads the lists, the own domains and the policies in tx. No id of the database is in it, nor does the order
+// tell of one.
+func (m *Manager) Backup(ctx context.Context, tx *sql.Tx) (Backup, error) {
+	rows, err := readRows(ctx, tx)
+	if err != nil {
+		return Backup{}, err
+	}
+	contents, err := allContents(ctx, tx)
+	if err != nil {
+		return Backup{}, err
+	}
+	domains, err := readRules(ctx, tx)
+	if err != nil {
+		return Backup{}, err
+	}
+	b := Backup{Catalogue: []CatalogueBackup{}, Own: []OwnBackup{}}
+	b.Allow, b.Block = domains[everyPolicy].both()
+
+	number, byID := refs{}, make(map[int64]ListRef, len(rows))
+	for _, r := range rows {
+		byID[r.id] = number.of(r)
+	}
+	slices.SortFunc(rows, func(x, y row) int { return byID[x.id].compare(byID[y.id]) })
+	for _, r := range rows {
+		if r.catalogID != "" {
+			b.Catalogue = append(b.Catalogue, CatalogueBackup{ID: r.catalogID, Enabled: &r.enabled})
+			continue
+		}
+		b.Own = append(b.Own, OwnBackup{
+			Name: r.name, URL: r.url, Content: contents[r.id], Class: r.class, Enabled: &r.enabled,
+		})
+	}
+
+	used, err := readUses(ctx, tx)
+	if err != nil {
+		return Backup{}, err
+	}
+	ids, err := policyIDs(ctx, tx)
+	if err != nil {
+		return Backup{}, err
+	}
+	for name, id := range ids {
+		p := PolicyBackup{Name: name, Default: id == filter.DefaultPolicy, Lists: []ListRef{}}
+		p.Allow, p.Block = domains[id].both()
+		for _, u := range used {
+			if u.policy == id {
+				p.Lists = append(p.Lists, byID[u.list])
+			}
+		}
+		slices.SortFunc(p.Lists, ListRef.compare)
+		b.Policies = append(b.Policies, p)
+	}
+	slices.SortFunc(b.Policies, func(x, y PolicyBackup) int {
+		if x.Default != y.Default {
+			if x.Default {
+				return -1
+			}
+			return 1
+		}
+		return cmp.Compare(x.Name, y.Name)
+	})
+	return b, nil
+}
+
+// allContents is the content of every pasted list, in use or not, by id.
+func allContents(ctx context.Context, tx *sql.Tx) (map[int64]string, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT id, content FROM list WHERE content IS NOT NULL`)
+	if err != nil {
+		return nil, fmt.Errorf("read pasted lists: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	out := make(map[int64]string)
+	for rows.Next() {
+		var id int64
+		var content string
+		if err := rows.Scan(&id, &content); err != nil {
+			return nil, fmt.Errorf("read pasted lists: %w", err)
+		}
+		out[id] = content
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read pasted lists: %w", err)
+	}
+	return out, nil
+}
+
+// policyIDs is the id of every policy by name.
+func policyIDs(ctx context.Context, tx *sql.Tx) (map[string]int64, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT id, name FROM policy`)
+	if err != nil {
+		return nil, fmt.Errorf("read policies: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	out := make(map[string]int64)
+	for rows.Next() {
+		var id int64
+		var name string
+		if err := rows.Scan(&id, &name); err != nil {
+			return nil, fmt.Errorf("read policies: %w", err)
+		}
+		out[name] = id
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read policies: %w", err)
+	}
+	return out, nil
+}
+
+// CheckedBackup is a Backup that can be restored, in the form it is stored in.
+type CheckedBackup struct {
+	catalogue    map[string]bool // whether it is on, by id
+	own          []ownList
+	allow, block []string
+	policies     []PolicyBackup
+}
+
+type ownList struct {
+	row
+	ref     ListRef
+	content string
+}
+
+// HasPolicy reports whether the backup has a policy of this name.
+func (c CheckedBackup) HasPolicy(name string) bool {
+	return slices.ContainsFunc(c.policies, func(p PolicyBackup) bool { return p.Name == name })
+}
+
+// CheckBackup applies the rules a new list, a rule and a policy have to follow. Its error names the entry, by its place
+// and the name it has in the file, and never quotes a URL or a content.
+func CheckBackup(b Backup) (CheckedBackup, error) {
+	if b.Catalogue == nil || b.Own == nil || b.Allow == nil || b.Block == nil || b.Policies == nil {
+		return CheckedBackup{}, fmt.Errorf("lists: %w: catalogue, own, allow, block and policies are all needed", ErrInvalid)
+	}
+	c := CheckedBackup{catalogue: make(map[string]bool, len(b.Catalogue))}
+	known := make(map[ListRef]filter.Class) // "" for the catalogue's: its class is not in the file
+	for i, l := range b.Catalogue {
+		_, twice := c.catalogue[l.ID]
+		if l.ID == "" || l.Enabled == nil || twice {
+			return c, fmt.Errorf("catalogue list %d %.80q: %w: it needs an id of its own, and enabled", i+1, l.ID, ErrInvalid)
+		}
+		c.catalogue[l.ID] = *l.Enabled
+		known[ListRef{CatalogID: l.ID}] = ""
+	}
+	number := refs{}
+	for i, l := range b.Own {
+		o, err := checkOwn(l)
+		if err == nil {
+			o.ref = number.of(o.row)
+			if _, twice := known[o.ref]; twice {
+				err = fmt.Errorf("%w: its URL is there twice", ErrInvalid)
+			}
+		}
+		if err != nil {
+			return c, fmt.Errorf("own list %d %.80q: %w", i+1, l.Name, err)
+		}
+		known[o.ref] = o.class
+		c.own = append(c.own, o)
+	}
+	var err error
+	if c.allow, err = normalize(b.Allow); err != nil {
+		return c, fmt.Errorf("allowed domains: %w", err)
+	}
+	if c.block, err = normalize(b.Block); err != nil {
+		return c, fmt.Errorf("blocked domains: %w", err)
+	}
+	if len(b.Policies) > maxPolicies {
+		return c, fmt.Errorf("policies: %w: there can be no more than %d profiles", ErrInvalid, maxPolicies)
+	}
+	defaults := 0
+	for i, p := range b.Policies {
+		q, err := checkPolicy(p, known)
+		if err == nil && c.HasPolicy(q.Name) {
+			err = fmt.Errorf("%w: its name is there twice", ErrInvalid)
+		}
+		if err != nil {
+			return c, fmt.Errorf("policy %d %.80q: %w", i+1, p.Name, err)
+		}
+		if q.Default {
+			defaults++
+		}
+		c.policies = append(c.policies, q)
+	}
+	if defaults != 1 {
+		return c, fmt.Errorf("policies: %w: exactly one is the default", ErrInvalid)
+	}
+	return c, nil
+}
+
+func checkOwn(l OwnBackup) (o ownList, err error) {
+	if l.Enabled == nil {
+		return o, fmt.Errorf("%w: enabled is missing", ErrInvalid)
+	}
+	o.row, o.content, err = checkNew(NewList{URL: l.URL, Content: l.Content, Name: l.Name, Class: l.Class})
+	o.enabled = *l.Enabled
+	return o, err
+}
+
+func checkPolicy(p PolicyBackup, known map[ListRef]filter.Class) (PolicyBackup, error) {
+	if p.Allow == nil || p.Block == nil || p.Lists == nil {
+		return p, fmt.Errorf("%w: allow, block and lists are all needed", ErrInvalid)
+	}
+	var err error
+	if p.Name, err = checkPolicyName(p.Name); err != nil {
+		return p, err
+	}
+	if p.Allow, err = normalize(p.Allow); err != nil {
+		return p, err
+	}
+	if p.Block, err = normalize(p.Block); err != nil {
+		return p, err
+	}
+	for i, ref := range p.Lists {
+		class, ok := known[ref]
+		if !ok {
+			return p, fmt.Errorf("%w: its list %d is not in the file", ErrInvalid, i+1)
+		}
+		if class == filter.Threat {
+			return p, fmt.Errorf("%w: its list %d is a threat list, which counts for every profile", ErrInvalid, i+1)
+		}
+	}
+	return p, nil
+}
+
+// Restored is what RestoreTx did, for whoever comes after it and for AfterRestore.
+type Restored struct {
+	Policies map[string]int64 // ids by name
+	Skipped  []string         // ids of catalogue lists this version does not know
+
+	removedPolicies []int64
+	removedURLs     []string
+}
+
+// RestoreTx makes the lists, the own domains and the policies what c says. What is there already keeps its id: an own
+// list by URL, a pasted one by name and class, a policy by name. Nothing in memory follows before AfterRestore.
+func (m *Manager) RestoreTx(ctx context.Context, tx *sql.Tx, c CheckedBackup) (Restored, error) {
+	var out Restored
+	ls, err := restoreLists(ctx, tx, c, &out)
+	if err == nil {
+		err = restorePolicies(ctx, tx, c.policies, &out)
+	}
+	if err == nil {
+		err = restoreUses(ctx, tx, c.policies, ls, out.Policies)
+	}
+	if err == nil {
+		err = writeRules(ctx, tx, everyPolicy, c.allow, c.block)
+	}
+	for _, p := range c.policies {
+		if err == nil {
+			err = writeRules(ctx, tx, out.Policies[p.Name], p.Allow, p.Block)
+		}
+	}
+	if err != nil {
+		return Restored{}, fmt.Errorf("restore lists: %w", err)
+	}
+	return out, nil
+}
+
+// restoring is what the file makes of the lists.
+type restoring struct {
+	ids   map[ListRef]int64 // of the file's
+	class map[int64]filter.Class
+	on    map[int64]bool // says the file
+}
+
+func restoreLists(ctx context.Context, tx *sql.Tx, c CheckedBackup, out *Restored) (restoring, error) {
+	ls := restoring{ids: map[ListRef]int64{}, class: map[int64]filter.Class{}, on: map[int64]bool{}}
+	rows, err := readRows(ctx, tx)
+	if err != nil {
+		return ls, err
+	}
+	number, have := refs{}, make(map[ListRef]row, len(rows))
+	for _, r := range rows {
+		have[number.of(r)] = r
+		if r.catalogID != "" {
+			// An own list of the file may have made it into the catalogue since.
+			have[ListRef{URL: r.url}] = r
+			ls.class[r.id] = r.class
+		}
+	}
+	for id, on := range c.catalogue {
+		ref := ListRef{CatalogID: id}
+		if r, ok := have[ref]; ok {
+			ls.ids[ref], ls.on[r.id] = r.id, on
+		} else {
+			out.Skipped = append(out.Skipped, id)
+		}
+	}
+	slices.Sort(out.Skipped)
+
+	kept := make(map[int64]bool)
+	for _, o := range c.own {
+		if r, ok := have[o.ref]; ok {
+			kept[r.id] = true
+		}
+	}
+	for _, r := range rows {
+		if r.catalogID != "" || kept[r.id] {
+			continue
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM list WHERE id = ?`, r.id); err != nil {
+			return ls, err
+		}
+		if !r.pasted {
+			out.removedURLs = append(out.removedURLs, r.url)
+		}
+	}
+	for _, o := range c.own {
+		r, ok := have[o.ref]
+		if !ok || r.catalogID == "" {
+			if r.id, err = restoreOwn(ctx, tx, o, r.id); err != nil {
+				return ls, err
+			}
+			ls.class[r.id] = o.class
+		}
+		ls.ids[o.ref] = r.id
+		ls.on[r.id] = ls.on[r.id] || o.enabled
+	}
+	return ls, nil
+}
+
+// restoreOwn writes an own list over the one with this id, or adds it when id is 0. It is not switched on yet.
+func restoreOwn(ctx context.Context, tx *sql.Tx, o ownList, id int64) (int64, error) {
+	if id == 0 {
+		o.enabled = false // or insert puts it into the default policy
+		return insert(ctx, tx, o.row, o.content)
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE list SET name = ?, class = ? WHERE id = ?`, o.name, o.class, id); err != nil {
+		return 0, err
+	}
+	if o.pasted { // unchanged it was not pasted just now
+		if _, err := tx.ExecContext(ctx, `UPDATE list SET content = ?1, rules = ?2, updated_at = ?3
+			WHERE id = ?4 AND content <> ?1`, o.content, o.rules, time.Now().UnixMilli(), id); err != nil {
+			return 0, err
+		}
+	}
+	return id, nil
+}
+
+func restorePolicies(ctx context.Context, tx *sql.Tx, ps []PolicyBackup, out *Restored) error {
+	have, err := policyIDs(ctx, tx)
+	if err != nil {
+		return err
+	}
+	out.Policies = make(map[string]int64, len(ps))
+	defaultName := ""
+	for _, p := range ps {
+		if p.Default {
+			defaultName = p.Name
+			out.Policies[p.Name] = filter.DefaultPolicy
+		} else if id, ok := have[p.Name]; ok && id != filter.DefaultPolicy {
+			out.Policies[p.Name] = id
+		}
+	}
+	for name, id := range have {
+		if id == filter.DefaultPolicy || out.Policies[name] == id {
+			continue
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM policy WHERE id = ?`, id); err != nil {
+			return err
+		}
+		out.removedPolicies = append(out.removedPolicies, id)
+	}
+	// Between the two: its new name may be that of a deleted one, its old one that of a new one.
+	if _, err := tx.ExecContext(ctx, `UPDATE policy SET name = ? WHERE id = ?`, defaultName, filter.DefaultPolicy); err != nil {
+		return err
+	}
+	for _, p := range ps {
+		if _, ok := out.Policies[p.Name]; ok {
+			continue
+		}
+		var id int64
+		if err := tx.QueryRowContext(ctx, `INSERT INTO policy (name) VALUES (?) RETURNING id`, p.Name).Scan(&id); err != nil {
+			return err
+		}
+		out.Policies[p.Name] = id
+	}
+	return nil
+}
+
+// restoreUses says which policy uses which list, and which threat lists are on. The class of a catalogue list may not
+// be the one it had when the file was written. A threat list by now is on when a policy used it. The other way round, one
+// that is on and used by none was a threat list, so it goes on in every policy.
+func restoreUses(
+	ctx context.Context, tx *sql.Tx, ps []PolicyBackup, ls restoring, policies map[string]int64,
+) error {
+	if _, err := tx.ExecContext(ctx, `DELETE FROM policy_list`); err != nil {
+		return err
+	}
+	add := func(policy, list int64) error {
+		_, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO policy_list (policy_id, list_id) VALUES (?, ?)`, policy, list)
+		return err
+	}
+	used := make(map[int64]bool)
+	for _, p := range ps {
+		for _, ref := range p.Lists {
+			id, ok := ls.ids[ref]
+			if !ok {
+				continue // of the catalogue, and skipped
+			}
+			used[id] = true
+			if ls.class[id] == filter.Threat {
+				continue
+			}
+			if err := add(policies[p.Name], id); err != nil {
+				return err
+			}
+		}
+	}
+	for id, class := range ls.class {
+		if class == filter.Threat {
+			if _, err := tx.ExecContext(ctx, `UPDATE list SET enabled = ? WHERE id = ?`, ls.on[id] || used[id], id); err != nil {
+				return err
+			}
+			continue
+		}
+		if !ls.on[id] || used[id] {
+			continue
+		}
+		for _, policy := range policies {
+			if err := add(policy, id); err != nil {
+				return err
+			}
+		}
+	}
+	return syncEnabled(ctx, tx)
+}
+
+// AfterRestore brings the filter and the policies' pauses in step once the transaction of RestoreTx is committed.
+func (m *Manager) AfterRestore(ctx context.Context, r Restored) error {
+	err := m.Reload(ctx)
+	for _, id := range r.removedPolicies { // as in RemovePolicy
+		m.opt.OnPolicyPause(id, time.Time{})
+	}
+	for _, u := range r.removedURLs { // does nothing for one the filter still uses
+		m.opt.Filter.Forget(u)
+	}
+	return err
+}

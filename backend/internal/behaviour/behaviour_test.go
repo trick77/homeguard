@@ -2492,3 +2492,29 @@ func TestShutdownWorksTheQueue(t *testing.T) {
 		r.want(1, `SELECT count(*) FROM device_domain`)
 	})
 }
+
+func TestSettings_restore(t *testing.T) {
+	inBubble(t, func(t *testing.T, r *rig) {
+		r.start()
+		r.must(r.e.SetSettings(t.Context(), Settings{Low, 9, true, true})) // in memory from now on
+		want := Settings{High, 13, false, false}
+		s, err := CheckBackup(NewBackup(want))
+		r.must(err)
+		tx, err := r.db.BeginTx(t.Context(), nil)
+		r.must(err)
+		r.must(r.e.RestoreTx(t.Context(), tx, s))
+		r.must(tx.Commit())
+		r.e.AfterRestore()
+		synctest.Wait()
+		if got, err := r.e.current(t.Context()); err != nil || got != want {
+			t.Errorf("in force = %+v, %v, want %+v", got, err, want)
+		}
+	})
+	for _, b := range []Backup{
+		{}, NewBackup(Settings{"max", 8, true, true}), NewBackup(Settings{Normal, 24, true, true}),
+	} {
+		if _, err := CheckBackup(b); !errors.Is(err, ErrInvalid) {
+			t.Errorf("%+v: error = %v, want ErrInvalid", b, err)
+		}
+	}
+}
