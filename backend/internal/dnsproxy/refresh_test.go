@@ -244,7 +244,7 @@ func TestRun_endsARefreshOnItsWay(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
-	go func() { done <- s.Run(ctx, pc, l) }()
+	go func() { done <- s.Run(ctx, Sockets{UDP: []net.PacketConn{pc}, TCP: []net.Listener{l}}) }()
 	cancel()
 	if err := waittest.Recv(t, "Run to return", done); err != nil {
 		t.Errorf("Run = %v", err)
