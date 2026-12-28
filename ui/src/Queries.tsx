@@ -279,6 +279,12 @@ export function LogTime({ ts }: { ts: string }) {
   );
 }
 
+const allowedLabels: Record<Exclude<QueryNote, "paused">, string> = {
+  "": "allowed",
+  rewritten: "rewritten",
+  safesearch: "safe search",
+};
+
 export function ResultPill({
   result,
   cached,
@@ -297,13 +303,19 @@ export function ResultPill({
               <Pill>allowed, paused</Pill>
             </span>
           ) : (
-            <Pill>{note === "rewritten" ? "rewritten" : "allowed"}</Pill>
+            <Pill>{allowedLabels[note]}</Pill>
           )}
           {cached && <span className="ml-2 text-xs text-muted">cached</span>}
         </>
       );
     case "ad_blocked":
-      return <Pill variant="muted">ad blocked</Pill>;
+      return note === "safesearch" ? (
+        <span title="Blocked by Safe Search">
+          <Pill variant="muted">ad blocked</Pill>
+        </span>
+      ) : (
+        <Pill variant="muted">ad blocked</Pill>
+      );
     case "threat_blocked":
       return (
         <Pill variant="bad" dot>

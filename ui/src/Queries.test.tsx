@@ -193,6 +193,37 @@ test("says which queries were let through or rewritten", async () => {
   expect(rewritten.queryByText("allowed")).not.toBeInTheDocument();
 });
 
+test("says what Safe Search answered and what it blocked", async () => {
+  stubBackend(() => ({
+    queries: [
+      query({ name: "search.example", note: "safesearch" }),
+      query({
+        id: 2,
+        name: "unsafe.example",
+        result: "ad_blocked",
+        note: "safesearch",
+      }),
+      query({ id: 3, name: "ads.example", result: "ad_blocked" }),
+    ],
+    next: null,
+  }));
+  render(<Queries />);
+  const row = async (name: RegExp) =>
+    within(await screen.findByRole("row", { name }));
+  const answered = await row(/ search\.example/);
+  expect(answered.getByText("safe search")).toBeInTheDocument();
+  expect(answered.queryByText("allowed")).not.toBeInTheDocument();
+  const blocked = await row(/unsafe\.example/);
+  expect(
+    within(blocked.getByTitle("Blocked by Safe Search")).getByText(
+      "ad blocked",
+    ),
+  ).toBeInTheDocument();
+  const ad = await row(/ads\.example/);
+  expect(ad.getByText("ad blocked")).toBeInTheDocument();
+  expect(ad.queryByTitle("Blocked by Safe Search")).not.toBeInTheDocument();
+});
+
 test("result, device and Enter in the search add to the request", async () => {
   const asked = stubBackend(one);
   render(<Queries />);

@@ -6,7 +6,7 @@ import {
   within,
 } from "@testing-library/react";
 
-import type { Policy } from "./api";
+import type { Policy, SafeSearch } from "./api";
 import { Profiles } from "./Profiles";
 
 const policy = (id: number, more: Partial<Policy> = {}): Policy => ({
@@ -18,6 +18,8 @@ const policy = (id: number, more: Partial<Policy> = {}): Policy => ({
   lists: [],
   pausedUntil: null,
   devices: 0,
+  safeSearch: false,
+  youtube: "",
   ...more,
 });
 
@@ -41,6 +43,12 @@ function stubBackend(policies: Policy[]) {
         return Response.json({ error: `${call} failed` }, { status: 409 });
       if (call === "GET policies")
         return Response.json({ policies: backend.policies });
+      if (call === "GET safesearch")
+        return Response.json({
+          enforced: ["Finder", "Seeker"],
+          youtube: ["video.example"],
+          blocked: ["unsafe.example", "other.example"],
+        } satisfies SafeSearch);
       if (call === "POST policies") {
         const added = policy(9, { ...body });
         backend.policies = [...backend.policies, added];
@@ -232,6 +240,9 @@ test("pauses one profile and resumes it", async () => {
   expect(await kids.findByText(/^Paused until .*\d\d:\d\d\./)).toHaveRole(
     "status",
   );
+  expect(screen.getByText(/^Paused until/)).toHaveTextContent(
+    "Nothing is blocked for its devices, threats are still reported. Safe Search stays on.",
+  );
   expect(choice[1]).not.toBeInTheDocument();
   expect(backend.sent("PUT policies/2/pause")).toEqual([{ minutes: 30 }]);
   expect(screen.getAllByText(/^Paused until/)).toHaveLength(1);
@@ -247,6 +258,80 @@ test("pauses one profile and resumes it", async () => {
     await screen.findByRole("button", { name: "Pause Kids" }),
   ).toBeInTheDocument();
   expect(screen.queryByText(/^Paused until/)).not.toBeInTheDocument();
+});
+
+test("switches Safe Search for one profile and names what it covers", async () => {
+  const backend = stubBackend([policy(1), policy(2, { name: "Kids" })]);
+  render(<Profiles />);
+  const kids = await profile("Kids");
+  expect(
+    await kids.findByText(
+      "Finder, Seeker answer with their safe mode. Other search engines are blocked while it is on (2 domains).",
+    ),
+  ).toBeInTheDocument();
+  expect(backend.sent("GET safesearch")).toHaveLength(1);
+  expect(
+    screen.getAllByText(/encrypted DNS or a VPN gets past Safe Search/),
+  ).toHaveLength(1);
+
+  const toggle = kids.getByRole("switch", { name: "Safe Search for Kids" });
+  expect(toggle).not.toBeChecked();
+  fireEvent.click(toggle);
+  await waitFor(() =>
+    expect(backend.sent("GET policies").length).toBeGreaterThanOrEqual(2),
+  );
+  await waitFor(() => expect(toggle).toBeEnabled());
+  expect(toggle).toBeChecked();
+  expect(backend.sent("PUT policies/2")).toEqual([{ safeSearch: true }]);
+  expect(
+    screen.getByRole("switch", { name: "Safe Search for Default" }),
+  ).not.toBeChecked();
+
+  backend.failing.add("PUT policies/2");
+  fireEvent.click(toggle);
+  expect(await kids.findByRole("alert")).toHaveTextContent("PUT policies/2");
+  expect(toggle).toBeChecked();
+});
+
+test("shows what is stored for Safe Search and YouTube", async () => {
+  stubBackend([policy(1, { safeSearch: true, youtube: "moderate" })]);
+  render(<Profiles />);
+  const first = await profile("Default");
+  expect(first.getByRole("switch")).toBeChecked();
+  expect(
+    first.getByRole("button", { name: "Moderate", pressed: true }),
+  ).toBeInTheDocument();
+});
+
+test("chooses the YouTube level of a profile", async () => {
+  const backend = stubBackend([policy(1), policy(2, { name: "Kids" })]);
+  render(<Profiles />);
+  const kids = await profile("Kids");
+  const levels = within(kids.getByRole("group", { name: "YouTube for Kids" }));
+  expect(
+    levels.getAllByRole("button").map((button) => button.textContent),
+  ).toEqual(["Off", "Moderate", "Strict"]);
+  expect(
+    levels.getByRole("button", { name: "Off", pressed: true }),
+  ).toBeInTheDocument();
+  fireEvent.click(levels.getByRole("button", { name: "Strict" }));
+  expect(
+    await levels.findByRole("button", { name: "Strict", pressed: true }),
+  ).toBeInTheDocument();
+  expect(backend.sent("PUT policies/2")).toEqual([{ youtube: "strict" }]);
+});
+
+test("says so when what Safe Search covers did not load", async () => {
+  const backend = stubBackend([policy(1)]);
+  backend.failing.add("GET safesearch");
+  render(<Profiles />);
+  await profile("Default");
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "GET safesearch failed",
+  );
+  expect(
+    screen.getByRole("switch", { name: "Safe Search for Default" }),
+  ).toBeEnabled();
 });
 
 test("says so when a pause was refused", async () => {

@@ -1055,7 +1055,15 @@ function CheckName({ policies }: { policies: Policy[] }) {
 
 /** With several profiles, a list that another one uses may have the name. */
 function verdict(
-  { domain, blocked, rule, source, rewrite, rewriteTarget }: DomainLookup,
+  {
+    domain,
+    blocked,
+    rule,
+    source,
+    rewrite,
+    rewriteTarget,
+    safeSearch,
+  }: DomainLookup,
   ofProfile: boolean,
 ): string {
   // The backend calls the owner's own rules "block".
@@ -1068,6 +1076,10 @@ function verdict(
       : `${rewritten}, which is not blocked.`;
   }
   if (blocked) return `${domain} is blocked by ${by(source)} (rule ${rule})`;
+  if (safeSearch)
+    return safeSearch.action === "redirect"
+      ? `${domain} is answered with ${safeSearch.provider}'s Safe Search address (${safeSearch.target}).`
+      : `${domain} is blocked by Safe Search: this search engine has no safe mode that can be enforced.`;
   if (!rule)
     return `${domain} is not on any list${ofProfile ? " this profile uses" : ""}.`;
   // An exception of a list; "allow" are the owner's own.

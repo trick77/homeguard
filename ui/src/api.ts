@@ -3,9 +3,10 @@ export type Result = "allowed" | "ad_blocked" | "threat_blocked";
 export type ListClass = "ads" | "threat" | "allow";
 /**
  * Why a query got another answer than usual. paused: a list would have blocked
- * it. rewritten: the owner's own answer.
+ * it. rewritten: the owner's own answer. safesearch: answered with the safe
+ * address of a search engine, or blocked as one that has none.
  */
-export type QueryNote = "" | "paused" | "rewritten";
+export type QueryNote = "" | "paused" | "rewritten" | "safesearch";
 
 export interface AuthState {
   /** A password exists. */
@@ -592,6 +593,22 @@ export interface Policy extends Rules {
   pausedUntil: string | null;
   /** How many are in it. */
   devices: number;
+  safeSearch: boolean;
+  /** Independent of safeSearch. */
+  youtube: YouTubeLevel;
+}
+
+/** YouTube's Restricted Mode; "" is off. */
+export type YouTubeLevel = "" | "moderate" | "strict";
+
+/** What Safe Search covers, the same for every policy. */
+export interface SafeSearch {
+  /** Names of the search engines that answer with their safe mode. */
+  enforced: string[];
+  /** The domains the YouTube level counts for. */
+  youtube: string[];
+  /** Domains of search engines without a safe mode that can be enforced. */
+  blocked: string[];
 }
 
 export interface Channel {
@@ -622,6 +639,12 @@ export interface DomainLookup {
     DomainLookup,
     "blocked" | "rule" | "source" | "class"
   > | null;
+  /** Counts after a rewrite and a block; provider and target are "" for block. */
+  safeSearch: {
+    action: "redirect" | "block";
+    provider: string;
+    target: string;
+  } | null;
 }
 
 /** What the owner has to know after a restore; all empty when it took everything. */
@@ -871,6 +894,15 @@ export const renamePolicy = (id: number, name: string) =>
 
 export const setPolicyRules = (id: number, { allow, block }: Rules) =>
   request<void>(`policies/${id}`, { method: "PUT", body: { allow, block } });
+
+export const setPolicySafeSearch = (id: number, safeSearch: boolean) =>
+  request<void>(`policies/${id}`, { method: "PUT", body: { safeSearch } });
+
+export const setPolicyYouTube = (id: number, youtube: YouTubeLevel) =>
+  request<void>(`policies/${id}`, { method: "PUT", body: { youtube } });
+
+export const getSafeSearch = (signal?: AbortSignal) =>
+  request<SafeSearch>("safesearch", { signal });
 
 /** Its devices go to the default one, which itself stays (ApiError 409). */
 export const deletePolicy = (id: number) =>

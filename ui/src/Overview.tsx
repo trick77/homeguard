@@ -119,7 +119,7 @@ function headline(data: OverviewData): {
     case "paused":
       return {
         title: "Blocking is paused.",
-        sub: "Every name is answered. Detection goes on and threats are still reported.",
+        sub: "Nothing is blocked. Detection goes on and threats are still reported. Safe Search stays on.",
         state: "warn",
       };
     case "degraded":

@@ -236,7 +236,7 @@ test("a pause is neither calm nor limited, and shows at once", async () => {
   expect(container.querySelector("h1 .dot")).toHaveClass("warn");
   expect(
     screen.getByText(
-      "Every name is answered. Detection goes on and threats are still reported.",
+      "Nothing is blocked. Detection goes on and threats are still reported. Safe Search stays on.",
     ),
   ).toBeInTheDocument();
   for (const text of ["Blocking: paused", limited])
