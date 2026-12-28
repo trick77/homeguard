@@ -95,23 +95,64 @@ func TestAnswer_negative(t *testing.T) {
 	wantNegative(t, Answer(w, query(".", dns.TypeNS)), dns.RcodeNameError, ".")
 }
 
+func TestAnswer_local(t *testing.T) {
+	w := newWorld(t)
+	if w.Sensor().V6.IsValid() || !w.Laptop().V6.IsValid() || !w.Guest.V6.IsValid() {
+		t.Fatal("want a sensor without IPv6, a laptop and a guest with it")
+	}
+	for _, d := range []*world.Device{w.Laptop(), w.Sensor(), w.Guest} {
+		name := d.Name + ".lan"
+		for _, asked := range []string{name, strings.ToUpper(name)} {
+			if got := address(t, Answer(w, query(asked, dns.TypeA))); got != d.V4 {
+				t.Errorf("A %s = %s, want %s", asked, got, d.V4)
+			}
+			m := Answer(w, query(asked, dns.TypeAAAA))
+			if !d.V6.IsValid() {
+				wantNegative(t, m, dns.RcodeSuccess, "lan.")
+			} else if got := address(t, m); got != d.V6 {
+				t.Errorf("AAAA %s = %s, want %s", asked, got, d.V6)
+			}
+		}
+		for _, qtype := range []uint16{dns.TypeHTTPS, dns.TypeTXT, dns.TypePTR} {
+			wantNegative(t, Answer(w, query(name, qtype)), dns.RcodeSuccess, "lan.")
+		}
+	}
+	for _, name := range []string{"lan", "wpad.lan", "_dns-sd._udp.lan", "nobody.lan", "www." + w.Laptop().Name + ".lan"} {
+		for _, qtype := range []uint16{dns.TypeA, dns.TypeAAAA, dns.TypePTR} {
+			wantNegative(t, Answer(w, query(name, qtype)), dns.RcodeNameError, "lan.")
+		}
+	}
+}
+
+// reverse returns the PTR name of addr.
+func reverse(t *testing.T, addr netip.Addr) string {
+	t.Helper()
+	name, err := dns.ReverseAddr(addr.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return name
+}
+
 func TestAnswer_reverse(t *testing.T) {
 	w := newWorld(t)
-	for _, d := range []*world.Device{w.Sensor(), w.V6} {
-		reverse, err := dns.ReverseAddr(d.Addr.String())
-		if err != nil {
-			t.Fatal(err)
-		}
-		m := Answer(w, query(reverse, dns.TypePTR))
+	for _, d := range []*world.Device{w.Laptop(), w.Sensor(), w.Guest} {
+		m := Answer(w, query(reverse(t, d.V4), dns.TypePTR))
 		if m.Rcode != dns.RcodeSuccess || len(m.Answer) != 1 {
-			t.Fatalf("%s: want one record, got %v", d.Addr, m)
+			t.Fatalf("%s: want one record, got %v", d.V4, m)
 		}
 		ptr, ok := m.Answer[0].(*dns.PTR)
 		if !ok || ptr.Ptr != d.Name+".lan." || ptr.Hdr.Ttl != 60 {
-			t.Errorf("%s: %v, want %s.lan.", d.Addr, m.Answer[0], d.Name)
+			t.Errorf("%s: %v, want %s.lan.", d.V4, m.Answer[0], d.Name)
 		}
 	}
+	apple := slices.IndexFunc(w.Devices, func(d *world.Device) bool { return d.Apple })
+	if apple < 0 {
+		t.Fatal("no device has temporary addresses")
+	}
 	for _, name := range []string{
+		reverse(t, w.Devices[apple].V6), // a router knows no IPv6 address
+		reverse(t, w.Devices[apple].Temp(0)),
 		"1.2.0.192.in-addr.arpa", // no device
 		"2." + strings.Repeat("0.", 31) + "ip6.arpa",
 		"0.127.in-addr.arpa", // no whole address
