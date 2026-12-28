@@ -55,7 +55,7 @@ func TestTakeCounters_upstreams(t *testing.T) {
 		check("the second stands in",
 			UpstreamCounters{"one", 1, 1, map[int]uint64{}}, UpstreamCounters{"two", 1, 0, map[int]uint64{30: 1}})
 
-		one.fn = func(q *dns.Msg) (*dns.Msg, error) { return new(dns.Msg).SetReply(query("other.example.")), nil }
+		one.fn = func(_ *dns.Msg) (*dns.Msg, error) { return new(dns.Msg).SetReply(query("other.example.")), nil }
 		ask(s, query("a.example."))
 		check("an answer to another question is a failure",
 			UpstreamCounters{"one", 1, 1, map[int]uint64{}}, UpstreamCounters{"two", 1, 0, map[int]uint64{30: 1}})
