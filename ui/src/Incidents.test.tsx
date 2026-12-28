@@ -303,6 +303,24 @@ test("an opened incident looks its public addresses up, once and in batches", as
   expect(backend.lookedUp).toHaveLength(2);
 });
 
+test("an incident opened without a public address looks no later one up", async () => {
+  const backend = stubBackend([incident()]);
+  backend.keySet = true;
+  backend.lookups = [lookup("192.168.1.7", false)];
+  render(<Incidents />);
+  await press("Details");
+  await screen.findByText("192.168.1.7");
+  backend.lookups = [lookup("198.18.0.1"), ...backend.lookups];
+  await press("Mute device (24 h)");
+  // A button: the key is known, so it could have been looked up by now.
+  const button = await screen.findByRole("button", { name: "198.18.0.1" });
+  expect(button).toBeEnabled();
+  expect(backend.lookedUp).toEqual([]);
+  fireEvent.click(button);
+  await screen.findByText("AS64500 Owner of 198.18.0.1, CH");
+  expect(backend.lookedUp).toEqual([["198.18.0.1"]]);
+});
+
 test("an unfolded answer stays with its lookup when new ones come", async () => {
   const backend = stubBackend([incident()]);
   backend.keySet = true;

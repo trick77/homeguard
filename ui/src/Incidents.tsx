@@ -253,11 +253,12 @@ function useLookupOnce(
 ) {
   const sent = useRef(false);
   const send = useEffectEvent((lookups: IncidentDetail["lookups"]) => {
+    if (sent.current) return;
+    // Without a public address too, or a later one would be looked up.
+    sent.current = true;
     const addresses = [
       ...new Set(lookups.filter((l) => l.answerPublic).map((l) => l.answerIp)),
     ];
-    if (sent.current || addresses.length === 0) return;
-    sent.current = true;
     for (let i = 0; i < addresses.length; i += maxLookupAddresses)
       void lookUp(addresses.slice(i, i + maxLookupAddresses), true);
   });
@@ -347,7 +348,9 @@ function Detail({ id, onChanged }: { id: number; onChanged: () => void }) {
             </div>
           ) : (
             <Block title="Lookups">
-              <Lookups lookups={data.lookups} details={details} />
+              <div className="lookups">
+                <Lookups lookups={data.lookups} details={details} />
+              </div>
             </Block>
           )}
         </div>

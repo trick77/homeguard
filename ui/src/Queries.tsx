@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useId, useState } from "react";
+import { useEffect, useId, useState } from "react";
 
 import {
   type AddressInfo,
@@ -421,10 +421,12 @@ export function Answer({
   const open = info !== undefined && expanded;
   return (
     <>
-      <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
+      {/* On the baseline of the row, as a plain address is; a flex button sits
+          there with its first line when the address wraps. */}
+      <span>
         <button
           type="button"
-          className="mono name text-left underline decoration-dotted underline-offset-3 hover:text-ink disabled:opacity-60"
+          className="mono name mr-2 inline-flex text-left underline decoration-dotted underline-offset-3 hover:text-ink disabled:opacity-60"
           title={info ? undefined : "Look up this address"}
           aria-expanded={info && open}
           aria-controls={open ? id : undefined}
@@ -480,35 +482,41 @@ function AddressPill({ info: { threat, reputation } }: { info: AddressInfo }) {
 }
 
 function AddressFields({ info }: { info: AddressInfo }) {
-  const fields: [label: string, value: string | number | false][] = [
-    ["Hostname", info.hostname],
-    ["AS", info.asn && `AS${info.asn}`],
-    ["Organization", info.organization],
-    ["Country", info.asCountry],
-    ["Category", info.category],
-    ["Network role", info.networkRole],
-    ["Prefix", info.prefix],
-    ["Prefix country", info.prefixCountry],
-    ["Address class", info.ipClass],
+  // Text only, "" is left out: a number 0 would be rendered.
+  const threat: [label: string, value: string][] = [
     ["Threat", info.threat],
-    ["Threat feeds", info.feedCount],
-    ["Network reputation", info.reputation],
-    [
-      "Flagged in network",
-      info.flaggedPercent > 0 && formatPercent(info.flaggedPercent, 100),
-    ],
+    ["Threat feeds", info.feedCount > 0 ? String(info.feedCount) : ""],
   ];
+  const fields: typeof threat = info.routed
+    ? [
+        ["Hostname", info.hostname],
+        ["AS", info.asn > 0 ? `AS${info.asn}` : ""],
+        ["Organization", info.organization],
+        ["Country", info.asCountry],
+        ["Category", info.category],
+        ["Network role", info.networkRole],
+        ["Prefix", info.prefix],
+        ["Prefix country", info.prefixCountry],
+        ["Address class", info.ipClass],
+        ...threat,
+        ["Network reputation", info.reputation],
+        [
+          "Flagged in network",
+          info.reputation && formatPercent(info.flaggedPercent, 100),
+        ],
+      ]
+    : threat;
   return (
-    <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-0.5 text-xs">
-      {fields.map(
-        ([label, value]) =>
-          value && (
-            <Fragment key={label}>
-              <dt className="text-muted">{label}</dt>
-              <dd className="name">{value}</dd>
-            </Fragment>
-          ),
-      )}
+    // Without room for both, each value wraps below its label.
+    <dl className="grid w-full gap-y-0.5 text-xs">
+      {fields
+        .filter(([, value]) => value)
+        .map(([label, value]) => (
+          <div key={label} className="flex flex-wrap gap-x-3">
+            <dt className="w-30 text-muted">{label}</dt>
+            <dd className="name min-w-24 flex-1">{value}</dd>
+          </div>
+        ))}
     </dl>
   );
 }
