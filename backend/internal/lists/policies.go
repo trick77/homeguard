@@ -32,16 +32,6 @@ var (
 	ErrDefaultPolicy = errors.New("the default profile cannot be removed")
 )
 
-// Policy is what is blocked for the devices in it, besides the threat lists, which count for all.
-type Policy struct {
-	ID           int64
-	Name         string
-	Allow, Block []string  // its own domains, sorted, never nil
-	Lists        []int64   // the ads and allow lists it uses, never nil
-	PausedUntil  time.Time // zero: not paused, also when it has passed
-	Devices      int
-}
-
 // Policies returns the default policy, then the others by name.
 func (m *Manager) Policies(ctx context.Context) ([]Policy, error) {
 	out, err := m.readPolicies(ctx)
@@ -92,9 +82,6 @@ func (m *Manager) readPolicies(ctx context.Context) ([]Policy, error) {
 	}
 	return out, rows.Err()
 }
-
-// use is one row of policy_list.
-type use struct{ policy, list int64 }
 
 func readUses(ctx context.Context, db querier) ([]use, error) {
 	rows, err := db.QueryContext(ctx, `SELECT policy_id, list_id FROM policy_list ORDER BY policy_id, list_id`)

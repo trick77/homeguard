@@ -312,6 +312,7 @@ Go types:
 
 - `httpapi.pausedPolicy` (internal/httpapi): pausedPolicy is a policy whose own pause is running.
 - `httpapi.policyBody` (internal/httpapi): policyBody is a policy as the API lists it.
+- `lists.Policy` (internal/lists): Policy is what is blocked for the devices in it, besides the threat lists, which count for all.
 
 | Column | Type | Null | Default | PK |
 | --- | --- | --- | --- | --- |
@@ -324,6 +325,10 @@ Indexes:
 - `sqlite_autoindex_policy_1` (`name`) unique
 
 ## policy_list
+
+Go types:
+
+- `lists.use` (internal/lists): use is a list that a policy uses.
 
 | Column | Type | Null | Default | PK |
 | --- | --- | --- | --- | --- |
