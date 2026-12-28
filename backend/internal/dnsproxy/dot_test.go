@@ -7,6 +7,7 @@ import (
 	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
+	"errors"
 	"math/big"
 	"net"
 	"net/http"
@@ -178,7 +179,7 @@ func TestIdleConns(t *testing.T) {
 			// A deadline in the past: an open pipe times out, a closed one ends.
 			_ = ends[n].SetReadDeadline(time.Now())
 			_, err := ends[n].Read(make([]byte, 1))
-			ne, ok := err.(net.Error)
+			ne, ok := errors.AsType[net.Error](err)
 			return !ok || !ne.Timeout()
 		}
 		for _, c := range conns {
