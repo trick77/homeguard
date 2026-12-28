@@ -17,6 +17,7 @@ import {
   type Pause,
   pauseBlocking,
   type PauseMinutes,
+  pauses,
   resumeBlocking,
   setOnUnauthorized,
   signOut,
@@ -26,6 +27,7 @@ import { formatUntil } from "./format";
 import { Incidents } from "./Incidents";
 import { Lists } from "./Lists";
 import { Overview } from "./Overview";
+import { Profiles } from "./Profiles";
 import { Queries } from "./Queries";
 import { Link, type Path, paths, usePath } from "./router";
 import { Settings } from "./Settings";
@@ -53,6 +55,7 @@ const views: Record<Path, { title: string; View: ComponentType }> = {
   "/queries": { title: "Queries", View: Queries },
   "/statistics": { title: "Statistics", View: Statistics },
   "/devices": { title: "Devices", View: Devices },
+  "/profiles": { title: "Profiles", View: Profiles },
   "/lists": { title: "Lists", View: Lists },
   "/settings": { title: "Settings", View: Settings },
 };
@@ -167,13 +170,6 @@ function TopBar({ onSignedOut }: { onSignedOut: () => void }) {
     </>
   );
 }
-
-const pauses: { minutes: PauseMinutes; label: string }[] = [
-  { minutes: 5, label: "5 minutes" },
-  { minutes: 30, label: "30 minutes" },
-  { minutes: 60, label: "1 hour" },
-  { minutes: 1440, label: "24 hours" },
-];
 
 interface PauseState {
   /** undefined: not known yet; null: not paused. */

@@ -75,6 +75,7 @@ const summary: NonNullable<OverviewData["summary"]> = {
 const calm: OverviewData = {
   state: "calm",
   pausedUntil: null,
+  pausedPolicies: [],
   checks: [
     { id: "blocking", state: "ok", text: "Blocking: on" },
     { id: "names", state: "ok", text: "Names: no lookup of a known threat" },
@@ -138,6 +139,28 @@ afterEach(() => {
 
 const headline = (name: string) =>
   screen.findByRole("heading", { level: 1, name });
+
+test("names each profile that is paused, and only then", async () => {
+  const soon = new Date(Date.now() + 5 * 60_000);
+  const { unmount } = show({
+    pausedPolicies: [
+      { id: 2, name: "Kids", pausedUntil: soon.toISOString() },
+      { id: 3, name: "Guests", pausedUntil: "2020-03-04T12:00:00Z" },
+    ],
+  });
+  await headline("No anomalies detected.");
+  const [kids, guests] = [...screen.getByRole("status").children];
+  expect(kids).toHaveTextContent(
+    /^Profile Kids is paused until (\d+ \w+ )?\d\d:\d\d\.$/,
+  );
+  expect(guests).toHaveTextContent(
+    /^Profile Guests is paused until 4 Mar 2020 \d\d:\d\d\.$/,
+  );
+  unmount();
+  show();
+  await headline("No anomalies detected.");
+  expect(screen.queryByText(/is paused until/)).not.toBeInTheDocument();
+});
 
 test("calm", async () => {
   const { container } = show();

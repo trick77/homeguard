@@ -1,6 +1,14 @@
-import { useState } from "react";
+import { type ReactNode, useState } from "react";
 
-import { type Device, errorMessage, getDevices, muteDevice } from "./api";
+import {
+  type Device,
+  errorMessage,
+  getDevices,
+  getPolicies,
+  muteDevice,
+  type Policy,
+  setDevicePolicy,
+} from "./api";
 import {
   counted,
   deviceLabel,
@@ -18,6 +26,7 @@ import {
   PageHead,
   Panel,
   Pill,
+  stamped,
   usePoll,
 } from "./ui";
 
@@ -25,23 +34,32 @@ const maxAddresses = 3;
 const learningDays = 7;
 
 export function Devices() {
-  const { data: devices, error, reload } = usePoll(getDevices, 15_000);
+  const { data, error, reload } = usePoll(
+    (signal) => stamped(Promise.all([getDevices(signal), getPolicies(signal)])),
+    15_000,
+  );
+  const [devices, policies = []] = data?.value ?? [];
   const [problem, setProblem] = useState<string>();
   const [busy, setBusy] = useState(false);
 
-  async function mute(id: number, hours: number) {
+  /** Resolves to whether it went through. */
+  async function change(send: () => Promise<void>): Promise<boolean> {
     setBusy(true);
+    let done = true;
     try {
-      await muteDevice(id, hours);
+      await send();
       setProblem(undefined);
     } catch (cause) {
       setProblem(errorMessage(cause));
+      done = false;
     }
     setBusy(false);
     reload();
+    return done;
   }
 
   const shown = problem ?? (error && errorMessage(error));
+  const choice = policies.length > 1;
   return (
     <>
       {shown && <ErrorBox>{shown}</ErrorBox>}
@@ -62,7 +80,9 @@ export function Devices() {
               </Empty>
             ) : (
               <div className="table-scroll">
-                <table className="t cards devices min-[820px]:min-w-[1240px]">
+                <table
+                  className={`t cards devices ${choice ? "min-[820px]:min-w-[1390px]" : "min-[820px]:min-w-[1240px]"}`}
+                >
                   <thead>
                     <tr>
                       <th>Device</th>
@@ -75,6 +95,7 @@ export function Devices() {
                       <th>Behaviour</th>
                       <th>Open incidents</th>
                       <th>Notifications</th>
+                      {choice && <th>Profile</th>}
                     </tr>
                   </thead>
                   <tbody>
@@ -83,8 +104,20 @@ export function Devices() {
                         key={device.id}
                         device={device}
                         busy={busy}
-                        onMute={(hours) => void mute(device.id, hours)}
-                      />
+                        onMute={(hours) =>
+                          void change(() => muteDevice(device.id, hours))
+                        }
+                      >
+                        {choice && (
+                          <ProfileChoice
+                            device={device}
+                            policies={policies}
+                            at={data!.at}
+                            busy={busy}
+                            change={change}
+                          />
+                        )}
+                      </DeviceRow>
                     ))}
                   </tbody>
                 </table>
@@ -127,14 +160,68 @@ function Behaviour({
   return <span className="text-muted">watching</span>;
 }
 
+/** The cell that shows a device's profile and changes it at once. */
+function ProfileChoice({
+  device,
+  policies,
+  at,
+  busy,
+  change,
+}: {
+  device: Device;
+  policies: Policy[];
+  /** Of the answer the device comes from. */
+  at: number;
+  busy: boolean;
+  /** Resolves to whether it went through. */
+  change: (send: () => Promise<void>) => Promise<boolean>;
+}) {
+  // As useSwitch: an answer asked for before the call was through still names
+  // the old one.
+  const [sent, setSent] = useState<{ policy: number; doneAt: number }>();
+
+  async function choose(policy: number) {
+    setSent({ policy, doneAt: Infinity });
+    const done = await change(async () => {
+      await setDevicePolicy(device.id, policy);
+      // Only for the clock's time, ahead of the reload that follows.
+      const { at: doneAt } = await stamped(Promise.resolve());
+      setSent({ policy, doneAt });
+    });
+    if (!done) setSent(undefined);
+  }
+
+  return (
+    // A card has no area for it: a line of its own, after the others.
+    <td className="[grid-column:1/-1]" data-label="Profile">
+      <select
+        className="field min-[820px]:w-[160px]"
+        aria-label={`Profile of ${deviceLabel(device.name, device.addresses[0])}`}
+        disabled={busy}
+        value={sent && at < sent.doneAt ? sent.policy : device.policy}
+        onChange={(event) => void choose(Number(event.target.value))}
+      >
+        {policies.map(({ id, name }) => (
+          <option key={id} value={id}>
+            {name}
+          </option>
+        ))}
+      </select>
+    </td>
+  );
+}
+
 function DeviceRow({
   device,
   busy,
   onMute,
+  children,
 }: {
   device: Device;
   busy: boolean;
   onMute: (hours: number) => void;
+  /** More cells at the end. */
+  children?: ReactNode;
 }) {
   const name = deviceLabel(device.name, device.addresses[0]);
   const more = device.addresses.slice(maxAddresses);
@@ -222,6 +309,7 @@ function DeviceRow({
           </small>
         )}
       </td>
+      {children}
     </tr>
   );
 }

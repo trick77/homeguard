@@ -1,0 +1,284 @@
+import {
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
+
+import type { Policy } from "./api";
+import { Profiles } from "./Profiles";
+
+const policy = (id: number, more: Partial<Policy> = {}): Policy => ({
+  id,
+  name: id === 1 ? "Default" : `Profile ${id}`,
+  default: id === 1,
+  allow: [],
+  block: [],
+  lists: [],
+  pausedUntil: null,
+  devices: 0,
+  ...more,
+});
+
+function stubBackend(policies: Policy[]) {
+  const backend = {
+    policies,
+    /** Calls that answer with an error. */
+    failing: new Set<string>(),
+    calls: [] as { call: string; body: unknown }[],
+    sent: (call: string) =>
+      backend.calls.filter((c) => c.call === call).map((c) => c.body),
+  };
+  const none = () => new Response(null, { status: 204 });
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (path: string, init: RequestInit) => {
+      const call = `${init.method} ${path.replace("/api/v1/", "")}`;
+      const body = init.body && JSON.parse(init.body as string);
+      backend.calls.push({ call, body });
+      if (backend.failing.has(call))
+        return Response.json({ error: `${call} failed` }, { status: 409 });
+      if (call === "GET policies")
+        return Response.json({ policies: backend.policies });
+      if (call === "POST policies") {
+        const added = policy(9, { ...body });
+        backend.policies = [...backend.policies, added];
+        return Response.json(added, { status: 201 });
+      }
+      const [, method, of, pause] =
+        /^(\w+) policies\/(\d+)(\/pause)?$/.exec(call) ?? [];
+      if (!of) throw new Error(`unexpected ${call}`);
+      const change = (part: Partial<Policy>) => {
+        backend.policies = backend.policies.map((p) =>
+          p.id === Number(of) ? { ...p, ...part } : p,
+        );
+      };
+      if (pause) {
+        const pausedUntil =
+          method === "PUT"
+            ? new Date(Date.now() + body.minutes * 60_000).toISOString()
+            : null;
+        change({ pausedUntil });
+        return Response.json({ pausedUntil });
+      }
+      if (method === "DELETE")
+        backend.policies = backend.policies.filter((p) => p.id !== Number(of));
+      else change(body);
+      return none();
+    }),
+  );
+  return backend;
+}
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
+const type = (field: HTMLElement, value: string) =>
+  fireEvent.change(field, { target: { value } });
+const press = (name: string) =>
+  fireEvent.click(screen.getByRole("button", { name }));
+/** The section of a profile, once it is there. */
+const profile = async (name: string) =>
+  within(await screen.findByRole("region", { name }));
+
+test("lists the profiles, marks the default one and names the limits", async () => {
+  stubBackend([
+    policy(1, { devices: 1, allow: ["shop.example"] }),
+    policy(2, { name: "Kids", devices: 3, block: ["games.example"] }),
+  ]);
+  render(<Profiles />);
+  expect(screen.getByText("Loading …")).toBeInTheDocument();
+  const first = await profile("Default");
+  expect(screen.getByText("2 profiles.")).toBeInTheDocument();
+  expect(first.getByText("Default", { selector: ".pill" })).toBeInTheDocument();
+  expect(first.getByText("1 device")).toBeInTheDocument();
+  expect(first.getByText("shop.example")).toBeInTheDocument();
+  const kids = await profile("Kids");
+  expect(
+    kids.queryByText("Default", { selector: ".pill" }),
+  ).not.toBeInTheDocument();
+  expect(kids.getByText("3 devices")).toBeInTheDocument();
+  expect(kids.getByText("games.example")).toBeInTheDocument();
+  expect(
+    kids.getByText(/count for this profile only and win over/),
+  ).toBeInTheDocument();
+  expect(screen.getByText(/Threat lists apply to every/)).toBeInTheDocument();
+  expect(
+    screen.getByText(/make the default profile the strict one/),
+  ).toBeInTheDocument();
+});
+
+test("adds a profile", async () => {
+  const backend = stubBackend([policy(1)]);
+  render(<Profiles />);
+  const add = await profile("Add profile");
+  const name = add.getByLabelText("Name");
+  press("Add profile");
+  expect(add.getByRole("alert")).toHaveTextContent("Enter a name.");
+  expect(backend.sent("POST policies")).toEqual([]);
+
+  type(name, " Kids ");
+  backend.failing.add("POST policies");
+  press("Add profile");
+  await waitFor(() =>
+    expect(add.getByRole("alert")).toHaveTextContent("POST policies failed"),
+  );
+  expect(name).toHaveValue(" Kids ");
+  backend.failing.clear();
+  press("Add profile");
+  await profile("Kids");
+  expect(name).toHaveValue("");
+  expect(backend.sent("POST policies")).toEqual(
+    Array(2).fill({ name: "Kids" }),
+  );
+});
+
+test("renames a profile, the default one too", async () => {
+  const backend = stubBackend([policy(1)]);
+  render(<Profiles />);
+  await profile("Default");
+  // Unchanged: nothing to send.
+  press("Rename Default");
+  const field = () => screen.getByLabelText("New name");
+  expect(field()).toHaveValue("Default");
+  expect(field()).toHaveFocus();
+  press("Save");
+  expect(screen.queryByLabelText("New name")).not.toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Rename Default" })).toHaveFocus();
+  expect(backend.sent("PUT policies/1")).toEqual([]);
+
+  press("Rename Default");
+  type(field(), " ");
+  press("Save");
+  expect(screen.getByRole("alert")).toHaveTextContent("Enter a name.");
+  type(field(), " Strict ");
+  backend.failing.add("PUT policies/1");
+  press("Save");
+  await waitFor(() =>
+    expect(screen.getByRole("alert")).toHaveTextContent("PUT policies/1"),
+  );
+  backend.failing.clear();
+  press("Save");
+  const strict = await profile("Strict");
+  expect(
+    strict.getByText("Default", { selector: ".pill" }),
+  ).toBeInTheDocument();
+  expect(backend.sent("PUT policies/1")).toEqual(
+    Array(2).fill({ name: "Strict" }),
+  );
+});
+
+test("own domains are sent in full, on one list only, and build on what is stored", async () => {
+  const backend = stubBackend([
+    policy(1),
+    policy(2, { name: "Kids", allow: ["a.example"], block: ["b.example"] }),
+  ]);
+  render(<Profiles />);
+  const kids = await profile("Kids");
+  // Written elsewhere since.
+  backend.policies = backend.policies.map((p) =>
+    p.id === 2 ? { ...p, block: ["b.example", "elsewhere.example"] } : p,
+  );
+  const [allow] = kids.getAllByLabelText("Domain");
+  type(allow!, " B.Example ");
+  fireEvent.click(kids.getByRole("button", { name: "Allow domain" }));
+  await waitFor(() => expect(allow).toHaveValue(""));
+  expect(await kids.findByText("elsewhere.example")).toBeInTheDocument();
+  expect(backend.sent("PUT policies/2")).toEqual([
+    { allow: ["a.example", "b.example"], block: ["elsewhere.example"] },
+  ]);
+
+  fireEvent.click(kids.getByRole("button", { name: "Remove a.example" }));
+  await waitFor(() =>
+    expect(kids.queryByText("a.example")).not.toBeInTheDocument(),
+  );
+  expect(backend.sent("PUT policies/2")[1]).toEqual({
+    allow: ["b.example"],
+    block: ["elsewhere.example"],
+  });
+  expect(backend.sent("PUT policies/1")).toEqual([]);
+});
+
+test("a domain for a profile that is gone says so", async () => {
+  const backend = stubBackend([policy(1), policy(2, { name: "Kids" })]);
+  render(<Profiles />);
+  const kids = await profile("Kids");
+  backend.policies = [policy(1)];
+  type(kids.getAllByLabelText("Domain")[0]!, "shop.example");
+  fireEvent.click(kids.getByRole("button", { name: "Allow domain" }));
+  expect(await kids.findByRole("alert")).toHaveTextContent(
+    "This profile no longer exists.",
+  );
+  expect(backend.sent("PUT policies/2")).toEqual([]);
+});
+
+test("pauses one profile and resumes it", async () => {
+  const backend = stubBackend([policy(1), policy(2, { name: "Kids" })]);
+  render(<Profiles />);
+  const kids = await profile("Kids");
+  press("Pause Kids");
+  const choice = within(
+    screen.getByRole("group", { name: "Pause Kids for" }),
+  ).getAllByRole("button");
+  expect(choice.map((button) => button.textContent)).toEqual([
+    "5 minutes",
+    "30 minutes",
+    "1 hour",
+    "24 hours",
+  ]);
+  fireEvent.click(choice[1]!);
+  expect(await kids.findByText(/^Paused until .*\d\d:\d\d\./)).toHaveRole(
+    "status",
+  );
+  expect(choice[1]).not.toBeInTheDocument();
+  expect(backend.sent("PUT policies/2/pause")).toEqual([{ minutes: 30 }]);
+  expect(screen.getAllByText(/^Paused until/)).toHaveLength(1);
+  // The button that was pressed is gone.
+  const resume = screen.getByRole("button", { name: "Resume Kids" });
+  expect(resume).toHaveFocus();
+
+  await waitFor(() => {
+    fireEvent.click(resume);
+    expect(backend.sent("DELETE policies/2/pause")).toHaveLength(1);
+  });
+  expect(
+    await screen.findByRole("button", { name: "Pause Kids" }),
+  ).toBeInTheDocument();
+  expect(screen.queryByText(/^Paused until/)).not.toBeInTheDocument();
+});
+
+test("says so when a pause was refused", async () => {
+  const backend = stubBackend([policy(1)]);
+  backend.failing.add("PUT policies/1/pause");
+  render(<Profiles />);
+  await profile("Default");
+  press("Pause Default");
+  press("5 minutes");
+  expect(await screen.findByRole("alert")).toHaveTextContent("pause failed");
+  expect(screen.queryByText(/^Paused until/)).not.toBeInTheDocument();
+});
+
+test("removes a profile after asking, never the default one", async () => {
+  const backend = stubBackend([policy(1), policy(2, { name: "Kids" })]);
+  render(<Profiles />);
+  await profile("Kids");
+  expect(
+    screen.queryByRole("button", { name: "Remove Default" }),
+  ).not.toBeInTheDocument();
+  press("Remove Kids");
+  expect(
+    screen.getByText(/Its devices go back to the default profile/),
+  ).toBeInTheDocument();
+  press("No");
+  expect(backend.sent("DELETE policies/2")).toEqual([]);
+  press("Remove Kids");
+  press("Yes");
+  await waitFor(() =>
+    expect(
+      screen.queryByRole("region", { name: "Kids" }),
+    ).not.toBeInTheDocument(),
+  );
+  expect(backend.sent("DELETE policies/2")).toHaveLength(1);
+});

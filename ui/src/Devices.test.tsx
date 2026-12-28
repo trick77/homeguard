@@ -1,6 +1,12 @@
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import {
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 
-import type { Device } from "./api";
+import type { Device, Policy } from "./api";
 import { Devices } from "./Devices";
 
 const device = (change: Partial<Device>): Device => ({
@@ -19,18 +25,49 @@ const device = (change: Partial<Device>): Device => ({
   randomMac: false,
   learning: { state: "watching", activeDays: 7, learnedAt: null },
   mutedUntil: null,
+  policy: 1,
   ...change,
 });
 
-function stubBackend(devices: Device[]) {
-  const backend = { devices, muteFails: false, calls: [] as string[] };
+const policy = (id: number, name: string): Policy => ({
+  id,
+  name,
+  default: id === 1,
+  allow: [],
+  block: [],
+  lists: [],
+  pausedUntil: null,
+  devices: 0,
+});
+
+function stubBackend(devices: Device[], policies = [policy(1, "Default")]) {
+  const backend = {
+    devices,
+    muteFails: false,
+    policyFails: false,
+    /** The next answer to a change of the profile waits for it. */
+    gate: undefined as Promise<void> | undefined,
+    calls: [] as string[],
+  };
   vi.stubGlobal(
     "fetch",
     vi.fn(async (path: string, init: RequestInit) => {
       const call = `${init.method} ${path.replace("/api/v1/", "")}`;
       if (call === "GET devices")
         return Response.json({ devices: backend.devices });
+      if (call === "GET policies") return Response.json({ policies });
       backend.calls.push(`${call} ${init.body as string}`);
+      const of = /^PUT devices\/(\d+)\/policy$/.exec(call)?.[1];
+      if (of) {
+        await backend.gate;
+        if (backend.policyFails)
+          return Response.json({ error: "no such profile" }, { status: 400 });
+        const { policy } = JSON.parse(init.body as string) as Device;
+        backend.devices = backend.devices.map((device) =>
+          device.id === Number(of) ? { ...device, policy } : device,
+        );
+        return new Response(null, { status: 204 });
+      }
       if (backend.muteFails)
         return Response.json({ error: "no such device" }, { status: 404 });
       const { hours } = JSON.parse(init.body as string) as { hours: number };
@@ -212,6 +249,57 @@ test("a mute that ran out is none, and a failed one says why", async () => {
   render(<Devices />);
   fireEvent.click(await screen.findByRole("button", { name: /^Mute 24 h/ }));
   expect(await screen.findByRole("alert")).toHaveTextContent("no such device");
+});
+
+test("with one profile there is none to choose", async () => {
+  stubBackend([device({})]);
+  render(<Devices />);
+  await screen.findByRole("table");
+  expect(screen.queryByRole("combobox")).not.toBeInTheDocument();
+  expect(
+    screen.queryByRole("columnheader", { name: "Profile" }),
+  ).not.toBeInTheDocument();
+});
+
+test("a device's profile is chosen in its row and saved at once", async () => {
+  const backend = stubBackend(
+    [device({}), device({ id: 2, name: "tablet", policy: 2 })],
+    [policy(1, "Default"), policy(2, "Kids")],
+  );
+  let open!: () => void;
+  backend.gate = new Promise((resolve) => (open = resolve));
+  render(<Devices />);
+  const camera = await screen.findByLabelText("Profile of garden-camera");
+  const tablet = screen.getByLabelText("Profile of tablet");
+  expect(camera).toHaveDisplayValue("Default");
+  expect(tablet).toHaveDisplayValue("Kids");
+  expect(camera.closest("td")).toHaveAttribute("data-label", "Profile");
+  expect(
+    screen.getByRole("columnheader", { name: "Profile" }),
+  ).toBeInTheDocument();
+
+  fireEvent.change(camera, { target: { value: "2" } });
+  // The server has not answered yet.
+  expect(camera).toHaveDisplayValue("Kids");
+  expect(camera).toBeDisabled();
+  open();
+  await waitFor(() => expect(camera).toBeEnabled());
+  expect(camera).toHaveDisplayValue("Kids");
+  expect(tablet).toHaveDisplayValue("Kids");
+  expect(backend.calls).toEqual(['PUT devices/1/policy {"policy":2}']);
+});
+
+test("a refused profile goes back and says why", async () => {
+  const backend = stubBackend(
+    [device({})],
+    [policy(1, "Default"), policy(2, "Kids")],
+  );
+  backend.policyFails = true;
+  render(<Devices />);
+  const choice = await screen.findByRole("combobox");
+  fireEvent.change(choice, { target: { value: "2" } });
+  expect(await screen.findByRole("alert")).toHaveTextContent("no such profile");
+  expect(choice).toHaveDisplayValue("Default");
 });
 
 test("no devices yet", async () => {

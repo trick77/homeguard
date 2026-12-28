@@ -6,7 +6,7 @@ import {
   waitFor,
 } from "@testing-library/react";
 
-import { Link, navigate, usePath, useQueryParam } from "./router";
+import { Link, navigate, paths, usePath, useQueryParam } from "./router";
 
 function Probe() {
   return (
@@ -75,6 +75,18 @@ test("a value of the address is followed, back included", async () => {
   expect(range).toHaveTextContent("30d");
   act(() => window.history.back());
   await waitFor(() => expect(range).toHaveTextContent("7d"));
+});
+
+test("profiles is a path of its own, between devices and lists", () => {
+  render(<Probe />);
+  act(() => navigate("/profiles"));
+  expect(screen.getByRole("status")).toHaveTextContent("/profiles");
+  const at = paths.indexOf("/profiles");
+  expect(paths.slice(at - 1, at + 2)).toEqual([
+    "/devices",
+    "/profiles",
+    "/lists",
+  ]);
 });
 
 test("the same path adds no history entry", () => {
