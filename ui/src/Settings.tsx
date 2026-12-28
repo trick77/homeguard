@@ -13,6 +13,7 @@ import {
   type AddrInfoState,
   type AddrInfoStatus,
   addUpstream,
+  backupUrl,
   type BehaviourSettings,
   type CacheEntry,
   type CacheSearch,
@@ -37,6 +38,8 @@ import {
   removeAddrInfoKey,
   removeCacheEntry,
   removeCacheMatches,
+  restoreBackup,
+  type RestoreReport,
   searchCache,
   setAddrInfoKey,
   setBehaviour,
@@ -115,10 +118,28 @@ function useTab(): Tab {
   return (tabs.find(({ value }) => value === wanted) ?? tabs[0]).value;
 }
 
+/**
+ * usePoll that also asks at once after a restore. What it has stays until the
+ * answer is there: the page must not jump away from the restore's result.
+ */
+function useSettingsPoll<T>(
+  fn: (signal: AbortSignal) => Promise<T>,
+  /** How many restores there were. */
+  restored: number,
+) {
+  const poll = usePoll(fn, pollEvery);
+  const { reload } = poll;
+  useEffect(() => {
+    if (restored) reload();
+  }, [restored, reload]);
+  return poll;
+}
+
 export function Settings() {
   const tab = useTab();
+  const [restored, setRestored] = useState(0);
   // Here, not in a tab: what one tab saves, the other shows.
-  const dns = useDns();
+  const dns = useDns(restored);
   return (
     <>
       <PageHead title="Settings" />
@@ -135,7 +156,7 @@ export function Settings() {
           title="Notification channels"
           lead="Threats and unusual behaviour are reported to every channel that is on. Ads are never reported."
         >
-          <Channels />
+          <Channels restored={restored} />
         </Section>
         <Section title="What is reported">
           <Panel>
@@ -152,7 +173,7 @@ export function Settings() {
           title="Behaviour"
           lead="Homeguard learns what is normal for each device and signals what is not."
         >
-          <Behaviour />
+          <Behaviour restored={restored} />
         </Section>
         <Section
           title="Model"
@@ -173,11 +194,12 @@ export function Settings() {
           lead="Who is asked, how much a client may ask and how long answers are reused."
         >
           <div className="grid gap-4">
-            <Upstreams />
+            <Upstreams restored={restored} />
             <DnsLoaded of={dns}>
               {(stored) => (
                 <>
-                  <DnsForm stored={stored} dns={dns} />
+                  {/* The key: a restore drops what was edited before it. */}
+                  <DnsForm key={restored} stored={stored} dns={dns} />
                   <CachedAnswers
                     count={stored.cacheEntries}
                     onChanged={dns.reload}
@@ -194,8 +216,11 @@ export function Settings() {
         </Section>
         <Section title="Retention">
           <DnsLoaded of={dns}>
-            {(stored) => <Retention stored={stored} dns={dns} />}
+            {(stored) => <Retention key={restored} stored={stored} dns={dns} />}
           </DnsLoaded>
+        </Section>
+        <Section title="Backup" lead="The configuration as one file.">
+          <Backup onRestored={() => setRestored((n) => n + 1)} />
         </Section>
       </TabPanel>
     </>
@@ -218,10 +243,10 @@ const upstreamShapes = [
   "https://192.0.2.1/dns-query",
 ];
 
-function Upstreams() {
-  const { data, error, reload } = usePoll(
+function Upstreams({ restored }: { restored: number }) {
+  const { data, error, reload } = useSettingsPoll(
     (signal) => stamped(getUpstreams(signal)),
-    pollEvery,
+    restored,
   );
   // One for all rows: moving and removing both change the order.
   const action = useAction();
@@ -432,10 +457,10 @@ interface DnsState {
 }
 
 /** One for both forms, DNS and retention: they are stored together. */
-function useDns(): DnsState {
-  const { data, error, reload } = usePoll(
+function useDns(restored: number): DnsState {
+  const { data, error, reload } = useSettingsPoll(
     (signal) => stamped(getDns(signal)),
-    pollEvery,
+    restored,
   );
   const [saved, setSaved] = useState<{ value: Dns; at: number }>();
   const [busy, setBusy] = useState(false);
@@ -933,6 +958,174 @@ function Retention({ stored, dns }: { stored: Dns; dns: DnsState }) {
   );
 }
 
+/** The text of a file that holds JSON; undefined for any other. */
+async function readJson(file: File): Promise<string | undefined> {
+  try {
+    const text = await file.text();
+    JSON.parse(text);
+    return text;
+  } catch {
+    return undefined;
+  }
+}
+
+function Backup({ onRestored }: { onRestored: () => void }) {
+  const action = useAction();
+  const fileId = useId();
+  const [picked, setPicked] = useState<{ name: string; contents: string }>();
+  // The buttons that had the focus are gone, the file field takes it.
+  const [asked, setAsked] = useState(false);
+  const [report, setReport] = useState<RestoreReport>();
+
+  async function pick(file: File) {
+    setReport(undefined);
+    action.fail(undefined);
+    const contents = await readJson(file);
+    if (contents === undefined)
+      return action.fail(`${file.name} is not a backup: it holds no JSON.`);
+    setPicked({ name: file.name, contents });
+    setAsked(true);
+  }
+
+  async function restore(contents: string) {
+    const done = await action.run(async () =>
+      setReport(await restoreBackup(contents)),
+    );
+    setPicked(undefined);
+    if (done) onRestored();
+  }
+
+  return (
+    <Panel>
+      <div className="rows">
+        <div>
+          <div className="min-w-0 max-w-[90ch] flex-[1_1_220px]">
+            <p>Save the configuration</p>
+            <p className="text-[13px] text-muted">
+              Holds the lists, own domains, profiles with their devices,
+              rewrites, settings, upstreams and notification channels. Not the
+              password, the query log, incidents or what was learned.
+            </p>
+            <p className="mt-1 text-[13px] text-ochre">
+              Keep the file private, it contains keys: the addresses of lists
+              and upstreams in full, those of channels encrypted.
+            </p>
+          </div>
+          <a
+            href={backupUrl}
+            download
+            className="btn inline-block text-ink hover:no-underline"
+          >
+            Download backup
+          </a>
+        </div>
+        <div>
+          <div className="min-w-0 max-w-[90ch] flex-[1_1_220px]">
+            <label htmlFor={picked ? undefined : fileId}>
+              Restore from a backup
+            </label>
+            <p className="text-[13px] text-muted">
+              Choose a file downloaded here. Nothing changes before you confirm.
+            </p>
+          </div>
+          {picked ? (
+            <div
+              role="group"
+              aria-label="Confirm the restore"
+              className="basis-full"
+            >
+              <p className="name max-w-[90ch] text-sm">
+                Replace the current configuration with {picked.name}? Lists,
+                domains, profiles, rewrites, settings, upstreams and channels
+                that are not in the file are removed. The query log, incidents
+                and the password stay.
+              </p>
+              <div className="mt-3 flex flex-wrap gap-2">
+                <Button
+                  variant="primary"
+                  disabled={action.busy}
+                  onClick={() => void restore(picked.contents)}
+                >
+                  {action.busy ? "Restoring …" : "Restore"}
+                </Button>
+                <Button
+                  autoFocus
+                  disabled={action.busy}
+                  onClick={() => setPicked(undefined)}
+                >
+                  Cancel
+                </Button>
+              </div>
+            </div>
+          ) : (
+            <input
+              id={fileId}
+              type="file"
+              accept=".json,application/json"
+              className="field"
+              autoFocus={asked}
+              onChange={({ target }) => {
+                const file = target.files?.[0];
+                if (file) void pick(file);
+                // The same file, corrected, has to count as a new choice.
+                target.value = "";
+              }}
+            />
+          )}
+          <Problem of={action} />
+          <div role="status" className="basis-full empty:absolute">
+            {report && <Restored report={report} />}
+          </div>
+        </div>
+      </div>
+    </Panel>
+  );
+}
+
+const parts: Record<RestoreReport["notReloaded"][number], string> = {
+  lists: "lists, domains and profiles",
+  devices: "the profiles of devices",
+  dns: "DNS settings, upstreams and rewrites",
+};
+
+function Restored({
+  report: { skippedChannels, skippedLists, skippedDevices, notReloaded },
+}: {
+  report: RestoreReport;
+}) {
+  return (
+    <div className="name grid max-w-[90ch] gap-2 text-sm">
+      <p>Configuration restored.</p>
+      {skippedChannels.length > 0 && (
+        <p className="error-box">
+          These channels could not be read, because the file comes from an
+          instance with another secret key: {skippedChannels.join(", ")}. Add
+          them again. The channels from before the restore are gone: if none is
+          left, no notification goes out until you add one.
+        </p>
+      )}
+      {notReloaded.length > 0 && (
+        <p className="text-ochre">
+          Restart Homeguard: until then it still runs on the old configuration
+          for {notReloaded.map((part) => parts[part]).join("; ")}.
+        </p>
+      )}
+      {skippedLists.length > 0 && (
+        <p className="text-muted">
+          Left out, because this version does not know these lists of the
+          catalogue: {skippedLists.join(", ")}.
+        </p>
+      )}
+      {skippedDevices.length > 0 && (
+        <p className="text-muted">
+          Left out, because each is the same device here as an earlier one in
+          the file: {skippedDevices.join(", ")}.
+        </p>
+      )}
+    </div>
+  );
+}
+
 function NumberRow({
   label,
   hint,
@@ -992,10 +1185,10 @@ function SaveRow({
   );
 }
 
-function Channels() {
-  const { data, error, reload } = usePoll(
+function Channels({ restored }: { restored: number }) {
+  const { data, error, reload } = useSettingsPoll(
     (signal) => stamped(getChannels(signal)),
-    pollEvery,
+    restored,
   );
   return (
     <div className="grid gap-4">
@@ -1185,10 +1378,10 @@ const hours = Array.from(
 
 const registration = "Look up the registration date of suspicious domains";
 
-function Behaviour() {
-  const { data, error } = usePoll(
+function Behaviour({ restored }: { restored: number }) {
+  const { data, error } = useSettingsPoll(
     (signal) => stamped(getBehaviour(signal)),
-    pollEvery,
+    restored,
   );
   const action = useAction();
   // Shown until an answer asked for after it was saved arrives, like useSwitch.
