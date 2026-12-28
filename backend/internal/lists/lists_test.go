@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -32,6 +33,9 @@ type fixture struct {
 	st  *store.Store
 	dir string // the filter's
 	log bytes.Buffer
+
+	now    time.Time           // of the pauses
+	pauses map[int64]time.Time // as handed on
 }
 
 func (f *fixture) match(name string) filter.Verdict {
@@ -51,12 +55,16 @@ func newFixture(t *testing.T, entries ...catalog.Entry) *fixture {
 // newFixtureOn is a start on the database of st, with a filter that has no stored copies.
 func newFixtureOn(t *testing.T, st *store.Store, entries ...catalog.Entry) *fixture {
 	t.Helper()
-	f := &fixture{t: t, st: st, dir: t.TempDir()}
+	f := &fixture{t: t, st: st, dir: t.TempDir(), now: t0, pauses: map[int64]time.Time{}}
 	log := slog.New(slog.NewTextHandler(&f.log, nil))
-	f.Manager = New(Options{DB: st.DB, Log: log, Filter: filter.New(filter.Options{
-		Dir: f.dir, Refresh: time.Hour, Client: http.DefaultClient, Log: slog.New(slog.DiscardHandler),
-		OnUpdate: func(s filter.ListState) { f.Updated(s) },
-	})})
+	f.Manager = New(Options{
+		DB: st.DB, Log: log, Now: func() time.Time { return f.now },
+		OnPolicyPause: func(policy int64, until time.Time) { f.pauses[policy] = until },
+		Filter: filter.New(filter.Options{
+			Dir: f.dir, Refresh: time.Hour, Client: http.DefaultClient, Log: slog.New(slog.DiscardHandler),
+			OnUpdate: func(s filter.ListState) { f.Updated(s) },
+		}),
+	})
 	f.catalogue(entries...)
 	return f
 }
@@ -404,7 +412,7 @@ func TestPasted(t *testing.T) {
 		if v := match("two.example"); !v.Blocked || v.Class != filter.Threat || v.ListID != two.ID {
 			t.Errorf("two.example = %+v", v)
 		}
-		if got := f.byID(one.ID); got != one {
+		if got := f.byID(one.ID); !reflect.DeepEqual(got, one) {
 			t.Errorf("list = %+v, want %+v", got, one)
 		}
 	}

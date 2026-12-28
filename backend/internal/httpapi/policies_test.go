@@ -1,0 +1,146 @@
+package httpapi
+
+import (
+	"fmt"
+	"net/netip"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/trick77/homeguard/internal/filter"
+)
+
+func (f *fixture) paste(class filter.Class, rule string) listBody {
+	f.t.Helper()
+	return parse[listBody](f.t, f.call("POST", "lists", fmt.Sprintf(`{"content":%q,"class":%q}`, rule, class), 201))
+}
+
+func (f *fixture) policies() []policyBody {
+	f.t.Helper()
+	return get[policiesBody](f, "policies").Policies
+}
+
+// devicePolicies maps the devices to their policies.
+func (f *fixture) devicePolicies() map[int64]int64 {
+	f.t.Helper()
+	out := map[int64]int64{}
+	for _, d := range get[devicesBody](f, "devices").Devices {
+		out[d.ID] = d.Policy
+	}
+	return out
+}
+
+func TestPolicies(t *testing.T) {
+	f := signedIn(t)
+	f.household()
+	if raw := f.call("GET", "policies", "", 200).Body.String(); strings.TrimSpace(raw) != `{"policies":[{"id":1,`+
+		`"name":"Default","default":true,"allow":[],"block":[],"lists":[],"pausedUntil":null,"devices":2}]}` {
+		t.Errorf("policies = %s", raw)
+	}
+	list := f.paste(filter.Ads, "games.example")
+	threat := f.paste(filter.Threat, "bad.example")
+	kids := parse[policyBody](t, f.call("POST", "policies", `{"name":"Kids"}`, 201))
+	copied := policyBody{ID: 2, Name: "Kids", Allow: []string{}, Block: []string{}, Lists: []int64{list.ID}}
+	if !reflect.DeepEqual(kids, copied) {
+		t.Errorf("new policy = %+v, want %+v", kids, copied)
+	}
+	f.call("POST", "policies", `{"name":"Kids"}`, 409)
+	f.call("PUT", "policies/2", `{"allow":["Good.example"],"block":["chat.example"]}`, 204)
+	f.call("PUT", "policies/2", `{"name":"Children"}`, 204)
+	f.call("PUT", fmt.Sprintf("policies/1/lists/%d", list.ID), `{"enabled":false}`, 204)
+	f.call("PUT", fmt.Sprintf("policies/2/lists/%d", threat.ID), `{"enabled":true}`, 400)
+	f.call("PUT", "devices/1/policy", `{"policy":2}`, 204)
+
+	want := []policyBody{
+		{ID: 1, Name: "Default", Default: true, Allow: []string{}, Block: []string{}, Lists: []int64{}, Devices: 1},
+		{ID: 2, Name: "Children", Allow: []string{"good.example"}, Block: []string{"chat.example"},
+			Lists: []int64{list.ID}, Devices: 1},
+	}
+	if got := f.policies(); !reflect.DeepEqual(got, want) {
+		t.Errorf("policies = %+v\nwant %+v", got, want)
+	}
+	uses := map[int64][]int64{list.ID: {2}, threat.ID: {}}
+	for _, l := range get[listsBody](f, "lists").Lists {
+		if by, ok := uses[l.ID]; ok && (!l.Enabled || l.Policies == nil || !slices.Equal(l.Policies, by)) {
+			t.Errorf("list %d: enabled %v by %v, want by %v", l.ID, l.Enabled, l.Policies, by)
+		}
+	}
+
+	// What a device gets is what its policy says; a threat list counts for all.
+	laptop, other := netip.MustParseAddr("192.168.1.10"), netip.MustParseAddr("192.168.1.20")
+	for name, blocked := range map[string][2]bool{ // by the default policy, by Children
+		"games.example": {false, true}, "chat.example": {false, true}, "bad.example": {true, true},
+	} {
+		got := [2]bool{
+			get[lookupBody](f, "lookup?domain="+name).Blocked, get[lookupBody](f, "lookup?policy=2&domain="+name).Blocked,
+		}
+		if got != blocked || get[lookupBody](f, "lookup?policy=1&domain="+name).Blocked != blocked[0] {
+			t.Errorf("lookup of %s: blocked %v, want %v", name, got, blocked)
+		}
+		if got := [2]bool{
+			f.filter.Match(f.devices.Policy(other), name).Blocked, f.filter.Match(f.devices.Policy(laptop), name).Blocked,
+		}; got != blocked {
+			t.Errorf("%s: blocked %v for the two devices, want %v", name, got, blocked)
+		}
+	}
+	if got, want := f.devicePolicies(), (map[int64]int64{1: 2, 2: 1}); !reflect.DeepEqual(got, want) {
+		t.Errorf("devices' policies = %v, want %v", got, want)
+	}
+
+	f.call("DELETE", "policies/2", "", 204)
+	if got, want := f.devicePolicies(), (map[int64]int64{1: 1, 2: 1}); !reflect.DeepEqual(got, want) {
+		t.Errorf("devices' policies = %v after the removal, want %v", got, want)
+	}
+	if p := f.devices.Policy(laptop); p != filter.DefaultPolicy {
+		t.Errorf("the laptop is still in policy %d", p)
+	}
+	if got := f.policies(); len(got) != 1 || got[0].Devices != 2 {
+		t.Errorf("policies = %+v", got)
+	}
+	f.call("GET", "lookup?domain=x.example&policy=2", "", 400)
+}
+
+// A rewrite's target is judged by the policy asked for as well.
+func TestLookup_rewriteTargetByPolicy(t *testing.T) {
+	f := signedIn(t)
+	f.call("POST", "policies", `{"name":"Kids"}`, 201)
+	f.call("PUT", "policies/2", `{"allow":[],"block":["games.example"]}`, 204)
+	f.call("POST", "rewrites", `{"domain":"alias.example","answer":"games.example"}`, 201)
+	for policy, want := range map[int]bool{1: false, 2: true} {
+		b := get[lookupBody](f, fmt.Sprintf("lookup?domain=alias.example&policy=%d", policy))
+		if b.RewriteTarget == nil || b.RewriteTarget.Blocked != want {
+			t.Errorf("policy %d: target = %+v, want blocked %v", policy, b.RewriteTarget, want)
+		}
+	}
+}
+
+func TestPolicyPause(t *testing.T) {
+	f := signedIn(t)
+	f.call("POST", "policies", `{"name":"Kids"}`, 201)
+	until := t0.Add(30 * time.Minute)
+	b := parse[policyPauseBody](t, f.call("PUT", "policies/2/pause", `{"minutes":30}`, 200))
+	if b.PausedUntil == nil || !b.PausedUntil.Equal(until) {
+		t.Errorf("paused until %v, want %v", b.PausedUntil, until)
+	}
+	want := func(want ...pausedPolicy) {
+		t.Helper()
+		o := get[overviewBody](f, "overview")
+		if !slices.Equal(o.PausedPolicies, want) || o.PausedUntil != nil {
+			t.Errorf("overview: paused %+v and until %v, want %+v", o.PausedPolicies, o.PausedUntil, want)
+		}
+		if ps := f.policies(); (ps[1].PausedUntil != nil) != (len(want) > 0) || ps[0].PausedUntil != nil {
+			t.Errorf("policies = %+v", ps)
+		}
+	}
+	want(pausedPolicy{ID: 2, Name: "Kids", PausedUntil: until})
+	f.now = until // it ends by itself
+	want()
+	f.now = t0
+	want(pausedPolicy{ID: 2, Name: "Kids", PausedUntil: until})
+	if b := parse[policyPauseBody](t, f.call("DELETE", "policies/2/pause", "", 200)); b.PausedUntil != nil {
+		t.Errorf("resumed, but paused until %v", b.PausedUntil)
+	}
+	want()
+}

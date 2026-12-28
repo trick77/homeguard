@@ -72,7 +72,8 @@ type listCounts struct {
 
 type overviewBody struct {
 	State             string         `json:"state"`
-	PausedUntil       *time.Time     `json:"pausedUntil"` // null: blocking is on
+	PausedUntil       *time.Time     `json:"pausedUntil"`    // null: blocking is on
+	PausedPolicies    []pausedPolicy `json:"pausedPolicies"` // whose own pause is running; no part of state
 	Checks            []checkBody    `json:"checks"`
 	Reasons           []string       `json:"reasons"`       // why detection is limited, in every state
 	OpenIncidents     []incidentBody `json:"openIncidents"` // the latest overviewIncidents
@@ -144,6 +145,9 @@ func (a api) overview(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	b.PausedUntil = optional(until)
+	if b.PausedPolicies, err = a.pausedPolicies(ctx); err != nil {
+		return err
+	}
 	b.State = overviewState(b)
 	stats := a.DNS()
 	limited, err := a.rateLimitCheck(ctx, stats)

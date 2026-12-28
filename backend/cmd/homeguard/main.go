@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"sync"
@@ -134,10 +135,13 @@ type app struct {
 }
 
 func wire(ctx context.Context, cfg config.Config, st *store.Store, log *slog.Logger) (*app, error) {
-	// Filter and manager need each other, as do the proxy and the recorders, which name devices through it, and the
-	// devices and the engine. The closures are first called by the goroutines serve starts, when all of it is set.
+	// Filter and manager need each other, as do the manager and the proxy, the proxy and the devices, whose names and
+	// policies the two ask each other for, the proxy and the recorders, and the devices and the engine. The closures are
+	// first called by manager.Start and the goroutines serve starts, when all of it is set.
 	var (
 		manager  *lists.Manager
+		proxy    *dnsproxy.Server
+		devices  *device.Devices
 		recorder event.Recorder
 		engine   *behaviour.Engine
 	)
@@ -146,17 +150,21 @@ func wire(ctx context.Context, cfg config.Config, st *store.Store, log *slog.Log
 		Dir: cfg.DataDir, Refresh: cfg.Refresh, Client: client, Log: log,
 		OnUpdate: func(s filter.ListState) { manager.Updated(s) },
 	})
-	manager = lists.New(lists.Options{DB: st.DB, Filter: f, Log: log})
-	proxy := dnsproxy.New(dnsproxy.Options{
+	manager = lists.New(lists.Options{
+		DB: st.DB, Filter: f, Log: log,
+		OnPolicyPause: func(policy int64, until time.Time) { proxy.SetPolicyPause(policy, until) },
+	})
+	proxy = dnsproxy.New(dnsproxy.Options{
 		Upstreams: cfg.Upstreams, Local: cfg.Local, Clients: cfg.Clients, CacheSize: cfg.CacheSize,
-		Matcher: f, Recorder: event.Func(func(e event.Event) { recorder.Record(e) }), Log: log,
+		Matcher: f, Policy: func(client netip.Addr) int64 { return devices.Policy(client) },
+		Recorder: event.Func(func(e event.Event) { recorder.Record(e) }), Log: log,
 	})
 	// The hosts of the lists and the models are looked up through the proxy itself, which needs the filter first.
 	t := http.DefaultTransport.(*http.Transport).Clone()
 	t.DialContext = (&net.Dialer{Timeout: 10 * time.Second, Resolver: proxy.Resolver()}).DialContext
 	client.Transport = t
 
-	devices := device.New(device.Options{
+	devices = device.New(device.Options{
 		DB: st.DB, MAC: neigh.New().Lookup, PTR: proxy.LookupPTR, Log: log,
 		Merged: func(from, to int64) { engine.Forget(from, to) },
 	})
@@ -189,6 +197,9 @@ func wire(ctx context.Context, cfg config.Config, st *store.Store, log *slog.Log
 	engine = behaviour.New(opt)
 	recorder = event.Multi(queries, tracker, engine)
 
+	if err := devices.Load(ctx); err != nil {
+		return nil, err
+	}
 	if err := manager.Start(ctx); err != nil {
 		return nil, err
 	}
@@ -211,8 +222,8 @@ func wire(ctx context.Context, cfg config.Config, st *store.Store, log *slog.Log
 		},
 		statistics: stats.New(stats.Options{DB: st.DB, Take: proxy.TakeCounters, Log: log}).Run,
 		handler: httpapi.New(httpapi.Options{
-			Log: log, Dist: web.Dist(), DB: st.DB, Auth: signIn, Filter: f, Lists: manager, Incidents: tracker,
-			Behaviour: engine, DNSConf: conf, Proxy: proxy, Upstreams: cfg.Upstreams, DNS: proxy.Stats,
+			Log: log, Dist: web.Dist(), DB: st.DB, Auth: signIn, Filter: f, Lists: manager, Devices: devices,
+			Incidents: tracker, Behaviour: engine, DNSConf: conf, Proxy: proxy, Upstreams: cfg.Upstreams, DNS: proxy.Stats,
 			Dropped: queries.Dropped, Model: models.State, AddrInfo: addresses, Version: version.String(),
 			StartedAt: time.Now(),
 		}),

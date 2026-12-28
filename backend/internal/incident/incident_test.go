@@ -518,6 +518,34 @@ func TestAllow(t *testing.T) {
 	}
 }
 
+// A policy's own allow domain counts for its devices alone, and it closes nothing.
+func TestAllowedByThePolicy(t *testing.T) {
+	f := newFixture(t)
+	f.hit(laptop4, "bad.example")
+	f.exec(`INSERT INTO policy (id, name) VALUES (2, 'Kids')`)
+	f.exec(`UPDATE device SET policy_id = 2 WHERE id = 2`)
+	f.exec(`INSERT INTO rule (policy_id, domain, action) VALUES (2, 'bad.example', 'allow'), (1, 'worse.example', 'allow'),
+		(2, 'worst.example', 'block')`)
+	for _, name := range []string{"bad.example", "worse.example", "worst.example"} {
+		f.hit(laptop4, name) // in the default policy
+		f.hit(tv, name)
+	}
+	f.count(2, `SELECT count FROM incident WHERE device_id = 1 AND indicator = 'bad.example' AND state = 'open'`)
+	f.count(0, `SELECT count(*) FROM incident WHERE device_id = 2 AND indicator = 'bad.example'`)
+	f.count(0, `SELECT count(*) FROM incident WHERE device_id = 1 AND indicator = 'worse.example'`)
+	f.count(1, `SELECT count(*) FROM incident WHERE device_id = 2 AND indicator = 'worse.example'`)
+	f.count(2, `SELECT count(*) FROM incident WHERE indicator = 'worst.example'`)
+
+	// The owner's word on the incident counts for every policy, beside the one's own.
+	f.ok(f.Allow(t.Context(), 1))
+	f.count(1, `SELECT count(*) FROM rule WHERE domain = 'bad.example' AND policy_id IS NULL AND action = 'allow'`)
+	f.count(2, `SELECT count(*) FROM rule WHERE domain = 'bad.example'`)
+	f.exec(`DELETE FROM rule WHERE policy_id IS NOT NULL`)
+	f.hit(laptop4, "bad.example")
+	f.hit(tv, "bad.example")
+	f.count(0, `SELECT count(*) FROM incident WHERE indicator = 'bad.example' AND state = 'open'`)
+}
+
 func TestResolve(t *testing.T) {
 	f := newFixture(t)
 	f.channel("a", urlA)

@@ -113,7 +113,7 @@ func TestIncidentAllow(t *testing.T) {
 	f.household()
 	f.serveList(filter.Threat, "bad.example")
 	f.call("POST", "incidents/1/allow", "", 204)
-	if f.filter.Match(filter.DefaultPolicy,"bad.example").Blocked {
+	if f.filter.Match(filter.DefaultPolicy, "bad.example").Blocked {
 		t.Error("still blocked")
 	}
 	if got := get[rulesBody](f, "rules").Allow; !slices.Equal(got, []string{"bad.example"}) {
@@ -248,7 +248,7 @@ func TestLists(t *testing.T) {
 		t.Errorf("own list = %+v", own)
 	}
 	f.call("POST", "lists", body, 409)
-	if ls := get[listsBody](f, "lists").Lists; len(ls) != len(built)+1 || ls[len(ls)-1] != own {
+	if ls := get[listsBody](f, "lists").Lists; len(ls) != len(built)+1 || !reflect.DeepEqual(ls[len(ls)-1], own) {
 		t.Errorf("lists = %+v", ls)
 	}
 	f.call("DELETE", fmt.Sprintf("lists/%d", own.ID), "", 204)
@@ -302,7 +302,7 @@ func TestLists_own(t *testing.T) {
 
 	f.call("PUT", path, `{"content":"new.example","name":""}`, 204)
 	content("new.example")
-	if f.filter.Match(filter.DefaultPolicy,"ads.example").Blocked || !f.filter.Match(filter.DefaultPolicy,"new.example").Blocked {
+	if f.filter.Match(filter.DefaultPolicy, "ads.example").Blocked || !f.filter.Match(filter.DefaultPolicy, "new.example").Blocked {
 		t.Error("the filter does not have the new content")
 	}
 	f.call("PUT", path, `{"enabled":false,"name":"Off"}`, 204)
@@ -347,7 +347,7 @@ func TestRules(t *testing.T) {
 		!slices.Equal(b.Block, []string{"bad.example"}) {
 		t.Errorf("rules = %+v", b)
 	}
-	if !f.filter.Match(filter.DefaultPolicy,"bad.example").Blocked {
+	if !f.filter.Match(filter.DefaultPolicy, "bad.example").Blocked {
 		t.Error("the filter does not know the rule")
 	}
 

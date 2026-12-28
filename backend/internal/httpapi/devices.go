@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/trick77/homeguard/internal/filter"
 	"github.com/trick77/homeguard/internal/oui"
 	"github.com/trick77/homeguard/internal/store"
 )
@@ -43,7 +44,7 @@ func (a api) devices(w http.ResponseWriter, r *http.Request) error {
 			learned     sql.NullInt64
 		)
 		if err := rows.Scan(&d.ID, &d.Name, &d.MAC, &d.Kind, &first, &last, &d.Queries, &d.Blocked, &muted,
-			&learned, &d.Learning.ActiveDays, &d.OpenIncidents, &d.OpenSignals, &addresses); err != nil {
+			&learned, &d.Learning.ActiveDays, &d.OpenIncidents, &d.OpenSignals, &addresses, &d.Policy); err != nil {
 			return d, err
 		}
 		d.FirstSeen, d.LastSeen = fromMillis(first), fromMillis(last)
@@ -63,10 +64,12 @@ func (a api) devices(w http.ResponseWriter, r *http.Request) error {
 			(SELECT count(*) FROM incident i WHERE i.device_id = d.id AND i.state = ?1) AS open_incidents,
 			(SELECT count(*) FROM signal s WHERE s.device_id = d.id AND s.state = ?5 AND `+signalCounts+`) AS open_signals,
 			(SELECT json_group_array(ip) FROM
-				(SELECT ip FROM device_addr WHERE device_id = d.id ORDER BY last_seen DESC, ip LIMIT ?2))
+				(SELECT ip FROM device_addr WHERE device_id = d.id ORDER BY last_seen DESC, ip LIMIT ?2)),
+			coalesce(d.policy_id, ?6)
 		FROM device d WHERE d.last_seen >= ?3 OR open_incidents > 0 OR open_signals > 0
 		ORDER BY d.last_seen DESC, d.id DESC LIMIT ?4`,
-		store.IncidentOpen, maxAddresses, now.Add(-deviceAge).UnixMilli(), maxDevices, store.SignalOpen)
+		store.IncidentOpen, maxAddresses, now.Add(-deviceAge).UnixMilli(), maxDevices, store.SignalOpen,
+		filter.DefaultPolicy)
 	if err != nil {
 		return fmt.Errorf("read devices: %w", err)
 	}

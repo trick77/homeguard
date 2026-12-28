@@ -21,6 +21,7 @@ import (
 	"github.com/trick77/homeguard/internal/addrinfo"
 	"github.com/trick77/homeguard/internal/authn"
 	"github.com/trick77/homeguard/internal/behaviour"
+	"github.com/trick77/homeguard/internal/device"
 	"github.com/trick77/homeguard/internal/dnsconf"
 	"github.com/trick77/homeguard/internal/dnsproxy"
 	"github.com/trick77/homeguard/internal/filter"
@@ -39,6 +40,7 @@ type fixture struct {
 	st      *store.Store
 	filter  *filter.Filter
 	lists   *lists.Manager
+	devices *device.Devices // without a neighbour table
 	tracker *incident.Tracker
 	engine  *behaviour.Engine // never runs: what a test records stays queued
 	h       http.Handler
@@ -113,8 +115,9 @@ func newFixture(t *testing.T) *fixture {
 		Dir: t.TempDir(), Refresh: time.Hour, Client: http.DefaultClient, Log: slog.New(slog.DiscardHandler),
 		OnUpdate: func(s filter.ListState) { f.lists.Updated(s) },
 	})
-	f.lists = lists.New(lists.Options{DB: st.DB, Filter: f.filter, Log: slog.New(slog.DiscardHandler)})
+	f.lists = lists.New(lists.Options{DB: st.DB, Filter: f.filter, Log: slog.New(slog.DiscardHandler), Now: now})
 	f.ok(f.lists.Start(t.Context()))
+	f.devices = device.New(device.Options{DB: st.DB, Log: log})
 	tracker, err := incident.New(incident.Options{
 		DB: st.DB, Log: log, Now: now, Key: bytes.Repeat([]byte{7}, 32),
 		Device:       func(context.Context, netip.Addr, time.Time) (int64, error) { return 1, nil },
@@ -152,7 +155,7 @@ func newFixture(t *testing.T) *fixture {
 	f.ok(err)
 	f.h = New(Options{
 		Log: log, Dist: fstest.MapFS{"index.html": {Data: []byte("INDEX")}}, DB: st.DB, Auth: auth,
-		Filter: f.filter, Lists: f.lists, Incidents: tracker, Behaviour: f.engine, Upstreams: ups,
+		Filter: f.filter, Lists: f.lists, Devices: f.devices, Incidents: tracker, Behaviour: f.engine, Upstreams: ups,
 		DNSConf: conf, Proxy: f.proxy,
 		DNS:     func() dnsproxy.Stats { return f.dns },
 		Dropped: func() (uint64, time.Time) { return f.dropped, t0 },
@@ -318,6 +321,14 @@ var dataRoutes = []struct {
 	{"PUT", "addrinfo", `{"key":"k"}`, 204},
 	{"POST", "addrinfo/lookup", `{"addresses":["192.168.1.1"]}`, 200},
 	{"DELETE", "addrinfo", "", 204},
+	{"GET", "policies", "", 200},
+	{"POST", "policies", `{"name":"Kids"}`, 201},
+	{"PUT", "policies/2", `{"name":"Children","allow":[],"block":["games.example"]}`, 204},
+	{"PUT", "policies/2/lists/1", `{"enabled":true}`, 204},
+	{"PUT", "policies/2/pause", `{"minutes":5}`, 200},
+	{"DELETE", "policies/2/pause", "", 200},
+	{"PUT", "devices/1/policy", `{"policy":2}`, 204},
+	{"DELETE", "policies/2", "", 204},
 }
 
 func TestDataRoutes_needASession(t *testing.T) {
@@ -352,7 +363,7 @@ func TestEmptyArrays(t *testing.T) {
 	f := signedIn(t)
 	f.serveList(filter.Threat, "bad.example") // without a threat list there is a reason
 	for path, keys := range map[string][]string{
-		"overview":  {"openIncidents", "topDevices", "topBlocked", "reasons"},
+		"overview":  {"openIncidents", "topDevices", "topBlocked", "reasons", "pausedPolicies"},
 		"incidents": {"incidents"}, "queries": {"queries"}, "devices": {"devices"}, "channels": {"channels"},
 		"rules": {"allow", "block"}, "signals": {"signals", "reasons"}, "normals": {"normals"},
 		"dns": {"rateLimitExempt"}, "rewrites": {"rewrites"}, "lookup?domain=x.example": {"rewrite"},
@@ -470,6 +481,31 @@ func TestBadInput(t *testing.T) {
 		{"POST", "channels/99/test", "", 404},
 		{"DELETE", "channels/99", "", 404},
 		{"GET", "lookup?domain=no%20domain", "", 400},
+		{"GET", "lookup?domain=x.example&policy=99", "", 400},
+		{"GET", "lookup?domain=x.example&policy=x", "", 400},
+		{"POST", "policies", `{}`, 400},
+		{"POST", "policies", `{"name":"Default"}`, 409},
+		{"PUT", "policies/1", `{}`, 400},
+		{"PUT", "policies/1", `{"allow":[]}`, 400},
+		{"PUT", "policies/1", `{"name":"x","block":[]}`, 400},
+		{"PUT", "policies/1", `{"allow":["no domain"],"block":[]}`, 400},
+		{"PUT", "policies/1", `{"name":" "}`, 400},
+		{"PUT", "policies/99", `{"name":"x"}`, 404},
+		{"PUT", "policies/99", `{"allow":[],"block":[]}`, 404},
+		{"PUT", "policies/x", `{"name":"x"}`, 404},
+		{"DELETE", "policies/1", "", 409},
+		{"DELETE", "policies/99", "", 404},
+		{"PUT", "policies/1/lists/1", `{}`, 400},
+		{"PUT", "policies/1/lists/99", `{"enabled":true}`, 404},
+		{"PUT", "policies/1/lists/x", `{"enabled":true}`, 404},
+		{"PUT", "policies/99/lists/1", `{"enabled":true}`, 404},
+		{"PUT", "policies/1/pause", `{"minutes":6}`, 400},
+		{"PUT", "policies/99/pause", `{"minutes":5}`, 404},
+		{"DELETE", "policies/99/pause", "", 404},
+		{"PUT", "devices/1/policy", `{}`, 400},
+		{"PUT", "devices/1/policy", `{"policy":0}`, 400},
+		{"PUT", "devices/1/policy", `{"policy":99}`, 400},
+		{"PUT", "devices/99/policy", `{"policy":1}`, 404},
 	} {
 		f.call(r.method, r.path, r.body, r.want)
 	}

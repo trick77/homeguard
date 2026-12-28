@@ -17,6 +17,7 @@ import (
 	"github.com/trick77/homeguard/internal/addrinfo"
 	"github.com/trick77/homeguard/internal/authn"
 	"github.com/trick77/homeguard/internal/behaviour"
+	"github.com/trick77/homeguard/internal/device"
 	"github.com/trick77/homeguard/internal/dnsconf"
 	"github.com/trick77/homeguard/internal/dnsproxy"
 	"github.com/trick77/homeguard/internal/filter"
@@ -46,6 +47,7 @@ type Options struct {
 	Auth      *authn.Auth
 	Filter    *filter.Filter
 	Lists     *lists.Manager
+	Devices   *device.Devices
 	Incidents *incident.Tracker
 	Behaviour *behaviour.Engine
 	DNSConf   *dnsconf.Conf
@@ -114,6 +116,13 @@ func (a api) patterns() map[string]handler {
 		"GET /api/v1/queries":                 a.queries,
 		"GET /api/v1/devices":                 a.devices,
 		"POST /api/v1/devices/{id}/mute":      a.muteDevice,
+		"PUT /api/v1/devices/{id}/policy":     a.setDevicePolicy,
+		"GET /api/v1/policies":                a.policies,
+		"POST /api/v1/policies":               a.addPolicy,
+		"PUT /api/v1/policies/{id}":           a.changePolicy,
+		"DELETE /api/v1/policies/{id}":        a.removePolicy,
+		"PUT /api/v1/policies/{id}/pause":     a.pausePolicy,
+		"DELETE /api/v1/policies/{id}/pause":  a.resumePolicy,
 		"GET /api/v1/lists":                   a.lists,
 		"POST /api/v1/lists":                  a.addList,
 		"PUT /api/v1/lists/{id}":              a.changeList,
@@ -143,6 +152,8 @@ func (a api) patterns() map[string]handler {
 		"PUT /api/v1/addrinfo":                a.setAddrInfoKey,
 		"DELETE /api/v1/addrinfo":             a.removeAddrInfoKey,
 		"POST /api/v1/addrinfo/lookup":        a.lookupAddresses,
+
+		"PUT /api/v1/policies/{id}/lists/{list}": a.switchPolicyList,
 	}
 }
 
@@ -169,11 +180,12 @@ func (h handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	switch {
 	case errors.Is(err, lists.ErrInvalid), errors.Is(err, incident.ErrInvalidChannel),
-		errors.Is(err, behaviour.ErrInvalid), errors.Is(err, dnsconf.ErrInvalid),
+		errors.Is(err, behaviour.ErrInvalid), errors.Is(err, dnsconf.ErrInvalid), errors.Is(err, device.ErrUnknownPolicy),
 		errors.Is(err, addrinfo.ErrInvalid):
 		httpx.WriteError(w, http.StatusBadRequest, err.Error())
 	case errors.Is(err, lists.ErrNotFound), errors.Is(err, incident.ErrNotFound), errors.Is(err, behaviour.ErrNotFound),
-		errors.Is(err, dnsconf.ErrNotFound), errors.Is(err, sql.ErrNoRows):
+		errors.Is(err, dnsconf.ErrNotFound), errors.Is(err, lists.ErrPolicyNotFound), errors.Is(err, device.ErrNotFound),
+		errors.Is(err, sql.ErrNoRows):
 		httpx.WriteError(w, http.StatusNotFound, "not found")
 	case errors.Is(err, lists.ErrExists):
 		httpx.WriteError(w, http.StatusConflict, lists.ErrExists.Error())
@@ -181,6 +193,10 @@ func (h handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, http.StatusConflict, dnsconf.ErrExists.Error())
 	case errors.Is(err, lists.ErrCatalogue):
 		httpx.WriteError(w, http.StatusConflict, lists.ErrCatalogue.Error())
+	case errors.Is(err, lists.ErrPolicyExists):
+		httpx.WriteError(w, http.StatusConflict, lists.ErrPolicyExists.Error())
+	case errors.Is(err, lists.ErrDefaultPolicy):
+		httpx.WriteError(w, http.StatusConflict, lists.ErrDefaultPolicy.Error())
 	case errors.Is(err, incident.ErrNameTaken):
 		httpx.WriteError(w, http.StatusConflict, incident.ErrNameTaken.Error())
 	case errors.Is(err, incident.ErrNoIndicator):
@@ -203,9 +219,12 @@ func done(w http.ResponseWriter, err error) error {
 	return err
 }
 
-// pathID is the {id} of the path; anything but a number names nothing.
-func pathID(r *http.Request) (int64, error) {
-	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+// pathID is the {id} of the path.
+func pathID(r *http.Request) (int64, error) { return pathNumber(r, "id") }
+
+// pathNumber is an id in the path; anything but a number names nothing.
+func pathNumber(r *http.Request, name string) (int64, error) {
+	id, err := strconv.ParseInt(r.PathValue(name), 10, 64)
 	if err != nil {
 		return 0, sql.ErrNoRows
 	}
