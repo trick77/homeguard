@@ -26,7 +26,9 @@ const (
 
 // Backup is what a backup holds of a device the owner named or put into a policy.
 type Backup struct {
-	MAC       string   `json:"mac"`       // "" for unknown
+	MACs []string `json:"macs"` // the most recently seen first, none for unknown
+	// MAC is the only one in a file from before a device could have several. CheckBackup moves it to MACs.
+	MAC       string   `json:"mac,omitempty"`
 	Addresses []string `json:"addresses"` // the last known ones, sorted
 	Name      string   `json:"name"`
 	NameOwner bool     `json:"nameOwner"` // the owner chose it, no reverse lookup did
@@ -35,7 +37,9 @@ type Backup struct {
 
 // Backup reads the devices that carry configuration, sorted by what they are known by.
 func (d *Devices) Backup(ctx context.Context, tx *sql.Tx) ([]Backup, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT coalesce(d.mac, ''), d.name, d.name_owner, p.name,
+	rows, err := tx.QueryContext(ctx, `SELECT d.name, d.name_owner, p.name,
+			(SELECT json_group_array(mac) FROM
+				(SELECT m.mac FROM device_mac m WHERE m.device_id = d.id ORDER BY m.last_seen DESC, m.mac = d.mac DESC, m.mac)),
 			(SELECT json_group_array(ip) FROM
 				(SELECT ip FROM device_addr WHERE device_id = d.id ORDER BY last_seen DESC, ip LIMIT ?))
 		FROM device d JOIN policy p ON p.id = coalesce(d.policy_id, ?)
@@ -47,17 +51,17 @@ func (d *Devices) Backup(ctx context.Context, tx *sql.Tx) ([]Backup, error) {
 	out := []Backup{}
 	for rows.Next() {
 		var (
-			mac, name, policy, addresses string
-			owner                        bool
+			b               Backup
+			macs, addresses string
 		)
-		if err := rows.Scan(&mac, &name, &owner, &policy, &addresses); err != nil {
+		if err := rows.Scan(&b.Name, &b.NameOwner, &b.Policy, &macs, &addresses); err != nil {
 			return nil, fmt.Errorf("read devices: %w", err)
 		}
-		b := Backup{MAC: mac, Name: name, NameOwner: owner, Policy: policy}
-		if err := json.Unmarshal([]byte(addresses), &b.Addresses); err != nil {
+		if err := errors.Join(json.Unmarshal([]byte(macs), &b.MACs),
+			json.Unmarshal([]byte(addresses), &b.Addresses)); err != nil {
 			return nil, fmt.Errorf("read devices: %w", err)
 		}
-		if b.MAC == "" && len(b.Addresses) == 0 {
+		if len(b.MACs) == 0 && len(b.Addresses) == 0 {
 			continue // nothing to know it by
 		}
 		slices.Sort(b.Addresses)
@@ -67,7 +71,7 @@ func (d *Devices) Backup(ctx context.Context, tx *sql.Tx) ([]Backup, error) {
 		return nil, fmt.Errorf("read devices: %w", err)
 	}
 	slices.SortFunc(out, func(x, y Backup) int {
-		return cmp.Or(cmp.Compare(x.MAC, y.MAC), slices.Compare(x.Addresses, y.Addresses))
+		return cmp.Or(slices.Compare(x.MACs, y.MACs), slices.Compare(x.Addresses, y.Addresses))
 	})
 	return out, nil
 }
@@ -86,9 +90,9 @@ func CheckBackup(bs []Backup, hasPolicy func(name string) bool) ([]Backup, error
 			err = fmt.Errorf("%w: its profile is not in the file", ErrInvalid)
 		}
 		if err == nil {
-			for _, known := range append([]string{c.MAC}, c.Addresses...) {
-				if known != "" && seen[known] {
-					err = fmt.Errorf("%w: another one has its MAC or one of its addresses", ErrInvalid)
+			for _, known := range slices.Concat(c.MACs, c.Addresses) {
+				if seen[known] {
+					err = fmt.Errorf("%w: another one has one of its MACs or addresses", ErrInvalid)
 				}
 				seen[known] = true
 			}
@@ -100,9 +104,9 @@ func CheckBackup(bs []Backup, hasPolicy func(name string) bool) ([]Backup, error
 	}
 	slices.SortStableFunc(out, func(x, y Backup) int {
 		switch {
-		case (x.MAC == "") == (y.MAC == ""):
+		case (len(x.MACs) == 0) == (len(y.MACs) == 0):
 			return 0
-		case x.MAC != "":
+		case len(x.MACs) != 0:
 			return -1
 		}
 		return 1
@@ -111,12 +115,20 @@ func CheckBackup(bs []Backup, hasPolicy func(name string) bool) ([]Backup, error
 }
 
 func (b Backup) checked() (Backup, error) {
+	macs := make([]string, 0, len(b.MACs)+1)
 	if b.MAC != "" {
-		mac, err := net.ParseMAC(b.MAC)
+		macs = append(macs, b.MAC)
+	}
+	macs = append(macs, b.MACs...)
+	b.MAC, b.MACs = "", make([]string, 0, len(macs))
+	for _, s := range macs {
+		mac, err := net.ParseMAC(s)
 		if err != nil {
-			return b, fmt.Errorf("%w: its MAC is none", ErrInvalid)
+			return b, fmt.Errorf("%w: one of its MACs is none", ErrInvalid)
 		}
-		b.MAC = mac.String()
+		if s = mac.String(); !slices.Contains(b.MACs, s) {
+			b.MACs = append(b.MACs, s)
+		}
 	}
 	addresses := make([]string, 0, len(b.Addresses))
 	for i, s := range b.Addresses {
@@ -129,7 +141,7 @@ func (b Backup) checked() (Backup, error) {
 		}
 	}
 	b.Addresses = addresses
-	if b.MAC == "" && len(b.Addresses) == 0 {
+	if len(b.MACs) == 0 && len(b.Addresses) == 0 {
 		return b, fmt.Errorf("%w: it has neither a MAC nor an address", ErrInvalid)
 	}
 	b.Name = strings.TrimSpace(b.Name)
@@ -149,10 +161,11 @@ func (b Backup) checked() (Backup, error) {
 }
 
 // RestoreTx gives the devices of bs, which CheckBackup returned, their name and policy, and puts all others into the
-// default policy. One is found by its MAC, else by an address. One that is not there is created, as never seen: it has
-// its policy when it asks for the first time. policies are the ids by name. skipped names those that turned out to be a
-// device an earlier one of the file is already, and those nothing here will be recognised as: another device has their
-// addresses, and no MAC is visible. Nothing in memory follows before AfterRestore.
+// default policy. One is found by any of its MACs, which brings along those nobody has here, else by an address. One that
+// is not there is created, as never seen: it has its policy when it asks for the first time. policies are the ids by
+// name. skipped names those that turned out to be a device an earlier one of the file is already, and those nothing here
+// will be recognised as: another device has their addresses, and no MAC is visible. Nothing in memory follows before
+// AfterRestore.
 func (d *Devices) RestoreTx(
 	ctx context.Context, tx *sql.Tx, bs []Backup, policies map[string]int64,
 ) (skipped []string, err error) {
@@ -161,7 +174,7 @@ func (d *Devices) RestoreTx(
 	}
 	taken := make(map[int64]bool, len(bs))
 	for _, b := range bs {
-		id, err := find(ctx, tx, b)
+		id, byMAC, err := find(ctx, tx, b)
 		reachable := true
 		if err == nil && id == 0 {
 			id, reachable, err = d.create(ctx, tx, b)
@@ -170,12 +183,17 @@ func (d *Devices) RestoreTx(
 			return nil, fmt.Errorf("restore devices: %w", err)
 		}
 		if taken[id] || !reachable {
-			skipped = append(skipped, cmp.Or(b.Name, b.Addresses[0])) // one found by its MAC is neither
+			skipped = append(skipped, cmp.Or(b.Name, slices.Concat(b.Addresses, b.MACs)[0])) // it has one of them
 		}
 		if taken[id] {
 			continue
 		}
 		taken[id] = true
+		if byMAC {
+			if err := addMACs(ctx, tx, id, b.MACs); err != nil {
+				return nil, fmt.Errorf("restore devices: %w", err)
+			}
+		}
 		// As Rename: "" leaves a name that was looked up alone, and one that is not the owner's is looked up again.
 		if _, err := tx.ExecContext(ctx, `UPDATE device SET name = iif(?1 = '' AND name_owner = 0, name, ?1),
 			name_owner = ?2, name_checked_at = iif(?2, name_checked_at, NULL), policy_id = nullif(?3, ?4) WHERE id = ?5`,
@@ -186,35 +204,56 @@ func (d *Devices) RestoreTx(
 	return skipped, nil
 }
 
-// find returns the device b is, 0 for none.
-func find(ctx context.Context, tx *sql.Tx, b Backup) (id int64, err error) {
-	if b.MAC != "" {
-		err := tx.QueryRowContext(ctx, `SELECT id FROM device WHERE mac = ?`, b.MAC).Scan(&id)
-		if !errors.Is(err, sql.ErrNoRows) {
-			return id, err
-		}
+// find returns the device b is, 0 for none, and whether one of its MACs led there.
+func find(ctx context.Context, tx *sql.Tx, b Backup) (id int64, byMAC bool, err error) {
+	macs, err := json.Marshal(b.MACs)
+	if err != nil {
+		return 0, false, err
+	}
+	err = tx.QueryRowContext(ctx, `SELECT device_id FROM device_mac WHERE mac IN (SELECT value FROM json_each(?))
+		ORDER BY last_seen DESC, mac LIMIT 1`, string(macs)).Scan(&id)
+	if !errors.Is(err, sql.ErrNoRows) {
+		return id, err == nil, err
 	}
 	addresses, err := json.Marshal(b.Addresses)
 	if err != nil {
-		return 0, err
+		return 0, false, err
 	}
 	// Where MACs are not visible it is known by its address alone. A device with another MAC is another device.
-	err = tx.QueryRowContext(ctx, `SELECT a.device_id FROM device_addr a JOIN device d ON d.id = a.device_id
-		WHERE a.ip IN (SELECT value FROM json_each(?1)) AND (?2 = '' OR d.mac IS NULL)
-		ORDER BY a.last_seen DESC, a.ip LIMIT 1`, string(addresses), b.MAC).Scan(&id)
+	err = tx.QueryRowContext(ctx, `SELECT device_id FROM device_addr a WHERE ip IN (SELECT value FROM json_each(?1))
+		AND (?2 OR NOT EXISTS (SELECT 1 FROM device_mac m WHERE m.device_id = a.device_id))
+		ORDER BY last_seen DESC, ip LIMIT 1`, string(addresses), len(b.MACs) == 0).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
-		return 0, nil
+		return 0, false, nil
 	}
-	return id, err
+	return id, false, err
+}
+
+// addMACs gives a device those of macs nobody has, as never seen.
+func addMACs(ctx context.Context, tx *sql.Tx, id int64, macs []string) error {
+	for _, mac := range macs {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO device_mac (mac, device_id, first_seen, last_seen, joined)
+			VALUES (?, ?, 0, 0, ?) ON CONFLICT (mac) DO NOTHING`, mac, id, JoinedSeen); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // create adds b as lookup does, under an id Remove never deleted, with 0 for never seen. An address another device has
 // by now stays with it. reachable is false when that is so for all of them and the neighbour table holds none.
 func (d *Devices) create(ctx context.Context, tx *sql.Tx, b Backup) (id int64, reachable bool, err error) {
+	mac := ""
+	if len(b.MACs) != 0 {
+		mac = b.MACs[0]
+	}
 	if err := tx.QueryRowContext(ctx, `INSERT INTO device (id, mac, first_seen, last_seen) VALUES (1 + max(
 		coalesce((SELECT max(id) FROM device), 0),
 		coalesce((SELECT CAST(value AS INTEGER) FROM setting WHERE key = ?), 0)), nullif(?, ''), 0, 0)
-		RETURNING id`, keyLastID, b.MAC).Scan(&id); err != nil {
+		RETURNING id`, keyLastID, mac).Scan(&id); err != nil {
+		return 0, false, err
+	}
+	if err := addMACs(ctx, tx, id, b.MACs); err != nil {
 		return 0, false, err
 	}
 	reachable = len(b.Addresses) == 0

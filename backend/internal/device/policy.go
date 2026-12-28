@@ -35,20 +35,24 @@ func newPolicies() *policies {
 	return &policies{byMAC: map[string]assigned{}, byIP: map[netip.Addr]assigned{}}
 }
 
-// set notes the policy of a device under its MAC, "" for none, and ips. Whatever device had them before has lost them.
-func (p *policies) set(device, policy int64, mac string, ips ...netip.Addr) {
+// set notes the policy of a device under macs, where "" is none, and ips. Whatever device had them before has lost them.
+func (p *policies) set(device, policy int64, macs []string, ips ...netip.Addr) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if policy == filter.DefaultPolicy {
-		delete(p.byMAC, mac)
+		for _, mac := range macs {
+			delete(p.byMAC, mac)
+		}
 		for _, ip := range ips {
 			delete(p.byIP, ip)
 		}
 		return
 	}
 	a := assigned{device: device, policy: policy}
-	if mac != "" {
-		p.byMAC[mac] = a
+	for _, mac := range macs {
+		if mac != "" {
+			p.byMAC[mac] = a
+		}
 	}
 	for _, ip := range ips {
 		p.byIP[ip] = a
@@ -98,8 +102,11 @@ func (d *Devices) Policy(ip netip.Addr) int64 {
 func (d *Devices) Load(ctx context.Context) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	rows, err := d.opt.DB.QueryContext(ctx, `SELECT d.id, d.policy_id, coalesce(d.mac, ''), coalesce(a.ip, '')
-		FROM device d LEFT JOIN device_addr a ON a.device_id = d.id WHERE d.policy_id IS NOT NULL`)
+	// One row per MAC and one per address: joined, each MAC would come with every address.
+	rows, err := d.opt.DB.QueryContext(ctx, `SELECT d.id, d.policy_id, m.mac, ''
+		FROM device d JOIN device_mac m ON m.device_id = d.id WHERE d.policy_id IS NOT NULL
+		UNION ALL SELECT d.id, d.policy_id, '', a.ip
+		FROM device d JOIN device_addr a ON a.device_id = d.id WHERE d.policy_id IS NOT NULL`)
 	if err != nil {
 		return fmt.Errorf("load the devices' policies: %w", err)
 	}
@@ -113,7 +120,7 @@ func (d *Devices) Load(ctx context.Context) error {
 		if err := rows.Scan(&id, &policy, &mac, &ip); err != nil {
 			return fmt.Errorf("load the devices' policies: %w", err)
 		}
-		d.policies.set(id, policy, mac, d.parse(id, ip)...)
+		d.policies.set(id, policy, []string{mac}, d.parse(id, ip)...)
 	}
 	if err := rows.Err(); err != nil {
 		return fmt.Errorf("load the devices' policies: %w", err)
@@ -141,51 +148,75 @@ func (d *Devices) SetPolicy(ctx context.Context, deviceID, policyID int64) error
 	}
 	d.mu.Lock() // the order of the writes is that of the changes in memory
 	defer d.mu.Unlock()
-	mac, ips, err := d.storePolicy(ctx, deviceID, policyID)
+	k, err := d.storePolicy(ctx, deviceID, policyID)
 	if errors.Is(err, ErrNotFound) || errors.Is(err, ErrUnknownPolicy) {
 		return err
 	}
 	if err != nil {
 		return fmt.Errorf("set a device's policy: %w", err)
 	}
-	d.policies.set(deviceID, policyID, mac, ips...)
+	d.policies.set(deviceID, k.policy, k.macs, k.ips...)
 	return nil
 }
 
 // storePolicy writes a device's policy and returns what the device is known by.
-func (d *Devices) storePolicy(ctx context.Context, id, policy int64) (mac string, ips []netip.Addr, err error) {
+func (d *Devices) storePolicy(ctx context.Context, id, policy int64) (known, error) {
 	tx, err := d.opt.DB.BeginTx(ctx, nil)
 	if err != nil {
-		return "", nil, err
+		return known{}, err
 	}
 	defer func() { _ = tx.Rollback() }()
 	// The default policy is stored as NULL, never as its id.
-	err = tx.QueryRowContext(ctx, `UPDATE device SET policy_id = nullif(?, ?) WHERE id = ? RETURNING coalesce(mac, '')`,
-		policy, filter.DefaultPolicy, id).Scan(&mac)
-	switch {
-	case errors.Is(err, sql.ErrNoRows):
-		return "", nil, ErrNotFound
-	case errors.Is(err, sqlite3.CONSTRAINT_FOREIGNKEY):
-		return "", nil, ErrUnknownPolicy
-	case err != nil:
-		return "", nil, err
+	res, err := tx.ExecContext(ctx, `UPDATE device SET policy_id = nullif(?, ?) WHERE id = ?`,
+		policy, filter.DefaultPolicy, id)
+	if errors.Is(err, sqlite3.CONSTRAINT_FOREIGNKEY) {
+		return known{}, ErrUnknownPolicy
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT ip FROM device_addr WHERE device_id = ?`, id)
 	if err != nil {
-		return "", nil, err
+		return known{}, err
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return known{}, err
+	} else if n == 0 {
+		return known{}, ErrNotFound
+	}
+	k, err := d.known(ctx, tx, id)
+	if err != nil {
+		return known{}, err
+	}
+	return k, tx.Commit()
+}
+
+// known is what policies holds of a device: its policy and all it is recognised by.
+type known struct {
+	policy int64
+	macs   []string
+	ips    []netip.Addr
+}
+
+func (d *Devices) known(ctx context.Context, tx *sql.Tx, id int64) (known, error) {
+	var k known
+	if err := tx.QueryRowContext(ctx, `SELECT coalesce(policy_id, ?) FROM device WHERE id = ?`, filter.DefaultPolicy, id).
+		Scan(&k.policy); err != nil {
+		return known{}, err
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT mac, '' FROM device_mac WHERE device_id = ?1
+		UNION ALL SELECT '', ip FROM device_addr WHERE device_id = ?1`, id)
+	if err != nil {
+		return known{}, err
 	}
 	defer func() { _ = rows.Close() }()
 	for rows.Next() {
-		var ip string
-		if err := rows.Scan(&ip); err != nil {
-			return "", nil, err
+		var mac, ip string
+		if err := rows.Scan(&mac, &ip); err != nil {
+			return known{}, err
 		}
-		ips = append(ips, d.parse(id, ip)...)
+		if mac != "" {
+			k.macs = append(k.macs, mac)
+		}
+		k.ips = append(k.ips, d.parse(id, ip)...)
 	}
-	if err := rows.Err(); err != nil {
-		return "", nil, err
-	}
-	return mac, ips, tx.Commit()
+	return k, rows.Err()
 }
 
 // PolicyRemoved puts the devices of a deleted policy into the default one, as the database did when it was deleted.

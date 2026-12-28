@@ -1,4 +1,4 @@
-// Package device recognises the device behind an asking address: by its MAC where the neighbour table knows it, so a
+// Package device recognises the device behind an asking address: by its MACs where the neighbour table knows them, so a
 // device with several or changing addresses stays one, by the address itself otherwise.
 package device
 
@@ -23,6 +23,13 @@ const (
 	// keyLastID holds the highest device id Remove ever deleted: SQLite would give it to the next device, and whoever
 	// still holds it, an event on its way or an open page, would mean that one.
 	keyLastID = "last_device_id"
+)
+
+// How a MAC came to its device.
+const (
+	JoinedSeen  = "seen"  // the device asked under it
+	JoinedName  = "name"  // merged by itself, through the device's name
+	JoinedOwner = "owner" // merged by the owner
 )
 
 // Options configures Devices.
@@ -78,7 +85,7 @@ func (d *Devices) Resolve(ctx context.Context, ip netip.Addr, at time.Time) (int
 		if at.Sub(e.stamped).Abs() < stampEvery {
 			return e.id, nil
 		}
-		live, err := d.stamp(ctx, ip, e.id, at)
+		live, err := d.stamp(ctx, ip, e.id, mac, at)
 		if err != nil {
 			return 0, fmt.Errorf("stamp device: %w", err)
 		}
@@ -98,7 +105,7 @@ func (d *Devices) Resolve(ctx context.Context, ip netip.Addr, at time.Time) (int
 	if stale != 0 {
 		d.forget(stale)
 	}
-	d.policies.set(e.id, e.policy, e.mac, ip)
+	d.policies.set(e.id, e.policy, []string{e.mac}, ip)
 	if _, ok := d.cache[ip]; !ok && len(d.cache) >= maxCached {
 		for k := range d.cache { // any one: a miss costs one transaction
 			delete(d.cache, k)
@@ -111,6 +118,56 @@ func (d *Devices) Resolve(ctx context.Context, ip netip.Addr, at time.Time) (int
 		d.opt.Merged(stale, e.id)
 	}
 	return e.id, nil
+}
+
+// Merge makes device from part of device to, which keeps its id, its policy and, unless only from has one the owner
+// chose, its name. joined says who found them to be one: JoinedName or JoinedOwner. It writes to the database: never
+// call it inside a transaction.
+func (d *Devices) Merge(ctx context.Context, from, to int64, joined string) error {
+	if from == to {
+		return fmt.Errorf("%w: a device cannot be merged with itself", ErrInvalid)
+	}
+	d.mu.Lock() // a Resolve in between would keep from in the cache
+	defer d.mu.Unlock()
+	k, err := d.mergeStored(ctx, from, to, joined)
+	if errors.Is(err, ErrNotFound) {
+		return err
+	}
+	if err != nil {
+		return fmt.Errorf("merge devices: %w", err)
+	}
+	// Before from is forgotten: a query in between must not find its MACs in the default policy.
+	d.policies.set(to, k.policy, k.macs, k.ips...)
+	d.forget(from)
+	d.uncache(to)
+	if d.opt.Merged != nil {
+		d.opt.Merged(from, to)
+	}
+	return nil
+}
+
+// mergeStored merges in the database and returns what to is known by then.
+func (d *Devices) mergeStored(ctx context.Context, from, to int64, joined string) (known, error) {
+	tx, err := d.opt.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return known{}, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	var n int
+	if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM device WHERE id IN (?, ?)`, from, to).Scan(&n); err != nil {
+		return known{}, err
+	}
+	if n != 2 {
+		return known{}, ErrNotFound
+	}
+	if err := merge(ctx, tx, from, to, joined); err != nil {
+		return known{}, err
+	}
+	k, err := d.known(ctx, tx, to)
+	if err != nil {
+		return known{}, err
+	}
+	return k, tx.Commit()
 }
 
 // Remove deletes a device with all that is known of it; its queries stay in the log without a device. When it asks
@@ -165,16 +222,21 @@ func (d *Devices) Forget(id int64) {
 }
 
 func (d *Devices) forget(id int64) {
+	d.uncache(id)
+	d.policies.drop(func(a assigned) bool { return a.device == id })
+}
+
+func (d *Devices) uncache(id int64) {
 	for ip, e := range d.cache {
 		if e.id == id {
 			delete(d.cache, ip)
 		}
 	}
-	d.policies.drop(func(a assigned) bool { return a.device == id })
 }
 
-// stamp notes that a cached address was seen; live is false when the database no longer maps it to the device.
-func (d *Devices) stamp(ctx context.Context, ip netip.Addr, id int64, at time.Time) (live bool, err error) {
+// stamp notes that a cached address was seen, under mac, "" for unknown; live is false when the database no longer maps
+// it to the device.
+func (d *Devices) stamp(ctx context.Context, ip netip.Addr, id int64, mac string, at time.Time) (live bool, err error) {
 	tx, err := d.opt.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return false, err
@@ -188,7 +250,7 @@ func (d *Devices) stamp(ctx context.Context, ip netip.Addr, id int64, at time.Ti
 	if n, err := res.RowsAffected(); err != nil || n == 0 {
 		return false, err
 	}
-	if err := seen(ctx, tx, id, at); err != nil {
+	if err := seen(ctx, tx, id, mac, at); err != nil {
 		return false, err
 	}
 	return true, tx.Commit()
@@ -203,48 +265,43 @@ func (d *Devices) lookup(ctx context.Context, ip netip.Addr, mac string, at time
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	e.stamped = at
-	err = tx.QueryRowContext(ctx, `SELECT d.id, coalesce(d.mac, '') FROM device_addr a JOIN device d ON d.id = a.device_id
-		WHERE a.ip = ?`, ip.String()).Scan(&e.id, &e.mac)
+	e.mac, e.stamped = mac, at
+	var hasMAC bool // the device the address is mapped to
+	err = tx.QueryRowContext(ctx, `SELECT device_id, EXISTS (SELECT 1 FROM device_mac m WHERE m.device_id = a.device_id)
+		FROM device_addr a WHERE a.ip = ?`, ip.String()).Scan(&e.id, &hasMAC)
 	mapped := err == nil
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return entry{}, 0, err
 	}
 
 	var ghost int64 // the device without a MAC that lost ip to the one with it
-	if !mapped || (mac != "" && mac != e.mac) {
-		create := true
-		if mac != "" {
-			var id int64
-			err := tx.QueryRowContext(ctx, `SELECT id FROM device WHERE mac = ?`, mac).Scan(&id)
-			switch {
-			case err == nil:
-				if mapped && e.mac == "" {
-					ghost = e.id
-				}
-				e.id, create = id, false
-			case !errors.Is(err, sql.ErrNoRows):
-				return entry{}, 0, err
-			case mapped && e.mac == "":
-				// The device known by this address only: now it has a MAC.
-				if _, err := tx.ExecContext(ctx, `UPDATE device SET mac = ? WHERE id = ?`, mac, e.id); err != nil {
-					return entry{}, 0, err
-				}
-				create = false
+	create := !mapped
+	if mac != "" {
+		var id int64
+		err := tx.QueryRowContext(ctx, `SELECT device_id FROM device_mac WHERE mac = ?`, mac).Scan(&id)
+		switch {
+		case err == nil:
+			if mapped && !hasMAC {
+				ghost = e.id
 			}
+			e.id, create = id, false
+		case !errors.Is(err, sql.ErrNoRows):
+			return entry{}, 0, err
+		default:
+			// A device known by this address only now has a MAC. One with another MAC is another device.
+			create = !mapped || hasMAC
 		}
-		if create {
-			err := tx.QueryRowContext(ctx, `INSERT INTO device (id, mac, first_seen, last_seen) VALUES (1 + max(
-				coalesce((SELECT max(id) FROM device), 0),
-				coalesce((SELECT CAST(value AS INTEGER) FROM setting WHERE key = ?), 0)), nullif(?, ''), ?, ?)
-				RETURNING id`, keyLastID, mac, at.UnixMilli(), at.UnixMilli()).Scan(&e.id)
-			if err != nil {
-				return entry{}, 0, err
-			}
-			// The id of a merged device may be given again: its addresses must not turn into the new one's.
-			stale = e.id
+	}
+	if create {
+		err := tx.QueryRowContext(ctx, `INSERT INTO device (id, first_seen, last_seen) VALUES (1 + max(
+			coalesce((SELECT max(id) FROM device), 0),
+			coalesce((SELECT CAST(value AS INTEGER) FROM setting WHERE key = ?), 0)), ?, ?)
+			RETURNING id`, keyLastID, at.UnixMilli(), at.UnixMilli()).Scan(&e.id)
+		if err != nil {
+			return entry{}, 0, err
 		}
-		e.mac = mac
+		// The id of a merged device may be given again: its addresses must not turn into the new one's.
+		stale = e.id
 	}
 
 	if _, err := tx.ExecContext(ctx, `INSERT INTO device_addr (ip, device_id, last_seen) VALUES (?, ?, ?)
@@ -252,15 +309,21 @@ func (d *Devices) lookup(ctx context.Context, ip netip.Addr, mac string, at time
 		ip.String(), e.id, at.UnixMilli()); err != nil {
 		return entry{}, 0, err
 	}
-	if err := seen(ctx, tx, e.id, at); err != nil {
+	if err := seen(ctx, tx, e.id, mac, at); err != nil {
 		return entry{}, 0, err
 	}
 	if ghost != 0 {
-		merged, err := merge(ctx, tx, ghost, e.id)
-		if err != nil {
-			return entry{}, 0, fmt.Errorf("merge devices: %w", err)
+		// The two are one: a known device was taken for a new one while the neighbour table did not hold its new address
+		// yet. Not so when the other still has an address.
+		var left bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM device_addr WHERE device_id = ?)`, ghost).
+			Scan(&left); err != nil {
+			return entry{}, 0, err
 		}
-		if merged {
+		if !left {
+			if err := merge(ctx, tx, ghost, e.id, JoinedSeen); err != nil {
+				return entry{}, 0, fmt.Errorf("merge devices: %w", err)
+			}
 			stale = ghost
 		}
 	}
@@ -271,16 +334,20 @@ func (d *Devices) lookup(ctx context.Context, ip netip.Addr, mac string, at time
 	return e, stale, tx.Commit()
 }
 
-// merge moves all that is known of device from to device to and deletes it, unless it still has an address. The two
-// are one: a known device was taken for a new one while the neighbour table did not hold its new address yet. to keeps
-// its policy, whatever that of from was, and its name unless only that of from is the owner's.
-func merge(ctx context.Context, tx *sql.Tx, from, to int64) (merged bool, err error) {
-	var left bool
-	if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM device_addr WHERE device_id = ?)`, from).
-		Scan(&left); err != nil || left {
-		return false, err
+// merge moves all that is known of device from to device to and deletes it. to keeps its policy, whatever that of from
+// was, and its name unless only that of from is the owner's. The MACs of from are noted as joined.
+func merge(ctx context.Context, tx *sql.Tx, from, to int64, joined string) error {
+	if _, err := tx.ExecContext(ctx, `UPDATE device_mac SET device_id = ?, joined = ? WHERE device_id = ?`,
+		to, joined, from); err != nil {
+		return err
 	}
 	for _, q := range []string{
+		`UPDATE device_addr SET device_id = ?2 WHERE device_id = ?1`,
+		`UPDATE device_claim SET seen_at = max(device_claim.seen_at, f.seen_at)
+			FROM device_claim f WHERE device_claim.device_id = ?2 AND f.device_id = ?1 AND f.claim = device_claim.claim`,
+		`UPDATE OR IGNORE device_claim SET device_id = ?2 WHERE device_id = ?1`,
+		// One that was suggested to be to would be suggested to be itself.
+		`UPDATE device SET same_as = iif(id = ?2, NULL, ?2) WHERE same_as = ?1`,
 		// Only one incident per name may be open: the older device's takes in the other. notified_at too, or the next
 		// hit sends the same message again; notified_passed tells what that message said, so it comes from the same side.
 		`UPDATE incident SET count = incident.count + f.count, first_seen = min(incident.first_seen, f.first_seen),
@@ -334,7 +401,8 @@ func merge(ctx context.Context, tx *sql.Tx, from, to int64) (merged bool, err er
 			AND f.kind = normal.kind AND f.subject = normal.subject`,
 		`UPDATE OR IGNORE normal SET device_id = ?2 WHERE device_id = ?1`,
 		`UPDATE device SET queries = device.queries + f.queries, blocked = device.blocked + f.blocked,
-			first_seen = min(device.first_seen, coalesce(nullif(f.first_seen, 0), device.first_seen)), last_seen = max(device.last_seen, f.last_seen),
+			first_seen = coalesce(min(nullif(device.first_seen, 0), nullif(f.first_seen, 0)),
+				nullif(device.first_seen, 0), f.first_seen), last_seen = max(device.last_seen, f.last_seen),
 			muted_until = nullif(max(coalesce(device.muted_until, 0), coalesce(f.muted_until, 0)), 0),
 			learned_at = coalesce(min(device.learned_at, f.learned_at), device.learned_at, f.learned_at),
 			active_days = max(device.active_days, f.active_days),
@@ -346,16 +414,36 @@ func merge(ctx context.Context, tx *sql.Tx, from, to int64) (merged bool, err er
 			FROM device f WHERE device.id = ?2 AND f.id = ?1`,
 	} {
 		if _, err := tx.ExecContext(ctx, q, from, to); err != nil {
-			return false, err
+			return err
 		}
 	}
-	_, err = tx.ExecContext(ctx, `DELETE FROM device WHERE id = ?`, from)
-	return err == nil, err
+	if _, err := tx.ExecContext(ctx, `DELETE FROM device WHERE id = ?`, from); err != nil {
+		return err
+	}
+	// Only now: device.mac is unique, and it may be the one from had.
+	_, err := tx.ExecContext(ctx, `UPDATE device SET mac = (SELECT m.mac FROM device_mac m WHERE m.device_id = device.id
+		ORDER BY m.last_seen DESC, m.mac = device.mac DESC, m.mac LIMIT 1) WHERE id = ?`, to)
+	return err
 }
 
-// seen never moves last_seen back: events do not arrive in order. A restored device has 0 for both until it asks.
-func seen(ctx context.Context, tx *sql.Tx, id int64, at time.Time) error {
-	_, err := tx.ExecContext(ctx, `UPDATE device SET first_seen = iif(first_seen = 0, ?1, first_seen),
-		last_seen = max(last_seen, ?1) WHERE id = ?2`, at.UnixMilli(), id)
+// seen notes that a device asked at a time, under mac, "" for unknown, which is its own or nobody's yet. It never moves
+// last_seen back: events do not arrive in order. What was restored has 0 for both times until it asks.
+func seen(ctx context.Context, tx *sql.Tx, id int64, mac string, at time.Time) error {
+	if _, err := tx.ExecContext(ctx, `UPDATE device SET first_seen = iif(first_seen = 0, ?1, first_seen),
+		last_seen = max(last_seen, ?1) WHERE id = ?2`, at.UnixMilli(), id); err != nil || mac == "" {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO device_mac (mac, device_id, first_seen, last_seen, joined)
+		VALUES (?1, ?2, ?3, ?3, ?4) ON CONFLICT (mac) DO UPDATE SET
+		first_seen = iif(first_seen = 0, excluded.first_seen, first_seen), last_seen = max(last_seen, excluded.last_seen)`,
+		mac, id, at.UnixMilli(), JoinedSeen); err != nil {
+		return err
+	}
+	// device_mac is what counts: a device.mac left behind elsewhere must not make this one fail.
+	if _, err := tx.ExecContext(ctx, `UPDATE device SET mac = NULL WHERE mac = ? AND id <> ?`, mac, id); err != nil {
+		return err
+	}
+	_, err := tx.ExecContext(ctx, `UPDATE device SET mac = ?1 WHERE id = ?2 AND mac IS NOT ?1
+		AND ?3 >= (SELECT max(last_seen) FROM device_mac WHERE device_id = ?2)`, mac, id, at.UnixMilli())
 	return err
 }

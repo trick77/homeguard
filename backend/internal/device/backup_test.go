@@ -1,6 +1,8 @@
 package device
 
 import (
+	"encoding/json"
+	"errors"
 	"net/netip"
 	"reflect"
 	"slices"
@@ -62,9 +64,9 @@ func TestRestore_findsDevices(t *testing.T) {
 	f.exec(`UPDATE device SET name = 'looked-up' WHERE id = ?`, byIP)
 
 	want := []Backup{
-		{Addresses: []string{ip2.String()}, Name: "looked-up", Policy: "Extra"},
-		{MAC: macA, Addresses: []string{ip1.String()}, Name: "Tablet", NameOwner: true, Policy: "Kids"},
-		{MAC: macB, Addresses: []string{"192.0.2.9"}, Name: "TV", NameOwner: true, Policy: "Kids"},
+		{MACs: []string{}, Addresses: []string{ip2.String()}, Name: "looked-up", Policy: "Extra"},
+		{MACs: []string{macA}, Addresses: []string{ip1.String()}, Name: "Tablet", NameOwner: true, Policy: "Kids"},
+		{MACs: []string{macB}, Addresses: []string{"192.0.2.9"}, Name: "TV", NameOwner: true, Policy: "Kids"},
 	}
 	bs := slices.Clone(want)
 	bs[0].Name = ""                                           // leaves the name that was looked up here
@@ -104,7 +106,7 @@ func TestRestore_othersFallToTheDefault(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.restore([]Backup{}...)
-	want := []Backup{{Addresses: []string{ip1.String()}, Name: "Mine", NameOwner: true, Policy: "Default"}}
+	want := []Backup{{MACs: []string{}, Addresses: []string{ip1.String()}, Name: "Mine", NameOwner: true, Policy: "Default"}}
 	if got := f.backup(); f.Policy(ip1) != filter.DefaultPolicy || !reflect.DeepEqual(got, want) {
 		t.Errorf("devices = %+v in %d, want %+v", got, f.Policy(ip1), want)
 	}
@@ -130,11 +132,13 @@ func TestRestore_unknownMACFallsBackToTheAddress(t *testing.T) {
 	f := restoreFixture(t)
 	f.resolve(ip1, t0)
 	last := f.resolve(ip2, t0.Add(time.Hour))
-	tablet := Backup{MAC: macA, Addresses: []string{ip1.String(), ip2.String()}, Name: "Tablet", NameOwner: true, Policy: "Kids"}
+	tablet := Backup{
+		MACs: []string{macA}, Addresses: []string{ip1.String(), ip2.String()}, Name: "Tablet", NameOwner: true, Policy: "Kids",
+	}
 	if skipped := f.restore(tablet); skipped != nil {
 		t.Errorf("skipped %q", skipped)
 	}
-	want := []Backup{{Addresses: []string{ip2.String()}, Name: "Tablet", NameOwner: true, Policy: "Kids"}}
+	want := []Backup{{MACs: []string{}, Addresses: []string{ip2.String()}, Name: "Tablet", NameOwner: true, Policy: "Kids"}}
 	if got := f.backup(); !reflect.DeepEqual(got, want) || query[int](f, `SELECT count(*) FROM device`) != 2 {
 		t.Errorf("devices = %+v, want %+v", got, want)
 	}
@@ -152,7 +156,7 @@ func TestRestore_reportsWhatNothingLeadsTo(t *testing.T) {
 		if !visible {
 			delete(f.macs, ip1)
 		}
-		skipped := f.restore(Backup{MAC: macB, Addresses: []string{ip1.String()}, Name: "TV", NameOwner: true, Policy: "Kids"})
+		skipped := f.restore(Backup{MACs: []string{macB}, Addresses: []string{ip1.String()}, Name: "TV", NameOwner: true, Policy: "Kids"})
 		if (len(skipped) == 0) != visible {
 			t.Errorf("MACs visible %v: skipped %q", visible, skipped)
 		}
@@ -162,7 +166,7 @@ func TestRestore_reportsWhatNothingLeadsTo(t *testing.T) {
 func TestRestore_createdIsNotSeen(t *testing.T) {
 	f := restoreFixture(t)
 	f.restore(
-		Backup{MAC: macA, Name: "Tablet", NameOwner: true, Policy: "Kids"},
+		Backup{MACs: []string{macA}, Name: "Tablet", NameOwner: true, Policy: "Kids"},
 		Backup{Addresses: []string{ip2.String()}, Name: "TV", NameOwner: true, Policy: "Kids"},
 	)
 	const seen = `SELECT count(*) FROM device WHERE first_seen = ?1 AND last_seen = ?1`
@@ -187,9 +191,109 @@ func TestRestore_newDeviceNeverGetsADeletedID(t *testing.T) {
 	if err := f.Remove(t.Context(), id); err != nil {
 		t.Fatal(err)
 	}
-	f.restore(Backup{MAC: macA, Name: "TV", NameOwner: true, Policy: "Default"})
+	f.restore(Backup{MACs: []string{macA}, Name: "TV", NameOwner: true, Policy: "Default"})
 	if got := query[int64](f, `SELECT id FROM device`); got <= id {
 		t.Errorf("id = %d, %d was deleted", got, id)
+	}
+}
+
+func TestBackup_severalMACs(t *testing.T) {
+	const macC = "02:00:00:00:00:0c"
+	tablet := Backup{
+		MACs: []string{macB, macA}, Addresses: []string{ip1.String(), ip2.String()}, Name: "Tablet", NameOwner: true, Policy: "Kids",
+	}
+	from := restoreFixture(t)
+	from.macs[ip1], from.macs[ip2] = macA, macB
+	old, id := from.resolve(ip1, t0), from.resolve(ip2, t0.Add(time.Hour))
+	from.merge(old, id, JoinedOwner)
+	from.setPolicy(id, 2)
+	if err := from.Rename(t.Context(), id, "Tablet"); err != nil {
+		t.Fatal(err)
+	}
+	file := from.backup()
+	if !reflect.DeepEqual(file, []Backup{tablet}) {
+		t.Fatalf("devices = %+v, want %+v", file, tablet)
+	}
+	other := netip.MustParseAddr("192.0.2.50")
+
+	t.Run("into an empty database", func(t *testing.T) {
+		to := restoreFixture(t)
+		if skipped := to.restore(file...); skipped != nil {
+			t.Errorf("skipped %q", skipped)
+		}
+		if got := to.backup(); !reflect.DeepEqual(got, file) {
+			t.Errorf("devices = %+v, want %+v", got, file)
+		}
+		if got := query[string](to, `SELECT d.mac || ' ' || group_concat(m.mac || ' ' || m.joined, ', ' ORDER BY m.mac)
+			FROM device d JOIN device_mac m ON m.device_id = d.id`); got != macB+" "+macA+" seen, "+macB+" seen" {
+			t.Errorf("MACs = %s", got)
+		}
+		for _, mac := range []string{macA, macB} {
+			to.macs[other] = mac
+			to.wantPolicy(other, 2)
+			to.resolve(other, t0)
+			to.wantDevices(1)
+		}
+		if first := query[int64](to, `SELECT min(first_seen) FROM device_mac`); first != t0.UnixMilli() {
+			t.Errorf("first seen = %d", first)
+		}
+	})
+	t.Run("found by any, bringing the others along", func(t *testing.T) {
+		to := restoreFixture(t)
+		to.macs[other] = macA
+		here := to.resolve(other, t0)
+		if skipped := to.restore(file...); skipped != nil {
+			t.Errorf("skipped %q", skipped)
+		}
+		to.macs[other] = macB
+		to.wantPolicy(other, 2)
+		if got := to.resolve(other, t0); got != here {
+			t.Errorf("device = %d, want %d", got, here)
+		}
+		to.wantDevices(1)
+	})
+	// Neither has a name or an address to be reported by.
+	t.Run("two that are one here", func(t *testing.T) {
+		to := restoreFixture(t)
+		to.restore(file...)
+		skipped := to.restore(Backup{MACs: []string{macA, macC}, Policy: "Kids"}, Backup{MACs: []string{macB}, Policy: "Extra"})
+		to.macs[other] = macC
+		if !slices.Equal(skipped, []string{macB}) || to.Policy(other) != 2 {
+			t.Errorf("skipped %q, policy %d", skipped, to.Policy(other))
+		}
+	})
+}
+
+// A file from before a device could have several MACs.
+func TestBackup_oldFileWithOneMAC(t *testing.T) {
+	f := restoreFixture(t)
+	var file []Backup
+	if err := json.Unmarshal([]byte(`[
+		{"mac":"02-00-00-00-00-0A","addresses":["192.0.2.1"],"name":"Tablet","nameOwner":true,"policy":"Kids"},
+		{"mac":"","addresses":["192.0.2.9"],"name":"TV","nameOwner":true,"policy":"Extra"}]`), &file); err != nil {
+		t.Fatal(err)
+	}
+	f.restore(file...)
+	want := []Backup{
+		{MACs: []string{}, Addresses: []string{"192.0.2.9"}, Name: "TV", NameOwner: true, Policy: "Extra"},
+		{MACs: []string{macA}, Addresses: []string{ip1.String()}, Name: "Tablet", NameOwner: true, Policy: "Kids"},
+	}
+	if got := f.backup(); !reflect.DeepEqual(got, want) {
+		t.Errorf("devices = %+v, want %+v", got, want)
+	}
+	f.macs[ip2] = macA
+	f.wantPolicy(ip2, 2)
+}
+
+func TestBackup_refusesMACs(t *testing.T) {
+	for name, bs := range map[string][]Backup{
+		"none":                {{MACs: []string{macA, "x"}, Policy: "Kids"}},
+		"another device's":    {{MACs: []string{macA, macB}, Policy: "Kids"}, {MACs: []string{macB}, Policy: "Kids"}},
+		"in the old spelling": {{MACs: []string{macA}, Policy: "Kids"}, {MAC: macA, Policy: "Kids"}},
+	} {
+		if _, err := CheckBackup(bs, func(string) bool { return true }); !errors.Is(err, ErrInvalid) {
+			t.Errorf("%s: %v", name, err)
+		}
 	}
 }
 

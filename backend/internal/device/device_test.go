@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/netip"
 	"path/filepath"
@@ -558,6 +559,163 @@ func TestAddressGoesToAnotherMAC(t *testing.T) {
 	if mac := query[string](f, `SELECT mac FROM device WHERE id = ?`, a); mac != macA {
 		t.Errorf("mac of the old device = %q", mac)
 	}
+}
+
+func (f *fixture) merge(from, to int64, joined string) {
+	f.t.Helper()
+	if err := f.Merge(f.t.Context(), from, to, joined); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
+// wantMACs wants the MAC a device is shown with, then all of them with how they came to it, in their order.
+func (f *fixture) wantMACs(device int64, want string) {
+	f.t.Helper()
+	if got := query[string](f, `SELECT coalesce(d.mac, '-') || ': ' || coalesce((SELECT
+		group_concat(mac || ' ' || joined, ', ' ORDER BY mac) FROM device_mac WHERE device_id = d.id), '')
+		FROM device d WHERE d.id = ?`, device); got != want {
+		f.t.Errorf("MACs = %s, want %s", got, want)
+	}
+}
+
+func TestSeveralMACs(t *testing.T) {
+	f := newPolicyFixture(t)
+	var told [][2]int64
+	f.opt.Merged = func(from, to int64) {
+		told = append(told, [2]int64{from, to})
+		// Another connection sees only what is committed.
+		if n := query[int](f, `SELECT count(*) FROM device WHERE id = ?`, from); n != 0 {
+			t.Error("told before the commit")
+		}
+	}
+	f.macs[ip1], f.macs[ip2] = macA, macB
+	from, to := f.resolve(ip1, t0.Add(time.Second)), f.resolve(ip2, t0)
+	f.setPolicy(to, kids)
+	f.exec(`INSERT INTO device_claim (device_id, claim, seen_at) VALUES (?1, 'both', 9), (?2, 'both', 5), (?1, 'new', 1)`,
+		from, to)
+	third := f.resolve(netip.MustParseAddr("192.0.2.3"), t0)
+	f.exec(`UPDATE device SET same_as = ? WHERE id IN (?, ?)`, from, to, third)
+
+	f.merge(from, to, JoinedOwner)
+	if !slices.Equal(told, [][2]int64{{from, to}}) {
+		t.Errorf("told %v, want once %d into %d", told, from, to)
+	}
+	f.wantDevices(2)
+	f.wantMapped(ip1, to)
+	f.wantMapped(ip2, to)
+	f.wantMACs(to, macA+": "+macA+" owner, "+macB+" seen") // seen last
+	if got := query[string](f, `SELECT group_concat(concat_ws(' ', device_id, claim, seen_at), ', ' ORDER BY claim)
+		FROM device_claim`); got != fmt.Sprintf("%d both 9, %d new 1", to, to) {
+		t.Errorf("claims = %s", got)
+	}
+	if got := query[string](f, `SELECT group_concat(id || ' ' || coalesce(same_as, '-'), ', ' ORDER BY id) FROM device`); got !=
+		fmt.Sprintf("%d -, %d %d", to, third, to) {
+		t.Errorf("same_as = %s", got)
+	}
+
+	other := netip.MustParseAddr("192.0.2.50")
+	for _, f := range []*fixture{f, f.reloaded()} {
+		for _, mac := range []string{macA, macB} {
+			f.macs[other] = mac
+			for _, ip := range []netip.Addr{ip1, ip2, other} {
+				f.wantPolicy(ip, kids)
+				if id := f.resolve(ip, t0); id != to {
+					t.Errorf("%s: device = %d, want %d", ip, id, to)
+				}
+			}
+		}
+	}
+	f.wantDevices(2)
+	f.wantMACs(to, macA+": "+macA+" owner, "+macB+" seen") // an older event changes nothing
+}
+
+// The MAC a device is shown with is the one it was last seen under, from the cache too.
+func TestSeveralMACs_lastSeen(t *testing.T) {
+	f := newFixture(t)
+	f.macs[ip1], f.macs[ip2] = macA, macB
+	from, id := f.resolve(ip1, t0), f.resolve(ip2, t0.Add(time.Second))
+	f.merge(from, id, JoinedName)
+	both := macA + " name, " + macB + " seen"
+	f.wantMACs(id, macB+": "+both)
+	f.resolve(ip1, t0)
+	f.resolve(ip2, t0)
+	for i, tc := range []struct {
+		ip  netip.Addr
+		mac string
+	}{{ip1, macA}, {ip2, macB}, {ip1, macA}} {
+		at := t0.Add(time.Duration(i+1) * stampEvery)
+		f.resolve(tc.ip, at)
+		f.wantMACs(id, tc.mac+": "+both)
+		if got := query[int64](f, `SELECT last_seen FROM device_mac WHERE mac = ?`, tc.mac); got != at.UnixMilli() {
+			t.Errorf("%s last seen = %d, want %d", tc.mac, got, at.UnixMilli())
+		}
+	}
+	f.resolve(ip2, t0) // late
+	f.wantMACs(id, macA+": "+both)
+
+	// One address under both MACs in turn: the cache answers for the one it was asked with only.
+	f.macs[ip1] = macB
+	f.resolve(ip1, t0.Add(4*stampEvery))
+	f.wantMACs(id, macB+": "+both)
+	f.wantDevices(1)
+}
+
+// A new MAC under an address another device still holds: a new lease, or the same device with a new private MAC. Which
+// of the two it is, the MAC does not say.
+func TestSeveralMACs_newOneTakesTheAddress(t *testing.T) {
+	const macC = "02:00:00:00:00:0c"
+	f := newPolicyFixture(t)
+	f.macs[ip1], f.macs[ip2] = macA, macB
+	from, old := f.resolve(ip1, t0), f.resolve(ip2, t0)
+	f.merge(from, old, JoinedOwner)
+	f.setPolicy(old, kids)
+
+	f.macs[ip1] = macC
+	id := f.resolve(ip1, t0.Add(time.Second))
+	if id == old {
+		t.Fatal("an unknown MAC is the known device")
+	}
+	f.wantDevices(2)
+	f.wantMapped(ip1, id)
+	f.wantMapped(ip2, old)
+	f.wantMACs(id, macC+": "+macC+" seen")
+	f.wantPolicy(ip1, filter.DefaultPolicy)
+	f.wantPolicy(ip2, kids)
+
+	// Back again under one of its own.
+	f.macs[ip1] = macA
+	if got := f.resolve(ip1, t0.Add(2*time.Second)); got != old {
+		t.Errorf("device = %d, want %d", got, old)
+	}
+	f.wantDevices(2)
+}
+
+func TestSeveralMACs_mergeRefuses(t *testing.T) {
+	f := newFixture(t)
+	f.opt.Merged = func(from, to int64) { t.Errorf("told of %d into %d", from, to) }
+	id := f.resolve(ip1, t0)
+	for _, tc := range []struct {
+		from, to int64
+		want     error
+	}{{id, id, ErrInvalid}, {99, id, ErrNotFound}, {id, 99, ErrNotFound}, {98, 99, ErrNotFound}} {
+		if err := f.Merge(t.Context(), tc.from, tc.to, JoinedOwner); !errors.Is(err, tc.want) {
+			t.Errorf("%d into %d: %v, want %v", tc.from, tc.to, err, tc.want)
+		}
+	}
+	f.wantDevices(1)
+	f.wantMapped(ip1, id)
+}
+
+// A restored device that has not asked yet is first seen when the other one was.
+func TestSeveralMACs_mergeIntoNeverSeen(t *testing.T) {
+	f := newFixture(t)
+	f.exec(`INSERT INTO device (id, first_seen, last_seen) VALUES (1, 0, 0)`)
+	f.macs[ip1] = macA
+	f.merge(f.resolve(ip1, t0), 1, JoinedOwner)
+	if first := query[int64](f, `SELECT first_seen FROM device`); first != t0.UnixMilli() {
+		t.Errorf("first seen = %d, want %d", first, t0.UnixMilli())
+	}
+	f.wantMACs(1, macA+": "+macA+" owner")
 }
 
 func TestConcurrentResolve(t *testing.T) {

@@ -6,7 +6,7 @@ import "time"
 // Table: device
 type entry struct {
 	id      int64
-	mac     string // "" for a device without one
+	mac     string // the one the address was last looked up with, "" for none: the device may have others
 	stamped time.Time
 	policy  int64 // as looked up; Devices.policies is what counts later
 }
