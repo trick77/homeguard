@@ -14,7 +14,7 @@ import (
 )
 
 // DefaultAddr is where the API and the UI listen.
-const DefaultAddr = ":8080"
+const DefaultAddr = ":3080"
 
 // Config is the server's configuration.
 type Config struct {

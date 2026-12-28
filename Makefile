@@ -20,7 +20,7 @@ run:
 	cd backend && go run ./cmd/homeguard
 
 # A homeguard on its own fake network: simulated devices, upstream and lists, with a week of history, and traffic that
-# sets off the detections (a beacon after a good 2 hours). Linux only; SIM_ARGS="-h" lists the flags. UI on :8080.
+# sets off the detections (a beacon after a good 2 hours). Linux only; SIM_ARGS="-h" lists the flags. UI on :3080.
 sim: build
 	cd backend && go run ./cmd/sim $(SIM_ARGS)
 

@@ -30,6 +30,6 @@ FROM gcr.io/distroless/static-debian13:nonroot
 COPY --from=build /out/homeguard /homeguard
 # distroless nonroot's own uid, never 1000 (the host's first user).
 USER 65532:65532
-ENV BACKEND_ADDR=:8080 BACKEND_DNS_ADDR=:5353 BACKEND_DATA_DIR=/data
-EXPOSE 8080 5353/udp 5353/tcp
+ENV BACKEND_ADDR=:3080 BACKEND_DNS_ADDR=:5353 BACKEND_DATA_DIR=/data
+EXPOSE 3080 5353/udp 5353/tcp
 ENTRYPOINT ["/homeguard"]

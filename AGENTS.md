@@ -31,7 +31,7 @@ Filtering DNS proxy for a home network. Go backend (`backend/`), React UI (`ui/`
 - Device = its MAC where the neighbour table is visible (native Linux, host network), else its IP. In the default compose the container sees only the bridge.
 - Stored names (database file, cookie, setting keys) never carry the product's name: a rename would lose data and sessions.
 - List ids are never given twice: query log and incidents keep a deleted list's id, the next list would inherit its history.
-- Container listens on 5353, published as 53: no capability needed.
+- Container listens on 5353, published as 53 (`DNS_PORT`): no capability needed.
 - Upstreams by IP only: resolving their names would need the DNS they provide. Blocklist downloads resolve through homeguard itself for the same reason, the host's resolver is often homeguard; unfiltered, or a list blocking its own host never gets its fix.
 - Testing against a public upstream: a home firewall may redirect port 53 to its own filter. An allowed name answered 0.0.0.0 with a TTL other than 10 is that filter's work, not ours.
 - A failed list download keeps the last good copy, on disk too: stale protection beats none. Before the very first download nothing is blocked, names still resolve.
