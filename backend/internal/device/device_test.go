@@ -172,12 +172,22 @@ func TestMergeWhenTheMACAppears(t *testing.T) {
 		}
 	}
 
-	// The next new device may get the id of the merged one, never its address.
-	if id := f.resolve(netip.MustParseAddr("192.0.2.3"), t0); id == known {
-		t.Error("a stranger is the known device")
+	// The next new device gets neither the id of the merged one, the highest, nor its address.
+	if id := f.resolve(netip.MustParseAddr("192.0.2.3"), t0); id <= ghost {
+		t.Errorf("a stranger is device %d, %d was merged", id, ghost)
 	}
 	if id := f.resolve(ip2, t0.Add(2*time.Second)); id != known {
-		t.Errorf("after the id's reuse: device = %d, want %d", id, known)
+		t.Errorf("after a stranger came: device = %d, want %d", id, known)
+	}
+}
+
+// A late request or an open page still means the merged device by its id.
+func TestSeveralMACs_mergedIDIsNotGivenAgain(t *testing.T) {
+	f := newFixture(t)
+	to, from := f.resolve(ip1, t0), f.resolve(ip2, t0) // the highest id: SQLite alone would give it again
+	f.merge(from, to, JoinedOwner)
+	if id := f.resolve(netip.MustParseAddr("192.0.2.3"), t0); id <= from {
+		t.Errorf("the next new device is %d, %d was merged", id, from)
 	}
 }
 
@@ -928,9 +938,199 @@ func TestNameDue(t *testing.T) {
 	later = later.Add(nameAge + time.Second)
 	failure = errors.New("timeout")
 	step(later, 5, "printer.example")
-	step(later, 7, "printer.example") // no answer is asked for again in the next round
 	failure = nil
-	step(later, 8, "other.example")
+	step(later.Add(nameAge), 5, "printer.example") // one without an answer does, too: the device has a key
+	step(later.Add(nameAge+time.Second), 6, "other.example")
+}
+
+// A device without a key is asked at growing intervals, whether it says that it has no name or nothing at all.
+func TestNameDue_backsOff(t *testing.T) {
+	for _, failure := range []error{nil, errors.New("timeout")} {
+		t.Run(fmt.Sprint(failure), func(t *testing.T) {
+			f := newFixture(t)
+			f.resolve(ip1, t0)
+			var asked []time.Duration
+			var now time.Duration
+			f.opt.Announced = func(context.Context, netip.Addr) (string, bool, error) {
+				asked = append(asked, now)
+				return "", false, failure
+			}
+			for now = 0; now < 72*time.Hour; now += nameEvery {
+				f.resolve(ip1, t0.Add(now)) // still there
+				f.nameRound(t0.Add(now))
+			}
+			// 2, 4, 8 … 1024 minutes, then a day each.
+			var want []time.Duration
+			for at, wait := time.Duration(0), nameEvery; at < 72*time.Hour; wait = min(2*wait, nameAge) {
+				want = append(want, at)
+				at += wait
+			}
+			if len(want) != 12 || !slices.Equal(asked, want) {
+				t.Errorf("asked after %v, want %v", asked, want)
+			}
+			if got := f.naming.tries; len(got) != 1 {
+				t.Errorf("tries = %v, want those of the one device", got)
+			}
+		})
+	}
+}
+
+// Renamed back to the automatic name, a device is asked in the next round, however long it would have had to wait.
+func TestNameDue_afterTheNameIsGivenBack(t *testing.T) {
+	f := newFixture(t)
+	id := f.resolve(ip1, t0)
+	asked := 0
+	f.opt.PTR = func(context.Context, netip.Addr) (string, bool, error) { asked++; return "", false, nil }
+	f.nameRound(t0)
+	f.nameRound(t0.Add(time.Second))
+	if asked != 1 {
+		t.Fatalf("asked %d times, want 1", asked)
+	}
+	if err := f.Rename(t.Context(), id, ""); err != nil {
+		t.Fatal(err)
+	}
+	f.nameRound(t0.Add(2 * time.Second))
+	if asked != 2 {
+		t.Errorf("asked %d times, want 2", asked)
+	}
+}
+
+// What is held of a device goes with it, also when it goes while it is asked.
+func TestNameDue_triesAreFreed(t *testing.T) {
+	for name, gone := range map[string]func(f *fixture, id, other int64) error{
+		"removed": func(f *fixture, id, _ int64) error { return f.Remove(f.t.Context(), id) },
+		"merged": func(f *fixture, id, other int64) error {
+			return f.Merge(f.t.Context(), id, other, JoinedOwner)
+		},
+		"forgotten": func(f *fixture, id, _ int64) error { f.Forget(id); return nil },
+	} {
+		for _, during := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, during the lookup %v", name, during), func(t *testing.T) {
+				f := newFixture(t)
+				other, id := f.resolve(ip1, t0), f.resolve(ip2, t0)
+				leave := func() {
+					if err := gone(f, id, other); err != nil {
+						t.Error(err)
+					}
+				}
+				f.opt.PTR = func(_ context.Context, ip netip.Addr) (string, bool, error) {
+					if during && ip == ip2 {
+						leave()
+					}
+					return "", false, nil
+				}
+				f.nameRound(t0)
+				if !during {
+					if len(f.naming.tries) != 2 {
+						t.Fatalf("tries = %v, want two", f.naming.tries)
+					}
+					leave()
+				}
+				if _, ok := f.naming.tries[id]; ok || len(f.naming.tries) != 1 {
+					t.Errorf("tries = %v, want only those of device %d", f.naming.tries, other)
+				}
+			})
+		}
+	}
+	t.Run("not seen for long", func(t *testing.T) {
+		f := newFixture(t)
+		f.opt.PTR = func(context.Context, netip.Addr) (string, bool, error) { return "", false, nil }
+		f.resolve(ip1, t0)
+		f.nameRound(t0)
+		if len(f.naming.tries) != 1 {
+			t.Fatalf("tries = %v, want one", f.naming.tries)
+		}
+		f.nameRound(t0.Add(nameAddrAge + time.Second))
+		if len(f.naming.tries) != 0 {
+			t.Errorf("tries = %v, want none", f.naming.tries)
+		}
+	})
+}
+
+// The most recent address is often a link-local one, at which the device cannot be asked.
+func TestNameDue_asksWhereItCan(t *testing.T) {
+	addr := netip.MustParseAddr
+	for _, tc := range []struct {
+		name string
+		ips  []netip.Addr // the most recent first
+		want netip.Addr   // the zero one: not asked
+	}{
+		{"behind a link-local one", []netip.Addr{addr("fe80::1"), ip2, ip1}, ip2},
+		{"behind several", []netip.Addr{addr("fe80::1"), addr("169.254.0.1"), addr("::1"), addr("ff02::1"), ip1}, ip1},
+		{"nowhere", []netip.Addr{addr("fe80::1"), addr("127.0.0.1"), addr("::")}, netip.Addr{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t)
+			for i, ip := range tc.ips {
+				f.macs[ip] = macA
+				f.resolve(ip, t0.Add(-time.Duration(i)*time.Second))
+			}
+			f.wantDevices(1)
+			reverse := 0
+			f.opt.PTR = func(context.Context, netip.Addr) (string, bool, error) { reverse++; return "tv.lan", true, nil }
+			var asked []netip.Addr
+			f.opt.Announced = func(_ context.Context, ip netip.Addr) (string, bool, error) {
+				asked = append(asked, ip)
+				return "Den", true, nil
+			}
+			f.nameRound(t0)
+			if reverse != 1 {
+				t.Fatalf("%d reverse lookups, want 1", reverse) // the round did reach it
+			}
+			var want []netip.Addr
+			keys := "tv"
+			if tc.want.IsValid() {
+				want, keys = []netip.Addr{tc.want}, "den tv"
+			}
+			if !slices.Equal(asked, want) {
+				t.Errorf("asked at %v, want %v", asked, want)
+			}
+			if got := f.claims(query[int64](f, `SELECT id FROM device`)); got != keys {
+				t.Errorf("keys = %q, want %q", got, keys)
+			}
+		})
+	}
+}
+
+// A name the device no longer reports is no longer its own, unless someone did not answer who may still have it.
+func TestNameDue_forgetsOldNames(t *testing.T) {
+	timeout := errors.New("timeout")
+	for _, tc := range []struct {
+		name           string
+		ptr, announced string // "" for none
+		ptrErr, annErr error
+		want           string
+	}{
+		{"another name", "annas-phone.lan", "Annas Phone", nil, nil, "annasphone"},
+		{"another name, no announced one", "annas-phone.lan", "", nil, nil, "annasphone"},
+		{"the device is asleep", "annas-phone.lan", "", nil, timeout, "annasphone maxsphone"},
+		{"the router is down", "", "Annas Phone", timeout, nil, "annasphone maxsphone"},
+		{"no name at all", "", "", nil, nil, "maxsphone"},
+		{"a name without a key", "***.lan", "", nil, nil, "maxsphone"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t)
+			id := f.resolve(ip1, t0)
+			f.opt.PTR = func(context.Context, netip.Addr) (string, bool, error) { return "maxs-phone.lan", true, nil }
+			f.nameRound(t0)
+			if got := f.claims(id); got != "maxsphone" {
+				t.Fatalf("keys = %q", got)
+			}
+			asked := 0
+			f.opt.PTR = func(context.Context, netip.Addr) (string, bool, error) { return tc.ptr, tc.ptr != "", tc.ptrErr }
+			f.opt.Announced = func(context.Context, netip.Addr) (string, bool, error) {
+				asked++
+				return tc.announced, tc.announced != "", tc.annErr
+			}
+			f.nameRound(t0.Add(nameAge + time.Second))
+			if asked != 1 {
+				t.Fatalf("asked %d times, want once", asked)
+			}
+			if got := f.claims(id); got != tc.want {
+				t.Errorf("keys = %q, want %q", got, tc.want)
+			}
+		})
+	}
 }
 
 func TestNameDue_triesTheDevicesAddresses(t *testing.T) {
@@ -1186,7 +1386,7 @@ func TestNameDue_roundIsBounded(t *testing.T) {
 	if len(asked) != nameRoundMax {
 		t.Fatalf("asked %d devices, want %d", len(asked), nameRoundMax)
 	}
-	// Nobody answered, so all are still due: those that did not get their turn come first.
+	// Those that did not get their turn come next.
 	f.nameRound(t0.Add(time.Second))
 	if len(asked) != nameRoundMax+more {
 		t.Errorf("asked %d devices after two rounds, want %d", len(asked), nameRoundMax+more)
@@ -1197,7 +1397,7 @@ func TestNameDue_roundIsBounded(t *testing.T) {
 	fresh := addr(100)
 	later := t0.Add(time.Minute)
 	f.resolve(fresh, later)
-	clear(f.naming.asked)
+	f.naming.reset()
 	clear(asked)
 	f.nameRound(later)
 	if asked[fresh] != 1 || asked[addr(1)] != 1 || asked[addr(nameRoundMax-1)] != 1 || len(asked) != nameRoundMax {

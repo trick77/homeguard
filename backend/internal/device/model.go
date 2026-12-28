@@ -17,15 +17,23 @@ type claimant struct {
 	id                  int64
 	firstSeen, lastSeen int64
 	untouched           bool // by the owner: the default policy, no name
-	gainless            bool // nothing to be gained by being it: the default policy, not muted, nothing declared normal
+	gainless            bool // a merge with it hands nothing over: the default policy, not muted, nothing declared normal
 	randomMACs          bool // every one of them, if any
 	sameAsOff           bool
+}
+
+// undecided is a new device that may be an older one.
+// Table: device_claim
+type undecided struct {
+	id   int64
+	keys []string // those an older device reported too
 }
 
 // unchecked is a device to ask about.
 // Table: device
 type unchecked struct {
 	id      int64
+	keyed   bool     // it can be recognised by a name it reported
 	checked int64    // when it last had an outcome or was asked, 0 for never
 	ips     []string // the most recent first, never empty
 }

@@ -1,8 +1,10 @@
 package device
 
 import (
+	"cmp"
 	"context"
 	"errors"
+	"fmt"
 	"net/netip"
 	"strings"
 	"testing"
@@ -71,7 +73,7 @@ func TestMatch_mergesTheChangedMAC(t *testing.T) {
 			f.exec(`UPDATE device SET queries = 1 WHERE id = ?`, newer)
 			f.exec(`INSERT INTO device_domain (device_id, domain, first_seen, last_seen, queries)
 				VALUES (?, 'new.example', 4, 5, 6)`, newer)
-			f.nameRound(later)
+			f.nameRound(later.Add(quietFor))
 
 			f.wantDevices(1)
 			if got := query[string](f.fixture, `SELECT concat_ws(' ', id = ?, name, policy_id IS NULL, queries, blocked)
@@ -101,16 +103,188 @@ func TestMatch_mergesIntoTheOlder(t *testing.T) {
 	f := newMatchFixture(t)
 	f.macs[ip1], f.macs[ip2] = macA, macB
 	known, newer := f.resolve(ip1, t0), f.resolve(ip2, t0.Add(time.Hour))
-	f.exec(`INSERT INTO device_claim (device_id, claim, seen_at) VALUES (?, 'maxsphone', 1)`, newer)
+	f.exec(`INSERT INTO device_claim (device_id, claim, seen_at) VALUES (?, 'maxsphone', ?)`, newer, t0.UnixMilli())
 	f.ptr[ip1], f.ptr[ip2] = "maxs-phone.lan", "maxs-phone.lan"
 	ptr := f.opt.PTR
 	asked := 0
 	f.opt.PTR = func(ctx context.Context, ip netip.Addr) (string, bool, error) { asked++; return ptr(ctx, ip) }
-	f.nameRound(t0.Add(time.Hour))
+	f.nameRound(t0.Add(time.Hour + quietFor))
 	f.wantDevices(1)
 	f.wantMACs(known, macB+": "+macA+" seen, "+macB+" name")
 	if asked != 1 {
 		t.Errorf("%d lookups, want 1", asked)
+	}
+}
+
+// Without a visible MAC on either side nothing speaks against it.
+func TestMatch_mergesDevicesWithoutAMAC(t *testing.T) {
+	f := newMatchFixture(t)
+	f.ptr[ip1], f.ptr[ip2] = "maxs-phone.lan", "maxs-phone.lan"
+	known := f.resolve(ip1, t0)
+	f.nameRound(t0)
+	first := t0.Add(48 * time.Hour)
+	f.resolve(ip2, first)
+	f.wantDevices(2)
+	f.nameRound(first.Add(quietFor))
+	f.wantDevices(1)
+	f.wantMapped(ip2, known)
+	f.wantMACs(known, "-: ")
+}
+
+// The new device has its name within seconds. Whether the known one is gone shows only later: until then nothing is
+// decided, and nobody has to be asked again for it.
+func TestMatch_mergesOnlyAfterTheSilence(t *testing.T) {
+	first := t0.Add(48 * time.Hour)
+	for _, tc := range []struct {
+		name   string
+		asks   []time.Duration // when the known one does, after the first sight of the new one
+		merges bool
+	}{
+		{"gone", []time.Duration{-20 * time.Second}, true},
+		{"both there", []time.Duration{-20 * time.Second, 5 * time.Minute}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newMatchFixture(t)
+			known := f.knownDevice(ip1, macA, "maxs-phone.lan", t0)
+			f.resolve(ip1, first.Add(tc.asks[0]))
+			newer := f.knownDevice(ip2, macB, "maxs-phone.lan", first)
+			asked := 0
+			ptr := f.opt.PTR
+			f.opt.PTR = func(ctx context.Context, ip netip.Addr) (string, bool, error) { asked++; return ptr(ctx, ip) }
+			for _, after := range tc.asks[1:] {
+				f.resolve(ip1, first.Add(after))
+			}
+			for after := nameEvery; after < quietFor; after += nameEvery {
+				f.nameRound(first.Add(after))
+			}
+			f.nameRound(first.Add(quietFor - time.Millisecond))
+			if got := f.claims(newer); got != "maxsphone" {
+				t.Fatalf("keys = %q", got) // there is something to decide
+			}
+			f.wantDevices(2)
+			f.wantSameAs(newer, 0)
+
+			f.nameRound(first.Add(quietFor))
+			if tc.merges {
+				f.wantDevices(1)
+				if len(f.merged) != 1 || f.merged[0] != [2]int64{newer, known} {
+					t.Errorf("told of %v", f.merged)
+				}
+			} else {
+				f.wantDevices(2)
+				f.wantSameAs(newer, known)
+			}
+			if asked != 0 {
+				t.Errorf("%d more lookups, want none", asked)
+			}
+		})
+	}
+}
+
+// Asked too early the device tells nothing: it is asked again while it is still new.
+func TestMatch_mergesAfterAThirdTry(t *testing.T) {
+	f := newMatchFixture(t)
+	known := f.knownDevice(ip1, macA, "maxs-phone.lan", t0)
+	first := t0.Add(time.Hour)
+	f.macs[ip2] = macB
+	newer := f.resolve(ip2, first)
+	asked := 0
+	f.opt.Announced = func(_ context.Context, ip netip.Addr) (string, bool, error) {
+		if ip != ip2 {
+			return "", false, nil
+		}
+		asked++
+		return "Maxs Phone", asked == 3, nil
+	}
+	for after := time.Duration(0); after < quietFor; after += nameEvery {
+		f.nameRound(first.Add(after))
+	}
+	if got := f.claims(newer); asked != 3 || got != "maxsphone" {
+		t.Fatalf("asked %d times, keys = %q", asked, got)
+	}
+	f.wantDevices(2)
+	f.nameRound(first.Add(quietFor))
+	f.wantDevices(1)
+	f.wantMACs(known, macB+": "+macA+" seen, "+macB+" name")
+}
+
+// One pair that cannot be merged must not keep the others from it.
+func TestMatch_mergesAfterAnError(t *testing.T) {
+	f := newMatchFixture(t)
+	ip3, ip4 := netip.MustParseAddr("192.0.2.3"), netip.MustParseAddr("192.0.2.4")
+	f.ptr[ip1], f.ptr[ip2], f.ptr[ip3], f.ptr[ip4] = "a-phone.lan", "b-phone.lan", "a-phone.lan", "b-phone.lan"
+	f.resolve(ip1, t0)
+	f.resolve(ip2, t0)
+	first := t0.Add(time.Hour)
+	broken, other := f.resolve(ip3, first), f.resolve(ip4, first)
+	f.nameRound(first)
+	f.wantDevices(4)
+	f.exec(fmt.Sprintf(`CREATE TRIGGER broken BEFORE DELETE ON device WHEN OLD.id = %d
+		BEGIN SELECT raise(ABORT, 'broken'); END`, broken))
+	if err := f.nameDue(t.Context(), first.Add(quietFor)); err == nil {
+		t.Error("no error")
+	}
+	f.wantDevices(3)
+	if len(f.merged) != 1 || f.merged[0][0] != other {
+		t.Errorf("told of %v, want device %d", f.merged, other)
+	}
+	// The failed one is tried again.
+	f.exec(`DROP TRIGGER broken`)
+	f.nameRound(first.Add(quietFor + nameEvery))
+	f.wantDevices(2)
+}
+
+// Whoever gets a lease next gets the name the router made from it, too.
+func TestMatch_ambiguousNameOfTheLease(t *testing.T) {
+	f := newMatchFixture(t)
+	const name = "192-0-2-1.lan"
+	known := f.knownDevice(ip1, macA, name, t0)
+	first := t0.Add(48 * time.Hour)
+	newer := f.knownDevice(ip1, macB, name, first)
+	f.nameRound(first.Add(quietFor))
+	f.wantDevices(2)
+	f.wantSameAs(newer, 0)
+	for _, id := range []int64{known, newer} {
+		if got := query[string](f.fixture, `SELECT name FROM device WHERE id = ?`, id); got != name { // it is still shown
+			t.Errorf("name of device %d = %q", id, got)
+		}
+		if got := f.claims(id); got != "" {
+			t.Errorf("keys of device %d = %q, want none", id, got)
+		}
+	}
+}
+
+// A name nobody confirmed for claimAge counts for nothing.
+func TestMatch_ambiguousOldClaim(t *testing.T) {
+	first := t0.Add(48 * time.Hour)
+	round := first.Add(quietFor)
+	for _, tc := range []struct {
+		name   string
+		seen   time.Time
+		merges bool
+	}{{"just counts", round.Add(-claimAge), true}, {"too old", round.Add(-claimAge - time.Millisecond), false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newMatchFixture(t)
+			known := f.knownDevice(ip1, macA, "maxs-phone.lan", t0)
+			f.exec(`UPDATE device_claim SET seen_at = ?`, tc.seen.UnixMilli())
+			delete(f.ptr, ip1) // it is due again, too
+			f.macs[ip2], f.ptr[ip2] = macB, "maxs-phone.lan"
+			newer := f.resolve(ip2, first)
+			f.nameRound(round)
+			if tc.merges {
+				f.wantDevices(1)
+				return
+			}
+			f.wantDevices(2)
+			f.wantSameAs(newer, 0)
+
+			// Confirmed again it is matched like a new one, long after the other device was new.
+			f.ptr[ip1] = "maxs-phone.lan"
+			f.naming.reset()
+			f.nameRound(first.Add(3 * newFor))
+			f.wantDevices(2)
+			f.wantSameAs(newer, known)
+		})
 	}
 }
 
@@ -122,7 +296,7 @@ func TestMatch_suggests(t *testing.T) {
 		knownMAC, newMAC string // "" for macA and macB
 		reported         string // "" for name
 		change           func(f *matchFixture, known, newer int64)
-		round            time.Duration // after the first sight
+		round            time.Duration // after the first sight, 0 for quietFor
 		merges           bool
 	}{
 		{name: "nothing missing", merges: true},
@@ -130,10 +304,10 @@ func TestMatch_suggests(t *testing.T) {
 		{name: "not new", round: newFor},
 		{name: "known one in another policy", change: func(f *matchFixture, known, _ int64) { f.setPolicy(known, kids) }},
 		{name: "known one muted", change: func(f *matchFixture, known, _ int64) {
-			f.exec(`UPDATE device SET muted_until = ? WHERE id = ?`, first.Add(time.Second).UnixMilli(), known)
+			f.exec(`UPDATE device SET muted_until = ? WHERE id = ?`, first.Add(quietFor+time.Second).UnixMilli(), known)
 		}},
 		{name: "known one muted until now", merges: true, change: func(f *matchFixture, known, _ int64) {
-			f.exec(`UPDATE device SET muted_until = ? WHERE id = ?`, first.UnixMilli(), known)
+			f.exec(`UPDATE device SET muted_until = ? WHERE id = ?`, first.Add(quietFor).UnixMilli(), known)
 		}},
 		{name: "known one has an owner's normal", change: func(f *matchFixture, known, _ int64) {
 			f.exec(`INSERT INTO normal (device_id, kind, subject, source, created_at, last_seen)
@@ -161,6 +335,13 @@ func TestMatch_suggests(t *testing.T) {
 				t.Fatal(err)
 			}
 		}},
+		{name: "new one muted", change: func(f *matchFixture, _, newer int64) {
+			f.exec(`UPDATE device SET muted_until = ? WHERE id = ?`, first.Add(quietFor+time.Second).UnixMilli(), newer)
+		}},
+		{name: "new one has an owner's normal", change: func(f *matchFixture, _, newer int64) {
+			f.exec(`INSERT INTO normal (device_id, kind, subject, source, created_at, last_seen)
+				VALUES (?, 'beacon', 'a.example', 'owner', 1, 1)`, newer)
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newMatchFixture(t)
@@ -177,7 +358,7 @@ func TestMatch_suggests(t *testing.T) {
 			if tc.change != nil {
 				tc.change(f, known, newer)
 			}
-			f.nameRound(first.Add(tc.round))
+			f.nameRound(first.Add(cmp.Or(tc.round, quietFor)))
 			if tc.merges {
 				f.wantDevices(1)
 				return
@@ -201,11 +382,12 @@ func TestMatch_ambiguous(t *testing.T) {
 	}{
 		{"two others", func(f *matchFixture, _ int64) {
 			f.exec(`INSERT INTO device (id, first_seen, last_seen) VALUES (90, 1, 1)`)
-			f.exec(`INSERT INTO device_claim (device_id, claim, seen_at) VALUES (90, 'maxsphone', 1)`)
+			f.exec(`INSERT INTO device_claim (device_id, claim, seen_at) VALUES (90, 'maxsphone', ?)`, later.UnixMilli())
 		}},
 		{"three others", func(f *matchFixture, _ int64) {
 			f.exec(`INSERT INTO device (id, first_seen, last_seen) VALUES (90, 1, 1), (91, 1, 1)`)
-			f.exec(`INSERT INTO device_claim (device_id, claim, seen_at) VALUES (90, 'maxsphone', 1), (91, 'maxsphone', 1)`)
+			f.exec(`INSERT INTO device_claim (device_id, claim, seen_at) VALUES (90, 'maxsphone', ?1), (91, 'maxsphone', ?1)`,
+				later.UnixMilli())
 		}},
 		{"declined by the owner", func(f *matchFixture, newer int64) {
 			f.exec(`UPDATE device SET same_as_off = 1 WHERE id = ?`, newer)
@@ -222,7 +404,8 @@ func TestMatch_ambiguous(t *testing.T) {
 			newer := f.resolve(ip2, later)
 			tc.setup(f, newer)
 			before := query[int](f.fixture, `SELECT count(*) FROM device`)
-			f.nameRound(later)
+			f.nameRound(later.Add(quietFor))
+			f.nameRound(later.Add(quietFor + nameEvery))
 			if got := f.claims(newer); got != "maxsphone" { // the round did reach it
 				t.Fatalf("keys = %q", got)
 			}
@@ -234,16 +417,17 @@ func TestMatch_ambiguous(t *testing.T) {
 	}
 }
 
-// A key is matched when it is new, not in every round: what the owner separated or what was once ambiguous stays.
+// Once a device is not new any more, only a key that is new is matched: what was ambiguous then stays.
 func TestMatch_onlyNewKeys(t *testing.T) {
 	f := newMatchFixture(t)
-	f.knownDevice(ip1, vendorMAC, "maxs-phone.lan", t0)
+	known := f.knownDevice(ip1, vendorMAC, "maxs-phone.lan", t0)
 	f.macs[ip2], f.ptr[ip2] = macB, "maxs-phone.lan"
 	later := t0.Add(time.Hour)
 	newer := f.resolve(ip2, later)
-	f.nameRound(later)
+	f.nameRound(later.Add(quietFor))
+	f.wantSameAs(newer, known)
 	f.exec(`UPDATE device SET same_as = NULL, name_checked_at = NULL`)
-	f.nameRound(later)
+	f.nameRound(later.Add(quietFor + newFor + time.Second))
 	if query[bool](f.fixture, `SELECT name_checked_at IS NULL FROM device WHERE id = ?`, newer) {
 		t.Fatal("the second round did not reach the device")
 	}
@@ -256,6 +440,8 @@ func TestNotSame(t *testing.T) {
 	known := f.knownDevice(ip1, vendorMAC, "maxs-phone.lan", t0)
 	later := t0.Add(time.Hour)
 	newer := f.knownDevice(ip2, macB, "maxs-phone.lan", later)
+	later = later.Add(quietFor)
+	f.nameRound(later)
 	f.wantSameAs(newer, known)
 
 	if err := f.NotSame(t.Context(), newer); err != nil {
@@ -265,9 +451,10 @@ func TestNotSame(t *testing.T) {
 
 	f.ptr[ip1], f.ptr[ip2] = "annas-phone.lan", "annas-phone.lan"
 	f.exec(`UPDATE device SET name_checked_at = NULL`)
-	f.nameRound(later)
+	f.naming.reset()
+	f.nameRound(later) // while it still counts as new
 	for _, id := range []int64{known, newer} {
-		if got := f.claims(id); got != "annasphone maxsphone" { // the round did reach it
+		if got := f.claims(id); got != "annasphone" { // the round did reach it
 			t.Fatalf("keys of device %d = %q", id, got)
 		}
 	}
@@ -320,6 +507,31 @@ func TestClaimKey(t *testing.T) {
 	} {
 		if got := claimKey(name); got != want {
 			t.Errorf("claimKey(%q) = %q, want %q", name, got, want)
+		}
+	}
+}
+
+func TestReverseKey(t *testing.T) {
+	const v6 = "2001:db8:12:34:56:78:9a:bc"
+	for _, tc := range []struct{ name, ip, want string }{
+		{"maxs-phone.lan", "192.168.1.20", "maxsphone"},
+		{"tv-2.lan", "192.168.1.20", "tv2"},
+		{"192-168-1-20.lan", "192.168.1.20", ""},
+		{"pc-192-168-1-20", "192.168.1.20", ""},
+		{"pc-192-168-1-20-home.lan", "192.168.1.20", ""},
+		{"dhcp192168001020.lan", "192.168.1.20", ""},
+		{"pc-192-168-1-20.lan", "::ffff:192.168.1.20", ""},
+		{"pc-192-168-1-20.lan", "192.168.1.21", "pc192168120"}, // not of this address
+		{"2001-0db8-0012-0034-0056-0078-009a-00bc.lan", v6, ""},
+		{"host-00560078009A00BC.lan", v6, ""},
+		{"host-0078009a00bc.lan", v6, "host0078009a00bc"},
+		{"1.20.168.192.lan", "192.168.1.20", ""},
+		{"0815.lan", "192.168.1.20", ""},
+		{"0815b.lan", "192.168.1.20", "0815b"},
+		{"***.lan", "192.168.1.20", ""},
+	} {
+		if got := reverseKey(tc.name, tc.ip); got != tc.want {
+			t.Errorf("reverseKey(%q, %s) = %q, want %q", tc.name, tc.ip, got, tc.want)
 		}
 	}
 }

@@ -27,7 +27,8 @@ const (
 // Backup is what a backup holds of a device the owner named or put into a policy.
 type Backup struct {
 	MACs []string `json:"macs"` // the most recently seen first, none for unknown
-	// MAC is the only one in a file from before a device could have several. CheckBackup moves it to MACs.
+	// MAC is the first of MACs, "" for none: a version from before a device could have several reads and writes only
+	// this one. CheckBackup moves it to MACs.
 	MAC       string   `json:"mac,omitempty"`
 	Addresses []string `json:"addresses"` // the last known ones, sorted
 	Name      string   `json:"name"`
@@ -64,6 +65,9 @@ func (d *Devices) Backup(ctx context.Context, tx *sql.Tx) ([]Backup, error) {
 		}
 		if len(b.MACs) == 0 && len(b.Addresses) == 0 {
 			continue // nothing to know it by
+		}
+		if len(b.MACs) != 0 {
+			b.MAC = b.MACs[0]
 		}
 		slices.Sort(b.Addresses)
 		out = append(out, b)
@@ -116,11 +120,10 @@ func CheckBackup(bs []Backup, hasPolicy func(name string) bool) ([]Backup, error
 }
 
 func (b Backup) checked() (Backup, error) {
-	macs := make([]string, 0, len(b.MACs)+1)
+	macs := slices.Clone(b.MACs)
 	if b.MAC != "" {
 		macs = append(macs, b.MAC)
 	}
-	macs = append(macs, b.MACs...)
 	b.MAC, b.MACs = "", make([]string, 0, len(macs))
 	for _, s := range macs {
 		mac, err := net.ParseMAC(s)
@@ -241,7 +244,7 @@ func addMACs(ctx context.Context, tx *sql.Tx, id int64, macs []string) error {
 	return nil
 }
 
-// create adds b as lookup does, under an id Remove never deleted, with 0 for never seen. An address another device has
+// create adds b as lookup does, under an id no deleted device had, with 0 for never seen. An address another device has
 // by now stays with it. reachable is false when that is so for all of them and the neighbour table holds none.
 func (d *Devices) create(ctx context.Context, tx *sql.Tx, b Backup) (id int64, reachable bool, err error) {
 	mac := ""
@@ -288,7 +291,8 @@ func (d *Devices) seesMAC(ip string) bool {
 func (d *Devices) AfterRestore(ctx context.Context) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	clear(d.cache) // a created device may have the id of one that was merged
+	clear(d.cache)   // a created device may have the id of one deleted other than by Remove or a merge
+	d.naming.reset() // names that were looked up are looked up again
 	fresh := &Devices{opt: d.opt, policies: newPolicies()}
 	if err := fresh.Load(ctx); err != nil {
 		return err
