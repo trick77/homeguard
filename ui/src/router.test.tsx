@@ -1,6 +1,12 @@
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 
-import { Link, navigate, usePath } from "./router";
+import { Link, navigate, usePath, useQueryParam } from "./router";
 
 function Probe() {
   return (
@@ -53,6 +59,22 @@ test("signals is a path of its own", () => {
   render(<Probe />);
   act(() => navigate("/signals"));
   expect(screen.getByRole("status")).toHaveTextContent("/signals");
+});
+
+test("a value of the address is followed, back included", async () => {
+  function Range() {
+    return <output>{useQueryParam("range") ?? "none"}</output>;
+  }
+  render(<Range />);
+  const range = screen.getByRole("status");
+  expect(range).toHaveTextContent("none");
+  act(() => navigate("/statistics?range=7d"));
+  expect(window.location.pathname).toBe("/statistics");
+  expect(range).toHaveTextContent("7d");
+  act(() => navigate("/statistics?range=30d"));
+  expect(range).toHaveTextContent("30d");
+  act(() => window.history.back());
+  await waitFor(() => expect(range).toHaveTextContent("7d"));
 });
 
 test("the same path adds no history entry", () => {

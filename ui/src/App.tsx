@@ -31,6 +31,7 @@ import { Link, type Path, paths, usePath } from "./router";
 import { Settings } from "./Settings";
 import { SetPassword, SignIn } from "./SignIn";
 import { Signals } from "./Signals";
+import { Statistics } from "./Statistics";
 import {
   announcePauseChanged,
   Button,
@@ -50,6 +51,7 @@ const views: Record<Path, { title: string; View: ComponentType }> = {
   "/incidents": { title: "Incidents", View: Incidents },
   "/signals": { title: "Signals", View: Signals },
   "/queries": { title: "Queries", View: Queries },
+  "/statistics": { title: "Statistics", View: Statistics },
   "/devices": { title: "Devices", View: Devices },
   "/lists": { title: "Lists", View: Lists },
   "/settings": { title: "Settings", View: Settings },

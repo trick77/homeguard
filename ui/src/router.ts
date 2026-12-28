@@ -10,6 +10,7 @@ export const paths = [
   "/incidents",
   "/signals",
   "/queries",
+  "/statistics",
   "/devices",
   "/lists",
   "/settings",
@@ -29,6 +30,12 @@ export function usePath(): Path {
     () => window.location.pathname,
   );
   return paths.find((path) => path === current) ?? "/";
+}
+
+/** The value of name in the address's query string; null without one. */
+export function useQueryParam(name: string): string | null {
+  const search = useSyncExternalStore(subscribe, () => window.location.search);
+  return new URLSearchParams(search).get(name);
 }
 
 /** Goes to a path of this app, a query string included. */
