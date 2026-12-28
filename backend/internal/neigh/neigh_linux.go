@@ -5,7 +5,6 @@ package neigh
 import (
 	"encoding/binary"
 	"fmt"
-	"net"
 	"net/netip"
 	"syscall"
 )
@@ -65,6 +64,7 @@ func parseNeighbour(b []byte) (ip netip.Addr, mac string, ok bool) {
 		return netip.Addr{}, "", false
 	}
 
+	var dst, lladdr []byte
 	for b = b[sizeofNdMsg:]; len(b) >= syscall.SizeofRtAttr; {
 		size := int(binary.NativeEndian.Uint16(b))
 		if size < syscall.SizeofRtAttr || size > len(b) {
@@ -73,16 +73,12 @@ func parseNeighbour(b []byte) (ip netip.Addr, mac string, ok bool) {
 		value := b[syscall.SizeofRtAttr:size]
 		switch binary.NativeEndian.Uint16(b[2:]) & nlaTypeMask {
 		case ndaDst:
-			if addr, valid := netip.AddrFromSlice(value); valid {
-				ip = normalize(addr)
-			}
+			dst = value
 		case ndaLladdr:
-			if len(value) == 6 && [6]byte(value) != [6]byte{} {
-				mac = net.HardwareAddr(value).String()
-			}
+			lladdr = value
 		}
 		// Attributes are aligned to 4 bytes, the last one may lack the padding.
 		b = b[min((size+3)&^3, len(b)):]
 	}
-	return ip, mac, ip.IsValid() && mac != ""
+	return entry(dst, lladdr)
 }

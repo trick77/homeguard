@@ -4,6 +4,7 @@
 package neigh
 
 import (
+	"net"
 	"net/netip"
 	"sync"
 	"time"
@@ -59,6 +60,17 @@ func (t *Table) Lookup(ip netip.Addr) (mac string, ok bool) {
 		}
 	}
 	return mac, ok
+}
+
+// entry is the one rule, on every system, for what ties an IP address to a
+// device. ok is false for the rest: an unresolved neighbour has no MAC address
+// or an all-zero one, and a group address (multicast, broadcast) is no device.
+func entry(ip, mac []byte) (addr netip.Addr, hw string, ok bool) {
+	addr, valid := netip.AddrFromSlice(ip)
+	if !valid || len(mac) != 6 || [6]byte(mac) == [6]byte{} || mac[0]&1 != 0 {
+		return netip.Addr{}, "", false
+	}
+	return normalize(addr), net.HardwareAddr(mac).String(), true
 }
 
 // normalize gives an address one spelling: a dual-stack socket reports IPv4
