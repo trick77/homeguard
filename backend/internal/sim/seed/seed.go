@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"math/rand/v2"
+	"net/netip"
 	"slices"
 	"strconv"
 	"time"
@@ -16,9 +17,14 @@ import (
 	"github.com/miekg/dns"
 
 	"github.com/trick77/homeguard/internal/behaviour"
+	"github.com/trick77/homeguard/internal/filter"
 	"github.com/trick77/homeguard/internal/sim/world"
 	"github.com/trick77/homeguard/internal/store"
 )
+
+// TodayTemp is the index of the temporary address (world.Device.Temp) an Apple device has today. On the i-th of the
+// past days it had the i-th.
+const TodayTemp = pastDays
 
 const (
 	// pastDays is how many days before today have queries. With today they are the seven the engine learns from.
@@ -27,6 +33,8 @@ const (
 	retention = 7 * 24 * time.Hour
 	// keyBackfilled is the setting the engine leaves once it has read the query log.
 	keyBackfilled = "behaviour_backfilled"
+	// keyLastList is the setting with the highest list id ever given.
+	keyLastList = "last_list_id"
 
 	// stream is the first half of each device's random seed, the second is its index.
 	stream = 0x73656564
@@ -34,19 +42,35 @@ const (
 	maxDurationMS = 40
 )
 
+// Lists holds the URLs of the block lists.
+type Lists struct{ AdsURL, ThreatURL string }
+
 // query is one row of the query log.
 type query struct {
 	ts         int64 // unix ms
 	device     int   // index in world.All
+	client     netip.Addr
 	name       string
 	qtype      uint16
+	blocked    bool // by the ads list
 	cached     bool
+	rcode      int
+	answer     netip.Addr // the zero Addr for none
 	durationMS int
+}
+
+// found returns the domain that the query makes part of the device's profile, false for none: as the engine sees it,
+// blocked queries, names that do not exist and the home network's own do not count.
+func (q query) found() (domain string, ok bool) {
+	if q.blocked || q.rcode != dns.RcodeSuccess || behaviour.Under(q.name, []string{world.LocalDomain}) {
+		return "", false
+	}
+	return behaviour.Registrable(q.name)
 }
 
 // Write creates the database at dbPath and seeds it. It fails when the file already holds devices or the setting
 // behaviour_backfilled (key "behaviour_backfilled" in table setting).
-func Write(ctx context.Context, dbPath string, w *world.World, now time.Time) (err error) {
+func Write(ctx context.Context, dbPath string, w *world.World, now time.Time, lists Lists) (err error) {
 	st, err := store.Open(ctx, dbPath)
 	if err != nil {
 		return fmt.Errorf("seed: %w", err)
@@ -56,13 +80,13 @@ func Write(ctx context.Context, dbPath string, w *world.World, now time.Time) (e
 			err = fmt.Errorf("seed: close database: %w", cerr)
 		}
 	}()
-	if err := write(ctx, st.DB, w.All(), now); err != nil {
+	if err := write(ctx, st.DB, w, now, lists); err != nil {
 		return fmt.Errorf("seed: %w", err)
 	}
 	return nil
 }
 
-func write(ctx context.Context, db *sql.DB, devices []*world.Device, now time.Time) error {
+func write(ctx context.Context, db *sql.DB, w *world.World, now time.Time, lists Lists) error {
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("begin: %w", err)
@@ -78,9 +102,13 @@ func write(ctx context.Context, db *sql.DB, devices []*world.Device, now time.Ti
 		return errors.New("the database is in use already, a fresh one is needed")
 	}
 
+	adsList, err := insertLists(ctx, tx, lists)
+	if err != nil {
+		return fmt.Errorf("insert lists: %w", err)
+	}
 	var all []query
-	for i, d := range devices {
-		own := history(i, d, now)
+	for i, d := range w.All() {
+		own := history(w, i, d, now)
 		if err := insertDevice(ctx, tx, i, d, own); err != nil {
 			return fmt.Errorf("insert device %s: %w", d.Name, err)
 		}
@@ -88,7 +116,7 @@ func write(ctx context.Context, db *sql.DB, devices []*world.Device, now time.Ti
 	}
 	// Stable: queries of the same millisecond stay in the order of the devices.
 	slices.SortStableFunc(all, byTime)
-	if err := insertQueries(ctx, tx, devices, all); err != nil {
+	if err := insertQueries(ctx, tx, all, adsList); err != nil {
 		return err
 	}
 	// The product counts the hours while it logs and never from the log.
@@ -97,7 +125,7 @@ func write(ctx context.Context, db *sql.DB, devices []*world.Device, now time.Ti
 		time.Hour.Milliseconds()); err != nil {
 		return fmt.Errorf("count hours: %w", err)
 	}
-	if err := insertStats(ctx, tx, all); err != nil {
+	if err := insertStats(ctx, tx, all, adsList); err != nil {
 		return fmt.Errorf("count statistics: %w", err)
 	}
 	if err := tx.Commit(); err != nil {
@@ -111,57 +139,119 @@ func byTime(a, b query) int { return cmp.Compare(a.ts, b.ts) }
 // deviceID returns the database's id of the device with that index.
 func deviceID(index int) int { return index + 1 }
 
-// insertDevice writes a device and its address; queries are its own, in the order of time.
-func insertDevice(ctx context.Context, tx *sql.Tx, index int, d *world.Device, queries []query) error {
-	first, last := queries[0].ts, queries[len(queries)-1].ts
-	if _, err := tx.ExecContext(ctx, `INSERT INTO device (id, name, first_seen, last_seen, queries)
-		VALUES (?, ?, ?, ?, ?)`, deviceID(index), d.Name+".lan", first, last, len(queries)); err != nil {
-		return err
+// insertLists adds the block lists as the product does when the owner adds them by URL, not loaded yet. It returns the
+// id of the ads list.
+func insertLists(ctx context.Context, tx *sql.Tx, lists Lists) (ads int64, err error) {
+	insert := func(url, class string) (id int64, err error) {
+		err = tx.QueryRowContext(ctx, `INSERT INTO list (url, class, enabled) VALUES (?, ?, 1) RETURNING id`, url, class).
+			Scan(&id)
+		return id, err
 	}
-	_, err := tx.ExecContext(ctx, `INSERT INTO device_addr (ip, device_id, last_seen) VALUES (?, ?, ?)`,
-		d.Addr.String(), deviceID(index), last)
-	return err
+	if ads, err = insert(lists.AdsURL, store.ClassAds); err != nil {
+		return 0, err
+	}
+	threat, err := insert(lists.ThreatURL, store.ClassThreat)
+	if err != nil {
+		return 0, err
+	}
+	// An ads list is on where a policy uses it, a threat list is in no policy.
+	if _, err := tx.ExecContext(ctx, `INSERT INTO policy_list (policy_id, list_id) VALUES (?, ?)`,
+		filter.DefaultPolicy, ads); err != nil {
+		return 0, err
+	}
+	_, err = tx.ExecContext(ctx, `INSERT INTO setting (key, value) VALUES (?, ?)`,
+		keyLastList, strconv.FormatInt(threat, 10))
+	return ads, err
 }
 
-func insertQueries(ctx context.Context, tx *sql.Tx, devices []*world.Device, queries []query) error {
+// insertDevice writes a device and its addresses; queries are its own, in the order of time.
+func insertDevice(ctx context.Context, tx *sql.Tx, index int, d *world.Device, queries []query) error {
+	first, last := queries[0].ts, queries[len(queries)-1].ts
+	blocked := 0
+	usedAt := map[netip.Addr]int64{}
+	for _, q := range queries {
+		usedAt[q.client] = q.ts
+		if q.blocked {
+			blocked++
+		}
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO device (id, mac, name, first_seen, last_seen, queries, blocked)
+		VALUES (?, ?, ?, ?, ?, ?, ?)`, deviceID(index), d.MAC, d.Name+"."+world.LocalDomain, first, last, len(queries),
+		blocked); err != nil {
+		return err
+	}
+	// An Apple device keeps its stable IPv6 address to itself but for the first moment.
+	addrs := d.Addrs()
+	for _, addr := range addrs {
+		if _, ok := usedAt[addr]; !ok {
+			usedAt[addr] = first
+		}
+	}
+	for i := range TodayTemp + 1 {
+		if temp := d.Temp(i); temp.IsValid() {
+			addrs = append(addrs, temp)
+		}
+	}
+	for _, addr := range addrs {
+		at, ok := usedAt[addr]
+		if !ok {
+			continue // today's, shortly after midnight
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO device_addr (ip, device_id, last_seen) VALUES (?, ?, ?)`,
+			addr.String(), deviceID(index), at); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// insertQueries writes the log. A name is on the ads list itself, so the rule that blocks it is the name.
+func insertQueries(ctx context.Context, tx *sql.Tx, queries []query, adsList int64) error {
 	ins, err := tx.PrepareContext(ctx, `INSERT INTO query
-		(ts, device_id, client_ip, name, qtype, result, cached, rcode, answer_ip, duration_ms)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+		(ts, device_id, client_ip, name, qtype, result, cached, rcode, list_id, rule, answer_ip, duration_ms)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, nullif(?, 0), ?, ?, ?)`)
 	if err != nil {
 		return fmt.Errorf("prepare query: %w", err)
 	}
 	defer func() { _ = ins.Close() }()
 	for _, q := range queries {
-		answer := world.Addr4(q.name)
-		if q.qtype == dns.TypeAAAA {
-			answer = world.Addr6(q.name)
+		result, list, rule, answer := store.ResultAllowed, int64(0), "", ""
+		if q.blocked {
+			result, list, rule = store.ResultAdBlocked, adsList, q.name
 		}
-		if _, err := ins.ExecContext(ctx, q.ts, deviceID(q.device), devices[q.device].Addr.String(), q.name,
-			int64(q.qtype), store.ResultAllowed, q.cached, dns.RcodeSuccess, answer.String(), q.durationMS); err != nil {
+		if q.answer.IsValid() {
+			answer = q.answer.String()
+		}
+		if _, err := ins.ExecContext(ctx, q.ts, deviceID(q.device), q.client.String(), q.name, int64(q.qtype), result,
+			q.cached, q.rcode, list, rule, answer, q.durationMS); err != nil {
 			return fmt.Errorf("insert query: %w", err)
 		}
 	}
 	return nil
 }
 
-// insertStats writes the counters the query log keeps in stat_hour. Every seeded query is allowed and none is
-// rewritten: there are no blocks, and what the cache did not answer an upstream did.
-func insertStats(ctx context.Context, tx *sql.Tx, queries []query) error {
+// insertStats writes the counters the query log keeps in stat_hour. None of the seeded queries is rewritten: what is
+// not blocked and the cache did not answer, an upstream did.
+func insertStats(ctx context.Context, tx *sql.Tx, queries []query, adsList int64) error {
 	type statKey struct {
 		hour      int64
 		kind, key string
 	}
 	stats := make(map[statKey]int)
 	for _, q := range queries {
-		hour := q.ts - q.ts%time.Hour.Milliseconds()
-		timed := store.StatTimeUpstream
-		if q.cached {
-			timed = store.StatTimeCache
+		add := func(kind, key string) { stats[statKey{q.ts - q.ts%time.Hour.Milliseconds(), kind, key}]++ }
+		add(store.StatQtype, strconv.Itoa(int(q.qtype)))
+		add(store.StatRcode, strconv.Itoa(q.rcode))
+		add(store.StatName, q.name)
+		class := strconv.FormatInt(store.TimeClass(int64(q.durationMS)), 10)
+		switch {
+		case q.blocked: // before the cache and the upstream, so its time counts for neither
+			add(store.StatBlockedAds, strconv.FormatInt(adsList, 10))
+		case q.cached:
+			add(store.StatTimeCache, class)
+		default:
+			add(store.StatTimeUpstream, class)
 		}
-		stats[statKey{hour, store.StatQtype, strconv.Itoa(int(q.qtype))}]++
-		stats[statKey{hour, store.StatRcode, strconv.Itoa(dns.RcodeSuccess)}]++
-		stats[statKey{hour, timed, strconv.FormatInt(store.TimeClass(int64(q.durationMS)), 10)}]++
-		stats[statKey{hour, store.StatName, q.name}]++
 	}
 	ins, err := tx.PrepareContext(ctx, `INSERT INTO stat_hour (hour, kind, key, count) VALUES (?, ?, ?, ?)`)
 	if err != nil {
@@ -176,85 +266,203 @@ func insertStats(ctx context.Context, tx *sql.Tx, queries []query) error {
 	return nil
 }
 
-// history invents the queries of a device from six days before now up to now, in the order of time.
-func history(index int, d *world.Device, now time.Time) []query {
+// history plays the mix of a device from six days before now up to now and returns its queries in the order of time.
+func history(w *world.World, index int, d *world.Device, now time.Time) []query {
 	g := &generator{
+		w:      w,
 		r:      rand.New(rand.NewPCG(stream, uint64(index))), //nolint:gosec // reproducible on purpose, no secret
 		device: index,
-	}
-	// Times are random and never regular: calls in a rhythm would be filed as this device's habit.
-	least, most, opens := 60, 120, 6
-	if d.Quiet {
-		least, most, opens = 10, 20, 0
+		d:      d,
 	}
 	y, m, today := now.Date()
-	var known []string
-	for i, names := range introductions(d) {
-		day := today - pastDays + i
-		from := time.Date(y, m, day, opens, 0, 0, 0, now.Location())
-		to := time.Date(y, m, day, 23, 59, 59, 0, now.Location())
-		// With the hour gained in autumn the first day may begin before what the product keeps.
-		if oldest := now.Add(-retention); from.Before(oldest) {
-			from = oldest.Add(time.Millisecond) // ts drops the fraction of a millisecond
-		}
-		known = append(known, names...)
-		for _, name := range names {
-			g.ask(name, from, to)
-		}
-		for range g.between(least, most) - len(names) {
-			g.ask(known[g.r.IntN(len(known))], from, to)
-		}
+	midnight := func(day int) time.Time { return time.Date(y, m, today-pastDays+day, 0, 0, 0, 0, now.Location()) }
+	first := midnight(0)
+	// With the hour gained in autumn the first day may begin before what the product keeps.
+	if oldest := now.Add(-retention); first.Before(oldest) {
+		first = oldest.Add(time.Millisecond) // ts drops the fraction of a millisecond
 	}
 
-	midnight := time.Date(y, m, today, 0, 0, 0, 0, now.Location())
-	// In proportion to the hours gone by, but never none: today is the seventh day.
-	for range 1 + int(float64(g.between(least, most))*now.Sub(midnight).Hours()/24) {
-		g.ask(known[g.r.IntN(len(known))], midnight, now)
+	var mix *world.Mix
+	if d.Quiet {
+		// One mix for the whole time: another one every day would break the rhythm of its check-in.
+		mix = w.NewMix(d, g.r)
+		g.play(mix, first, now, d.V4)
+	} else {
+		some := *d
+		some.Names = nil
+		from := first
+		for day, names := range introductions(d) {
+			next := midnight(day + 1)
+			some.Names = append(some.Names, names...)
+			views := g.play(w.NewMix(&some, g.r), from, next.Add(-time.Millisecond), d.V4, address6(d, day))
+			g.introduce(names, from, views)
+			from = next
+		}
+		mix = w.NewMix(d, g.r)
+		g.play(mix, from, now, d.V4, address6(d, TodayTemp))
 	}
+	g.askToday(mix, midnight(pastDays), now)
 	slices.SortStableFunc(g.queries, byTime)
 	return g.queries
 }
 
-// introductions returns the names a device asks for the first time on each of the past days. A quiet device knows all
-// of them from the first day on; any other finds new domains every day, or it would count as quiet.
+// address6 returns the IPv6 address a dual-stack device asks from on a day, today being TodayTemp.
+func address6(d *world.Device, day int) netip.Addr {
+	if d.Apple {
+		return d.Temp(day)
+	}
+	return d.V6
+}
+
+// introductions returns the names a device that is not quiet asks for the first time on each of the past days. It finds
+// new domains every day, or it would count as quiet: more than behaviour.Thresholds.QuietPerDay at the normal level on
+// each, and on the first day, with three eighths of them all, at every level. There are too few for that on all six.
 func introductions(d *world.Device) [pastDays][]string {
 	var days [pastDays][]string
-	if d.Quiet {
-		days[0] = d.Names
-		return days
-	}
 	domains := d.Domains()
+	first := len(domains) * 3 / 8
 	for _, name := range d.Names {
-		if domain, ok := behaviour.Registrable(name); ok {
-			i := slices.Index(domains, domain) * pastDays / len(domains)
-			days[i] = append(days[i], name)
+		domain, ok := behaviour.Registrable(name)
+		if !ok {
+			continue
 		}
+		day := 0
+		if i := slices.Index(domains, domain) - first; i >= 0 {
+			day = 1 + i*(pastDays-1)/(len(domains)-first)
+		}
+		days[day] = append(days[day], name)
 	}
 	return days
 }
 
 // generator draws the queries of one device.
 type generator struct {
+	w       *world.World
 	r       *rand.Rand
 	device  int
+	d       *world.Device
 	queries []query
 }
 
-// between returns a number from lo to hi, both included.
-func (g *generator) between(lo, hi int) int { return lo + g.r.IntN(hi-lo+1) }
+// view is what a page view asked for one of its everyday names, and from where.
+type view struct {
+	at        time.Time
+	client    netip.Addr
+	questions []world.Question
+}
 
-// ask adds a query for name at a random time from from to to, both included.
-func (g *generator) ask(name string, from, to time.Time) {
-	q := query{
-		ts:         from.UnixMilli() + g.r.Int64N(to.UnixMilli()-from.UnixMilli()+1),
-		device:     g.device,
-		name:       name,
-		qtype:      dns.TypeA,
-		cached:     g.r.IntN(10) < 3,
-		durationMS: g.between(1, maxDurationMS),
+// play puts a mix on the time line from from to to, both included, thinned to the device's activity. Each step comes
+// from one of the clients. It returns the page views.
+func (g *generator) play(m *world.Mix, from, to time.Time, clients ...netip.Addr) []view {
+	var views []view
+	for at := from; ; {
+		s := m.Next()
+		if at = at.Add(s.Pause); at.After(to) {
+			return views
+		}
+		activity := world.Activity(g.d, at)
+		if !s.Background && activity <= world.BackgroundOnly || g.r.Float64() >= activity {
+			continue
+		}
+		client := clients[g.r.IntN(len(clients))]
+		g.ask(at, to, client, s.Questions)
+		if s.Background {
+			continue
+		}
+		v := view{at: at, client: client}
+		for _, q := range s.Questions {
+			if q.Kind == world.Everyday && (v.questions == nil || q.Name == v.questions[0].Name) {
+				v.questions = append(v.questions, q)
+			}
+		}
+		if v.questions != nil {
+			views = append(views, v)
+		}
 	}
-	if g.r.IntN(10) < 3 {
-		q.qtype = dns.TypeAAAA
+}
+
+// introduce makes sure that the device asks on the day that began at from for all domains it is to find on it: the mix
+// asks for a rare name only now and then. One that did not come up joins one of the day's views. There are some every
+// day, in the evening every device is in use.
+func (g *generator) introduce(names []string, from time.Time, views []view) {
+	met := map[string]bool{}
+	for _, q := range g.queries {
+		if domain, ok := q.found(); ok && q.ts >= from.UnixMilli() {
+			met[domain] = true
+		}
 	}
-	g.queries = append(g.queries, q)
+	for _, name := range names {
+		domain, _ := behaviour.Registrable(name)
+		if met[domain] {
+			continue
+		}
+		met[domain] = true
+		v := views[g.r.IntN(len(views))]
+		questions := slices.Clone(v.questions)
+		for i := range questions {
+			questions[i].Name = name
+		}
+		g.ask(v.at, v.at.Add(time.Hour), v.client, questions)
+	}
+}
+
+// askToday makes sure that the device got an answer today, however early it is: today is the seventh day of learning.
+func (g *generator) askToday(m *world.Mix, midnight, now time.Time) {
+	for _, q := range g.queries {
+		if _, ok := q.found(); ok && q.ts >= midnight.UnixMilli() {
+			return
+		}
+	}
+	for {
+		// Not the check-in, it has its rhythm.
+		if s := m.Next(); s.Background && s.Questions[0].Kind == world.Everyday {
+			at := midnight.Add(time.Duration(g.r.Int64N(int64(now.Sub(midnight)) + 1)))
+			g.ask(at, now, g.d.V4, s.Questions)
+			return
+		}
+	}
+}
+
+// ask adds the queries of a step that begins at at, without those after to.
+func (g *generator) ask(at, to time.Time, client netip.Addr, questions []world.Question) {
+	for _, question := range questions {
+		asked := at.Add(question.After)
+		if asked.After(to) {
+			continue
+		}
+		q := query{
+			ts: asked.UnixMilli(), device: g.device, client: client, name: question.Name, qtype: question.Qtype,
+			blocked: question.Kind == world.Ad,
+		}
+		if !q.blocked { // a blocked one is answered at once, without the cache and without an address
+			q.rcode, q.answer = answer(g.w, question)
+			q.cached = g.r.IntN(10) < 3
+			q.durationMS = 1 + g.r.IntN(maxDurationMS)
+		}
+		g.queries = append(g.queries, q)
+	}
+}
+
+// answer returns what the world's name servers say to a question that is not blocked; the zero Addr for no address.
+func answer(w *world.World, q world.Question) (rcode int, addr netip.Addr) {
+	var v4, v6 netip.Addr
+	switch q.Kind {
+	case world.NX:
+		return dns.RcodeNameError, netip.Addr{}
+	case world.Local:
+		var ok bool
+		if v4, v6, ok = w.LocalAddr(q.Name); !ok {
+			return dns.RcodeNameError, netip.Addr{}
+		}
+	case world.Everyday, world.CheckIn:
+		v4, v6 = world.Addr4(q.Name), world.Addr6(q.Name)
+	case world.Reverse, world.Ad: // a name, and nothing that gets here
+	}
+	switch q.Qtype {
+	case dns.TypeA:
+		return dns.RcodeSuccess, v4
+	case dns.TypeAAAA:
+		return dns.RcodeSuccess, v6
+	}
+	return dns.RcodeSuccess, netip.Addr{}
 }
