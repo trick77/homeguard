@@ -123,6 +123,41 @@ func TestLookup_concurrentLookupsShareOneRead(t *testing.T) {
 	expectReads(t, f, 1)
 }
 
+func TestEntry(t *testing.T) {
+	ip4, ip6 := host.AsSlice(), link.AsSlice()
+	mapped := netip.MustParseAddr("::ffff:192.0.2.1").AsSlice()
+	mac := []byte{0x02, 0xAB, 0xCD, 0, 0, 0x01}
+	const text = "02:ab:cd:00:00:01"
+	for _, tc := range []struct {
+		name    string
+		ip, mac []byte
+		want    netip.Addr // the zero Addr: rejected
+	}{
+		{"IPv4", ip4, mac, host},
+		{"IPv6", ip6, mac, link},
+		{"IPv4-mapped IPv6", mapped, mac, host},
+		{"no MAC", ip4, nil, netip.Addr{}},
+		{"all-zero MAC", ip4, make([]byte, 6), netip.Addr{}},
+		{"multicast MAC", ip4, []byte{0x01, 0, 0x5e, 0, 0, 0xfb}, netip.Addr{}},
+		{"broadcast MAC", ip4, []byte{0xff, 0xff, 0xff, 0xff, 0xff, 0xff}, netip.Addr{}},
+		{"short MAC", ip4, mac[:4], netip.Addr{}},
+		{"long MAC", ip4, append([]byte{0x02, 0}, mac...), netip.Addr{}},
+		{"no IP", nil, mac, netip.Addr{}},
+		{"IP of 5 bytes", make([]byte, 5), mac, netip.Addr{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			wantMAC := ""
+			if tc.want.IsValid() {
+				wantMAC = text
+			}
+			ip, got, ok := entry(tc.ip, tc.mac)
+			if ip != tc.want || got != wantMAC || ok != tc.want.IsValid() {
+				t.Errorf("got %v, %q, %v, want %v, %q", ip, got, ok, tc.want, wantMAC)
+			}
+		})
+	}
+}
+
 // The real reader, on whatever this machine has: empty is fine, and a sandbox
 // may deny the access.
 func TestReadTable(t *testing.T) {
