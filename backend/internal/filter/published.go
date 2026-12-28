@@ -37,8 +37,10 @@ func published(comment string) time.Time {
 		}
 		value = strings.Join(strings.Fields(value), " ")
 		for _, l := range publishedLayouts {
-			if t, err := time.ParseInLocation(l.layout, value, l.loc); err == nil {
-				return t.UTC()
+			t, err := time.ParseInLocation(l.layout, value, l.loc)
+			// A year beyond four digits is no JSON: one list's text would take the whole answer down.
+			if t = t.UTC(); err == nil && t.Year() >= 1990 && t.Year() < 2100 {
+				return t
 			}
 		}
 	}

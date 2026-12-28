@@ -28,6 +28,9 @@ const (
 	downloadTimeout = 2 * time.Minute
 	// retryAfter is the wait after a failed download.
 	retryAfter = 5 * time.Minute
+	// clockCheck is the longest Run waits before it looks at the clock again: a host without a battery clock starts
+	// with an old time, and it is set right only once homeguard answers.
+	clockCheck = 5 * time.Minute
 	// A list in use with at least bigList rules is not replaced at once by one with less than a tenth of them.
 	bigList = 1000
 )
@@ -363,7 +366,7 @@ func (f *Filter) Run(ctx context.Context) {
 				l.due = time.Now().Add(f.update(ctx, l))
 				continue
 			}
-			timer = time.After(wait)
+			timer = time.After(min(wait, clockCheck))
 		}
 		select {
 		case <-ctx.Done():

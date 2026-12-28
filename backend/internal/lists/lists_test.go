@@ -245,6 +245,36 @@ func TestSwitching_reachesTheFilter(t *testing.T) {
 	}
 }
 
+func TestReload_storesTheStateOfANewerCopy(t *testing.T) {
+	srv := listServer(t)
+	f := newFixture(t, catalog.Entry{ID: "s", Class: filter.Threat, URL: srv.URL + "/bad.example"})
+	f.start(Seed{})
+	f.run()
+	id := f.lists()[0].ID
+	f.ok(f.SetEnabled(t.Context(), id, true))
+	stored := func() row {
+		rows, err := readRows(t.Context(), f.st.DB)
+		f.ok(err)
+		return rows[0]
+	}
+	waittest.For(t, "the state to be stored", func() bool { return stored().updated != nil })
+	at := *stored().updated
+
+	// updated_at as a restored database has it, as a new one, and later than the copy.
+	for _, c := range []struct {
+		row         any
+		wantUpdated int64
+		wantRules   int
+	}{{at - 1000, at, 1}, {nil, at, 1}, {at + 1000, at + 1000, 0}} {
+		_, err := f.st.DB.ExecContext(t.Context(), `UPDATE list SET updated_at = ?, rules = 0 WHERE id = ?`, c.row, id)
+		f.ok(err)
+		f.ok(f.Reload(t.Context()))
+		if r := stored(); r.updated == nil || *r.updated != c.wantUpdated || r.rules != c.wantRules {
+			t.Errorf("row at %v became %+v, want %d with %d rules", c.row, r, c.wantUpdated, c.wantRules)
+		}
+	}
+}
+
 func TestUpdated_persistsFailure(t *testing.T) {
 	srv := listServer(t)
 	f := newFixture(t)
