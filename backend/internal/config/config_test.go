@@ -45,7 +45,7 @@ func TestLoad_defaults(t *testing.T) {
 	if len(c.Upstreams) != 2 || c.Upstreams[0].String() != "192.0.2.1:53" {
 		t.Errorf("upstreams = %v", c.Upstreams)
 	}
-	if c.LLMModel != "glm-5.3-flash" || c.LLMTextModel != "mimo-v2.6-pro" || c.LLMDailyCalls != 200 ||
+	if c.LLMModel != "glm-5.3-flash" || c.LLMTextModel != "glm-5.3-flash" || c.LLMDailyCalls != 200 ||
 		c.LLMDailyTokens != 400_000 {
 		t.Errorf("model = %+v", c)
 	}
