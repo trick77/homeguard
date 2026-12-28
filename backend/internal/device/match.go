@@ -137,16 +137,6 @@ func (d *Devices) NotSame(ctx context.Context, id int64) error {
 	return nil
 }
 
-// claimant is a device that reported a certain name.
-type claimant struct {
-	id                  int64
-	firstSeen, lastSeen int64
-	untouched           bool // by the owner: the default policy, no name
-	gainless            bool // nothing to be gained by being it: the default policy, not muted, nothing declared normal
-	randomMACs          bool // every one of them, if any
-	sameAsOff           bool
-}
-
 func (c claimant) isNew(now time.Time) bool {
 	return c.untouched && now.UnixMilli()-c.firstSeen < newFor.Milliseconds()
 }

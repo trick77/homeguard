@@ -195,11 +195,12 @@ type known struct {
 }
 
 func (d *Devices) known(ctx context.Context, tx *sql.Tx, id int64) (known, error) {
-	var k known
+	var policy int64
 	if err := tx.QueryRowContext(ctx, `SELECT coalesce(policy_id, ?) FROM device WHERE id = ?`, filter.DefaultPolicy, id).
-		Scan(&k.policy); err != nil {
+		Scan(&policy); err != nil {
 		return known{}, err
 	}
+	k := known{policy: policy}
 	rows, err := tx.QueryContext(ctx, `SELECT mac, '' FROM device_mac WHERE device_id = ?1
 		UNION ALL SELECT '', ip FROM device_addr WHERE device_id = ?1`, id)
 	if err != nil {
