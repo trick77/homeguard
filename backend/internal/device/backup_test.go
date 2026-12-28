@@ -3,6 +3,7 @@ package device
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/netip"
 	"reflect"
 	"slices"
@@ -141,12 +142,83 @@ func TestRestore_unknownMACFallsBackToTheAddress(t *testing.T) {
 	if skipped := f.restore(tablet); skipped != nil {
 		t.Errorf("skipped %q", skipped)
 	}
-	want := []Backup{{MACs: []string{}, Addresses: []string{ip2.String()}, Name: "Tablet", NameOwner: true, Policy: "Kids"}}
+	want := []Backup{{
+		MACs: []string{macA}, MAC: macA, Addresses: []string{ip2.String()}, Name: "Tablet", NameOwner: true, Policy: "Kids",
+	}}
 	if got := f.backup(); !reflect.DeepEqual(got, want) || query[int](f, `SELECT count(*) FROM device`) != 2 {
 		t.Errorf("devices = %+v, want %+v", got, want)
 	}
 	if f.Policy(ip2) != 2 || f.Policy(ip1) != filter.DefaultPolicy || f.resolve(ip2, t0) != last {
 		t.Errorf("policies = %d, %d", f.Policy(ip1), f.Policy(ip2))
+	}
+}
+
+// The MACs of an entry found by its address come along: once they are visible the device is known by them.
+func TestBackup_foundByAddressKeepsTheMACs(t *testing.T) {
+	const macC = "02:00:00:00:00:0c"
+	f := restoreFixture(t)
+	other := netip.MustParseAddr("192.0.2.50")
+	f.macs[other] = macC
+	owner, id := f.resolve(other, t0), f.resolve(ip1, t0)
+	f.restore(
+		Backup{MACs: []string{macC}, Policy: "Extra"},
+		Backup{MACs: []string{macA, macB}, Addresses: []string{ip1.String()}, Name: "Tablet", NameOwner: true, Policy: "Kids"},
+	)
+	if got := query[string](f, `SELECT group_concat(concat_ws(' ', mac, device_id, first_seen, last_seen, joined), ', '
+		ORDER BY mac) FROM device_mac WHERE mac <> ?`, macC); got != fmt.Sprintf("%s %d 0 0 seen, %s %d 0 0 seen", macA, id, macB, id) {
+		t.Errorf("MACs = %s", got)
+	}
+	f.macs[ip2] = macB // from an address nobody knows
+	f.wantPolicy(ip2, 2)
+	if got := f.resolve(ip2, t0); got != id {
+		t.Errorf("device = %d, want %d", got, id)
+	}
+	f.wantPolicy(other, 3)
+	if got := f.resolve(other, t0); got != owner {
+		t.Errorf("device = %d, want %d", got, owner)
+	}
+}
+
+// One device where the backup was made, two here: neither may be left in the default policy.
+func TestBackup_macsOnTwoDevices(t *testing.T) {
+	const macC = "02:00:00:00:00:0c"
+	tablet := Backup{MACs: []string{macA, macB}, Name: "Tablet", NameOwner: true, Policy: "Kids"}
+	setup := func(t *testing.T) (f *fixture, first, last int64) {
+		f = restoreFixture(t)
+		f.macs[ip1], f.macs[ip2] = macA, macB
+		return f, f.resolve(ip1, t0), f.resolve(ip2, t0.Add(time.Hour))
+	}
+	t.Run("both get the policy", func(t *testing.T) {
+		f, first, last := setup(t)
+		if skipped := f.restore(tablet); skipped != nil {
+			t.Errorf("skipped %q", skipped)
+		}
+		f.wantPolicy(ip1, 2)
+		f.wantPolicy(ip2, 2)
+		for id, want := range map[int64]string{first: "0", last: "Tablet1"} {
+			if got := query[string](f, `SELECT name || name_owner FROM device WHERE id = ?`, id); got != want {
+				t.Errorf("name of device %d = %q, want %q", id, got, want)
+			}
+		}
+		f.wantMACs(first, macA+": "+macA+" seen")
+		f.wantMACs(last, macB+": "+macB+" seen")
+	})
+	// The device one entry leads to by its latest MAC is that entry's own, wherever that stands in the file.
+	for _, order := range []string{"before", "after"} {
+		t.Run("another entry's own, "+order, func(t *testing.T) {
+			f, first, _ := setup(t)
+			f.exec(`INSERT INTO device_mac (mac, device_id, first_seen, last_seen, joined) VALUES (?, ?, 1, 1, 'owner')`,
+				macC, first)
+			bs := []Backup{{MACs: []string{macC}, Name: "Phone", NameOwner: true, Policy: "Extra"}, tablet}
+			if order == "after" {
+				slices.Reverse(bs)
+			}
+			if skipped := f.restore(bs...); skipped != nil {
+				t.Errorf("skipped %q", skipped)
+			}
+			f.wantPolicy(ip1, 3)
+			f.wantPolicy(ip2, 2)
+		})
 	}
 }
 

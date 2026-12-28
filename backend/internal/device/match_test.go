@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -103,7 +104,8 @@ func TestMatch_mergesIntoTheOlder(t *testing.T) {
 	f := newMatchFixture(t)
 	f.macs[ip1], f.macs[ip2] = macA, macB
 	known, newer := f.resolve(ip1, t0), f.resolve(ip2, t0.Add(time.Hour))
-	f.exec(`INSERT INTO device_claim (device_id, claim, seen_at) VALUES (?, 'maxsphone', ?)`, newer, t0.UnixMilli())
+	f.exec(`INSERT INTO device_claim (device_id, source, claim, seen_at) VALUES (?, 'ptr', 'maxsphone', ?)`,
+		newer, t0.UnixMilli())
 	f.ptr[ip1], f.ptr[ip2] = "maxs-phone.lan", "maxs-phone.lan"
 	ptr := f.opt.PTR
 	asked := 0
@@ -382,15 +384,19 @@ func TestMatch_ambiguous(t *testing.T) {
 	}{
 		{"two others", func(f *matchFixture, _ int64) {
 			f.exec(`INSERT INTO device (id, first_seen, last_seen) VALUES (90, 1, 1)`)
-			f.exec(`INSERT INTO device_claim (device_id, claim, seen_at) VALUES (90, 'maxsphone', ?)`, later.UnixMilli())
+			f.exec(`INSERT INTO device_claim (device_id, source, claim, seen_at) VALUES (90, 'ptr', 'maxsphone', ?)`,
+				later.UnixMilli())
 		}},
 		{"three others", func(f *matchFixture, _ int64) {
 			f.exec(`INSERT INTO device (id, first_seen, last_seen) VALUES (90, 1, 1), (91, 1, 1)`)
-			f.exec(`INSERT INTO device_claim (device_id, claim, seen_at) VALUES (90, 'maxsphone', ?1), (91, 'maxsphone', ?1)`,
-				later.UnixMilli())
+			f.exec(`INSERT INTO device_claim (device_id, source, claim, seen_at)
+				VALUES (90, 'ptr', 'maxsphone', ?1), (91, 'announced', 'maxsphone', ?1)`, later.UnixMilli())
 		}},
 		{"declined by the owner", func(f *matchFixture, newer int64) {
 			f.exec(`UPDATE device SET same_as_off = 1 WHERE id = ?`, newer)
+		}},
+		{"declined for the known one", func(f *matchFixture, newer int64) {
+			f.exec(`UPDATE device SET same_as_off = 1 WHERE id <> ?`, newer)
 		}},
 		{"nobody else", func(f *matchFixture, _ int64) {
 			f.exec(`DELETE FROM device_claim`)
@@ -467,6 +473,70 @@ func TestNotSame(t *testing.T) {
 	}
 }
 
+// The owner's "different device" is not lost when the one it was said of becomes part of another.
+func TestNotSame_outlastsAMerge(t *testing.T) {
+	for _, off := range []string{"from", "to", "neither"} {
+		t.Run(off, func(t *testing.T) {
+			f := newMatchFixture(t)
+			from, to := f.resolve(ip1, t0), f.resolve(ip2, t0)
+			if id := map[string]int64{"from": from, "to": to}[off]; id != 0 {
+				if err := f.NotSame(t.Context(), id); err != nil {
+					t.Fatal(err)
+				}
+			}
+			f.merge(from, to, JoinedOwner)
+			if got := query[bool](f.fixture, `SELECT same_as_off FROM device`); got != (off != "neither") {
+				t.Errorf("same_as_off = %v", got)
+			}
+		})
+	}
+}
+
+// Both sources may tell the same name: still two devices, not four.
+func TestMatch_mergesWhenBothSourcesTellTheName(t *testing.T) {
+	f := newMatchFixture(t)
+	f.announced[ip1], f.announced[ip2] = "Maxs Phone", "Maxs Phone"
+	known := f.knownDevice(ip1, macA, "maxs-phone.lan", t0)
+	first := t0.Add(48 * time.Hour)
+	newer := f.knownDevice(ip2, macB, "maxs-phone.lan", first)
+	if n := query[int](f.fixture, `SELECT count(*) FROM device_claim`); n != 4 {
+		t.Fatalf("%d names, want 4", n)
+	}
+	f.nameRound(first.Add(quietFor))
+	f.wantDevices(1)
+	if len(f.merged) != 1 || f.merged[0] != [2]int64{newer, known} {
+		t.Errorf("told of %v", f.merged)
+	}
+}
+
+// last_seen is written once a minute only: what the known device asked in between shows that it is still there.
+func TestMatch_suggestsAfterAQueryNotWritten(t *testing.T) {
+	f := newMatchFixture(t)
+	known := f.knownDevice(ip1, macA, "maxs-phone.lan", t0)
+	start := t0.Add(48 * time.Hour)
+	f.resolve(ip1, start)
+	first := start.Add(20 * time.Second)
+	newer := f.knownDevice(ip2, macB, "maxs-phone.lan", first)
+	f.resolve(ip1, start.Add(50*time.Second))
+	if got := query[int64](f.fixture, `SELECT last_seen FROM device WHERE id = ?`, known); got != start.UnixMilli() {
+		t.Fatalf("last seen = %d, want it not written", got)
+	}
+	f.nameRound(first.Add(quietFor))
+	f.wantDevices(2)
+	f.wantSameAs(newer, known)
+}
+
+// One device takes in another and is then part of a third, all in one round: nobody is told of one that is gone.
+func TestMatch_mergesInAChain(t *testing.T) {
+	f := newMatchFixture(t)
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	gone := f.afterMerges([]merged{{from: 3, to: 2}, {from: 2, to: 1}})
+	if !slices.Equal(gone, []int64{3, 2}) || !slices.Equal(f.merged, [][2]int64{{3, 1}, {2, 1}}) {
+		t.Errorf("gone %v, told of %v", gone, f.merged)
+	}
+}
+
 // Merged by the owner while its lookup is on the way: the names belong to nobody any more.
 func TestMatch_mergedDuringTheLookup(t *testing.T) {
 	f := newMatchFixture(t)
@@ -521,7 +591,30 @@ func TestReverseKey(t *testing.T) {
 		{"pc-192-168-1-20-home.lan", "192.168.1.20", ""},
 		{"dhcp192168001020.lan", "192.168.1.20", ""},
 		{"pc-192-168-1-20.lan", "::ffff:192.168.1.20", ""},
-		{"pc-192-168-1-20.lan", "192.168.1.21", "pc192168120"}, // not of this address
+		{"pc-192-168-1-20.lan", "192.168.1.21", ""}, // of the lease before
+		{"pc-10-11-12-13.lan", "192.168.1.20", "pc10111213"},
+		{"dhcp-105.lan", "192.168.1.105", ""},
+		{"dhcp105.lan", "192.168.1.105", ""},
+		{"dhcp-005.lan", "192.168.1.5", ""},
+		{"dhcp-1050.lan", "192.168.1.105", "dhcp1050"},
+		{"pc-1-168.lan", "192.168.1.105", ""},
+		{"pc-105x1x168x192.lan", "192.168.1.105", ""},
+		{"host-c0a80169.lan", "192.168.1.105", ""},
+		{"C0A80169.lan", "192.168.1.105", ""},
+		{"c0-a8-01-69.lan", "192.168.1.105", ""},
+		{"maxs-iphone.lan", "192.168.1.105", "maxsiphone"},
+		{"living-room-tablet.lan", "192.168.1.105", "livingroomtablet"},
+		{"pixel-8.lan", "192.168.1.105", "pixel8"},
+		{"pixel-8.lan", "192.168.8.105", "pixel8"}, // one octet, not the last
+		{"pixel-10.lan", "10.10.1.5", "pixel10"},   // one number is not two octets
+		{"maxs-iphone.home20.example", "192.168.1.20", "maxsiphone"},
+		{"fd00--1-23.lan", "fd00::1:23", ""},
+		{"host-fd00-0000-0001-0023.lan", "fd00::1:23", ""},
+		{"x-23-FD00.lan", "fd00::1:23", ""},
+		{"tv-23.lan", "fd00::1:23", "tv23"},
+		{"tv-0-0.lan", "fd00::1:23", "tv00"},
+		{"living-room-tablet.lan", "fd00::1:23", "livingroomtablet"},
+		{"maxs-iphone.lan", "fd00::1:23", "maxsiphone"},
 		{"2001-0db8-0012-0034-0056-0078-009a-00bc.lan", v6, ""},
 		{"host-00560078009A00BC.lan", v6, ""},
 		{"host-0078009a00bc.lan", v6, "host0078009a00bc"},

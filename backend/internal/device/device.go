@@ -43,7 +43,7 @@ type Options struct {
 	Announced func(ctx context.Context, ip netip.Addr) (name string, ok bool, err error)
 	// Merged is told that device from became part of device to and is gone, once that is committed; nil: nobody is.
 	// It must not call back into Devices: the lock is still held, so that no query is answered with another device
-	// before Merged returns.
+	// before Merged returns. It may write to the database.
 	Merged func(from, to int64)
 	// Removed is told that Remove deleted a device, under the same rules as Merged.
 	Removed func(id int64)
@@ -57,6 +57,8 @@ type Devices struct {
 	// Held over the database work too, so the cache never disagrees with the order of the writes.
 	mu    sync.Mutex
 	cache map[netip.Addr]entry
+	// asked is when a device last asked, by its id: last_seen lags, and a merge by name goes by who still asks.
+	asked map[int64]time.Time
 
 	policies *policies // changed with mu held, like the cache; read without it
 
@@ -65,7 +67,10 @@ type Devices struct {
 
 // New returns Devices on the database; Load fills in their policies.
 func New(o Options) *Devices {
-	return &Devices{opt: o, cache: make(map[netip.Addr]entry), policies: newPolicies(), naming: newNaming()}
+	return &Devices{
+		opt: o, cache: make(map[netip.Addr]entry), asked: make(map[int64]time.Time), policies: newPolicies(),
+		naming: newNaming(),
+	}
 }
 
 // Resolve returns the device of ip at time at, creating it on first sight, and stamps when device and address were
@@ -87,6 +92,7 @@ func (d *Devices) Resolve(ctx context.Context, ip netip.Addr, at time.Time) (int
 	// An unknown MAC says nothing: the neighbour table lags and forgets.
 	if e, ok := d.cache[ip]; ok && (mac == "" || mac == e.mac) {
 		if at.Sub(e.stamped).Abs() < stampEvery {
+			d.noteAsked(e.id, at)
 			return e.id, nil
 		}
 		live, err := d.stamp(ctx, ip, e.id, mac, at)
@@ -96,6 +102,7 @@ func (d *Devices) Resolve(ctx context.Context, ip netip.Addr, at time.Time) (int
 		if live {
 			e.stamped = at
 			d.cache[ip] = e
+			d.noteAsked(e.id, at)
 			return e.id, nil
 		}
 		// Deleted since.
@@ -107,8 +114,12 @@ func (d *Devices) Resolve(ctx context.Context, ip netip.Addr, at time.Time) (int
 		return 0, fmt.Errorf("resolve device: %w", err)
 	}
 	if stale != 0 {
+		if stale != e.id { // merged
+			d.noteAsked(e.id, d.asked[stale])
+		}
 		d.forget(stale)
 	}
+	d.noteAsked(e.id, at)
 	d.policies.set(e.id, e.policy, []string{e.mac}, ip)
 	if _, ok := d.cache[ip]; !ok && len(d.cache) >= maxCached {
 		for k := range d.cache { // any one: a miss costs one transaction
@@ -127,6 +138,21 @@ func (d *Devices) Resolve(ctx context.Context, ip netip.Addr, at time.Time) (int
 	return e.id, nil
 }
 
+// noteAsked notes that a device asked at a time. Never back: events do not arrive in order.
+func (d *Devices) noteAsked(id int64, at time.Time) {
+	last, ok := d.asked[id]
+	if !at.After(last) {
+		return
+	}
+	if !ok && len(d.asked) >= maxCached {
+		for k := range d.asked { // any one: last_seen stands in, a minute behind
+			delete(d.asked, k)
+			break
+		}
+	}
+	d.asked[id] = at
+}
+
 // Merge makes device from part of device to, which keeps its id, its policy and, unless only from has one the owner
 // chose, its name. joined says who found them to be one: JoinedName or JoinedOwner. It writes to the database: never
 // call it inside a transaction.
@@ -143,19 +169,20 @@ func (d *Devices) Merge(ctx context.Context, from, to int64, joined string) erro
 	if err != nil {
 		return fmt.Errorf("merge devices: %w", err)
 	}
-	d.afterMerge(from, to, k)
+	d.afterMerge(merged{from: from, to: to, known: k}, to)
 	return nil
 }
 
-// afterMerge brings the memory in line with a committed merge, after which to is known by k, and tells of it. Called
-// with mu held since before the merge.
-func (d *Devices) afterMerge(from, to int64, k known) {
+// afterMerge brings the memory in line with a committed merge and tells that m.from is part of device into, which is
+// m.to or what that was merged into itself. Called with mu held since before the merge.
+func (d *Devices) afterMerge(m merged, into int64) {
 	// Before from is forgotten: a query in between must not find its MACs in the default policy.
-	d.policies.set(to, k.policy, k.macs, k.ips...)
-	d.forget(from)
-	d.uncache(to)
+	d.policies.set(m.to, m.known.policy, m.known.macs, m.known.ips...)
+	d.noteAsked(m.to, d.asked[m.from])
+	d.forget(m.from)
+	d.uncache(m.to)
 	if d.opt.Merged != nil {
-		d.opt.Merged(from, to)
+		d.opt.Merged(m.from, into)
 	}
 }
 
@@ -241,6 +268,7 @@ func (d *Devices) Forget(id int64) {
 
 func (d *Devices) forget(id int64) {
 	d.uncache(id)
+	delete(d.asked, id)
 	d.naming.drop(id)
 	d.policies.drop(func(a assigned) bool { return a.device == id })
 }
@@ -364,7 +392,8 @@ func merge(ctx context.Context, tx *sql.Tx, from, to int64, joined string) error
 	for _, q := range []string{
 		`UPDATE device_addr SET device_id = ?2 WHERE device_id = ?1`,
 		`UPDATE device_claim SET seen_at = max(device_claim.seen_at, f.seen_at)
-			FROM device_claim f WHERE device_claim.device_id = ?2 AND f.device_id = ?1 AND f.claim = device_claim.claim`,
+			FROM device_claim f WHERE device_claim.device_id = ?2 AND f.device_id = ?1
+			AND f.source = device_claim.source AND f.claim = device_claim.claim`,
 		`UPDATE OR IGNORE device_claim SET device_id = ?2 WHERE device_id = ?1`,
 		// One that was suggested to be to would be suggested to be itself.
 		`UPDATE device SET same_as = iif(id = ?2, NULL, ?2) WHERE same_as = ?1`,
@@ -430,7 +459,8 @@ func merge(ctx context.Context, tx *sql.Tx, from, to int64, joined string) error
 			kind = iif(device.kind = '', f.kind, device.kind),
 			kind_at = iif(device.kind = '', f.kind_at, device.kind_at),
 			name = iif(device.name_owner = 0 AND f.name_owner = 1, f.name, device.name),
-			name_owner = max(device.name_owner, f.name_owner)
+			name_owner = max(device.name_owner, f.name_owner),
+			same_as_off = max(device.same_as_off, f.same_as_off)
 			FROM device f WHERE device.id = ?2 AND f.id = ?1`,
 	} {
 		if _, err := tx.ExecContext(ctx, q, from, to); err != nil {

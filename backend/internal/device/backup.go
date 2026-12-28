@@ -165,11 +165,11 @@ func (b Backup) checked() (Backup, error) {
 }
 
 // RestoreTx gives the devices of bs, which CheckBackup returned, their name and policy, and puts all others into the
-// default policy. One is found by any of its MACs, which brings along those nobody has here, else by an address. One that
-// is not there is created, as never seen: it has its policy when it asks for the first time. policies are the ids by
-// name. skipped names those that turned out to be a device an earlier one of the file is already, and those nothing here
-// will be recognised as: another device has their addresses, and no MAC is visible. Nothing in memory follows before
-// AfterRestore.
+// default policy. One is found by any of its MACs, else by an address, and gets those of its MACs nobody has here. Where
+// they are several devices here, all get the policy, the one seen last the name. One that is not there is created, as
+// never seen: it has its policy when it asks for the first time. policies are the ids by name. skipped names those that
+// turned out to be a device an earlier one of the file is already, and those nothing here will be recognised as: another
+// device has their addresses, and no MAC is visible. Nothing in memory follows before AfterRestore.
 func (d *Devices) RestoreTx(
 	ctx context.Context, tx *sql.Tx, bs []Backup, policies map[string]int64,
 ) (skipped []string, err error) {
@@ -178,13 +178,22 @@ func (d *Devices) RestoreTx(
 	}
 	taken := make(map[int64]bool, len(bs))
 	for _, b := range bs {
-		id, byMAC, err := find(ctx, tx, b)
+		id, others, err := find(ctx, tx, b)
 		reachable := true
 		if err == nil && id == 0 {
 			id, reachable, err = d.create(ctx, tx, b)
 		}
 		if err != nil {
 			return nil, fmt.Errorf("restore devices: %w", err)
+		}
+		for _, other := range others {
+			if taken[other] { // an earlier entry's own
+				continue
+			}
+			if _, err := tx.ExecContext(ctx, `UPDATE device SET policy_id = nullif(?, ?) WHERE id = ?`,
+				policies[b.Policy], filter.DefaultPolicy, other); err != nil {
+				return nil, fmt.Errorf("restore devices: %w", err)
+			}
 		}
 		if taken[id] || !reachable {
 			skipped = append(skipped, cmp.Or(b.Name, slices.Concat(b.Addresses, b.MACs)[0])) // it has one of them
@@ -193,10 +202,8 @@ func (d *Devices) RestoreTx(
 			continue
 		}
 		taken[id] = true
-		if byMAC {
-			if err := addMACs(ctx, tx, id, b.MACs); err != nil {
-				return nil, fmt.Errorf("restore devices: %w", err)
-			}
+		if err := addMACs(ctx, tx, id, b.MACs); err != nil {
+			return nil, fmt.Errorf("restore devices: %w", err)
 		}
 		// As Rename: "" leaves a name that was looked up alone, and one that is not the owner's is looked up again.
 		if _, err := tx.ExecContext(ctx, `UPDATE device SET name = iif(?1 = '' AND name_owner = 0, name, ?1),
@@ -208,29 +215,52 @@ func (d *Devices) RestoreTx(
 	return skipped, nil
 }
 
-// find returns the device b is, 0 for none, and whether one of its MACs led there.
-func find(ctx context.Context, tx *sql.Tx, b Backup) (id int64, byMAC bool, err error) {
-	macs, err := json.Marshal(b.MACs)
+// find returns the device b is, 0 for none, and the others its MACs lead to.
+func find(ctx context.Context, tx *sql.Tx, b Backup) (id int64, others []int64, err error) {
+	byMAC, err := ownersOf(ctx, tx, b.MACs)
 	if err != nil {
-		return 0, false, err
+		return 0, nil, err
 	}
-	err = tx.QueryRowContext(ctx, `SELECT device_id FROM device_mac WHERE mac IN (SELECT value FROM json_each(?))
-		ORDER BY last_seen DESC, mac LIMIT 1`, string(macs)).Scan(&id)
-	if !errors.Is(err, sql.ErrNoRows) {
-		return id, err == nil, err
+	if len(byMAC) != 0 {
+		return byMAC[0], byMAC[1:], nil
 	}
 	addresses, err := json.Marshal(b.Addresses)
 	if err != nil {
-		return 0, false, err
+		return 0, nil, err
 	}
 	// Where MACs are not visible it is known by its address alone. A device with another MAC is another device.
 	err = tx.QueryRowContext(ctx, `SELECT device_id FROM device_addr a WHERE ip IN (SELECT value FROM json_each(?1))
 		AND (?2 OR NOT EXISTS (SELECT 1 FROM device_mac m WHERE m.device_id = a.device_id))
 		ORDER BY last_seen DESC, ip LIMIT 1`, string(addresses), len(b.MACs) == 0).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
-		return 0, false, nil
+		return 0, nil, nil
 	}
-	return id, false, err
+	return id, nil, err
+}
+
+// ownersOf returns the devices that have one of macs, each once, the one last seen under one of them first.
+func ownersOf(ctx context.Context, tx *sql.Tx, macs []string) ([]int64, error) {
+	list, err := json.Marshal(macs)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT device_id FROM device_mac WHERE mac IN (SELECT value FROM json_each(?))
+		ORDER BY last_seen DESC, mac`, string(list))
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var out []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		if !slices.Contains(out, id) {
+			out = append(out, id)
+		}
+	}
+	return out, rows.Err()
 }
 
 // addMACs gives a device those of macs nobody has, as never seen.
