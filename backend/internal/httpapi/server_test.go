@@ -308,6 +308,7 @@ var dataRoutes = []struct {
 	{"GET", "model", "", 200},
 	{"GET", "queries", "", 200},
 	{"GET", "devices", "", 200},
+	{"GET", "devices/merge-targets", "", 200},
 	{"POST", "devices/1/mute", `{"hours":1}`, 204},
 	{"GET", "lists", "", 200},
 	{"POST", "lists", `{"url":"https://own.example/x.txt","class":"ads"}`, 201},
@@ -435,6 +436,44 @@ func TestDevices_macsAndSameAs(t *testing.T) {
 	}
 }
 
+// Restored MACs were never seen: the one the device is shown with still comes first.
+func TestDevices_macsNeverSeen(t *testing.T) {
+	f := signedIn(t)
+	f.household()
+	f.exec(`INSERT INTO device_mac (mac, device_id, first_seen, last_seen, joined) VALUES
+		('02:00:00:00:00:01', 1, 0, 0, 'seen'), ('02:00:00:00:00:00', 1, 0, 0, 'seen')`)
+	d := get[devicesBody](f, "devices").Devices[0]
+	want := []string{"02:00:00:00:00:01 seen", "02:00:00:00:00:00 seen"}
+	if got := macNames(d); d.MAC != "02:00:00:00:00:01" || !slices.Equal(got, want) {
+		t.Errorf("MACs of %s = %q, want %q", d.MAC, got, want)
+	}
+}
+
+// Those the list leaves out too: that is where a returning phone belongs.
+func TestDevices_mergeTargets(t *testing.T) {
+	f := signedIn(t)
+	f.household()
+	f.macs()
+	f.exec(`INSERT INTO device (id, name, first_seen, last_seen) VALUES (4, 'restored', 0, 0)`)
+	if ds := get[devicesBody](f, "devices").Devices; len(ds) != 2 {
+		t.Fatalf("listed = %+v, want the two seen lately", ds)
+	}
+	got := get[mergeTargetsBody](f, "devices/merge-targets").Devices
+	want := []mergeTarget{
+		{1, "laptop", "2001:db8::10", fromMillis(at(time.Minute))},
+		{2, "", "192.168.1.20", fromMillis(at(time.Hour))},
+		{3, "phone", "", fromMillis(at(8 * 24 * time.Hour))},
+		{4, "restored", "", fromMillis(0)},
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("targets = %+v, want %+v", got, want)
+	}
+	f.call("POST", "devices/2/merge", `{"into":4}`, 204)
+	if got := get[mergeTargetsBody](f, "devices/merge-targets").Devices; len(got) != 3 || got[1].ID != 4 {
+		t.Errorf("targets after a merge into the restored one = %+v", got)
+	}
+}
+
 func TestDevices_merge(t *testing.T) {
 	f := signedIn(t)
 	f.household()
@@ -496,7 +535,8 @@ func TestEmptyArrays(t *testing.T) {
 		"incidents": {"incidents"}, "queries": {"queries"}, "devices": {"devices"}, "channels": {"channels"},
 		"rules": {"allow", "block"}, "signals": {"signals", "reasons"}, "normals": {"normals"},
 		"dns": {"rateLimitExempt"}, "rewrites": {"rewrites"}, "lookup?domain=x.example": {"rewrite"},
-		"dns/cache?search=x": {"entries"}, "statistics": {"types", "codes", "topNames", "lists"},
+		"devices/merge-targets": {"devices"}, "dns/cache?search=x": {"entries"},
+		"statistics": {"types", "codes", "topNames", "lists"},
 	} {
 		b := get[map[string]json.RawMessage](f, path)
 		for _, k := range keys {

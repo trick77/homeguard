@@ -340,6 +340,17 @@ export interface DeviceMAC {
   joined: "seen" | "name" | "owner";
 }
 
+/** A device another one can be merged into. */
+export interface MergeTarget {
+  id: number;
+  /** "" for none. */
+  name: string;
+  /** The latest one, "" for none. */
+  address: string;
+  /** 1970 for one that was restored and not seen yet. */
+  lastSeen: string;
+}
+
 export interface Device {
   id: number;
   /** "" for none. */
@@ -814,6 +825,12 @@ export const getDevices = (signal?: AbortSignal) =>
   request<{ devices: Device[] }>("devices", { signal }).then(
     (body) => body.devices,
   );
+
+/** Every device, also those getDevices leaves out, the last seen one first. */
+export const getMergeTargets = (signal?: AbortSignal) =>
+  request<{ devices: MergeTarget[] }>("devices/merge-targets", {
+    signal,
+  }).then((body) => body.devices);
 
 /** 0 hours unmutes. */
 export const muteDevice = (id: number, hours: number) =>

@@ -120,6 +120,7 @@ func (a api) patterns() map[string]handler {
 		"GET /api/v1/model":                   a.model,
 		"GET /api/v1/queries":                 a.queries,
 		"GET /api/v1/devices":                 a.devices,
+		"GET /api/v1/devices/merge-targets":   a.mergeTargets,
 		"POST /api/v1/devices/{id}/mute":      a.muteDevice,
 		"PUT /api/v1/devices/{id}/policy":     a.setDevicePolicy,
 		"PUT /api/v1/devices/{id}/name":       a.renameDevice,

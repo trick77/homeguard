@@ -58,10 +58,10 @@ The path of a query is fixed:
 
 While homeguard is down the router itself has no DNS.
 
-Homeguard asks clients for their Bonjour name with a UDP packet to port 5353 of the client, at most once a day per
-device. A default setup needs no rule for it, the traffic comes from the router itself. A rule that blocks it on an
-interface only costs the Bonjour name there: devices are then recognised by the router's own names or merged by hand in
-the UI.
+Homeguard asks clients for their Bonjour name with a UDP packet to port 5353 of the client: once a day a device whose
+name is known, one without a name again at growing intervals, from 2 minutes up to once a day. A default setup needs no
+rule for it, the traffic comes from the router itself. A rule that blocks it on an interface only costs the Bonjour name
+there: devices are then recognised by the router's own names or merged by hand in the UI.
 
 ## Replacing another DNS service
 

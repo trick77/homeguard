@@ -65,8 +65,11 @@ func TestRestore_findsDevices(t *testing.T) {
 
 	want := []Backup{
 		{MACs: []string{}, Addresses: []string{ip2.String()}, Name: "looked-up", Policy: "Extra"},
-		{MACs: []string{macA}, Addresses: []string{ip1.String()}, Name: "Tablet", NameOwner: true, Policy: "Kids"},
-		{MACs: []string{macB}, Addresses: []string{"192.0.2.9"}, Name: "TV", NameOwner: true, Policy: "Kids"},
+		{
+			MACs: []string{macA}, MAC: macA, Addresses: []string{ip1.String()}, Name: "Tablet", NameOwner: true,
+			Policy: "Kids",
+		},
+		{MACs: []string{macB}, MAC: macB, Addresses: []string{"192.0.2.9"}, Name: "TV", NameOwner: true, Policy: "Kids"},
 	}
 	bs := slices.Clone(want)
 	bs[0].Name = ""                                           // leaves the name that was looked up here
@@ -200,7 +203,8 @@ func TestRestore_newDeviceNeverGetsADeletedID(t *testing.T) {
 func TestBackup_severalMACs(t *testing.T) {
 	const macC = "02:00:00:00:00:0c"
 	tablet := Backup{
-		MACs: []string{macB, macA}, Addresses: []string{ip1.String(), ip2.String()}, Name: "Tablet", NameOwner: true, Policy: "Kids",
+		MACs: []string{macB, macA}, MAC: macB, Addresses: []string{ip1.String(), ip2.String()}, Name: "Tablet",
+		NameOwner: true, Policy: "Kids",
 	}
 	from := restoreFixture(t)
 	from.macs[ip1], from.macs[ip2] = macA, macB
@@ -276,13 +280,48 @@ func TestBackup_oldFileWithOneMAC(t *testing.T) {
 	f.restore(file...)
 	want := []Backup{
 		{MACs: []string{}, Addresses: []string{"192.0.2.9"}, Name: "TV", NameOwner: true, Policy: "Extra"},
-		{MACs: []string{macA}, Addresses: []string{ip1.String()}, Name: "Tablet", NameOwner: true, Policy: "Kids"},
+		{
+			MACs: []string{macA}, MAC: macA, Addresses: []string{ip1.String()}, Name: "Tablet", NameOwner: true,
+			Policy: "Kids",
+		},
 	}
 	if got := f.backup(); !reflect.DeepEqual(got, want) {
 		t.Errorf("devices = %+v, want %+v", got, want)
 	}
 	f.macs[ip2] = macA
 	f.wantPolicy(ip2, 2)
+}
+
+// A version from before a device could have several MACs reads "mac" alone: without it the device would be lost there.
+func TestBackup_olderVersionFindsAMAC(t *testing.T) {
+	f := restoreFixture(t)
+	f.macs[ip1], f.macs[ip2] = macA, macB
+	old, id := f.resolve(ip1, t0), f.resolve(ip2, t0.Add(time.Hour))
+	f.merge(old, id, JoinedOwner)
+	f.setPolicy(id, 2)
+	file, err := json.Marshal(f.backup())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var older []struct {
+		MAC string `json:"mac"`
+	}
+	if err := json.Unmarshal(file, &older); err != nil {
+		t.Fatal(err)
+	}
+	if len(older) != 1 || older[0].MAC != macB {
+		t.Errorf("an older version reads %+v, want the latest MAC %s", older, macB)
+	}
+}
+
+func TestBackup_macsWinOverMAC(t *testing.T) {
+	got, err := CheckBackup([]Backup{{MACs: []string{macB}, MAC: macA, Policy: "Kids"}}, func(string) bool { return true })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{macB, macA}; !slices.Equal(got[0].MACs, want) || got[0].MAC != "" {
+		t.Errorf("device = %+v, want the MACs %q", got[0], want)
+	}
 }
 
 func TestBackup_refusesMACs(t *testing.T) {

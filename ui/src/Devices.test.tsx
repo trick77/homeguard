@@ -6,7 +6,7 @@ import {
   within,
 } from "@testing-library/react";
 
-import type { Device, Policy } from "./api";
+import type { Device, MergeTarget, Policy } from "./api";
 import { Devices } from "./Devices";
 import { useIncidentsChanged, useSignalsChanged } from "./ui";
 
@@ -47,6 +47,11 @@ const policy = (id: number, name: string): Policy => ({
 function stubBackend(devices: Device[], policies = [policy(1, "Default")]) {
   const backend = {
     devices,
+    /** Merge targets that the list leaves out. */
+    unlisted: [] as MergeTarget[],
+    targetsFail: false,
+    /** The merge targets wait for it. */
+    targetsGate: undefined as Promise<void> | undefined,
     muteFails: false,
     policyFails: false,
     /** Why a rename, a removal, a merge or a declined suggestion is refused. */
@@ -61,6 +66,20 @@ function stubBackend(devices: Device[], policies = [policy(1, "Default")]) {
       const call = `${init.method} ${path.replace("/api/v1/", "")}`;
       if (call === "GET devices")
         return Response.json({ devices: backend.devices });
+      if (call === "GET devices/merge-targets") {
+        await backend.targetsGate;
+        if (backend.targetsFail)
+          return Response.json({ error: "internal error" }, { status: 500 });
+        const listed = backend.devices.map(
+          ({ id, name, addresses, lastSeen }) => ({
+            id,
+            name,
+            address: addresses[0] ?? "",
+            lastSeen,
+          }),
+        );
+        return Response.json({ devices: [...listed, ...backend.unlisted] });
+      }
       if (call === "GET policies") return Response.json({ policies });
       backend.calls.push(init.body ? `${call} ${init.body as string}` : call);
       const own = /^(?:DELETE devices\/(\d+)|PUT devices\/(\d+)\/name)$/.exec(
@@ -529,6 +548,13 @@ test("merges two devices by hand, after asking", async () => {
     device({ id: 3, name: "tablet", addresses: ["192.168.1.3"] }),
     device({ id: 4, name: "", addresses: ["192.168.1.4"] }),
   ]);
+  // Neither is in the list: seen too long ago, restored from a backup.
+  backend.unlisted = [
+    { id: 5, name: "old phone", address: "192.168.1.5", lastSeen: daysAgo(21) },
+    { id: 6, name: "", address: "", lastSeen: "1970-01-01T00:00:00Z" },
+  ];
+  let answer!: () => void;
+  backend.targetsGate = new Promise((resolve) => (answer = resolve));
   render(<Devices />);
   await screen.findByRole("table");
   const open = "Same device as…: garden-camera";
@@ -536,18 +562,26 @@ test("merges two devices by hand, after asking", async () => {
     screen.getByLabelText("garden-camera is the same device as");
   const choose = (value: string) =>
     fireEvent.change(select(), { target: { value } });
+  const loaded = () =>
+    screen.findByLabelText("garden-camera is the same device as");
 
   press(open);
-  expect(select()).toHaveFocus();
+  expect(screen.getByText("Loading …")).toBeVisible();
+  expect(screen.queryByRole("combobox")).not.toBeInTheDocument();
+  answer();
+  expect(await loaded()).toHaveFocus();
+  expect(screen.queryByText("Loading …")).not.toBeInTheDocument();
   expect(
     within(select())
       .getAllByRole("option")
       .map((option) => option.textContent),
   ).toEqual([
     "Choose a device",
-    "tablet (192.168.1.2)",
-    "tablet (192.168.1.3)",
-    "192.168.1.4",
+    "tablet (192.168.1.2), last seen 4 minutes ago",
+    "tablet (192.168.1.3), last seen 4 minutes ago",
+    "192.168.1.4, last seen 4 minutes ago",
+    "old phone, last seen 21 days ago",
+    "Unnamed device, not seen yet",
   ]);
   expect(screen.queryByText(/cannot be undone/)).not.toBeInTheDocument();
   choose("3");
@@ -560,32 +594,49 @@ test("merges two devices by hand, after asking", async () => {
   expect(backend.calls).toEqual([]);
 
   press(open);
-  choose("4");
+  await loaded();
+  choose("5");
   backend.refusal = "no such device";
-  press("Merge garden-camera into 192.168.1.4");
+  press("Merge garden-camera into old phone");
   expect(await screen.findByRole("alert")).toHaveTextContent("no such device");
   backend.refusal = "";
-  press("Merge garden-camera into 192.168.1.4");
+  press("Merge garden-camera into old phone");
   expect(
     await screen.findByText("3 devices asked in the last 7 days."),
   ).toBeInTheDocument();
   expect(screen.queryByText("garden-camera")).not.toBeInTheDocument();
   expect(backend.calls).toEqual([
-    'POST devices/1/merge {"into":4}',
-    'POST devices/1/merge {"into":4}',
+    'POST devices/1/merge {"into":5}',
+    'POST devices/1/merge {"into":5}',
   ]);
 });
 
+test("says why there is nothing to merge with when the devices do not load", async () => {
+  const backend = stubBackend([device({}), device({ id: 2, name: "tablet" })]);
+  backend.targetsFail = true;
+  render(<Devices />);
+  await screen.findByRole("table");
+  press("Same device as…: garden-camera");
+  expect(await screen.findByRole("alert")).toHaveTextContent("internal error");
+  expect(screen.queryByText("Loading …")).not.toBeInTheDocument();
+  expect(screen.queryByRole("combobox")).not.toBeInTheDocument();
+  press("Cancel");
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+});
+
 test("says so when the name given by the owner replaces one that was looked up", async () => {
-  stubBackend([
+  const backend = stubBackend([
     device({ nameOwner: true }),
     device({ id: 2, name: "tablet" }),
     device({ id: 3, name: "nas", nameOwner: true }),
   ]);
+  backend.unlisted = [
+    { id: 4, name: "old phone", address: "", lastSeen: daysAgo(21) },
+  ];
   render(<Devices />);
   await screen.findByRole("table");
   press("Same device as…: garden-camera");
-  const select = screen.getByRole("combobox");
+  const select = await screen.findByRole("combobox");
   fireEvent.change(select, { target: { value: "2" } });
   expect(screen.getByText(/cannot be undone/)).toHaveTextContent(
     "tablet keeps its profile and takes the name garden-camera.",
@@ -594,15 +645,20 @@ test("says so when the name given by the owner replaces one that was looked up",
   expect(screen.getByText(/cannot be undone/)).toHaveTextContent(
     "nas keeps its name and profile.",
   );
+  // Who gave it its name is not known here.
+  fireEvent.change(select, { target: { value: "4" } });
+  expect(screen.getByText(/cannot be undone/)).toHaveTextContent(
+    "old phone keeps its profile, and its name if you gave it one. Otherwise it takes the name garden-camera.",
+  );
 });
 
 test("a single device has none to be merged with", async () => {
   stubBackend([device({})]);
   render(<Devices />);
   await screen.findByRole("table");
-  expect(
-    screen.queryByRole("button", { name: /^Same device as/ }),
-  ).not.toBeInTheDocument();
+  press("Same device as…: garden-camera");
+  expect(await screen.findByText("There is no other device.")).toBeVisible();
+  expect(screen.queryByRole("combobox")).not.toBeInTheDocument();
 });
 
 test("unfolds the earlier MACs, and says which one was recognised by its name", async () => {

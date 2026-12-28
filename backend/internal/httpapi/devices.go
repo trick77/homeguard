@@ -78,7 +78,7 @@ func (a api) devices(w http.ResponseWriter, r *http.Request) error {
 				(SELECT ip FROM device_addr WHERE device_id = d.id ORDER BY last_seen DESC, ip LIMIT ?2)),
 			coalesce(d.policy_id, ?6), d.name_owner,
 			(SELECT json_group_array(json_object('mac', mac, 'first', first_seen, 'last', last_seen, 'joined', joined)) FROM
-				(SELECT * FROM device_mac WHERE device_id = d.id ORDER BY last_seen DESC, mac)),
+				(SELECT * FROM device_mac WHERE device_id = d.id ORDER BY last_seen DESC, mac = d.mac DESC, mac)),
 			o.id, o.name, o.last_seen
 		FROM device d LEFT JOIN device o ON o.id = d.same_as
 		WHERE d.last_seen >= ?3 OR open_incidents > 0 OR open_signals > 0
@@ -107,6 +107,29 @@ func parseMACs(s string) ([]deviceMAC, error) {
 		})
 	}
 	return macs, nil
+}
+
+type mergeTargetsBody struct {
+	Devices []mergeTarget `json:"devices"`
+}
+
+// mergeTargets returns the devices one can be merged into. All of them, unlike devices: a phone that comes back under a
+// new MAC belongs to one not seen for long, or restored and not seen yet.
+func (a api) mergeTargets(w http.ResponseWriter, r *http.Request) error {
+	ds, err := selectAll(r.Context(), a.DB, func(rows *sql.Rows) (mergeTarget, error) {
+		var (
+			d    mergeTarget
+			last int64
+		)
+		err := rows.Scan(&d.ID, &d.Name, &d.Address, &last)
+		d.LastSeen = fromMillis(last)
+		return d, err
+	}, `SELECT d.id, d.name, `+deviceIP+`, d.last_seen FROM device d
+		ORDER BY d.last_seen DESC, d.id DESC LIMIT ?`, maxDevices)
+	if err != nil {
+		return fmt.Errorf("read merge targets: %w", err)
+	}
+	return ok(w, mergeTargetsBody{Devices: ds})
 }
 
 type muteBody struct {

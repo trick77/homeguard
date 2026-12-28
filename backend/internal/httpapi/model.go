@@ -49,6 +49,15 @@ type sameAsBody struct {
 	LastSeen time.Time `json:"lastSeen"`
 }
 
+// mergeTarget is a device another one can be merged into.
+// Table: device
+type mergeTarget struct {
+	ID       int64     `json:"id"`
+	Name     string    `json:"name"`     // "" for none
+	Address  string    `json:"address"`  // the latest one, "" for none
+	LastSeen time.Time `json:"lastSeen"` // 1970 for never
+}
+
 // policyBody is a policy as the API lists it.
 // Table: policy
 type policyBody struct {

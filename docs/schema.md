@@ -106,6 +106,7 @@ Go types:
 - `device.unchecked` (internal/device): unchecked is a device to ask about.
 - `httpapi.deviceBody` (internal/httpapi): deviceBody is a device as the API lists it.
 - `httpapi.learningBody` (internal/httpapi): learningBody is how far a device's profile is.
+- `httpapi.mergeTarget` (internal/httpapi): mergeTarget is a device another one can be merged into.
 - `httpapi.sameAsBody` (internal/httpapi): sameAsBody is the device another one may well be. It carries what the UI shows: the list leaves out one not seen for long.
 
 | Column | Type | Null | Default | PK |
@@ -161,6 +162,10 @@ Indexes:
 - `device_addr_device` (`device_id`)
 
 ## device_claim
+
+Go types:
+
+- `device.undecided` (internal/device): undecided is a new device that may be an older one.
 
 | Column | Type | Null | Default | PK |
 | --- | --- | --- | --- | --- |

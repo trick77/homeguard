@@ -20,8 +20,8 @@ const (
 	stampEvery = time.Minute
 	// maxCached bounds the cache: a device with privacy extensions takes new IPv6 addresses for ever.
 	maxCached = 4096
-	// keyLastID holds the highest device id Remove ever deleted: SQLite would give it to the next device, and whoever
-	// still holds it, an event on its way or an open page, would mean that one.
+	// keyLastID holds the highest device id Remove or a merge ever deleted: SQLite would give it to the next device, and
+	// whoever still holds it, an event on its way or an open page, would mean that one.
 	keyLastID = "last_device_id"
 )
 
@@ -42,7 +42,7 @@ type Options struct {
 	// Announced asks the device itself for its name, nil: never asked. ok and err mean the same as for PTR.
 	Announced func(ctx context.Context, ip netip.Addr) (name string, ok bool, err error)
 	// Merged is told that device from became part of device to and is gone, once that is committed; nil: nobody is.
-	// It must not call back into Devices: Resolve still holds the lock, so that from is not given to a new device
+	// It must not call back into Devices: the lock is still held, so that no query is answered with another device
 	// before Merged returns.
 	Merged func(from, to int64)
 	// Removed is told that Remove deleted a device, under the same rules as Merged.
@@ -218,16 +218,21 @@ func (d *Devices) remove(ctx context.Context, id int64) error {
 	} else if n == 0 {
 		return ErrNotFound
 	}
-	if _, err := tx.ExecContext(ctx, `INSERT INTO setting (key, value) VALUES (?, CAST(? AS TEXT)) ON CONFLICT (key)
-		DO UPDATE SET value = CAST(max(CAST(value AS INTEGER), CAST(excluded.value AS INTEGER)) AS TEXT)`,
-		keyLastID, id); err != nil {
+	if err := retire(ctx, tx, id); err != nil {
 		return err
 	}
 	return tx.Commit()
 }
 
-// Forget drops what is cached of a device, its policy too. Whoever deletes one other than by Remove, or finds it gone
-// by a foreign-key failure, calls it; Resolve alone notices only at the next stamp.
+// retire keeps the id of a deleted device from being given again.
+func retire(ctx context.Context, tx *sql.Tx, id int64) error {
+	_, err := tx.ExecContext(ctx, `INSERT INTO setting (key, value) VALUES (?, CAST(? AS TEXT)) ON CONFLICT (key)
+		DO UPDATE SET value = CAST(max(CAST(value AS INTEGER), CAST(excluded.value AS INTEGER)) AS TEXT)`, keyLastID, id)
+	return err
+}
+
+// Forget drops what is held in memory of a device, its policy too. Whoever deletes one other than by Remove, or finds
+// it gone by a foreign-key failure, calls it; Resolve alone notices only at the next stamp.
 func (d *Devices) Forget(id int64) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -236,6 +241,7 @@ func (d *Devices) Forget(id int64) {
 
 func (d *Devices) forget(id int64) {
 	d.uncache(id)
+	d.naming.drop(id)
 	d.policies.drop(func(a assigned) bool { return a.device == id })
 }
 
@@ -313,7 +319,8 @@ func (d *Devices) lookup(ctx context.Context, ip netip.Addr, mac string, at time
 		if err != nil {
 			return entry{}, 0, err
 		}
-		// The id of a merged device may be given again: its addresses must not turn into the new one's.
+		// The id of one deleted other than by Remove or a merge is given again: its addresses must not turn into the new
+		// one's.
 		stale = e.id
 	}
 
@@ -431,6 +438,9 @@ func merge(ctx context.Context, tx *sql.Tx, from, to int64, joined string) error
 		}
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM device WHERE id = ?`, from); err != nil {
+		return err
+	}
+	if err := retire(ctx, tx, from); err != nil {
 		return err
 	}
 	// Only now: device.mac is unique, and it may be the one from had.

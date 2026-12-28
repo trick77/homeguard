@@ -8,14 +8,16 @@ import (
 	"net/netip"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 	"unicode/utf8"
 )
 
 const (
+	// nameEvery is the time between two rounds, and before a device without a name is asked for the second time.
 	nameEvery = 2 * time.Minute
-	// nameAge is how long a lookup's outcome holds, a name or none.
+	// nameAge is how long a name holds, and the longest a device without one waits for the next lookup.
 	nameAge     = 24 * time.Hour
 	nameTimeout = 5 * time.Second
 	// The addresses worth a lookup: often only one has a name, a temporary IPv6 address never does.
@@ -33,12 +35,74 @@ var ErrInvalid = errors.New("invalid input")
 // naming is the state of the lookups between their rounds.
 type naming struct {
 	wake chan struct{} // holds one: a round asks every device that is due
-	// asked is when a device still due was last asked, by its id. Without it the ones that never answer, and so are never
-	// checked, would fill every round. Used by nameDue alone, which runs once at a time.
-	asked map[int64]time.Time
+
+	mu sync.Mutex // held for the map alone, never over a lookup or a write
+	// tries are the lookups of a device by its id: without them the ones that never tell a name would fill every round.
+	// Counted before the lookup, so that one under way brings nothing back for a device deleted meanwhile.
+	tries map[int64]tries
 }
 
-func newNaming() naming { return naming{wake: make(chan struct{}, 1), asked: map[int64]time.Time{}} }
+// tries is how often a device was asked, and when last.
+type tries struct {
+	n  int
+	at time.Time
+}
+
+func newNaming() naming { return naming{wake: make(chan struct{}, 1), tries: map[int64]tries{}} }
+
+func (n *naming) count(id int64, now time.Time) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.tries[id] = tries{n: n.tries[id].n + 1, at: now}
+}
+
+// drop makes a device one that was never asked.
+func (n *naming) drop(id int64) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	delete(n.tries, id)
+}
+
+func (n *naming) reset() {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	clear(n.tries)
+}
+
+// due returns those of us whose turn it is, the longest unasked first. us are all that may be asked: the tries of any
+// other device are forgotten.
+func (n *naming) due(us []unchecked, now time.Time) []unchecked {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	kept := make(map[int64]tries, len(us))
+	var out []unchecked
+	for _, u := range us {
+		if t, ok := n.tries[u.id]; ok {
+			kept[u.id] = t
+			if !t.over(u.keyed, now) {
+				continue
+			}
+			u.checked = max(u.checked, t.at.UnixMilli())
+		}
+		out = append(out, u)
+	}
+	n.tries = kept
+	slices.SortStableFunc(out, func(a, b unchecked) int { return cmp.Compare(a.checked, b.checked) })
+	return out
+}
+
+// over reports whether the wait after the last try is. A device without a key waits longer each time: it may have been
+// asked too early, or it never tells a name.
+func (t tries) over(keyed bool, now time.Time) bool {
+	if keyed {
+		return now.Sub(t.at) > nameAge
+	}
+	wait := nameEvery
+	for i := 1; i < t.n && wait < nameAge; i++ {
+		wait *= 2
+	}
+	return now.Sub(t.at) >= min(wait, nameAge)
+}
 
 // wakeUp starts the next round now. It never blocks.
 func (n *naming) wakeUp() {
@@ -69,6 +133,9 @@ func (d *Devices) Rename(ctx context.Context, id int64, name string) error {
 	} else if n == 0 {
 		return ErrNotFound
 	}
+	if name == "" {
+		d.naming.drop(id)
+	}
 	return nil
 }
 
@@ -93,7 +160,8 @@ func (d *Devices) Run(ctx context.Context) {
 	}
 }
 
-// nameDue asks for the names of the devices not checked within nameAge, nameRoundMax of them at most.
+// nameDue asks for the names of the devices whose turn it is, nameRoundMax of them at most: once per nameAge where it
+// has a key, at growing intervals where it has none. Then it decides about the new ones that had to wait.
 func (d *Devices) nameDue(ctx context.Context, now time.Time) error {
 	// Read to the end first: a lookup may take seconds, and the read would stay open all along.
 	due, err := d.due(ctx, now)
@@ -106,21 +174,37 @@ func (d *Devices) nameDue(ctx context.Context, now time.Time) error {
 		if gone[u.id] {
 			continue
 		}
-		d.naming.asked[u.id] = now
-		found, ok := d.lookUp(ctx, u.id, u.ips)
+		d.naming.count(u.id, now)
+		found, complete := d.lookUp(ctx, u.id, u.ips)
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		if !ok {
+		if !complete && len(found) == 0 {
 			continue
 		}
-		ids, err := d.storeNames(ctx, u, found, now)
+		ids, err := d.storeNames(ctx, u, found, complete, now)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("store the names of device %d: %w", u.id, err))
 		}
 		for _, id := range ids {
 			gone[id] = true
-			delete(d.naming.asked, id) // the id may be given again
+		}
+	}
+
+	waiting, err := d.undecided(ctx, now)
+	if err != nil {
+		errs = append(errs, fmt.Errorf("read the undecided devices: %w", err))
+	}
+	for _, u := range waiting {
+		if gone[u.id] {
+			continue
+		}
+		ids, err := d.decide(ctx, u, now)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("match device %d: %w", u.id, err))
+		}
+		for _, id := range ids {
+			gone[id] = true
 		}
 	}
 	return errors.Join(errs...)
@@ -128,12 +212,15 @@ func (d *Devices) nameDue(ctx context.Context, now time.Time) error {
 
 // due returns the devices to ask about in this round, in order. One whose addresses all moved on is left out.
 func (d *Devices) due(ctx context.Context, now time.Time) ([]unchecked, error) {
-	rows, err := d.opt.DB.QueryContext(ctx, `SELECT id, checked, ip FROM (
-			SELECT d.id, coalesce(d.name_checked_at, 0) AS checked, a.ip,
+	rows, err := d.opt.DB.QueryContext(ctx, `SELECT id, keyed, checked, ip FROM (
+			SELECT d.id, d.keyed, coalesce(d.name_checked_at, 0) AS checked, a.ip,
 				row_number() OVER (PARTITION BY d.id ORDER BY a.last_seen DESC, a.ip) AS n
-			FROM device d JOIN device_addr a ON a.device_id = d.id
-			WHERE (d.name_checked_at IS NULL OR d.name_checked_at < ?) AND a.last_seen >= ?)
-		WHERE n <= ? ORDER BY id, n`, now.Add(-nameAge).UnixMilli(), now.Add(-nameAddrAge).UnixMilli(), nameAddrsMax)
+			FROM (SELECT id, name_checked_at, EXISTS (SELECT 1 FROM device_claim c
+				WHERE c.device_id = device.id AND c.seen_at >= ?) AS keyed FROM device) d
+			JOIN device_addr a ON a.device_id = d.id
+			WHERE (NOT d.keyed OR d.name_checked_at IS NULL OR d.name_checked_at < ?) AND a.last_seen >= ?)
+		WHERE n <= ? ORDER BY id, n`, now.Add(-claimAge).UnixMilli(), now.Add(-nameAge).UnixMilli(),
+		now.Add(-nameAddrAge).UnixMilli(), nameAddrsMax)
 	if err != nil {
 		return nil, err
 	}
@@ -144,7 +231,7 @@ func (d *Devices) due(ctx context.Context, now time.Time) ([]unchecked, error) {
 			u  unchecked
 			ip string
 		)
-		if err := rows.Scan(&u.id, &u.checked, &ip); err != nil {
+		if err := rows.Scan(&u.id, &u.keyed, &u.checked, &ip); err != nil {
 			return nil, err
 		}
 		if len(out) == 0 || out[len(out)-1].id != u.id {
@@ -156,15 +243,7 @@ func (d *Devices) due(ctx context.Context, now time.Time) ([]unchecked, error) {
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	asked := make(map[int64]time.Time, len(out)) // what is no longer due is forgotten
-	for i, u := range out {
-		if at, ok := d.naming.asked[u.id]; ok {
-			asked[u.id] = at
-			out[i].checked = max(u.checked, at.UnixMilli())
-		}
-	}
-	d.naming.asked = asked
-	slices.SortStableFunc(out, func(a, b unchecked) int { return cmp.Compare(a.checked, b.checked) })
+	out = d.naming.due(out, now)
 	return out[:min(len(out), nameRoundMax)], nil
 }
 
@@ -176,10 +255,10 @@ type reported struct {
 }
 
 // lookUp asks about one device: the reverse lookup of its addresses until one has a name, and the device itself at the
-// most recent one. The names come in the order they are worth showing. ok is false without an outcome worth a day: no
-// name, but not everyone asked gave an answer, the next round may.
-func (d *Devices) lookUp(ctx context.Context, id int64, ips []string) (found []reported, ok bool) {
-	ok = true
+// most recent one it can be asked at. The names come in the order they are worth showing. complete is false when not
+// everyone asked gave an answer: there may be more names.
+func (d *Devices) lookUp(ctx context.Context, id int64, ips []string) (found []reported, complete bool) {
+	complete = true
 	if d.opt.PTR != nil {
 		for _, ip := range ips {
 			if ctx.Err() != nil {
@@ -188,25 +267,32 @@ func (d *Devices) lookUp(ctx context.Context, id int64, ips []string) (found []r
 			name, err := ask(ctx, d.opt.PTR, ip)
 			if err != nil {
 				d.opt.Log.Debug("no answer about a device's name", "device", id, "err", err)
-				ok = false
+				complete = false
 				continue
 			}
 			if name = strings.TrimSuffix(name, "."); name != "" {
-				found = append(found, reported{ip: ip, name: name, key: claimKey(name)})
+				found = append(found, reported{ip: ip, name: name, key: reverseKey(name, ip)})
 				break
 			}
 		}
 	}
-	if d.opt.Announced != nil && ctx.Err() == nil {
-		name, err := ask(ctx, d.opt.Announced, ips[0])
+	if i := slices.IndexFunc(ips, askable); i >= 0 && d.opt.Announced != nil && ctx.Err() == nil {
+		name, err := ask(ctx, d.opt.Announced, ips[i])
 		if err != nil {
 			d.opt.Log.Debug("a device did not tell its name", "device", id, "err", err)
-			ok = false
+			complete = false
 		} else if name = printable(name); name != "" {
-			found = append(found, reported{ip: ips[0], name: name, key: announcedKey(name)})
+			found = append(found, reported{ip: ips[i], name: name, key: announcedKey(name)})
 		}
 	}
-	return found, ok || len(found) > 0
+	return found, complete
+}
+
+// askable reports whether a device can be asked for its name at ip. Not at a link-local address, often its most recent
+// one: that needs a zone, which is not known. The source would answer "no name" there without asking anyone.
+func askable(ip string) bool {
+	addr, err := netip.ParseAddr(ip)
+	return err == nil && !addr.IsUnspecified() && !addr.IsLoopback() && !addr.IsMulticast() && !addr.IsLinkLocalUnicast()
 }
 
 // ask returns the name source has for ip, "" for none.
@@ -238,9 +324,12 @@ func printable(name string) string {
 	return name
 }
 
-// storeNames writes what was found for a device and matches it by the keys it did not have before. It returns the
-// devices merged away. All in one transaction: a key stored without its match would never be matched again.
-func (d *Devices) storeNames(ctx context.Context, u unchecked, found []reported, now time.Time) (gone []int64, err error) {
+// storeNames writes what was found for a device and matches it by the keys it did not have before. After a complete
+// lookup the keys it no longer reports go. It returns the devices merged away. All in one transaction: a key stored
+// without its match might never be matched again.
+func (d *Devices) storeNames(
+	ctx context.Context, u unchecked, found []reported, complete bool, now time.Time,
+) (gone []int64, err error) {
 	d.mu.Lock() // a Resolve in between would keep a merged device in the cache
 	defer d.mu.Unlock()
 	tx, err := d.opt.DB.BeginTx(ctx, nil)
@@ -250,7 +339,7 @@ func (d *Devices) storeNames(ctx context.Context, u unchecked, found []reported,
 	defer func() { _ = tx.Rollback() }()
 
 	// Only what was found by an address that is still the device's: it may have moved, or the id been reused, during the
-	// lookup. Then the device is asked again in the next round.
+	// lookup. Then the lookup had no outcome.
 	owns := func(ip string) (owned bool, err error) {
 		err = tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM device_addr WHERE ip = ? AND device_id = ?)`,
 			ip, u.id).Scan(&owned)
@@ -261,8 +350,8 @@ func (d *Devices) storeNames(ctx context.Context, u unchecked, found []reported,
 		return nil, err
 	}
 	var (
-		name  string
-		fresh []string
+		name        string
+		keys, fresh []string
 	)
 	for _, r := range found {
 		owned, err := owns(r.ip)
@@ -279,12 +368,18 @@ func (d *Devices) storeNames(ctx context.Context, u unchecked, found []reported,
 		if r.key == "" {
 			continue
 		}
-		added, err := claim(ctx, tx, u.id, r.key, now)
+		keys = append(keys, r.key)
+		isFresh, err := claim(ctx, tx, u.id, r.key, now)
 		if err != nil {
 			return nil, err
 		}
-		if added {
+		if isFresh {
 			fresh = append(fresh, r.key)
+		}
+	}
+	if complete && checked && len(keys) > 0 {
+		if err := unclaim(ctx, tx, u.id, keys); err != nil {
+			return nil, err
 		}
 	}
 	// The owner may have named the device during the lookup, too.
@@ -293,26 +388,12 @@ func (d *Devices) storeNames(ctx context.Context, u unchecked, found []reported,
 		return nil, err
 	}
 
-	var merges []merged
-	for _, key := range fresh {
-		m, ok, err := d.match(ctx, tx, u.id, key, now)
-		if err != nil {
-			return nil, err
-		}
-		if !ok {
-			continue
-		}
-		merges = append(merges, m)
-		if m.from == u.id {
-			break
-		}
+	merges, err := d.matchAll(ctx, tx, u.id, fresh, now)
+	if err != nil {
+		return nil, err
 	}
 	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
-	for _, m := range merges {
-		d.afterMerge(m.from, m.to, m.known)
-		gone = append(gone, m.from)
-	}
-	return gone, nil
+	return d.afterMerges(merges), nil
 }

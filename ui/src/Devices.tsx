@@ -7,8 +7,10 @@ import {
   type DeviceMAC,
   errorMessage,
   getDevices,
+  getMergeTargets,
   getPolicies,
   mergeDevice,
+  type MergeTarget,
   muteDevice,
   type Policy,
   renameDevice,
@@ -284,15 +286,15 @@ function RenameDevice({
   );
 }
 
+type Named = Pick<MergeTarget, "id" | "name" | "address">;
+
 /** As the list names it, with its address when another one has that name. */
-function distinctLabel(device: Device, devices: Device[]): string {
-  const label = ({ name, addresses }: Device) =>
-    deviceLabel(name, addresses[0]);
+function distinctLabel(device: Named, devices: Named[]): string {
+  const label = ({ name, address }: Named) => deviceLabel(name, address);
   const own = label(device);
-  const detail = device.addresses[0] ?? device.mac;
-  return detail &&
+  return device.address &&
     devices.some((other) => other.id !== device.id && label(other) === own)
-    ? `${own} (${detail})`
+    ? `${own} (${device.address})`
     : own;
 }
 
@@ -360,42 +362,71 @@ function MergeDevice({
   onMerge: (into: number) => Promise<boolean>;
   onCancel: () => void;
 }) {
+  // Not the list: a phone that comes back belongs to one the list leaves out.
+  const { data: targets, error } = usePoll(getMergeTargets, 60_000);
   const [into, setInto] = useState<number>();
   const [merged, setMerged] = useState(false);
-  const others = devices.filter(({ id }) => id !== device.id);
-  // Undefined again when the chosen one left the list meanwhile.
+  const others = targets?.filter(({ id }) => id !== device.id) ?? [];
+  // Undefined again when the chosen one is gone meanwhile.
   const other = others.find(({ id }) => id === into);
-  const name = distinctLabel(device, devices);
-  const otherName = other && distinctLabel(other, devices);
+  const label = (each: Named) => distinctLabel(each, targets ?? []);
+  const name = label({ ...device, address: device.addresses[0] ?? "" });
+  const otherName = other && label(other);
   const disabled = busy || merged;
+
+  /** What becomes of the other one's name: the owner's wins over one that was looked up. */
+  function outcome(id: number): string {
+    if (!device.nameOwner) return `${otherName} keeps its name and profile.`;
+    const listed = devices.find((each) => each.id === id);
+    if (!listed)
+      return `${otherName} keeps its profile, and its name if you gave it one. Otherwise it takes the name ${device.name}.`;
+    return listed.nameOwner
+      ? `${otherName} keeps its name and profile.`
+      : `${otherName} keeps its profile and takes the name ${device.name}.`;
+  }
+
   return (
     <div className="mt-2 flex flex-wrap items-center gap-2">
-      <select
-        className="field w-full"
-        aria-label={`${name} is the same device as`}
-        autoFocus
-        disabled={disabled}
-        value={other?.id ?? ""}
-        onChange={(event) => setInto(Number(event.target.value))}
-      >
-        <option value="" disabled>
-          Choose a device
-        </option>
-        {others.map((each) => (
-          <option key={each.id} value={each.id}>
-            {distinctLabel(each, devices)}
+      {error && (
+        <div className="basis-full">
+          <ErrorBox>{errorMessage(error)}</ErrorBox>
+        </div>
+      )}
+      {!targets && !error && (
+        <p className="basis-full text-[13px] text-muted">Loading …</p>
+      )}
+      {targets && others.length === 0 && (
+        <p className="basis-full text-[13px] text-muted">
+          There is no other device.
+        </p>
+      )}
+      {others.length > 0 && (
+        <select
+          className="field w-full"
+          aria-label={`${name} is the same device as`}
+          autoFocus
+          disabled={disabled}
+          value={other?.id ?? ""}
+          onChange={(event) => setInto(Number(event.target.value))}
+        >
+          <option value="" disabled>
+            Choose a device
           </option>
-        ))}
-      </select>
+          {others.map((each) => (
+            <option key={each.id} value={each.id}>
+              {label(each)},{" "}
+              {wasSeen(each.lastSeen)
+                ? `last seen ${formatRelative(each.lastSeen)}`
+                : "not seen yet"}
+            </option>
+          ))}
+        </select>
+      )}
       {other && (
         <>
           <span className="basis-full text-[13px] text-ink-dim">
-            Merge {name} into {otherName}?{" "}
-            {/* The owner's name wins over one that was looked up. */}
-            {device.nameOwner && !other.nameOwner
-              ? `${otherName} keeps its profile and takes the name ${device.name}.`
-              : `${otherName} keeps its name and profile.`}{" "}
-            This cannot be undone.
+            Merge {name} into {otherName}? {outcome(other.id)} This cannot be
+            undone.
           </span>
           <Button
             variant="plain"
@@ -519,19 +550,17 @@ function DeviceRow({
               busy={busy}
               onRemove={onRemove}
             />
-            {devices.length > 1 && (
-              <Button
-                ref={mergeButton}
-                variant="plain"
-                aria-label={`Same device as…: ${name}`}
-                aria-expanded={merging}
-                onClick={() => setMerging(!merging)}
-              >
-                Same device as…
-              </Button>
-            )}
+            <Button
+              ref={mergeButton}
+              variant="plain"
+              aria-label={`Same device as…: ${name}`}
+              aria-expanded={merging}
+              onClick={() => setMerging(!merging)}
+            >
+              Same device as…
+            </Button>
           </div>
-          {merging && devices.length > 1 && (
+          {merging && (
             <MergeDevice
               device={device}
               devices={devices}
