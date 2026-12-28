@@ -137,8 +137,9 @@ func TestRewrite_reports(t *testing.T) {
 	check("a.example.", own, "a.example. A 192.168.1.5")
 	target := base
 	target.Answer = netip.MustParseAddr("192.0.2.1")
+	target.Upstream = true
 	check("b.example.", target, "b.example. CNAME target.example., target.example. A 192.0.2.1")
-	target.Cached = true
+	target.Cached, target.Upstream = true, false
 	check("b.example.", target, "b.example. CNAME target.example., target.example. A 192.0.2.1")
 
 	blocked := event.Event{
@@ -152,6 +153,7 @@ func TestRewrite_reports(t *testing.T) {
 	passed := base
 	passed.Answer, passed.Passed = netip.MustParseAddr("192.0.2.1"), event.AdBlocked
 	passed.ListID, passed.Rule = 3, "tracker.example"
+	passed.Upstream = true
 	check("c.example.", passed, "c.example. CNAME tracker.example., tracker.example. A 192.0.2.1")
 }
 

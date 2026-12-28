@@ -112,7 +112,7 @@ func TestForward_answersFromTheCacheNextTime(t *testing.T) {
 	if up.calls != 1 {
 		t.Errorf("upstream calls = %d, want 1", up.calls)
 	}
-	if got, want := s.Stats(), (Stats{Queries: 2, Cached: 1}); got != want {
+	if got, want := s.Stats(), (Stats{Queries: 2, Cached: 1, CacheEntries: 1, CacheSize: 100}); got != want {
 		t.Errorf("stats = %+v, want %+v", got, want)
 	}
 }
@@ -225,9 +225,11 @@ func TestReport(t *testing.T) {
 		"x.evil.example": {Blocked: true, Class: filter.Threat, ListID: 4, Rule: "evil.example"},
 		"ok.example":     {Allowed: true, Rule: "ok.example"},
 	}, report)
-	allowed := event.Event{Client: client, Name: "a.example", Qtype: dns.TypeA, Result: event.Allowed, Answer: answer}
+	allowed := event.Event{
+		Client: client, Name: "a.example", Qtype: dns.TypeA, Result: event.Allowed, Upstream: true, Answer: answer,
+	}
 	again := allowed
-	again.Cached = true
+	again.Cached, again.Upstream = true, false
 	byRule := allowed
 	byRule.Name = "ok.example"
 	ad := event.Event{
@@ -273,7 +275,7 @@ func TestReport_threatBehindACachedAlias(t *testing.T) {
 		ask(s, query("a.shop.example."))
 		want := event.Event{
 			Client: netip.MustParseAddr("192.168.1.20"), Name: "a.shop.example", Qtype: dns.TypeA,
-			Result: event.ThreatBlocked, Cached: cached, ListID: 7, Rule: "evil.example",
+			Result: event.ThreatBlocked, Cached: cached, Upstream: !cached, ListID: 7, Rule: "evil.example",
 		}
 		if got := nextEvent(t, events); got != want {
 			t.Errorf("event = %+v, want %+v", got, want)
@@ -305,6 +307,7 @@ func TestReport_aliasChain(t *testing.T) {
 			tc.second+" 60 IN A 192.0.2.1"), m, report)
 		ask(s, query("a.shop.example."))
 		tc.want.Client, tc.want.Name, tc.want.Qtype = netip.MustParseAddr("192.168.1.20"), "a.shop.example", dns.TypeA
+		tc.want.Upstream = true
 		if got := nextEvent(t, events); got != tc.want {
 			t.Errorf("%s = %+v, want %+v", tc.name, got, tc.want)
 		}
@@ -314,9 +317,49 @@ func TestReport_aliasChain(t *testing.T) {
 func TestReport_failure(t *testing.T) {
 	events, report := reportTo()
 	ask(newTestServer(&fake{fn: broken}, nil, report), query("a.example."))
-	if got := nextEvent(t, events); got.Result != event.Allowed || got.Rcode != dns.RcodeServerFailure {
+	got := nextEvent(t, events)
+	if got.Result != event.Allowed || got.Rcode != dns.RcodeServerFailure || !got.Upstream || got.Cached {
 		t.Errorf("event = %+v", got)
 	}
+}
+
+// Where the answer came from: an upstream, the cache, or neither.
+func TestReport_source(t *testing.T) {
+	const upstream, cache, here = "upstream", "cache", "here"
+	events, report := reportTo()
+	s := newTestServer(records(t, "x.example. 60 IN A 192.0.2.1"), matcher{
+		"ads.example": {Blocked: true, Class: filter.Ads},
+	}, report, func(o *Options) {
+		o.Local = Local{Domains: []string{"home.arpa"}, Upstream: records(t, "x.example. 60 IN A 192.0.2.2")}
+	})
+	s.SetRewrites([]Rewrite{{"own.example", "192.168.1.5"}, {"alias.example", "target.example"}})
+	check := func(name, want string) {
+		t.Helper()
+		ask(s, query(name))
+		e, got := nextEvent(t, events), here
+		switch {
+		case e.Cached && e.Upstream:
+			got = "both"
+		case e.Cached:
+			got = cache
+		case e.Upstream:
+			got = upstream
+		}
+		if got != want {
+			t.Errorf("%s came from %s, want %s", name, got, want)
+		}
+	}
+	check("a.example.", upstream)
+	check("a.example.", cache)
+	check("nas.home.arpa.", upstream)
+	check("nas.home.arpa.", cache)
+	check("ads.example.", here)
+	check("own.example.", here)
+	check("alias.example.", upstream)
+	check("alias.example.", cache)
+	s.SetPause(time.Now().Add(time.Hour))
+	check("ads.example.", upstream)
+	check("ads.example.", cache)
 }
 
 // Whoever is not to be reported asks first, a served client after: its event comes first only if theirs is missing.
@@ -467,7 +510,7 @@ func TestStats_localFailuresDoNotCount(t *testing.T) {
 	if m := ask(s, query("nas.home.arpa.")); m.Rcode != dns.RcodeServerFailure || local.calls == 0 {
 		t.Fatalf("answer = %v after %d calls, want the local upstream's failure", m, local.calls)
 	}
-	if st := s.Stats(); st != (Stats{Queries: 1}) {
+	if st := s.Stats(); st != (Stats{Queries: 1, CacheSize: 100}) {
 		t.Errorf("stats = %+v, want no failure", st)
 	}
 }

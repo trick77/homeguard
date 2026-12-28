@@ -40,7 +40,11 @@ type Event struct {
 	// Cached is set when the upstream's answer came from the cache. It is a
 	// trait and not a Result: a cached answer can be allowed or blocked.
 	Cached bool
-	Rcode  int
+	// Upstream is set when an upstream was asked for this answer, also when
+	// it failed: the cache had nothing to serve. An answer made here has
+	// neither Cached nor Upstream.
+	Upstream bool
+	Rcode    int
 	// ListID is the list that decided, 0 for none or a configured rule.
 	ListID int64
 	// Rule is the domain of the rule that decided, "" for none.

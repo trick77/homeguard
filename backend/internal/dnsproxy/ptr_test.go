@@ -45,7 +45,7 @@ func TestLookupPTR(t *testing.T) {
 			if got != tc.want || ok != (tc.want != "") || (err != nil) != tc.fails {
 				t.Errorf("name = %q, %v, %v, want %q", got, ok, err, tc.want)
 			}
-			if up.calls != 0 || s.Stats() != (Stats{}) {
+			if up.calls != 0 || s.Stats() != (Stats{CacheSize: 100}) {
 				t.Errorf("other upstream's calls = %d, stats = %+v", up.calls, s.Stats())
 			}
 		})

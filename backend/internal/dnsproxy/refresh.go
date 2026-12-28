@@ -44,7 +44,8 @@ func (b *background) stop() {
 // refresh renews the stale answer for k. One that fails leaves it: an old answer beats none.
 func (s *Server) refresh(to *pool, k key, generation uint64) {
 	started := s.background.run(func(ctx context.Context) {
-		defer s.cache.refreshed(k)
+		stored := false
+		defer func() { s.cache.refreshed(k, stored) }()
 		ctx, cancel := context.WithTimeout(ctx, queryTimeout)
 		defer cancel()
 		m, err := to.Exchange(ctx, k.question())
@@ -54,9 +55,9 @@ func (s *Server) refresh(to *pool, k key, generation uint64) {
 			}
 			return
 		}
-		s.cache.put(k, m, generation)
+		stored = s.cache.put(k, m, generation)
 	})
 	if !started {
-		s.cache.refreshed(k)
+		s.cache.refreshed(k, false)
 	}
 }

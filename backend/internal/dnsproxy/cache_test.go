@@ -1,11 +1,15 @@
 package dnsproxy
 
 import (
+	"slices"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
 
 	"github.com/miekg/dns"
+
+	"github.com/trick77/ship/kit/waittest"
 )
 
 func rr(t *testing.T, s string) dns.RR {
@@ -207,6 +211,266 @@ func TestCache_whatReplacesAStaleAnswer(t *testing.T) {
 	if m := c.get(k); m != nil {
 		t.Errorf("still the old answer after one that must not be kept: %v", m)
 	}
+}
+
+// keep adds an answer with the given records, for name and the type of the last one.
+func keep(t *testing.T, c *cache, name string, change func(*key), records ...string) {
+	t.Helper()
+	m := new(dns.Msg)
+	for _, s := range records {
+		m.Answer = append(m.Answer, rr(t, s))
+	}
+	k := key{name: name, qtype: m.Answer[len(m.Answer)-1].Header().Rrtype}
+	m.SetQuestion(dns.Fqdn(name), k.qtype)
+	if change != nil {
+		change(&k)
+	}
+	c.add(k, m)
+}
+
+// order lists the names in the cache, the one used last first.
+func order(c *cache) string {
+	var names []string
+	for el := c.order.Front(); el != nil; el = el.Next() {
+		names = append(names, el.Value.(*entry).key.name)
+	}
+	return strings.Join(names, " ")
+}
+
+func wantEntries(t *testing.T, what string, c *cache, text string, want ...CacheEntry) {
+	t.Helper()
+	n, got := c.search(text, 100)
+	if n != len(want) || !slices.Equal(got, want) {
+		t.Errorf("%s: %d matches, %+v, want %+v", what, n, got, want)
+	}
+}
+
+func TestSearch_answers(t *testing.T) {
+	c := newCache(100, newClock().now)
+	long := strings.Repeat("x", 200)
+	for _, tc := range []struct {
+		records []string
+		answer  string
+		more    int
+	}{
+		{[]string{"a.example. 60 IN A 192.0.2.1"}, "192.0.2.1", 0},
+		{[]string{
+			"a.example. 60 IN CNAME b.example.", "b.example. 60 IN AAAA 2001:db8::1", "b.example. 60 IN AAAA 2001:db8::2",
+		}, "2001:db8::1", 1},
+		{[]string{"a.example. 60 IN CNAME b.example."}, "b.example", 0},
+		{[]string{"a.example. 60 IN PTR nas.example."}, "nas.example", 0},
+		{[]string{"a.example. 60 IN NS ns1.example.", "a.example. 60 IN NS ns2.example."}, "ns1.example", 1},
+		{[]string{"a.example. 60 IN MX 10 mail.example."}, "mail.example", 0},
+		{[]string{"a.example. 60 IN MX 0 ."}, ".", 0},
+		{[]string{"a.example. 60 IN SRV 1 2 443 srv.example."}, "srv.example", 0},
+		{[]string{"a.example. 60 IN HTTPS 1 . alpn=\"h2\""}, "1 . alpn=\"h2\"", 0},
+		{[]string{"a.example. 60 IN TXT \"" + long + "\""}, "\"" + long[:79], 0},
+		{[]string{"a.example. 60 IN TYPE65534 \\# 2 abcd"}, "\\# 2 abcd", 0},
+	} {
+		c.clear()
+		keep(t, c, "a.example", nil, tc.records...)
+		_, got := c.search("a.example", 1)
+		if len(got) != 1 || got[0].Answer != tc.answer || got[0].More != tc.more || got[0].State != CacheFresh ||
+			got[0].Seconds != 60 {
+			t.Errorf("%v = %+v, want %q and %d more", tc.records, got, tc.answer, tc.more)
+		}
+	}
+}
+
+// Listed is what a lookup would serve, with the time it would give.
+func TestSearch_states(t *testing.T) {
+	clock := newClock()
+	c := newCache(100, clock.now)
+	c.configure(CacheOptions{Size: 100, Optimistic: true})
+	soa := []dns.RR{rr(t, "example. 90 IN SOA ns.example. root.example. 1 2 3 4 90")}
+	for name, rcode := range map[string]int{"no.example": dns.RcodeNameError, "empty.example": dns.RcodeSuccess} {
+		m := new(dns.Msg).SetQuestion(dns.Fqdn(name), dns.TypeA)
+		m.Rcode, m.Ns = rcode, soa
+		c.add(key{name: name, qtype: dns.TypeA}, m)
+	}
+	keep(t, c, "yes.example", nil, "yes.example. 60 IN A 192.0.2.1")
+	const a = dns.TypeA
+	yes := CacheEntry{"yes.example", a, "192.0.2.1", 0, CacheFresh, 60}
+	wantEntries(t, "at once", c, "example",
+		CacheEntry{"empty.example", a, "", 0, CacheNoData, 90}, CacheEntry{"no.example", a, "", 0, CacheNoName, 90}, yes)
+
+	clock.add(59*time.Second + time.Second/2)
+	yes.Seconds = 1
+	wantEntries(t, "half a second before the end", c, "yes", yes)
+	if m := c.get(key{name: "yes.example", qtype: a}); seconds(m) != time.Second {
+		t.Errorf("a client gets TTL %v, the search says 1 s", seconds(m))
+	}
+
+	clock.add(time.Second/2 + 30*time.Second)
+	yes.State, yes.Seconds = CacheStale, 30
+	wantEntries(t, "the negative ones are over", c, "example", yes)
+
+	c.configure(CacheOptions{Size: 100, Optimistic: true, MinTTL: 2 * time.Minute})
+	yes.State, yes.Seconds = CacheFresh, 30
+	wantEntries(t, "a longer minimum", c, "example", yes)
+
+	c.configure(CacheOptions{Size: 100})
+	wantEntries(t, "not optimistic", c, "example")
+
+	c.configure(CacheOptions{Size: 100, Optimistic: true})
+	clock.add(maxStale - 30*time.Second - time.Second)
+	yes.State, yes.Seconds = CacheStale, int(maxStale/time.Second)-1
+	wantEntries(t, "a second before it is too old", c, "example", yes)
+	clock.add(time.Second)
+	wantEntries(t, "too old", c, "example")
+	if n := c.order.Len(); n != 3 {
+		t.Errorf("%d entries after the searches, want all 3", n)
+	}
+	if c.counts != (cacheCounts{}) || len(c.refreshing) != 0 {
+		t.Errorf("the searches counted: %+v, %d refreshes", c.counts, len(c.refreshing))
+	}
+}
+
+func TestSearch_mergesTheClientsFlags(t *testing.T) {
+	clock := newClock()
+	c := newCache(100, clock.now)
+	c.configure(CacheOptions{Size: 100, Optimistic: true})
+	keep(t, c, "a.example", nil, "a.example. 30 IN A 192.0.2.1")
+	keep(t, c, "a.example", func(k *key) { k.do = true }, "a.example. 60 IN A 192.0.2.2")
+	keep(t, c, "a.example", func(k *key) { k.cd, k.ad = true, true }, "a.example. 40 IN A 192.0.2.3")
+	keep(t, c, "a.example", nil, "a.example. 60 IN AAAA 2001:db8::1")
+	v6 := CacheEntry{"a.example", dns.TypeAAAA, "2001:db8::1", 0, CacheFresh, 60}
+	wantEntries(t, "the longest", c, "a.example", CacheEntry{"a.example", dns.TypeA, "192.0.2.2", 0, CacheFresh, 60}, v6)
+	clock.add(45 * time.Second)
+	v6.Seconds = 15
+	wantEntries(t, "fresh beats stale", c, "a.example",
+		CacheEntry{"a.example", dns.TypeA, "192.0.2.2", 0, CacheFresh, 15}, v6)
+	if n := c.removeEntry("a.example", dns.TypeA); n != 1 {
+		t.Errorf("removed %d, want 1 for all flags", n)
+	}
+	wantEntries(t, "removed", c, "a.example", v6)
+}
+
+func TestSearch_limitAndOrder(t *testing.T) {
+	c := newCache(3, time.Now)
+	for _, n := range []string{"c.example", "a.example", "b.example"} {
+		keep(t, c, n, nil, n+". 60 IN A 192.0.2.1")
+	}
+	const before = "b.example a.example c.example"
+	for limit, want := range map[int]string{-1: "", 0: "", 2: "a.example b.example", 9: "a.example b.example c.example"} {
+		n, got := c.search("example", limit)
+		var names []string
+		for _, e := range got {
+			names = append(names, e.Name)
+		}
+		if s := strings.Join(names, " "); n != 3 || s != want {
+			t.Errorf("limit %d: %d matches, %q, want 3, %q", limit, n, s, want)
+		}
+	}
+	if n, got := c.search("c.ex", 9); n != 1 || got[0].Name != "c.example" {
+		t.Errorf("c.ex: %d, %+v", n, got)
+	}
+	if n, got := c.search("none", 9); n != 0 || len(got) != 0 {
+		t.Errorf("none: %d, %+v", n, got)
+	}
+	if got := order(c); got != before {
+		t.Errorf("order = %s, want %s", got, before)
+	}
+}
+
+func TestSearch_doesNotHoldUpLookups(t *testing.T) {
+	c := newCache(10, time.Now)
+	keep(t, c, "a.example", nil, "a.example. 60 IN A 192.0.2.1")
+	k := key{name: "a.example", qtype: dns.TypeA}
+	comparing, goOn, searched := make(chan struct{}), make(chan struct{}), make(chan int, 1)
+	c.comparing = func() { close(comparing); <-goOn }
+	go func() {
+		n, _ := c.search("a", 9)
+		searched <- n
+	}()
+	waittest.Done(t, "the search to compare", comparing)
+	looked := make(chan *dns.Msg, 1)
+	go func() {
+		m := c.get(k)
+		c.removeEntry(k.name, k.qtype)
+		looked <- m
+	}()
+	if m := waittest.Recv(t, "a lookup during the search", looked); m == nil {
+		t.Error("nothing found during the search")
+	}
+	close(goOn)
+	if n := waittest.Recv(t, "the search", searched); n != 1 {
+		t.Errorf("%d matches, want the one there at its start", n)
+	}
+}
+
+func TestCache_removes(t *testing.T) {
+	c := newCache(10, time.Now)
+	fill := func() {
+		c.clear()
+		keep(t, c, "a.shop.example", nil, "a.shop.example. 60 IN A 192.0.2.1")
+		keep(t, c, "a.shop.example", func(k *key) { k.do = true }, "a.shop.example. 60 IN A 192.0.2.1")
+		keep(t, c, "a.shop.example", nil, "a.shop.example. 60 IN AAAA 2001:db8::1")
+		keep(t, c, "shop.example", nil, "shop.example. 60 IN A 192.0.2.1")
+		keep(t, c, "other.example", nil, "other.example. 60 IN A 192.0.2.1")
+	}
+	for _, tc := range []struct {
+		what     string
+		remove   func() int
+		want     int
+		left     string
+		inFlight bool // an answer asked for before is still kept
+	}{
+		{"one", func() int { return c.removeEntry("a.shop.example", dns.TypeA) }, 1,
+			"other.example shop.example a.shop.example", false},
+		{"a type not there", func() int { return c.removeEntry("shop.example", dns.TypeAAAA) }, 0,
+			"other.example shop.example a.shop.example a.shop.example a.shop.example", true},
+		{"matching", func() int { return c.removeMatching("shop") }, 3, "other.example", false},
+		{"matching nothing", func() int { return c.removeMatching("none") }, 0,
+			"other.example shop.example a.shop.example a.shop.example a.shop.example", true},
+	} {
+		fill()
+		k := key{name: "a.shop.example", qtype: dns.TypeA, cd: true}
+		f := c.lookup(k)
+		if n := tc.remove(); n != tc.want {
+			t.Errorf("%s: removed %d, want %d", tc.what, n, tc.want)
+		}
+		if got := order(c); got != tc.left {
+			t.Errorf("%s: left %s, want %s", tc.what, got, tc.left)
+		}
+		if stored := c.put(k, answer(t, "a.example. 60 IN A 192.0.2.1"), f.generation); stored != tc.inFlight {
+			t.Errorf("%s: the answer on its way stored = %t, want %t", tc.what, stored, tc.inFlight)
+		}
+		if got := c.get(k) != nil; got != tc.inFlight {
+			t.Errorf("%s: the answer on its way kept = %t, want %t", tc.what, got, tc.inFlight)
+		}
+	}
+	if c.counts != (cacheCounts{}) {
+		t.Errorf("counts = %+v, a removal is no eviction", c.counts)
+	}
+}
+
+func TestCache_countsEvictions(t *testing.T) {
+	clock := newClock()
+	c := newCache(3, clock.now)
+	m := answer(t, "a.example. 60 IN A 192.0.2.1")
+	want := func(what string, entries, size int, evicted uint64) {
+		t.Helper()
+		if e, s, n := c.stats(); e != entries || s != size || n != (cacheCounts{evicted: evicted}) {
+			t.Errorf("%s: %d of %d entries, %+v, want %d of %d, %d evicted", what, e, s, n, entries, size, evicted)
+		}
+	}
+	for _, n := range []string{"a", "b", "c", "c"} {
+		c.add(key{name: n}, m)
+	}
+	want("full, one replaced", 3, 3, 0)
+	c.add(key{name: "d"}, m)
+	want("one too many", 3, 3, 1)
+	c.configure(CacheOptions{Size: 1})
+	want("smaller", 1, 1, 3)
+	clock.add(time.Minute)
+	c.get(key{name: "d"})
+	want("expired", 0, 1, 3)
+	c.add(key{name: "a"}, m)
+	c.clear()
+	want("cleared", 0, 1, 3)
+	c.configure(CacheOptions{Size: -1})
+	want("switched off", 0, 0, 3)
 }
 
 func TestTTLOf(t *testing.T) {

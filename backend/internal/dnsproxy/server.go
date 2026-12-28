@@ -63,6 +63,9 @@ type Stats struct {
 	LimitedLately uint64     // the part of Limited within the last 10 minutes
 	LastLimited   netip.Addr // the client last dropped, the zero Addr for none
 	LastLimitedAt time.Time
+
+	CacheEntries, CacheSize         int    // now
+	Evicted, ServedStale, Refreshed uint64 // cached answers pushed out for want of room, served expired, renewed after that
 }
 
 // Server answers DNS queries.
@@ -91,8 +94,8 @@ func New(o Options) *Server {
 		o.Now = time.Now
 	}
 	s := &Server{
-		opt: o, up: &pool{ups: o.Upstreams, log: o.Log}, cache: newCache(o.CacheSize, o.Now),
-		limit: newLimiter(o.Now, o.Log), background: newBackground(),
+		opt: o, up: &pool{ups: o.Upstreams, log: o.Log, count: newAttempts(o.Upstreams)},
+		cache: newCache(o.CacheSize, o.Now), limit: newLimiter(o.Now, o.Log), background: newBackground(),
 		failedLately: newRecent(failedWindow, time.Now()),
 	}
 	s.SetRewrites(nil)
@@ -120,6 +123,22 @@ func (s *Server) SetCache(o CacheOptions) { s.cache.configure(o) }
 // ClearCache forgets every answer, also those still on their way.
 func (s *Server) ClearCache() { s.cache.clear() }
 
+// SearchCache returns how many cached answers there are for names that contain text, which is normalized, and the first
+// limit of them by name and type. Only what a client would still get counts.
+func (s *Server) SearchCache(text string, limit int) (matches int, entries []CacheEntry) {
+	return s.cache.search(text, limit)
+}
+
+// RemoveCacheEntry forgets the answers for a normalized name and a type, also those still on their way. It returns 1,
+// or 0 when there were none.
+func (s *Server) RemoveCacheEntry(name string, qtype uint16) int {
+	return s.cache.removeEntry(name, qtype)
+}
+
+// RemoveCacheMatching forgets the answers for all names that contain text, which is normalized, and returns how many
+// names and types that were: expired ones too, so it may be more than SearchCache finds.
+func (s *Server) RemoveCacheMatching(text string) int { return s.cache.removeMatching(text) }
+
 // Stats returns the counters.
 func (s *Server) Stats() Stats {
 	s.failMu.Lock()
@@ -129,6 +148,9 @@ func (s *Server) Stats() Stats {
 	}
 	s.failMu.Unlock()
 	s.limit.stats(&st)
+	entries, size, n := s.cache.stats()
+	st.CacheEntries, st.CacheSize = entries, size
+	st.Evicted, st.ServedStale, st.Refreshed = n.evicted, n.servedStale, n.refreshed
 	return st
 }
 
@@ -213,13 +235,14 @@ type decision struct {
 	passed    event.Result // what blocking would have made of it, "" when it is not paused or had no objection
 	rewritten bool
 	cached    bool // the upstream's answer came from the cache, even if a block replaced it
+	upstream  bool // an upstream was asked, even if a block replaced its answer
 	listID    int64
 	rule      string
 }
 
-// blockedBy is the decision of a blocking verdict.
-func blockedBy(v filter.Verdict, cached bool) decision {
-	d := decision{result: event.AdBlocked, cached: cached, listID: v.ListID, rule: v.Rule}
+// blockedBy is the decision of a blocking verdict; cached and asked are what forward returned.
+func blockedBy(v filter.Verdict, cached, asked bool) decision {
+	d := decision{result: event.AdBlocked, cached: cached, upstream: asked, listID: v.ListID, rule: v.Rule}
 	if v.Class == filter.Threat {
 		d.result = event.ThreatBlocked
 	}
@@ -228,9 +251,9 @@ func blockedBy(v filter.Verdict, cached bool) decision {
 
 // pass lets resp through despite a blocking verdict, while blocking is paused. Its TTLs are cut, or the clients' caches
 // would keep the name working long after the pause. resp is the client's own, the cache keeps another copy.
-func pass(resp *dns.Msg, v filter.Verdict, cached bool) (*dns.Msg, decision) {
+func pass(resp *dns.Msg, v filter.Verdict, cached, asked bool) (*dns.Msg, decision) {
 	eachTTL(resp, func(ttl time.Duration) time.Duration { return min(ttl, blockedTTL*time.Second) })
-	d := blockedBy(v, cached)
+	d := blockedBy(v, cached, asked)
 	d.result, d.passed = event.Allowed, d.result
 	return resp, d
 }
@@ -238,8 +261,8 @@ func pass(resp *dns.Msg, v filter.Verdict, cached bool) (*dns.Msg, decision) {
 // newEvent describes the answer resp to req; who asked and when is left to the caller.
 func newEvent(req, resp *dns.Msg, d decision) event.Event {
 	e := event.Event{
-		Result: d.result, Passed: d.passed, Rewritten: d.rewritten, Cached: d.cached, Rcode: resp.Rcode,
-		ListID: d.listID, Rule: d.rule,
+		Result: d.result, Passed: d.passed, Rewritten: d.rewritten, Cached: d.cached, Upstream: d.upstream,
+		Rcode: resp.Rcode, ListID: d.listID, Rule: d.rule,
 	}
 	if len(req.Question) > 0 {
 		e.Name, e.Qtype = filter.Normalize(req.Question[0].Name), req.Question[0].Qtype
@@ -360,16 +383,16 @@ func (s *Server) answer(ctx context.Context, req *dns.Msg, name string, by Match
 		if s.local == nil {
 			return status(req, dns.RcodeNameError), allowed
 		}
-		resp, cached := s.forward(ctx, s.local, req, name)
-		allowed.cached = cached
+		resp, cached, asked := s.forward(ctx, s.local, req, name)
+		allowed.cached, allowed.upstream = cached, asked
 		return resp, allowed
 	}
 	// The filter comes before the cache: a name blocked meanwhile never comes out of it.
 	v, paused := by.Match(name), s.paused()
 	if v.Blocked && !paused {
-		return s.block(req), blockedBy(v, false)
+		return s.block(req), blockedBy(v, false, false)
 	}
-	resp, cached := s.forward(ctx, s.up, req, name)
+	resp, cached, asked := s.forward(ctx, s.up, req, name)
 	if v.Blocked {
 		// A block would have ended here, but now the client gets the whole chain: an ad's name must not hide a threat.
 		if v.Class != filter.Threat {
@@ -377,19 +400,19 @@ func (s *Server) answer(ctx context.Context, req *dns.Msg, name string, by Match
 				v = alias
 			}
 		}
-		return pass(resp, v, cached)
+		return pass(resp, v, cached, asked)
 	}
 	// The owner and a threat list vouch for all behind the name, the exception of an ads or allow list only says that
 	// it is no ad.
 	if !v.Allowed || v.Class == filter.Ads || v.Class == filter.Allow {
 		if alias := s.blockedAlias(resp); alias.Blocked && (!v.Allowed || alias.Class == filter.Threat) {
 			if paused {
-				return pass(resp, alias, cached)
+				return pass(resp, alias, cached, asked)
 			}
-			return s.block(req), blockedBy(alias, cached)
+			return s.block(req), blockedBy(alias, cached, asked)
 		}
 	}
-	allowed.cached = cached
+	allowed.cached, allowed.upstream = cached, asked
 	return resp, allowed
 }
 
@@ -414,8 +437,9 @@ func (s *Server) blockedAlias(m *dns.Msg) filter.Verdict {
 	return first
 }
 
-// forward returns the answer of to and whether it came from the cache.
-func (s *Server) forward(ctx context.Context, to *pool, req *dns.Msg, name string) (m *dns.Msg, cached bool) {
+// forward returns the answer of to, whether it came from the cache, and whether to was asked for it. A refresh in the
+// background does not count: the client's answer did not wait for it.
+func (s *Server) forward(ctx context.Context, to *pool, req *dns.Msg, name string) (m *dns.Msg, cached, asked bool) {
 	k := key{name: name, qtype: req.Question[0].Qtype, cd: req.CheckingDisabled, ad: req.AuthenticatedData}
 	if opt := req.IsEdns0(); opt != nil {
 		k.do = opt.Do()
@@ -426,15 +450,15 @@ func (s *Server) forward(ctx context.Context, to *pool, req *dns.Msg, name strin
 	}
 	if f.msg != nil {
 		s.cached.Add(1)
-		return f.msg, true
+		return f.msg, true, false
 	}
 	m, err := to.Exchange(ctx, k.question())
 	if err != nil {
 		s.noteFailure(to, err)
-		return status(req, dns.RcodeServerFailure), false
+		return status(req, dns.RcodeServerFailure), false, true
 	}
 	s.cache.put(k, m, f.generation)
-	return m, false
+	return m, false, true
 }
 
 // question is a message of our own: a client's EDNS options (its subnet, its cookie) stay in the house.
