@@ -111,6 +111,7 @@ type list struct {
 	due       time.Time         // of the next download, zero for at once
 	set       *Set
 	state     ListState
+	asked     bool               // for a download now, whatever due says, see Refresh
 	collapsed bool               // the last download was refused with errCollapsed
 	cancel    context.CancelFunc // of the download in flight, nil for none
 }
@@ -240,11 +241,32 @@ func (f *Filter) SetLists(specs []ListSpec) {
 		}
 	}
 	f.mu.Unlock()
+	f.nudge()
+}
 
+// nudge makes Run look at the lists again.
+func (f *Filter) nudge() {
 	select {
 	case f.wake <- struct{}{}:
 	default: // Run has not seen the last change yet
 	}
+}
+
+// Refresh has Run download the list with this ListState.ID now, however long it is not due yet, and returns at once.
+// Asked during its download it is downloaded once more after that, the answer on its way may be the old one. False
+// when no such list is in use or it is a pasted one.
+func (f *Filter) Refresh(id int64) bool {
+	f.mu.Lock()
+	i := slices.IndexFunc(f.lists, func(l *list) bool { return !l.pasted && l.state.ID == id })
+	if i >= 0 {
+		f.lists[i].asked = true
+	}
+	f.mu.Unlock()
+	if i < 0 {
+		return false
+	}
+	f.nudge()
+	return true
 }
 
 // Forget deletes the stored copy of a URL that is not configured, and does nothing for one that is.
@@ -410,15 +432,15 @@ func (f *Filter) Lists() []ListState {
 }
 
 // Run downloads every list with a URL once per Refresh, counted from its stored copy, a failed one alone sooner and one
-// without a copy at once, until ctx ends.
+// without a copy at once, until ctx ends. One that Refresh asks for comes first.
 func (f *Filter) Run(ctx context.Context) {
 	for ctx.Err() == nil {
 		// Asked anew after every download: the lists may have changed meanwhile.
-		l := f.nextDue()
+		l, now := f.nextDue()
 		var timer <-chan time.Time // without a list only wake ends the wait
 		if l != nil {
 			wait := time.Until(l.due)
-			if wait <= 0 {
+			if now || wait <= 0 {
 				l.due = time.Now().Add(f.update(ctx, l))
 				continue
 			}
@@ -432,17 +454,19 @@ func (f *Filter) Run(ctx context.Context) {
 	}
 }
 
-// nextDue is the list to download next, nil for none.
-func (f *Filter) nextDue() *list {
+// nextDue is the list to download next, nil for none; now when Refresh asked for it.
+func (f *Filter) nextDue() (next *list, now bool) {
 	f.mu.RLock()
 	defer f.mu.RUnlock()
-	var next *list
 	for _, l := range f.lists {
+		if l.asked {
+			return l, true
+		}
 		if !l.pasted && (next == nil || l.due.Before(next.due)) {
 			next = l
 		}
 	}
-	return next
+	return next, false
 }
 
 // update downloads l and returns the wait until the next time. A failed one keeps its last good rules: stale
@@ -458,6 +482,7 @@ func (f *Filter) update(ctx context.Context, l *list) time.Duration {
 	}
 	l.cancel = cancel
 	before := *l
+	l.asked = false // here, not at the end: whoever asks from now on gets another download
 	f.mu.Unlock()
 
 	set, err := f.download(dctx, before)
@@ -509,8 +534,9 @@ func (f *Filter) download(ctx context.Context, l list) (*Set, error) {
 	if set.Rules() == 0 {
 		return nil, errors.New("no usable rule in the answer")
 	}
-	// Still that small a Refresh later: then the list was rebuilt, not broken for a moment.
-	if inUse := l.set.Rules(); inUse >= bigList && set.Rules() < inUse/10 && !l.collapsed {
+	// Still that small a whole interval later: then the list was rebuilt, not broken for a moment. A download the owner
+	// asked for proves nothing, it may come seconds after the first.
+	if inUse := l.set.Rules(); inUse >= bigList && set.Rules() < inUse/10 && (l.asked || !l.collapsed) {
 		return nil, errCollapsed
 	}
 	if err := f.store(l.url, body); err != nil {

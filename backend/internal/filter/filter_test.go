@@ -203,6 +203,10 @@ func TestUpdate_refusesAListThatCollapsed(t *testing.T) {
 	if st := f.Lists()[0]; st.Rules != bigList || st.Error == "" {
 		t.Errorf("state = %+v", st)
 	}
+	// The owner's own asking is no whole interval later.
+	if !f.Refresh(1) || updateAll(t, f) || f.Lists()[0].Rules != bigList {
+		t.Errorf("a download asked for took the small list: %+v", f.Lists()[0])
+	}
 	if !updateAll(t, f) || f.Lists()[0].Rules != 1 {
 		t.Errorf("the list that stayed small was refused again: %+v", f.Lists()[0])
 	}
@@ -501,6 +505,81 @@ func TestRun_aListRemovedDuringItsDownload(t *testing.T) {
 	}
 }
 
+func TestRefresh(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		var (
+			mu   sync.Mutex
+			at   []time.Duration // the downloads of /a
+			gate chan struct{}   // nil: answered at once
+		)
+		var inFlight atomic.Int64
+		o := options(t)
+		o.Client = &http.Client{Transport: roundTrip(func(r *http.Request) (*http.Response, error) {
+			if r.URL.Path == "/a" {
+				if inFlight.Add(1) > 1 {
+					t.Error("two downloads at once")
+				}
+				defer inFlight.Add(-1)
+				mu.Lock()
+				at = append(at, time.Since(start))
+				wait := gate
+				mu.Unlock()
+				if wait != nil {
+					<-wait
+				}
+			}
+			rec := httptest.NewRecorder()
+			_, _ = rec.WriteString("||ads.example^")
+			return rec.Result(), nil
+		})}
+		f := New(o)
+		f.SetLists([]ListSpec{
+			{ID: 1, URL: "http://lists.example/b", Class: Ads}, {ID: 2, URL: "http://lists.example/a", Class: Ads},
+			pasted(3, Ads, "x.example"),
+		})
+		go f.Run(t.Context())
+		want := func(what string, want ...time.Duration) {
+			t.Helper()
+			synctest.Wait()
+			mu.Lock()
+			defer mu.Unlock()
+			if !slices.Equal(at, want) {
+				t.Fatalf("%s: downloads at %v, want %v", what, at, want)
+			}
+		}
+		want("start", 0)
+
+		time.Sleep(time.Minute)
+		if !f.Refresh(2) {
+			t.Fatal("refused")
+		}
+		want("asked", 0, time.Minute)
+		if f.Refresh(3) || f.Refresh(9) {
+			t.Error("a pasted or an unknown list was taken")
+		}
+		want("nothing to download", 0, time.Minute)
+
+		// Asked twice during its download: one more, after it.
+		held := make(chan struct{})
+		mu.Lock()
+		gate = held
+		mu.Unlock()
+		f.Refresh(2)
+		want("asked again", 0, time.Minute, time.Minute)
+		f.Refresh(2)
+		f.Refresh(2)
+		want("during the download", 0, time.Minute, time.Minute)
+		time.Sleep(time.Second)
+		close(held)
+		const late = time.Minute + time.Second
+		want("after the download", 0, time.Minute, time.Minute, late)
+
+		time.Sleep(o.Refresh)
+		want("an interval later", 0, time.Minute, time.Minute, late, late+o.Refresh)
+	})
+}
+
 func TestSetLists_aKnownURLKeepsItsState(t *testing.T) {
 	s := newServer(t, "||ads.example^")
 	o := options(t)
@@ -728,7 +807,7 @@ func TestRun_neverDownloadsAPastedList(t *testing.T) {
 			t.Errorf("downloads = %q, want the other list's two", got)
 		}
 		f.SetLists([]ListSpec{pasted(1, Ads, "one.example")})
-		if l := f.nextDue(); l != nil {
+		if l, _ := f.nextDue(); l != nil {
 			t.Errorf("due: %+v", l.state)
 		}
 	})

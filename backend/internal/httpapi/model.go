@@ -11,7 +11,8 @@ import (
 // Table: device
 type deviceBody struct {
 	ID            int64        `json:"id"`
-	Name          string       `json:"name"`
+	Name          string       `json:"name"`      // "" for none
+	NameOwner     bool         `json:"nameOwner"` // the owner chose it, no reverse lookup did
 	MAC           string       `json:"mac"`       // "" for unknown
 	Vendor        string       `json:"vendor"`    // of the MAC, "" for unknown
 	RandomMAC     bool         `json:"randomMac"` // made up by the device, so it has no vendor

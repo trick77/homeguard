@@ -7,10 +7,14 @@ import (
 	"log/slog"
 	"net/netip"
 	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/trick77/homeguard/internal/filter"
 	"github.com/trick77/homeguard/internal/store"
 	"github.com/trick77/ship/kit/waittest"
 )
@@ -470,6 +474,36 @@ func TestMergeKeepsTheKind(t *testing.T) {
 	}
 }
 
+func TestMergeKeepsTheOwnersName(t *testing.T) {
+	const looked, owners = false, true
+	for _, tc := range []struct {
+		name              string
+		known, ghost      string
+		knownBy, ghostBy  bool
+		wantName, wantOwn string
+	}{
+		{"neither", "a", "b", looked, looked, "a", "0"},
+		{"known", "a", "b", owners, looked, "a", "1"},
+		{"ghost", "a", "b", looked, owners, "b", "1"},
+		{"both", "a", "b", owners, owners, "a", "1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t)
+			f.macs[ip1] = macA
+			known, ghost := f.resolve(ip1, t0), f.resolve(ip2, t0)
+			f.exec(`UPDATE device SET name = ?, name_owner = ? WHERE id = ?`, tc.known, tc.knownBy, known)
+			f.exec(`UPDATE device SET name = ?, name_owner = ? WHERE id = ?`, tc.ghost, tc.ghostBy, ghost)
+			f.macs[ip2] = macA
+			f.resolve(ip2, t0)
+			f.wantDevices(1)
+			if got, want := query[string](f, `SELECT name || ' ' || name_owner FROM device`),
+				tc.wantName+" "+tc.wantOwn; got != want {
+				t.Errorf("name, name_owner = %q, want %q", got, want)
+			}
+		})
+	}
+}
+
 func TestNoMergeWhileAnAddressIsLeft(t *testing.T) {
 	f := newFixture(t)
 	f.macs[ip1] = macA
@@ -595,6 +629,84 @@ func TestDeletedDevice(t *testing.T) {
 	})
 }
 
+func TestRemove(t *testing.T) {
+	f := newPolicyFixture(t)
+	var told []int64
+	f.opt.Removed = func(id int64) {
+		told = append(told, id)
+		// Another connection sees only what is committed.
+		if n := query[int](f, `SELECT count(*) FROM device WHERE id = ?`, id); n != 0 {
+			t.Error("told before the commit")
+		}
+	}
+	f.macs[ip1] = macA
+	other, id := f.resolve(ip2, t0), f.resolve(ip1, t0) // the highest id: SQLite alone would give it again
+	f.setPolicy(id, kids)
+	f.exec(`UPDATE device SET learned_at = 5, name = 'tv', name_owner = 1`)
+	f.exec(`INSERT INTO channel (id, name, url_enc) VALUES (1, 'phone', x'00')`)
+	for i, device := range []int64{id, other} {
+		f.exec(`INSERT INTO device_domain (device_id, domain, first_seen, last_seen) VALUES (?, 'a.example', 1, 1)`, device)
+		f.exec(`INSERT INTO normal (device_id, kind, source, created_at, last_seen)
+			VALUES (?, 'beacon', 'owner', 1, 1)`, device)
+		f.exec(`INSERT INTO incident (id, device_id, indicator, class, state, count, first_seen, last_seen)
+			VALUES (?, ?, 'a.example', 'threat', 'open', 1, 1, 1)`, i+1, device)
+		f.exec(`INSERT INTO delivery (incident_id, kind, channel_id, title, body, state, created_at, next_at)
+			VALUES (?, 'incident', 1, '', '', 'pending', 1, 1)`, i+1)
+		f.exec(`INSERT INTO signal (device_id, kind, state, first_seen, last_seen, incident_id)
+			VALUES (?, 'beacon', 'escalated', 1, 1, ?)`, device, i+1)
+		f.exec(`INSERT INTO query (ts, device_id, client_ip, name, qtype, result, cached, rcode, duration_ms)
+			VALUES (1, ?, '', 'a.example', 1, 'allowed', 0, 0, 1)`, device)
+	}
+
+	if err := f.Remove(t.Context(), id); err != nil {
+		t.Fatal(err)
+	}
+	for _, table := range []string{"device_addr", "device_domain", "normal", "incident", "signal"} {
+		if got := query[string](f, `SELECT group_concat(device_id) FROM `+table); got != strconv.FormatInt(other, 10) {
+			t.Errorf("%s holds rows of %s, want only %d", table, got, other)
+		}
+	}
+	if got := query[string](f, `SELECT group_concat(incident_id) FROM delivery`); got != "2" {
+		t.Errorf("deliveries of incidents %s, want 2", got)
+	}
+	if n := query[int](f, `SELECT count(*) FROM query`); n != 2 {
+		t.Errorf("%d queries, want 2", n)
+	}
+	if n := query[int](f, `SELECT count(*) FROM query WHERE device_id IS NULL`); n != 1 {
+		t.Errorf("%d queries without a device, want 1", n)
+	}
+	f.wantHeld(0, 0)
+	f.wantPolicy(ip1, filter.DefaultPolicy)
+
+	// Within the time the cache would have answered.
+	again := f.resolve(ip1, t0)
+	if again == id || again == other {
+		t.Errorf("the device asking again is %d, a known id", again)
+	}
+	f.wantPolicy(ip1, filter.DefaultPolicy)
+	if !query[bool](f, `SELECT name = '' AND name_owner = 0 AND learned_at IS NULL AND policy_id IS NULL
+		FROM device WHERE id = ?`, again) {
+		t.Error("the new device has something of the old one")
+	}
+
+	if err := f.Remove(t.Context(), id); !errors.Is(err, ErrNotFound) {
+		t.Errorf("removed twice: %v", err)
+	}
+	if !slices.Equal(told, []int64{id}) {
+		t.Errorf("told %v, want once %d", told, id)
+	}
+	// A lower id leaves the highest one known.
+	if err := f.Remove(t.Context(), again); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Remove(t.Context(), other); err != nil {
+		t.Fatal(err)
+	}
+	if last := f.resolve(ip1, t0); last <= again {
+		t.Errorf("id %d given again, the highest was %d", last, again)
+	}
+}
+
 func TestCacheIsBounded(t *testing.T) {
 	f := newFixture(t)
 	for i := range maxCached {
@@ -712,6 +824,84 @@ func TestNameDue_triesTheDevicesAddresses(t *testing.T) {
 				t.Errorf("checked = %v, want %v", got, tc.checked)
 			}
 		})
+	}
+}
+
+func TestRename(t *testing.T) {
+	f := newFixture(t)
+	id := f.resolve(ip1, t0)
+	during := func() {} // the lookup
+	asked := 0
+	f.opt.PTR = func(context.Context, netip.Addr) (string, bool, error) {
+		asked++
+		during()
+		return "tv.example.", true, nil
+	}
+	rename := func(name string) {
+		t.Helper()
+		if err := f.Rename(t.Context(), id, name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	round := func(now time.Time, wantAsked int) {
+		t.Helper()
+		if err := f.nameDue(t.Context(), now); err != nil {
+			t.Fatal(err)
+		}
+		if asked != wantAsked {
+			t.Fatalf("%d lookups, want %d", asked, wantAsked)
+		}
+	}
+	want := func(name string) {
+		t.Helper()
+		if got := query[string](f, `SELECT name FROM device WHERE id = ?`, id); got != name {
+			t.Errorf("name = %q, want %q", got, name)
+		}
+	}
+	// Named by the owner while the lookup is on its way, then in later rounds.
+	during = func() { rename(" Living room ") }
+	round(t0, 1)
+	want("Living room")
+	round(t0.Add(nameAge+time.Second), 1)
+	want("Living room")
+
+	during = func() {}
+	rename("")
+	want("")
+	round(t0, 2)
+	want("tv.example")
+	rename("") // nothing to give back, but looked up again
+	want("tv.example")
+	round(t0, 3)
+
+	for _, name := range []string{strings.Repeat("ü", maxNameRunes+1), "a\nb"} {
+		if err := f.Rename(t.Context(), id, name); !errors.Is(err, ErrInvalid) {
+			t.Errorf("%q: %v", name, err)
+		}
+	}
+	want("tv.example")
+	rename(strings.Repeat("ü", maxNameRunes))
+	if err := f.Rename(t.Context(), 99, "x"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("unknown device: %v", err)
+	}
+}
+
+func TestNameDue_removedDuringTheLookup(t *testing.T) {
+	f := newFixture(t)
+	id := f.resolve(ip1, t0)
+	f.opt.PTR = func(context.Context, netip.Addr) (string, bool, error) {
+		if err := f.Remove(t.Context(), id); err != nil {
+			t.Error(err)
+		}
+		f.resolve(ip1, t0)
+		return "tv.example", true, nil
+	}
+	if err := f.nameDue(t.Context(), t0); err != nil {
+		t.Fatal(err)
+	}
+	f.wantDevices(1)
+	if !query[bool](f, `SELECT name = '' AND name_checked_at IS NULL FROM device`) {
+		t.Error("the new device was named by the old one's lookup")
 	}
 }
 

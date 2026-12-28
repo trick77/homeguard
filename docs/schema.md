@@ -122,6 +122,7 @@ Go types:
 | `kind` | TEXT | no | `''` |  |
 | `kind_at` | INTEGER | yes |  |  |
 | `policy_id` | INTEGER | yes |  |  |
+| `name_owner` | INTEGER | no | `0` |  |
 
 Foreign keys:
 
@@ -134,6 +135,7 @@ Indexes:
 Checks:
 
 - `CHECK (kind IN ('', 'phone', 'tablet', 'computer', 'tv', 'speaker', 'camera', 'console', 'printer', 'appliance', 'network', 'wearable', 'server', 'other'))`
+- `CHECK (name_owner IN (0, 1))`
 
 ## device_addr
 
@@ -648,6 +650,7 @@ erDiagram
         TEXT kind
         INTEGER kind_at
         INTEGER policy_id FK
+        INTEGER name_owner
     }
     device_addr {
         TEXT ip PK

@@ -166,7 +166,8 @@ func wire(ctx context.Context, cfg config.Config, st *store.Store, log *slog.Log
 
 	devices = device.New(device.Options{
 		DB: st.DB, MAC: neigh.New().Lookup, PTR: proxy.LookupPTR, Log: log,
-		Merged: func(from, to int64) { engine.Forget(from, to) },
+		Merged:  func(from, to int64) { engine.Forget(from, to) },
+		Removed: func(id int64) { engine.Forget(id) },
 	})
 	queries := querylog.New(querylog.Options{DB: st.DB, Device: devices.Resolve, Log: log})
 	tracker, err := incident.New(incident.Options{

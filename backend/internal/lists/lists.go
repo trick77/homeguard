@@ -559,6 +559,26 @@ func (m *Manager) SetContent(ctx context.Context, id int64, content string) erro
 	})
 }
 
+// Refresh has a list with a URL downloaded now and returns at once; the result shows in Lists. ErrInvalid for a pasted
+// list and for one that is not in use.
+func (m *Manager) Refresh(ctx context.Context, id int64) error {
+	var pasted bool
+	err := m.opt.DB.QueryRowContext(ctx, `SELECT content IS NOT NULL FROM list WHERE id = ?`, id).Scan(&pasted)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrNotFound
+	}
+	if err != nil {
+		return fmt.Errorf("refresh list: %w", err)
+	}
+	if pasted {
+		return fmt.Errorf("%w: a pasted list has no URL to download it from", ErrInvalid)
+	}
+	if !m.opt.Filter.Refresh(id) {
+		return fmt.Errorf("%w: the list is switched off", ErrInvalid)
+	}
+	return nil
+}
+
 // Remove deletes one of the user's own lists, from every policy too, and its stored copy.
 func (m *Manager) Remove(ctx context.Context, id int64) error {
 	var rawURL string

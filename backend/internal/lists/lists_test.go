@@ -518,6 +518,34 @@ func TestRename(t *testing.T) {
 	}
 }
 
+func TestRefresh(t *testing.T) {
+	asked := make(chan struct{}, 100)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte("bad.example\n"))
+		asked <- struct{}{}
+	}))
+	t.Cleanup(srv.Close)
+	f := newFixture(t)
+	f.start()
+	f.run()
+	l, err := f.Add(t.Context(), NewList{URL: srv.URL + "/x.txt", Class: filter.Threat})
+	f.ok(err)
+	waittest.Recv(t, "the first download", asked)
+	f.ok(f.Refresh(t.Context(), l.ID))
+	waittest.Recv(t, "the download asked for", asked) // the next one is due in an hour
+
+	f.ok(f.SetEnabled(t.Context(), l.ID, false))
+	if err := f.Refresh(t.Context(), l.ID); !errors.Is(err, ErrInvalid) {
+		t.Errorf("switched off: %v", err)
+	}
+	if err := f.Refresh(t.Context(), f.addPasted("x.example", filter.Ads).ID); !errors.Is(err, ErrInvalid) {
+		t.Errorf("pasted: %v", err)
+	}
+	if err := f.Refresh(t.Context(), 99); !errors.Is(err, ErrNotFound) {
+		t.Errorf("unknown: %v", err)
+	}
+}
+
 // Switched off, a list keeps its copy for the next time; removed, nothing needs it any more.
 func TestRemove_deletesTheStoredCopy(t *testing.T) {
 	srv := listServer(t)

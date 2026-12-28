@@ -231,6 +231,61 @@ func TestDevices(t *testing.T) {
 	}
 }
 
+func TestDevices_rename(t *testing.T) {
+	f := signedIn(t)
+	f.household()
+	want := func(name string, owner bool) {
+		t.Helper()
+		if d := get[devicesBody](f, "devices").Devices[0]; d.Name != name || d.NameOwner != owner {
+			t.Errorf("name = %q, the owner's %v, want %q, %v", d.Name, d.NameOwner, name, owner)
+		}
+	}
+	want("laptop", false)
+	f.call("PUT", "devices/1/name", `{"name":" Anna's laptop "}`, 204)
+	want("Anna's laptop", true)
+	if d := get[incidentDetail](f, "incidents/1"); d.DeviceName != "Anna's laptop" {
+		t.Errorf("the incident names %q", d.DeviceName)
+	}
+	for _, body := range []string{`{}`, `{"name":"a\u0000b"}`, fmt.Sprintf(`{"name":%q}`, strings.Repeat("x", 81))} {
+		f.call("PUT", "devices/1/name", body, 400)
+	}
+	want("Anna's laptop", true)
+	f.call("PUT", "devices/1/name", `{"name":""}`, 204)
+	want("", false)
+	f.call("PUT", "devices/99/name", `{"name":"x"}`, 404)
+	f.call("PUT", "devices/x/name", `{"name":"x"}`, 404)
+}
+
+func TestDevices_remove(t *testing.T) {
+	f := signedIn(t)
+	f.household()
+	f.query(time.Minute, 1, "a.example", "allowed", "", nil)
+	f.call("DELETE", "devices/1", "", 204)
+	if ds := get[devicesBody](f, "devices").Devices; len(ds) != 1 || ds[0].ID != 2 {
+		t.Errorf("devices = %+v", ds)
+	}
+	if is := get[incidentsBody](f, "incidents?state=all").Incidents; len(is) != 0 {
+		t.Errorf("incidents = %+v", is)
+	}
+	if qs := get[queriesBody](f, "queries").Queries; len(qs) != 1 || qs[0].Name != "a.example" {
+		t.Errorf("queries = %+v", qs)
+	}
+	f.call("DELETE", "devices/1", "", 404)
+	f.call("DELETE", "devices/x", "", 404)
+}
+
+func TestLists_refresh(t *testing.T) {
+	f := signedIn(t)
+	own := parse[listBody](t, f.call("POST", "lists", `{"url":"https://own.example/x.txt","class":"ads"}`, 201))
+	path := fmt.Sprintf("lists/%d", own.ID)
+	f.call("POST", path+"/refresh", "", 204)
+	f.call("PUT", path, `{"enabled":false}`, 204)
+	f.call("POST", path+"/refresh", "", 400)
+	f.call("POST", fmt.Sprintf("lists/%d/refresh", f.paste(filter.Ads, "a.example").ID), "", 400)
+	f.call("POST", "lists/999/refresh", "", 404)
+	f.call("POST", "lists/x/refresh", "", 404)
+}
+
 func TestLists(t *testing.T) {
 	f := signedIn(t)
 	built := get[listsBody](f, "lists").Lists

@@ -118,6 +118,8 @@ func (a api) patterns() map[string]handler {
 		"GET /api/v1/devices":                 a.devices,
 		"POST /api/v1/devices/{id}/mute":      a.muteDevice,
 		"PUT /api/v1/devices/{id}/policy":     a.setDevicePolicy,
+		"PUT /api/v1/devices/{id}/name":       a.renameDevice,
+		"DELETE /api/v1/devices/{id}":         a.removeDevice,
 		"GET /api/v1/policies":                a.policies,
 		"POST /api/v1/policies":               a.addPolicy,
 		"PUT /api/v1/policies/{id}":           a.changePolicy,
@@ -129,6 +131,7 @@ func (a api) patterns() map[string]handler {
 		"PUT /api/v1/lists/{id}":              a.changeList,
 		"DELETE /api/v1/lists/{id}":           a.removeList,
 		"GET /api/v1/lists/{id}/content":      a.listContent,
+		"POST /api/v1/lists/{id}/refresh":     a.refreshList,
 		"GET /api/v1/rules":                   a.rules,
 		"PUT /api/v1/rules":                   a.setRules,
 		"GET /api/v1/channels":                a.channels,
@@ -186,7 +189,7 @@ func (h handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case errors.Is(err, lists.ErrInvalid), errors.Is(err, incident.ErrInvalidChannel),
 		errors.Is(err, behaviour.ErrInvalid), errors.Is(err, dnsconf.ErrInvalid), errors.Is(err, device.ErrUnknownPolicy),
-		errors.Is(err, addrinfo.ErrInvalid):
+		errors.Is(err, device.ErrInvalid), errors.Is(err, addrinfo.ErrInvalid):
 		httpx.WriteError(w, http.StatusBadRequest, err.Error())
 	case errors.Is(err, lists.ErrNotFound), errors.Is(err, incident.ErrNotFound), errors.Is(err, behaviour.ErrNotFound),
 		errors.Is(err, dnsconf.ErrNotFound), errors.Is(err, lists.ErrPolicyNotFound), errors.Is(err, device.ErrNotFound),
