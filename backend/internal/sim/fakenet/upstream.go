@@ -139,12 +139,12 @@ func Answer(w *world.World, req *dns.Msg) *dns.Msg {
 			}
 		}
 	}
-	exists := w.Exists(name)
+	v4, v6, exists := addrs(w, name)
 	switch {
-	case exists && q.Qtype == dns.TypeA:
-		m.Answer = []dns.RR{&dns.A{Hdr: hdr, A: world.Addr4(name).AsSlice()}}
-	case exists && q.Qtype == dns.TypeAAAA:
-		m.Answer = []dns.RR{&dns.AAAA{Hdr: hdr, AAAA: world.Addr6(name).AsSlice()}}
+	case v4.IsValid() && q.Qtype == dns.TypeA:
+		m.Answer = []dns.RR{&dns.A{Hdr: hdr, A: v4.AsSlice()}}
+	case v6.IsValid() && q.Qtype == dns.TypeAAAA:
+		m.Answer = []dns.RR{&dns.AAAA{Hdr: hdr, AAAA: v6.AsSlice()}}
 	default:
 		if !exists {
 			m.Rcode = dns.RcodeNameError
@@ -152,6 +152,18 @@ func Answer(w *world.World, req *dns.Msg) *dns.Msg {
 		m.Ns = []dns.RR{soa(name)}
 	}
 	return m
+}
+
+// addrs returns the addresses of a normalized name, in the home network or on the internet; v6 is the zero Addr for a
+// device that has none. ok is false for a name that does not exist.
+func addrs(w *world.World, name string) (v4, v6 netip.Addr, ok bool) {
+	if name == world.LocalDomain || strings.HasSuffix(name, "."+world.LocalDomain) {
+		return w.LocalAddr(name)
+	}
+	if !w.Exists(name) {
+		return netip.Addr{}, netip.Addr{}, false
+	}
+	return world.Addr4(name), world.Addr6(name), true
 }
 
 // soa returns the record a proxy needs to cache a negative answer, owned by the name's last label.
