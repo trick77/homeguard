@@ -562,23 +562,23 @@ function CachedAnswers({
                 );
               })}
               <li>
-                <div className="min-w-0 flex-[1_1_220px]">
-                  {/* What the button beside it is about: it only says "Remove". */}
-                  <p>All {matches}</p>
-                  {found.matches > found.entries.length && (
-                    <p className="text-[13px] text-muted">
-                      {`Showing ${formatInteger(found.entries.length)} of ${formatInteger(found.matches)}. Narrow the search.`}
-                    </p>
-                  )}
+                {found.matches > found.entries.length && (
+                  <p className="min-w-0 flex-[1_1_220px] text-[13px] text-muted">
+                    {`Showing ${formatInteger(found.entries.length)} of ${formatInteger(found.matches)}. Narrow the search.`}
+                  </p>
+                )}
+                {/* At the right edge without the text beside it too. */}
+                <div className="ml-auto">
+                  <Remove
+                    // Another search takes the question back.
+                    key={found.search}
+                    name={`all ${matches}`}
+                    label={`Remove all ${matches}`}
+                    question={`Remove all ${matches}?`}
+                    busy={busy}
+                    onRemove={() => removeAll(found.search)}
+                  />
                 </div>
-                <Remove
-                  // Another search takes the question back.
-                  key={found.search}
-                  name={`all ${matches}`}
-                  question={`Remove all ${matches}?`}
-                  busy={busy}
-                  onRemove={() => removeAll(found.search)}
-                />
                 {target === "all" && <Problem of={removal} />}
               </li>
             </ul>
