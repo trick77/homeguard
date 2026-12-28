@@ -1,9 +1,13 @@
-import { useEffect, useState } from "react";
+import { Fragment, useEffect, useId, useState } from "react";
 
 import {
+  type AddressInfo,
+  type AddrInfoStatus,
   errorMessage,
+  getAddrInfo,
   getDevices,
   getQueries,
+  lookUpAddresses,
   type Query,
   type QueryFilter,
   type QueryNote,
@@ -13,6 +17,8 @@ import {
   deviceLabel,
   formatDateTime,
   formatDuration,
+  formatPercent,
+  formatRelative,
   formatTime,
 } from "./format";
 import { Link } from "./router";
@@ -54,6 +60,7 @@ export function Queries() {
   const [loaded, setLoaded] = useState<Loaded>();
   const [loadingMore, setLoadingMore] = useState(false);
   const { data: devices, error: devicesError } = usePoll(getDevices, 60_000);
+  const details = useAddressDetails();
 
   useEffect(() => {
     const controller = new AbortController();
@@ -170,7 +177,7 @@ export function Queries() {
                   : "No queries match."}
               </Empty>
             ) : (
-              <QueryTable queries={queries} />
+              <QueryTable queries={queries} details={details} />
             )}
           </Panel>
           {loaded!.next !== null && (
@@ -192,7 +199,13 @@ export function Queries() {
   );
 }
 
-function QueryTable({ queries }: { queries: Query[] }) {
+function QueryTable({
+  queries,
+  details,
+}: {
+  queries: Query[];
+  details: AddressDetails;
+}) {
   return (
     <div className="table-scroll">
       <table className="t min-w-[960px]">
@@ -237,7 +250,13 @@ function QueryTable({ queries }: { queries: Query[] }) {
                   )}
               </td>
               <td>
-                <Answer ip={query.answerIp} rcode={query.rcode} />
+                <Answer
+                  ip={query.answerIp}
+                  rcode={query.rcode}
+                  isPublic={query.answerPublic}
+                  stored={query.answerInfo}
+                  details={details}
+                />
               </td>
               <td className="num">{formatDuration(query.durationMs)}</td>
             </tr>
@@ -294,12 +313,202 @@ export function ResultPill({
   }
 }
 
-/** The address, or why there is none. */
-export function Answer({ ip, rcode = "" }: { ip: string; rcode?: string }) {
-  if (ip) return <span className="mono name">{ip}</span>;
+/** An address on this page: what a lookup brought and how the last one went. */
+interface Looked {
+  info?: AddressInfo;
+  busy?: boolean;
+  problem?: string;
+}
+
+export interface AddressDetails {
+  /** Without a key nothing can be looked up. */
+  keySet: boolean;
+  /** By address. */
+  looked: Record<string, Looked>;
+  /** At most maxLookupAddresses; quiet: a failure shows nowhere. */
+  lookUp: (addresses: string[], quiet?: boolean) => Promise<void>;
+}
+
+const lookupProblems: Record<AddrInfoStatus, string> = {
+  off: "No key is set.",
+  // Also while the gateway wants fewer calls.
+  ready: "No details now, try again later.",
+  key_refused: "The gateway refused the key.",
+  quota: "This month's lookups are used up.",
+  failing: "The gateway is not answering.",
+};
+
+/** One per page: the rows share what was looked up, and polls keep it. */
+export function useAddressDetails(): AddressDetails {
+  const { data } = usePoll(getAddrInfo, 60_000);
+  const [looked, setLooked] = useState<Record<string, Looked>>({});
+  return {
+    keySet: data?.keySet ?? false,
+    looked,
+    lookUp: async (addresses, quiet = false) => {
+      const update = (change: (address: string, before: Looked) => Looked) =>
+        setLooked((now) => ({
+          ...now,
+          ...Object.fromEntries(
+            addresses.map((address) => [
+              address,
+              change(address, now[address] ?? {}),
+            ]),
+          ),
+        }));
+      update((_, { info }) => ({ info, busy: true }));
+      try {
+        const { details, status } = await lookUpAddresses(addresses);
+        const found = new Map(details.map((info) => [info.address, info]));
+        update((address, before) => {
+          const info = found.get(address);
+          const failed = !quiet && (!info || isStale(info));
+          return {
+            info: info ?? before.info,
+            problem: failed ? lookupProblems[status] : undefined,
+          };
+        });
+      } catch (error) {
+        update((_, { info }) => ({
+          info,
+          problem: quiet ? undefined : errorMessage(error),
+        }));
+      }
+    },
+  };
+}
+
+const freshFor = 7 * 86_400_000;
+
+const isStale = ({ checkedAt }: AddressInfo) =>
+  Date.now() - Date.parse(checkedAt) > freshFor;
+
+/** Of the row's and the looked up one the later. */
+function latest(stored: AddressInfo | null, looked: AddressInfo | undefined) {
+  if (!stored || !looked) return stored ?? looked;
+  return Date.parse(looked.checkedAt) > Date.parse(stored.checkedAt)
+    ? looked
+    : stored;
+}
+
+/** The address with what is known about it, or why there is none. */
+export function Answer({
+  ip,
+  rcode = "",
+  isPublic,
+  stored,
+  details: { keySet, looked, lookUp },
+}: {
+  ip: string;
+  rcode?: string;
+  isPublic: boolean;
+  /** What the row came with. */
+  stored: AddressInfo | null;
+  details: AddressDetails;
+}) {
+  const id = useId();
+  const [expanded, setExpanded] = useState(false);
+  if (!ip)
+    return (
+      <span className="text-muted">
+        {rcode && rcode !== "NOERROR" ? rcode : "none"}
+      </span>
+    );
+  if (!isPublic || !keySet) return <span className="mono name">{ip}</span>;
+
+  const { info: fetched, busy = false, problem } = looked[ip] ?? {};
+  const info = latest(stored, fetched);
+  const open = info !== undefined && expanded;
   return (
-    <span className="text-muted">
-      {rcode && rcode !== "NOERROR" ? rcode : "none"}
-    </span>
+    <>
+      <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
+        <button
+          type="button"
+          className="mono name text-left underline decoration-dotted underline-offset-3 hover:text-ink disabled:opacity-60"
+          title={info ? undefined : "Look up this address"}
+          aria-expanded={info && open}
+          aria-controls={open ? id : undefined}
+          disabled={!info && busy}
+          onClick={() => (info ? setExpanded(!expanded) : void lookUp([ip]))}
+        >
+          {ip}
+        </button>
+        {info && <AddressPill info={info} />}
+      </span>
+      {info && <small className="name">{networkOf(info)}</small>}
+      {open && (
+        <div id={id} className="mt-2 grid justify-items-start gap-1.5">
+          <AddressFields info={info} />
+          <span
+            className="text-xs text-muted"
+            title={formatDateTime(info.checkedAt)}
+          >
+            checked {formatRelative(info.checkedAt)}
+          </span>
+          {isStale(info) && (
+            <Button disabled={busy} onClick={() => void lookUp([ip])}>
+              Look up again
+            </Button>
+          )}
+        </div>
+      )}
+      {problem && (open || !info) && (
+        <small role="alert" className="text-ochre">
+          {problem}
+        </small>
+      )}
+    </>
+  );
+}
+
+/** "AS15169 Google LLC, US" */
+function networkOf({ routed, asn, organization, asCountry }: AddressInfo) {
+  if (!routed) return "no network known";
+  const network = [asn && `AS${asn}`, organization].filter(Boolean).join(" ");
+  return [network, asCountry].filter(Boolean).join(", ");
+}
+
+/** Red before yellow, the address before its network; nothing for the rest. */
+function AddressPill({ info: { threat, reputation } }: { info: AddressInfo }) {
+  if (threat === "malicious") return <Pill variant="bad">malicious</Pill>;
+  if (reputation === "dirty" || reputation === "evil")
+    return <Pill variant="bad">{reputation} network</Pill>;
+  if (threat === "suspicious") return <Pill variant="warn">suspicious</Pill>;
+  if (reputation === "shady" || reputation === "poor")
+    return <Pill variant="warn">{reputation} network</Pill>;
+  return null;
+}
+
+function AddressFields({ info }: { info: AddressInfo }) {
+  const fields: [label: string, value: string | number | false][] = [
+    ["Hostname", info.hostname],
+    ["AS", info.asn && `AS${info.asn}`],
+    ["Organization", info.organization],
+    ["Country", info.asCountry],
+    ["Category", info.category],
+    ["Network role", info.networkRole],
+    ["Prefix", info.prefix],
+    ["Prefix country", info.prefixCountry],
+    ["Address class", info.ipClass],
+    ["Threat", info.threat],
+    ["Threat feeds", info.feedCount],
+    ["Network reputation", info.reputation],
+    [
+      "Flagged in network",
+      info.flaggedPercent > 0 && formatPercent(info.flaggedPercent, 100),
+    ],
+  ];
+  return (
+    <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-0.5 text-xs">
+      {fields.map(
+        ([label, value]) =>
+          value && (
+            <Fragment key={label}>
+              <dt className="text-muted">{label}</dt>
+              <dd className="name">{value}</dd>
+            </Fragment>
+          ),
+      )}
+    </dl>
   );
 }

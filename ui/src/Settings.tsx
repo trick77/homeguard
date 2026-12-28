@@ -10,6 +10,8 @@ import {
 
 import {
   addChannel,
+  type AddrInfoState,
+  type AddrInfoStatus,
   type BehaviourSettings,
   type CacheEntry,
   type CacheSearch,
@@ -21,20 +23,28 @@ import {
   type Dns,
   type DnsSettings,
   errorMessage,
+  getAddrInfo,
   getBehaviour,
   getChannels,
   getDns,
   getModel,
   type ModelStatus,
+  removeAddrInfoKey,
   removeCacheEntry,
   removeCacheMatches,
   searchCache,
+  setAddrInfoKey,
   setBehaviour,
   setChannelEnabled,
   setDns,
   testChannel,
 } from "./api";
-import { counted, formatInteger, formatRelative } from "./format";
+import {
+  counted,
+  formatDateTime,
+  formatInteger,
+  formatRelative,
+} from "./format";
 import { navigate } from "./router";
 import {
   type Action,
@@ -142,6 +152,12 @@ export function Settings() {
           lead="A language model rates signals and writes explanations. It is set up through the environment."
         >
           <Model />
+        </Section>
+        <Section
+          title="Address details"
+          lead="Who an answer address belongs to and what is known about its network. The answer addresses of an incident you open and the addresses you click in the query log go to gateway.ipverse.net, no others. The free plan has 1,000 lookups a month; the key comes from console.ipverse.net."
+        >
+          <AddressDetails />
         </Section>
       </TabPanel>
       <TabPanel open={tab === "dns"}>
@@ -1143,6 +1159,137 @@ function ModelRow({
   );
 }
 
+const addrInfoStatus: Record<
+  AddrInfoStatus,
+  {
+    variant: "ok" | "warn" | "muted";
+    label: string;
+    text: (state: AddrInfoState) => string;
+  }
+> = {
+  off: {
+    variant: "muted",
+    label: "Not set up",
+    text: () => "No key is set, so addresses are shown without details.",
+  },
+  ready: {
+    variant: "ok",
+    label: "Ready",
+    text: () => "Addresses are looked up.",
+  },
+  key_refused: {
+    variant: "warn",
+    label: "Key refused",
+    text: () =>
+      "The gateway refused the key. Nothing is looked up until it is changed.",
+  },
+  quota: {
+    variant: "warn",
+    label: "Lookups used up",
+    text: ({ quotaResetAt }) =>
+      quotaResetAt
+        ? `This month's lookups are used up. New ones from ${formatDateTime(quotaResetAt)}.`
+        : "This month's lookups are used up.",
+  },
+  failing: {
+    variant: "warn",
+    label: "Not answering",
+    text: ({ lastError }) =>
+      lastError
+        ? `The last lookup failed: ${lastError}`
+        : "The last lookup failed.",
+  },
+};
+
+function AddressDetails() {
+  const { data, error, reload } = usePoll(getAddrInfo, pollEvery);
+  const action = useAction();
+  const [key, setKey] = useState("");
+  /** What went through last. */
+  const [done, setDone] = useState("");
+  // A new Remove for a new key: the last one is done with its own.
+  const [saves, setSaves] = useState(0);
+
+  async function submit(event: FormEvent) {
+    event.preventDefault();
+    setDone("");
+    const sent = key.trim();
+    if (!sent) return action.fail("Enter a key.");
+    if (!(await action.run(() => setAddrInfoKey(sent)))) return;
+    // What was typed meanwhile is not saved yet.
+    setKey((now) => (now === key ? "" : now));
+    setSaves((n) => n + 1);
+    setDone("Key saved.");
+    reload();
+  }
+
+  async function remove() {
+    setDone("");
+    const removed = await action.run(removeAddrInfoKey);
+    if (removed) {
+      setDone("Key removed.");
+      reload();
+    }
+    return removed;
+  }
+
+  const problem = error && <ErrorBox>{errorMessage(error)}</ErrorBox>;
+  if (!data) return problem || <p className="text-muted">Loading …</p>;
+  const { variant, label, text } = addrInfoStatus[data.status];
+  return (
+    <div className="grid gap-4">
+      {problem}
+      <Panel>
+        <ul className="rows">
+          <li>
+            <p className="name min-w-0 flex-[1_1_220px]">{text(data)}</p>
+            <Pill variant={variant} dot={variant !== "muted"}>
+              {label}
+            </Pill>
+          </li>
+          <li>
+            <form
+              noValidate
+              className="form grow"
+              onSubmit={(event) => void submit(event)}
+            >
+              <PasswordField
+                label={data.keySet ? "New API key" : "API key"}
+                autoComplete="off"
+                value={key}
+                onChange={(typed) => {
+                  setDone("");
+                  setKey(typed);
+                }}
+              />
+              <Button type="submit" variant="primary" disabled={action.busy}>
+                Save
+              </Button>
+              {data.keySet && (
+                <Remove
+                  key={saves}
+                  name="API key"
+                  label="Remove key"
+                  question="Remove the key?"
+                  busy={action.busy}
+                  onRemove={remove}
+                />
+              )}
+            </form>
+            <Problem of={action} />
+            <span
+              role="status"
+              className="basis-full text-[13px] text-muted empty:hidden"
+            >
+              {done}
+            </span>
+          </li>
+        </ul>
+      </Panel>
+    </div>
+  );
+}
+
 function ChangePassword() {
   const action = useAction();
   const [current, setCurrent] = useState("");
@@ -1210,7 +1357,7 @@ function PasswordField({
   onChange,
 }: {
   label: string;
-  autoComplete: "current-password" | "new-password";
+  autoComplete: "current-password" | "new-password" | "off";
   value: string;
   onChange: (value: string) => void;
 }) {

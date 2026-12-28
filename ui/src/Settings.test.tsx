@@ -8,6 +8,7 @@ import {
 } from "@testing-library/react";
 
 import type {
+  AddrInfoState,
   BehaviourSettings,
   CacheEntry,
   Channel,
@@ -50,6 +51,12 @@ function stubBackend(channels: Channel[]) {
       callsToday: 12,
       dailyCalls: 2_000,
     } as ModelState,
+    addrInfo: {
+      keySet: false,
+      status: "off",
+      lastError: "",
+      quotaResetAt: null,
+    } as AddrInfoState,
     dns: {
       rateLimit: 20,
       rateLimitExempt: ["192.168.1.7"],
@@ -149,6 +156,22 @@ function stubBackend(channels: Channel[]) {
           return Response.json(dns());
         case "POST dns/cache/clear":
           backend.cache = [];
+          return none();
+        case "GET addrinfo":
+          return Response.json(backend.addrInfo);
+        case "PUT addrinfo":
+          backend.addrInfo = {
+            ...backend.addrInfo,
+            keySet: true,
+            status: "ready",
+          };
+          return none();
+        case "DELETE addrinfo":
+          backend.addrInfo = {
+            ...backend.addrInfo,
+            keySet: false,
+            status: "off",
+          };
           return none();
         case "GET model":
           return Response.json(backend.model);
@@ -460,6 +483,95 @@ test("without only the text model says what is lost", async () => {
   expect(model.queryByText(noModel)).not.toBeInTheDocument();
 });
 
+const addressSection = async () => {
+  await screen.findByLabelText(/API key$/);
+  return within(screen.getByRole("region", { name: "Address details" }));
+};
+
+test("saves the key for address details, never shows it, removes it", async () => {
+  const backend = stubBackend([]);
+  const { container } = renderTab("detection");
+  const section = await addressSection();
+  const click = (name: string) =>
+    fireEvent.click(section.getByRole("button", { name }));
+  expect(section.getByText(/go to gateway\.ipverse\.net/)).toHaveTextContent(
+    "The answer addresses of an incident you open and the addresses you click in the query log",
+  );
+  expect(section.getByText("Not set up")).toHaveClass("muted");
+  expect(
+    section.queryByRole("button", { name: "Remove key" }),
+  ).not.toBeInTheDocument();
+  expect(section.getByLabelText("API key")).toHaveAttribute("type", "password");
+
+  click("Save");
+  expect(section.getByRole("alert")).toHaveTextContent("Enter a key.");
+  expect(backend.sent("PUT addrinfo")).toEqual([]);
+
+  type("API key", " lens-secret ");
+  backend.failing.add("PUT addrinfo");
+  click("Save");
+  await waitFor(() =>
+    expect(section.getByRole("alert")).toHaveTextContent("PUT addrinfo failed"),
+  );
+  expect(section.getByLabelText("API key")).toHaveValue(" lens-secret ");
+  backend.failing.clear();
+  click("Save");
+  expect(await section.findByText("Key saved.")).toBeInTheDocument();
+  expect(await section.findByText("Ready")).toHaveClass("ok");
+  expect(backend.sent("PUT addrinfo")[1]).toEqual({ key: "lens-secret" });
+  expect(section.getByLabelText("New API key")).toHaveValue("");
+  expect(container.innerHTML).not.toContain("lens-secret");
+
+  click("Remove key");
+  expect(section.getByText("Remove the key?")).toBeInTheDocument();
+  expect(backend.sent("DELETE addrinfo")).toEqual([]);
+  click("Yes");
+  expect(await section.findByText("Key removed.")).toBeInTheDocument();
+  expect(await section.findByText("Not set up")).toBeInTheDocument();
+  expect(backend.sent("DELETE addrinfo")).toHaveLength(1);
+  expect(
+    section.queryByRole("button", { name: "Remove key" }),
+  ).not.toBeInTheDocument();
+});
+
+test.each<[Partial<AddrInfoState>, string, string, string]>([
+  [
+    { keySet: false, status: "off" },
+    "Not set up",
+    "muted",
+    "No key is set, so addresses are shown without details.",
+  ],
+  [{ status: "ready" }, "Ready", "ok", "Addresses are looked up."],
+  [
+    { status: "key_refused" },
+    "Key refused",
+    "warn",
+    "The gateway refused the key. Nothing is looked up until it is changed.",
+  ],
+  [
+    {
+      status: "quota",
+      quotaResetAt: new Date(2031, 0, 1, 0, 0).toISOString(),
+    },
+    "Lookups used up",
+    "warn",
+    "This month's lookups are used up. New ones from 1 Jan 2031 00:00.",
+  ],
+  [
+    { status: "failing", lastError: "status 503" },
+    "Not answering",
+    "warn",
+    "The last lookup failed: status 503",
+  ],
+])("address details: %o", async (state, label, variant, text) => {
+  const backend = stubBackend([]);
+  backend.addrInfo = { ...backend.addrInfo, keySet: true, ...state };
+  renderTab("detection");
+  const section = await addressSection();
+  expect(section.getByText(label)).toHaveClass("pill", variant);
+  expect(section.getByText(text)).toBeInTheDocument();
+});
+
 test("says why the behaviour settings did not load", async () => {
   const backend = stubBackend([]);
   backend.failing.add("GET behaviour");
@@ -645,11 +757,13 @@ test("the open tab is in the address, back and forward switch it", async () => {
   );
   expect(sections()).toEqual(["Password", "Retention"]);
   press("Detection");
-  expect(sections()).toEqual(["Behaviour", "Model"]);
+  expect(sections()).toEqual(["Behaviour", "Model", "Address details"]);
   act(() => window.history.back());
   await waitFor(() => expect(sections()).toEqual(["Password", "Retention"]));
   act(() => window.history.forward());
-  await waitFor(() => expect(sections()).toEqual(["Behaviour", "Model"]));
+  await waitFor(() =>
+    expect(sections()).toEqual(["Behaviour", "Model", "Address details"]),
+  );
 });
 
 const entry = (

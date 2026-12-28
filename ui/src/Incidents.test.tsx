@@ -6,7 +6,13 @@ import {
   within,
 } from "@testing-library/react";
 
-import type { Incident, IncidentDetail } from "./api";
+import type {
+  AddressInfo,
+  AddrInfoState,
+  Incident,
+  IncidentDetail,
+  IncidentLookup,
+} from "./api";
 import { Incidents } from "./Incidents";
 import { useSignalsChanged } from "./ui";
 
@@ -29,6 +35,37 @@ const incident = (change: Partial<Incident> = {}): Incident => ({
   ...change,
 });
 
+const addressInfo = (address: string): AddressInfo => ({
+  address,
+  checkedAt: new Date().toISOString(),
+  routed: true,
+  asn: 64500,
+  organization: `Owner of ${address}`,
+  asCountry: "CH",
+  category: "",
+  networkRole: "",
+  prefix: "",
+  prefixCountry: "",
+  ipClass: "",
+  hostname: "",
+  threat: "clean",
+  feedCount: 0,
+  reputation: "",
+  flaggedPercent: 0,
+});
+
+const lookup = (answerIp: string, answerPublic = true): IncidentLookup => ({
+  ts: new Date(2026, 11, 27, 21, 52, 7).toISOString(),
+  name: "update-node7.invalid",
+  qtype: "A",
+  result: "allowed",
+  cached: false,
+  answerIp,
+  note: "",
+  answerInfo: null,
+  answerPublic,
+});
+
 /** Keeps incidents and changes them as the real one would. */
 function stubBackend(incidents: Incident[]) {
   const backend = {
@@ -38,6 +75,9 @@ function stubBackend(incidents: Incident[]) {
     signals: [] as IncidentDetail["signals"],
     explanation: null as IncidentDetail["explanation"],
     failing: false,
+    keySet: false,
+    /** The addresses of each call to look some up. */
+    lookedUp: [] as string[][],
     /** Those the answer leaves out. */
     cutOff: 0,
     calls: [] as string[],
@@ -72,6 +112,23 @@ function stubBackend(incidents: Incident[]) {
             signals,
             explanation: backend.explanation,
           });
+        case "GET addrinfo":
+          return Response.json({
+            keySet: backend.keySet,
+            status: backend.keySet ? "ready" : "off",
+            lastError: "",
+            quotaResetAt: null,
+          } satisfies AddrInfoState);
+        case "POST addrinfo/lookup": {
+          const { addresses } = JSON.parse(init.body as string) as {
+            addresses: string[];
+          };
+          backend.lookedUp.push(addresses);
+          return Response.json({
+            details: addresses.map(addressInfo),
+            status: "ready",
+          });
+        }
         case "POST signals/1/normal":
           backend.signals = signals.map((s) =>
             s.id === 1 ? { ...s, state: "normal" } : s,
@@ -159,6 +216,8 @@ test("?id= opens the detail, of a resolved incident too", async () => {
       cached: false,
       answerIp: "::",
       note: "",
+      answerInfo: null,
+      answerPublic: false,
     },
     {
       ts: new Date(2026, 11, 27, 21, 40, 1).toISOString(),
@@ -168,6 +227,8 @@ test("?id= opens the detail, of a resolved incident too", async () => {
       cached: false,
       answerIp: "192.0.2.7",
       note: "paused",
+      answerInfo: null,
+      answerPublic: false,
     },
   ];
   backend.deliveries = [
@@ -205,6 +266,94 @@ test("?id= opens the detail, of a resolved incident too", async () => {
 
   await press("Details");
   expect(screen.queryByText("AAAA")).not.toBeInTheDocument();
+});
+
+test("an opened incident looks its public addresses up, once and in batches", async () => {
+  const backend = stubBackend([incident()]);
+  backend.keySet = true;
+  const addresses = Array.from({ length: 30 }, (_, i) => `198.18.0.${i + 1}`);
+  backend.lookups = [
+    ...addresses.map((address) => lookup(address)),
+    lookup(addresses[0]!),
+    lookup("192.168.1.7", false),
+  ];
+  render(<Incidents />);
+  await press("Details");
+  expect(
+    await screen.findByText("AS64500 Owner of 198.18.0.30, CH"),
+  ).toBeInTheDocument();
+  // Twice in the table, asked for once.
+  expect(
+    await screen.findAllByText("AS64500 Owner of 198.18.0.1, CH"),
+  ).toHaveLength(2);
+  expect(backend.lookedUp).toEqual([
+    addresses.slice(0, 25),
+    addresses.slice(25),
+  ]);
+
+  // The detail is loaded again, now with one more address.
+  backend.lookups = [lookup("198.18.0.99"), ...backend.lookups];
+  await press("Mute device (24 h)");
+  expect(
+    await screen.findByRole("button", { name: "198.18.0.99" }),
+  ).toBeInTheDocument();
+  expect(
+    screen.getByText("AS64500 Owner of 198.18.0.30, CH"),
+  ).toBeInTheDocument();
+  expect(backend.lookedUp).toHaveLength(2);
+});
+
+test("an unfolded answer stays with its lookup when new ones come", async () => {
+  const backend = stubBackend([incident()]);
+  backend.keySet = true;
+  backend.lookups = [lookup("198.18.0.1")];
+  render(<Incidents />);
+  await press("Details");
+  await screen.findByText("AS64500 Owner of 198.18.0.1, CH");
+  await press("198.18.0.1");
+  backend.lookups = [
+    { ...lookup("198.18.0.2"), answerInfo: addressInfo("198.18.0.2") },
+    ...backend.lookups,
+  ];
+  await press("Mute device (24 h)");
+  expect(
+    await screen.findByRole("button", { name: "198.18.0.2" }),
+  ).toHaveAttribute("aria-expanded", "false");
+  expect(screen.getByRole("button", { name: "198.18.0.1" })).toHaveAttribute(
+    "aria-expanded",
+    "true",
+  );
+});
+
+test("a failed lookup leaves the incident as it is", async () => {
+  const backend = stubBackend([incident()]);
+  backend.keySet = true;
+  backend.failing = true;
+  backend.lookups = [lookup("198.18.0.1")];
+  render(<Incidents />);
+  await press("Details");
+  await waitFor(() =>
+    expect(backend.calls).toContain(
+      'POST addrinfo/lookup {"addresses":["198.18.0.1"]}',
+    ),
+  );
+  const button = await screen.findByRole("button", { name: "198.18.0.1" });
+  await waitFor(() => expect(button).toBeEnabled());
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+});
+
+test("without a key an opened incident looks nothing up", async () => {
+  const backend = stubBackend([incident()]);
+  backend.lookups = [lookup("198.18.0.1")];
+  render(<Incidents />);
+  await press("Details");
+  await screen.findByText("198.18.0.1");
+  expect(backend.calls).toContain("GET addrinfo");
+  // Loaded once more, after the answer that there is no key.
+  await press("Mute device (24 h)");
+  await screen.findByRole("button", { name: "Unmute device" });
+  expect(screen.getByText("198.18.0.1").closest("button")).toBeNull();
+  expect(backend.lookedUp).toEqual([]);
 });
 
 test("counts those that are cut off and says so", async () => {
