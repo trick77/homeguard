@@ -95,7 +95,9 @@ type ListState struct {
 	Rules     int
 	Skipped   int
 	UpdatedAt time.Time // of the copy in use; zero while there is none, and always for a pasted list
-	Error     string    // of the last download, "" after a good one; of the content for a pasted list
+	// PublishedAt is when the maintainer made the copy in use, zero when the list does not say and for a pasted one.
+	PublishedAt time.Time
+	Error       string // of the last download, "" after a good one; of the content for a pasted list
 }
 
 // list lives as long as its key stays configured, a pasted one only as long as its content. key and sum never change,
@@ -140,9 +142,9 @@ func (f *Filter) SetRules(allow, block []string) {
 }
 
 // SetLists replaces the lists. One whose URL was configured before keeps its rules and state. A new one starts with
-// the last good copy from Dir, so a restart without a connection still blocks, and Run downloads it next. A pasted one
-// is recognized by its ID and parsed here when it is new or its content changed. A list given twice counts once, with
-// its first spec.
+// the last good copy from Dir, so a restart without a connection still blocks. Run downloads it once that copy is
+// Refresh old, at once without one: a restart alone asks no list's server. A pasted one is recognized by its ID and
+// parsed here when it is new or its content changed. A list given twice counts once, with its first spec.
 func (f *Filter) SetLists(specs []ListSpec) {
 	f.setMu.Lock()
 	defer f.setMu.Unlock()
@@ -234,6 +236,11 @@ func (f *Filter) newList(rawURL string) *list {
 	if err == nil {
 		l.set = set
 		l.state.Rules, l.state.Skipped, l.state.UpdatedAt = set.Rules(), set.Skipped(), at
+		l.state.PublishedAt = set.Published()
+		// One from the future says nothing about its age: the clock was wrong then or is now.
+		if set.Rules() > 0 && !at.After(time.Now()) {
+			l.due = at.Add(f.opt.Refresh)
+		}
 	} else if !errors.Is(err, os.ErrNotExist) {
 		f.opt.Log.Warn("stored blocklist unreadable", "url", l.state.URL, logging.Err(err))
 	}
@@ -343,8 +350,8 @@ func (f *Filter) Lists() []ListState {
 	return out
 }
 
-// Run downloads every list with a URL now and then once per Refresh, a failed one alone sooner and a new one at once,
-// until ctx ends.
+// Run downloads every list with a URL once per Refresh, counted from its stored copy, a failed one alone sooner and one
+// without a copy at once, until ctx ends.
 func (f *Filter) Run(ctx context.Context) {
 	for ctx.Err() == nil {
 		// Asked anew after every download: the lists may have changed meanwhile.
@@ -411,7 +418,7 @@ func (f *Filter) update(ctx context.Context, l *list) time.Duration {
 	} else {
 		l.set = set
 		l.state.Rules, l.state.Skipped = set.Rules(), set.Skipped()
-		l.state.UpdatedAt, l.state.Error = time.Now(), ""
+		l.state.UpdatedAt, l.state.PublishedAt, l.state.Error = time.Now(), set.Published(), ""
 	}
 	st := l.state
 	f.mu.Unlock()

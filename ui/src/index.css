@@ -233,13 +233,15 @@ body {
     box-shadow: inset 0 -1px 0 var(--color-accent-strong);
   }
   /* Text only, its padding and border taken back: the word ends on the edge. */
-  .topbar > .btn {
-    border-color: transparent;
+  .topbar > :last-child {
     margin-right: -9px;
     margin-left: auto;
   }
-  /* The menu takes a line of its own under the wordmark and sign-out. */
-  @media (max-width: 860px) {
+  .topbar .btn {
+    border-color: transparent;
+  }
+  /* The menu takes a line of its own under the wordmark and the buttons. */
+  @media (max-width: 1040px) {
     .topbar nav {
       order: 1;
       flex: 1 0 100%;
@@ -280,7 +282,8 @@ body {
     flex-wrap: wrap;
     align-items: center;
     gap: 6px 16px;
-    padding: 8px 24px;
+    /* On the edges of .page, like the bar above. */
+    padding: 8px max(24px, calc((100% - 1440px) / 2 + 24px));
     border-bottom: 1px solid
       color-mix(in srgb, var(--color-ochre) 35%, transparent);
     background: var(--color-ochre-wash);

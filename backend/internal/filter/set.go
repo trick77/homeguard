@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/netip"
 	"strings"
+	"time"
 	"unicode"
 )
 
@@ -39,6 +40,7 @@ type Set struct {
 	block, allow                   rules
 	importantBlock, importantAllow rules
 	skipped                        int
+	published                      time.Time
 }
 
 func newSet() *Set {
@@ -62,6 +64,10 @@ func (s *Set) Rules() int {
 // Skipped is the number of lines that are no DNS rule: cosmetic filters, regular expressions, unknown modifiers.
 func (s *Set) Skipped() int { return s.skipped }
 
+// Published is when the list's maintainer made this version, as the comments ahead of its first rule say; zero when they
+// do not.
+func (s *Set) Published() time.Time { return s.published }
+
 // Parse reads a blocklist. Three formats, mixed freely: hosts lines ("0.0.0.0 a.example"), plain domains, and
 // "||a.example^" rules with "@@" exceptions and "$important". The first two match the name alone, "||a.example^" and
 // "*.a.example" also everything below it, "||*.a.example^" only that. A line that needs more than a domain name to
@@ -79,6 +85,10 @@ func Parse(r io.Reader) (*Set, error) {
 func (s *Set) add(line string) {
 	line = strings.TrimSpace(strings.TrimPrefix(line, "\ufeff"))
 	if line == "" || strings.ContainsRune("#![", rune(line[0])) {
+		// Below the first rule a merged list quotes the dates of its sources.
+		if s.published.IsZero() && s.Rules() == 0 {
+			s.published = published(line)
+		}
 		return
 	}
 	if rule, ok := strings.CutPrefix(line, "@@"); ok {

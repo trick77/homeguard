@@ -23,14 +23,16 @@ type listBody struct {
 	Enabled     bool         `json:"enabled"`
 	Recommended bool         `json:"recommended"`
 	Rules       int          `json:"rules"`
-	UpdatedAt   *time.Time   `json:"updatedAt"` // null: never loaded
+	UpdatedAt   *time.Time   `json:"updatedAt"`   // null: never loaded
+	PublishedAt *time.Time   `json:"publishedAt"` // null: not in use, or the list does not say
 	Error       string       `json:"error"`
 }
 
 func newListBody(l lists.List) listBody {
 	b := listBody{
 		ID: l.ID, Name: l.Name, Description: l.Description, URL: l.URL, Pasted: l.Pasted, Class: l.Class,
-		Enabled: l.Enabled, Recommended: l.Recommended, Rules: l.Rules, UpdatedAt: optional(l.UpdatedAt), Error: l.Error,
+		Enabled: l.Enabled, Recommended: l.Recommended, Rules: l.Rules, UpdatedAt: optional(l.UpdatedAt),
+		PublishedAt: optional(l.PublishedAt), Error: l.Error,
 	}
 	if l.CatalogID != "" {
 		b.CatalogID = &l.CatalogID

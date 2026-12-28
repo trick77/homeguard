@@ -284,14 +284,27 @@ function ListRow({
         )}
       </div>
       {/* On a narrow page a line of its own, under the name. */}
-      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 pl-[50px] text-[13px] text-muted max-sm:basis-full sm:pl-0">
+      <div className="flex flex-wrap items-start gap-x-4 gap-y-1 pl-[50px] text-[13px] text-muted max-sm:basis-full sm:pl-0">
         <span className="tabular-nums sm:text-right">
           {count(list.rules, "rule")}
         </span>
-        <span className="sm:w-44 sm:text-right">
-          {list.updatedAt
-            ? `${list.pasted ? "Changed" : "Updated"} ${formatRelative(list.updatedAt)}`
-            : !list.pasted && "Not loaded yet"}
+        <span className="sm:w-52 sm:text-right">
+          {list.publishedAt && (
+            <span
+              className="block text-ink-dim"
+              title={formatDateTime(list.publishedAt)}
+            >
+              Source updated {formatRelative(list.publishedAt)}
+            </span>
+          )}
+          {list.updatedAt ? (
+            <span className="block" title={formatDateTime(list.updatedAt)}>
+              {list.pasted ? "Changed" : "Downloaded"}{" "}
+              {formatRelative(list.updatedAt)}
+            </span>
+          ) : (
+            !list.pasted && "Not loaded yet"
+          )}
         </span>
       </div>
       {editing === "name" && <RenameList list={list} onDone={edited} />}

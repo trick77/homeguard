@@ -326,7 +326,10 @@ export interface BlockList {
   enabled: boolean;
   recommended: boolean;
   rules: number;
+  /** The download. */
   updatedAt: string | null;
+  /** Its maintainer's version; null: not in use, or the list does not say. */
+  publishedAt: string | null;
   error: string;
 }
 
