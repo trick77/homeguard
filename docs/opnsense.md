@@ -26,6 +26,12 @@ The path of a query is fixed:
 3. Fill in `/usr/local/etc/homeguard/homeguard.env`, every line is explained there. `BACKEND_UPSTREAMS` is required.
    `BACKEND_LOCAL_UPSTREAM` is set to Unbound on port 53530, `BACKEND_LOCAL_DOMAINS` is the router's own domain. The
    secret key is generated, leave it alone.
+
+   A home with public IPv6 must put its prefix into `BACKEND_CLIENTS`, for example `2001:db8:1::/56`: once homeguard is
+   enabled, OPNsense announces the router as IPv6 resolver, and homeguard answers REFUSED to sources outside the
+   loopback, private and link-local ranges. When the provider changes the prefix, update it there and run
+   `service homeguard restart`.
+
 4. Enable and start it:
 
    ```sh
@@ -45,8 +51,8 @@ While homeguard is down the router itself has no DNS.
 fetch https://github.com/trick77/homeguard/releases/latest/download/homeguard-freebsd-amd64.pkg && pkg add -f ./homeguard-freebsd-amd64.pkg
 ```
 
-The env file and `/var/db/homeguard` stay, the service restarts. Check it with `service homeguard status`; not running:
-`service homeguard start`. The same for `configd`.
+The env file and `/var/db/homeguard` stay, an enabled service restarts. `configd` is restarted on the first install
+only. If homeguard or `configd` is not running at the end, a warning names it and the command that starts it.
 
 ## Remove
 
@@ -61,6 +67,10 @@ Then move Unbound back to port 53, or the network has no DNS.
 
 - Ports 53 and 8080 listen on every interface. Towards the outside OPNsense's default, block inbound on WAN, protects
   them. Whoever opens WAN rules must keep both ports out.
+- Known limit, test it on the box: DNS listens on one wildcard socket. On FreeBSD a UDP answer may leave with the
+  address of the outgoing interface instead of the one that was asked, the source cannot be pinned there as on Linux.
+  Clients must ask the router's address in their own network. Asking another interface's address, a CARP or alias
+  address, or a port forward of 53 to 127.0.0.1 can time out over UDP.
 - It runs as root: FreeBSD lets only root bind port 53.
 - System > Diagnostics > Services lists it: start, stop, restart. Start works once it is enabled (step 4).
 - Logs go to syslog, tag `homeguard`: System > Log Files > General. A wrong value in the env file shows there, the

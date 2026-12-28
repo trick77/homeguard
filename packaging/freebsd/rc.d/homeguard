@@ -37,7 +37,8 @@ start_precmd=homeguard_prestart
 homeguard_prestart()
 {
 	if [ ! -r "$homeguard_env_file" ]; then
-		warn "$homeguard_env_file is missing: copy /usr/local/etc/homeguard/homeguard.env.sample and fill it in"
+		warn "$homeguard_env_file is missing: install -m 0600 /usr/local/etc/homeguard/homeguard.env.sample $homeguard_env_file"
+		warn "then fill it in, BACKEND_SECRET_KEY too: openssl rand -hex 32"
 		return 1
 	fi
 }
