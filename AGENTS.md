@@ -41,3 +41,5 @@ Filtering DNS proxy for a home network. Go backend (`backend/`), React UI (`ui/`
 - Rate limit per address, not per subnet: a home shares one /24. Burst = 3x the rate: a page with 30 hosts asks 60 questions at once.
 - A rewrite answers every type of its name, the others empty: a browser would fetch the real address through the HTTPS record. Beats every list, like an own allow domain. A name target is resolved in one step without rewrites: no loops.
 - Stale answers (optimistic cache) still pass the filter and the CNAME check: a name blocked meanwhile never comes from the cache.
+- On OPNsense it runs as root: FreeBSD lets only root bind below 1024 (owner's decision, as is usual there); the container stays unprivileged.
+- FreeBSD never ran in CI: no runner action above the star bar. The package is checked on the box, `docs/opnsense.md`.

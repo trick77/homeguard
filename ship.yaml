@@ -6,3 +6,19 @@ ui:
 images:
   - { containerfile: backend/Containerfile }
 visibility: public
+# The package for OPNsense, see docs/opnsense.md.
+assets:
+  - kind: freebsd-pkg
+    name: homeguard
+    comment: Filtering DNS proxy for a home network
+    main: ./cmd/homeguard
+    bin: /usr/local/sbin/homeguard
+    files:
+      - { src: packaging/freebsd/rc.d/homeguard, dst: /usr/local/etc/rc.d/homeguard, mode: "0755" }
+      - { src: packaging/freebsd/homeguard.env.sample, dst: /usr/local/etc/homeguard/homeguard.env.sample, mode: "0644" }
+      - { src: packaging/freebsd/opnsense/homeguard.inc, dst: /usr/local/etc/inc/plugins.inc.d/homeguard.inc, mode: "0644" }
+      - { src: packaging/freebsd/opnsense/actions_homeguard.conf, dst: /usr/local/opnsense/service/conf/actions.d/actions_homeguard.conf, mode: "0644" }
+    scripts:
+      post-install: packaging/freebsd/post-install.sh
+      pre-deinstall: packaging/freebsd/pre-deinstall.sh
+    message: packaging/freebsd/pkg-message
