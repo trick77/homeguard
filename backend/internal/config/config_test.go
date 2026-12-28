@@ -1,6 +1,7 @@
 package config
 
 import (
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -39,7 +40,7 @@ func TestLoad_defaults(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.Addr != DefaultAddr || c.DNSAddr != ":5353" || c.Refresh != 24*time.Hour || c.CacheSize != 10_000 {
+	if c.Addr != DefaultAddr || !slices.Equal(c.DNSAddrs, []string{":5353"}) || c.Refresh != 24*time.Hour || c.CacheSize != 10_000 {
 		t.Errorf("defaults = %+v", c)
 	}
 	if len(c.Upstreams) != 2 || c.Upstreams[0].String() != "192.0.2.1:53" {
@@ -48,6 +49,29 @@ func TestLoad_defaults(t *testing.T) {
 	if c.LLMModel != "glm-5.3-flash" || c.LLMTextModel != "glm-5.3-flash" || c.LLMDailyCalls != 200 ||
 		c.LLMDailyTokens != 400_000 {
 		t.Errorf("model = %+v", c)
+	}
+}
+
+func TestLoad_dnsAddrs(t *testing.T) {
+	for v, want := range map[string][]string{
+		":53":          {":53"},
+		"192.0.2.1:53": {"192.0.2.1:53"},
+		"192.0.2.1:53, [2001:db8::1]:53,[fe80::1%em0]:53": {"192.0.2.1:53", "[2001:db8::1]:53", "[fe80::1%em0]:53"},
+	} {
+		c, err := load(map[string]string{"BACKEND_UPSTREAMS": "192.0.2.1", "BACKEND_DNS_ADDR": v})
+		if err != nil || !slices.Equal(c.DNSAddrs, want) {
+			t.Errorf("%q = %q, %v", v, c.DNSAddrs, err)
+		}
+	}
+	for _, v := range []string{
+		",", "192.0.2.1", "2001:db8::1:53", "router.example:53", ":dns", ":53,:53", ":53,[::]:53",
+		":53,127.0.0.1:53", "192.0.2.1:53,0.0.0.0:53", "0.0.0.0:53,[::]:53",
+		"[2001:db8::1]:53,[2001:db8:0::1]:53",
+	} {
+		_, err := load(map[string]string{"BACKEND_UPSTREAMS": "192.0.2.1", "BACKEND_DNS_ADDR": v})
+		if err == nil || !strings.Contains(err.Error(), "BACKEND_DNS_ADDR") {
+			t.Errorf("%q: %v", v, err)
+		}
 	}
 }
 

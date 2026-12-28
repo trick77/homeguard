@@ -171,12 +171,54 @@ func (s *Server) countFailure() {
 	s.lastFailed = now
 }
 
-// Run serves pc and l until ctx ends (nil) or one of them fails. It can be called once.
-func (s *Server) Run(ctx context.Context, pc net.PacketConn, l net.Listener) error {
+// Sockets are what a Server answers on.
+type Sockets struct {
+	UDP []net.PacketConn
+	TCP []net.Listener
+}
+
+// Listen opens UDP and TCP on every address, or nothing. One socket per address, not one for all: FreeBSD sends a UDP
+// answer from a shared one with an address of its own choice, and a client drops what the address it asked did not send.
+func Listen(ctx context.Context, addrs []string) (Sockets, error) {
+	var (
+		lc net.ListenConfig
+		sk Sockets
+	)
+	for _, addr := range addrs {
+		pc, err := lc.ListenPacket(ctx, "udp", addr)
+		if err != nil {
+			sk.close()
+			return Sockets{}, err
+		}
+		sk.UDP = append(sk.UDP, pc)
+		l, err := lc.Listen(ctx, "tcp", addr)
+		if err != nil {
+			sk.close()
+			return Sockets{}, err
+		}
+		sk.TCP = append(sk.TCP, l)
+	}
+	return sk, nil
+}
+
+func (sk Sockets) close() {
+	for _, pc := range sk.UDP {
+		_ = pc.Close()
+	}
+	for _, l := range sk.TCP {
+		_ = l.Close()
+	}
+}
+
+// Run serves sk until ctx ends (nil) or one of its sockets fails, and closes all of them. It can be called once.
+func (s *Server) Run(ctx context.Context, sk Sockets) error {
 	defer s.background.stop()
-	servers := []*dns.Server{
-		{PacketConn: pc, Handler: s, UDPSize: dns.DefaultMsgSize},
-		{Listener: l, Handler: s},
+	servers := make([]*dns.Server, 0, len(sk.UDP)+len(sk.TCP))
+	for _, pc := range sk.UDP {
+		servers = append(servers, &dns.Server{PacketConn: pc, Handler: s, UDPSize: dns.DefaultMsgSize})
+	}
+	for _, l := range sk.TCP {
+		servers = append(servers, &dns.Server{Listener: l, Handler: s})
 	}
 	errc := make(chan error, len(servers))
 	for _, srv := range servers {
@@ -188,8 +230,7 @@ func (s *Server) Run(ctx context.Context, pc net.PacketConn, l net.Listener) err
 	case err = <-errc:
 	}
 	// Closing the sockets works in every state; dns.Server's own Shutdown refuses one that has not started yet.
-	_ = pc.Close()
-	_ = l.Close()
+	sk.close()
 	return err
 }
 

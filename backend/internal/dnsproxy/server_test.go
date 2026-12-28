@@ -2,10 +2,12 @@ package dnsproxy
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net"
 	"net/netip"
+	"strings"
 	"sync"
 	"testing"
 	"testing/synctest"
@@ -539,7 +541,7 @@ func TestRun_truncatesUDPAndAnswersInFullOverTCP(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	done := make(chan error, 1)
-	go func() { done <- s.Run(ctx, pc, l) }()
+	go func() { done <- s.Run(ctx, Sockets{UDP: []net.PacketConn{pc}, TCP: []net.Listener{l}}) }()
 
 	exchange := func(network, addr string) *dns.Msg {
 		c := &dns.Client{Net: network, Timeout: waittest.HangGuard}
@@ -572,7 +574,78 @@ func TestRun_reportsADeadSocket(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = l.Close()
-	if err := newTestServer(records(t), nil).Run(t.Context(), pc, l); err == nil {
+	sk := Sockets{UDP: []net.PacketConn{pc}, TCP: []net.Listener{l}}
+	if err := newTestServer(records(t), nil).Run(t.Context(), sk); err == nil {
 		t.Error("no error")
 	}
+}
+
+func TestRun_answersOnEveryAddress(t *testing.T) {
+	sk, err := Listen(t.Context(), []string{"127.0.0.1:0", "127.0.0.1:0"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := newTestServer(records(t, "a.example. 60 IN A 192.0.2.1"), nil)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- s.Run(ctx, sk) }()
+
+	var addrs []net.Addr
+	for i := range sk.UDP {
+		addrs = append(addrs, sk.UDP[i].LocalAddr(), sk.TCP[i].Addr())
+	}
+	if len(addrs) != 4 {
+		t.Fatalf("sockets = %v, want UDP and TCP on both", addrs)
+	}
+	for _, a := range addrs {
+		c := &dns.Client{Net: a.Network(), Timeout: waittest.HangGuard}
+		if m, _, err := c.Exchange(query("a.example."), a.String()); err != nil || len(m.Answer) != 1 {
+			t.Errorf("%s %s: %v, %v", a.Network(), a, m, err)
+		}
+	}
+	cancel()
+	if err := waittest.Recv(t, "Run to return", done); err != nil {
+		t.Errorf("Run = %v", err)
+	}
+	for i := range sk.UDP {
+		if err := sk.UDP[i].Close(); !errors.Is(err, net.ErrClosed) {
+			t.Errorf("udp socket %d left open: %v", i, err)
+		}
+		if err := sk.TCP[i].Close(); !errors.Is(err, net.ErrClosed) {
+			t.Errorf("tcp socket %d left open: %v", i, err)
+		}
+	}
+}
+
+func TestListen_leavesNothingOpen(t *testing.T) {
+	taken, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = taken.Close() }()
+	attempt := func() error {
+		free, err := net.ListenPacket("udp", "127.0.0.1:0")
+		if err != nil {
+			return err
+		}
+		addr := free.LocalAddr().String()
+		_ = free.Close()
+		_, err = Listen(t.Context(), []string{addr, taken.LocalAddr().String()})
+		if err == nil || !strings.Contains(err.Error(), taken.LocalAddr().String()) {
+			return fmt.Errorf("want an error naming the taken address, got %w", err)
+		}
+		again, err := net.ListenPacket("udp", addr)
+		if err != nil {
+			return fmt.Errorf("the first address is still held: %w", err)
+		}
+		return again.Close()
+	}
+	// Another process may grab the free port in between; a socket left open fails every time.
+	for range 10 {
+		if err = attempt(); err == nil {
+			return
+		}
+	}
+	t.Error(err)
 }

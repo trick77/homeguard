@@ -4,6 +4,7 @@ package config
 import (
 	"net/netip"
 	"net/url"
+	"strings"
 	"time"
 	"unicode/utf8"
 
@@ -18,9 +19,9 @@ const DefaultAddr = ":3080"
 
 // Config is the server's configuration.
 type Config struct {
-	Addr      string // API and UI
-	DNSAddr   string // DNS, UDP and TCP
-	DataDir   string // the database and the last good copy of every blocklist
+	Addr      string   // API and UI
+	DNSAddrs  []string // DNS, UDP and TCP on each
+	DataDir   string   // the database and the last good copy of every blocklist
 	Upstreams []dnsproxy.Upstream
 	Local     dnsproxy.Local
 	Clients   []netip.Prefix // served besides loopback and private ranges
@@ -51,7 +52,7 @@ func Load(lookup func(string) string) (Config, error) {
 	r := env.New(lookup)
 	c := Config{
 		Addr:      r.String("BACKEND_ADDR", DefaultAddr),
-		DNSAddr:   r.String("BACKEND_DNS_ADDR", ":5353"),
+		DNSAddrs:  dnsAddrs(r),
 		DataDir:   r.String("BACKEND_DATA_DIR", "./data"),
 		CacheSize: r.Int("BACKEND_CACHE_SIZE", 10_000),
 		Refresh:   r.Duration("BACKEND_BLOCKLIST_REFRESH", 24*time.Hour),
@@ -105,6 +106,41 @@ func Load(lookup func(string) string) (Config, error) {
 		r.Fail("BACKEND_BLOCKLIST_REFRESH: must be at least 1h")
 	}
 	return c, r.Err()
+}
+
+// dnsAddrs reads "192.0.2.1:53", "[2001:db8::1]:53" and ":53", every address of the host.
+func dnsAddrs(r *env.Reader) []string {
+	const name = "BACKEND_DNS_ADDR"
+	addrs := r.List(name, []string{":5353"})
+	if len(addrs) == 0 {
+		r.Fail("%s: names no address", name)
+	}
+	seen, ports := map[netip.AddrPort]bool{}, map[uint16]int{}
+	for _, s := range addrs {
+		full := s
+		if strings.HasPrefix(s, ":") {
+			full = "[::]" + s
+		}
+		ap, err := netip.ParseAddrPort(full)
+		if err != nil {
+			r.Fail("%s: %q is not an address with a port such as 192.0.2.1:53, [2001:db8::1]:53 or :53", name, s)
+			continue
+		}
+		if seen[ap] {
+			r.Fail("%s: %q is there twice", name, s)
+		}
+		seen[ap] = true
+		ports[ap.Port()]++
+	}
+	for ap := range seen {
+		// Else the second one finds the port taken, and the error reads as if another program held it. 0.0.0.0 too:
+		// Go opens one socket for IPv4 and IPv6 for it.
+		if ap.Addr().IsUnspecified() && ports[ap.Port()] > 1 {
+			r.Fail("%s: port %d of every address leaves none for another entry", name, ap.Port())
+			break
+		}
+	}
+	return addrs
 }
 
 func loadLocal(r *env.Reader) dnsproxy.Local {

@@ -95,14 +95,8 @@ func serve(log *slog.Logger) (err error) {
 		return err
 	}
 
-	var lc net.ListenConfig
-	pc, err := lc.ListenPacket(ctx, "udp", cfg.DNSAddr)
+	socks, err := dnsproxy.Listen(ctx, cfg.DNSAddrs)
 	if err != nil {
-		return err
-	}
-	l, err := lc.Listen(ctx, "tcp", cfg.DNSAddr)
-	if err != nil {
-		_ = pc.Close()
 		return err
 	}
 	dnsErr := make(chan error, 1)
@@ -112,14 +106,14 @@ func serve(log *slog.Logger) (err error) {
 	wg.Go(func() {
 		defer stopStats()
 		// A server without its DNS side is down: stop, the container runtime starts it again.
-		dnsErr <- a.proxy.Run(ctx, pc, l)
+		dnsErr <- a.proxy.Run(ctx, socks)
 		cancel()
 	})
 	for _, runner := range a.background {
 		wg.Go(func() { runner(ctx) })
 	}
 
-	log.Info("starting homeguard", "version", version.String(), "addr", cfg.Addr, "dns_addr", cfg.DNSAddr)
+	log.Info("starting homeguard", "version", version.String(), "addr", cfg.Addr, "dns_addr", cfg.DNSAddrs)
 	if err := httpx.Serve(ctx, httpx.NewServer(cfg.Addr, a.handler), shutdownTimeout); err != nil {
 		return err
 	}
