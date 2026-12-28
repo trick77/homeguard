@@ -36,6 +36,7 @@ import (
 	"github.com/trick77/homeguard/internal/oui"
 	"github.com/trick77/homeguard/internal/querylog"
 	"github.com/trick77/homeguard/internal/rdap"
+	"github.com/trick77/homeguard/internal/stats"
 	"github.com/trick77/homeguard/internal/store"
 	"github.com/trick77/homeguard/web"
 )
@@ -105,7 +106,11 @@ func serve(log *slog.Logger) (err error) {
 		return err
 	}
 	dnsErr := make(chan error, 1)
+	// The statistics end after the DNS server, not with ctx: their last write takes what it counted until then.
+	statsCtx, stopStats := context.WithCancel(context.WithoutCancel(ctx))
+	wg.Go(func() { a.statistics(statsCtx) })
 	wg.Go(func() {
+		defer stopStats()
 		// A server without its DNS side is down: stop, the container runtime starts it again.
 		dnsErr <- a.proxy.Run(ctx, pc, l)
 		cancel()
@@ -128,6 +133,7 @@ func serve(log *slog.Logger) (err error) {
 type app struct {
 	proxy      *dnsproxy.Server
 	background []func(context.Context)
+	statistics func(context.Context) // the collector, which outlives proxy
 	handler    http.Handler
 }
 
@@ -201,6 +207,7 @@ func wire(ctx context.Context, cfg config.Config, st *store.Store, log *slog.Log
 	return &app{
 		proxy:      proxy,
 		background: []func(context.Context){f.Run, devices.Run, queries.Run, tracker.Run, engine.Run, models.Run},
+		statistics: stats.New(stats.Options{DB: st.DB, Take: proxy.TakeCounters, Log: log}).Run,
 		handler: httpapi.New(httpapi.Options{
 			Log: log, Dist: web.Dist(), DB: st.DB, Auth: signIn, Filter: f, Lists: manager, Incidents: tracker,
 			Behaviour: engine, DNSConf: conf, Proxy: proxy, Upstreams: cfg.Upstreams, DNS: proxy.Stats,

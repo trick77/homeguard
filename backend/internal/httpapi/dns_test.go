@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/trick77/homeguard/internal/dnsconf"
+	"github.com/trick77/homeguard/internal/dnsproxy"
 )
 
 // dnsJSON is a good body for PUT dns.
@@ -55,14 +56,16 @@ func TestDNSSettings(t *testing.T) {
 		}
 	}
 	want("dns", `{"rateLimit":20,"rateLimitExempt":[],"cacheSize":10000,"cacheMinTtl":0,"cacheMaxTtl":86400,
-		"cacheOptimistic":true,"keepQueriesDays":30,"keepHistoryDays":90,"queryRows":0}`)
+		"cacheOptimistic":true,"keepQueriesDays":30,"keepHistoryDays":90,"queryRows":0,"cacheEntries":0}`)
+	f.dns.CacheEntries = 7
 
 	for range 5 {
 		f.query(time.Minute, nil, "a.example", "allowed", "", nil)
 	}
 	f.exec(`DELETE FROM query WHERE id <= 2`) // pruned
 	const stored = `{"rateLimit":50,"rateLimitExempt":["192.168.1.7","10.0.0.0/8","fd00::1"],"cacheSize":500,
-		"cacheMinTtl":60,"cacheMaxTtl":3600,"cacheOptimistic":false,"keepQueriesDays":7,"keepHistoryDays":30,"queryRows":3}`
+		"cacheMinTtl":60,"cacheMaxTtl":3600,"cacheOptimistic":false,"keepQueriesDays":7,"keepHistoryDays":30,"queryRows":3,
+		"cacheEntries":7}`
 	answer := f.call("PUT", "dns", dnsJSON, 200).Body.String()
 	want("dns", stored)
 	want("dns", answer)
@@ -123,6 +126,83 @@ func TestClearCache(t *testing.T) {
 	f.call("POST", "dns/cache/clear", "", 204)
 	if f.proxy.cleared != 1 {
 		t.Errorf("cleared %d times, want 1", f.proxy.cleared)
+	}
+}
+
+func TestSearchCache(t *testing.T) {
+	f := signedIn(t)
+	f.proxy.cache = []dnsproxy.CacheEntry{
+		{Name: "a.shop.example", Qtype: 1, Answer: "192.0.2.1", More: 2, State: dnsproxy.CacheFresh, Seconds: 90},
+		{Name: "b.shop.example", Qtype: 65280, State: dnsproxy.CacheNoData, Seconds: 5},
+	}
+	for range 60 {
+		f.proxy.cache = append(f.proxy.cache, dnsproxy.CacheEntry{Name: "many.example", Qtype: 1})
+	}
+	got := strings.TrimSpace(f.call("GET", "dns/cache?search=%20.SHOP.Example.%20", "", 200).Body.String())
+	if want := `{"matches":2,"entries":[` +
+		`{"name":"a.shop.example","type":"A","answer":"192.0.2.1","more":2,"state":"fresh","seconds":90},` +
+		`{"name":"b.shop.example","type":"TYPE65280","answer":"","more":0,"state":"no_data","seconds":5}]}`; got != want {
+		t.Errorf("search = %s, want %s", got, want)
+	}
+	if b := get[cacheSearchBody](f, "dns/cache?search=many"); b.Matches != 60 || len(b.Entries) != 50 {
+		t.Errorf("%d matches, %d shown, want 60 and 50", b.Matches, len(b.Entries))
+	}
+	longest := strings.Repeat("a", 253)
+	got = strings.TrimSpace(f.call("GET", "dns/cache?search="+longest, "", 200).Body.String())
+	if got != `{"matches":0,"entries":[]}` {
+		t.Errorf("no match = %s", got)
+	}
+	if want := []string{"search .shop.example", "search many", "search " + longest}; !slices.Equal(f.proxy.calls, want) {
+		t.Errorf("calls = %q, want %q", f.proxy.calls, want)
+	}
+	for _, params := range []string{"", "?search=", "?search=%20", "?search=.", "?search=a" + longest} {
+		f.call("GET", "dns/cache"+params, "", 400)
+	}
+	if len(f.proxy.calls) != 3 {
+		t.Errorf("a refused search was run: %q", f.proxy.calls[3:])
+	}
+}
+
+func TestRemoveCached(t *testing.T) {
+	f := signedIn(t)
+	f.proxy.cache = []dnsproxy.CacheEntry{
+		{Name: "one.example", Qtype: 1}, {Name: "one.example", Qtype: 28}, {Name: "one.example", Qtype: 65280},
+	}
+	for range 60 {
+		f.proxy.cache = append(f.proxy.cache, dnsproxy.CacheEntry{Name: "many.example", Qtype: 1})
+	}
+	for _, tc := range []struct {
+		params  string
+		removed int
+		call    string
+	}{
+		{"name=ONE.example.&type=AAAA", 1, "remove one.example 28"},
+		{"name=one.example&type=AAAA", 0, "remove one.example 28"},
+		{"name=one.example&type=TYPE65280", 1, "remove one.example 65280"},
+		{"search=%20MANY", 60, "remove all many"},
+		{"search=many", 0, "remove all many"},
+	} {
+		f.proxy.calls = nil
+		got := strings.TrimSpace(f.call("DELETE", "dns/cache/entries?"+tc.params, "", 200).Body.String())
+		if want := fmt.Sprintf(`{"removed":%d}`, tc.removed); got != want {
+			t.Errorf("%s = %s, want %s", tc.params, got, want)
+		}
+		if !slices.Equal(f.proxy.calls, []string{tc.call}) {
+			t.Errorf("%s: calls = %q, want %q", tc.params, f.proxy.calls, tc.call)
+		}
+	}
+	f.proxy.calls = nil
+	long := strings.Repeat("a", 254)
+	for _, params := range []string{
+		"", "search=", "search=%20", "search=.", "search=" + long, "name=one.example", "type=A", "name=&type=A",
+		"name=.&type=A", "name=" + long + "&type=A", "name=one.example&type=", "name=one.example&type=NOPE",
+		"name=one.example&type=TYPE", "name=one.example&type=TYPE65536", "name=one.example&type=TYPE-1",
+		"name=one.example&type=A&search=one", "name=&search=one", "type=A&search=one", "search=&name=one.example&type=A",
+	} {
+		f.call("DELETE", "dns/cache/entries?"+params, "", 400)
+	}
+	if len(f.proxy.calls) != 0 || len(f.proxy.cache) != 1 {
+		t.Errorf("a refused request reached the proxy: %q", f.proxy.calls)
 	}
 }
 
