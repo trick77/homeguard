@@ -27,6 +27,7 @@ const (
 	Beacon         = "beacon"
 	Rotate         = "rotate"
 	Guest          = "guest"
+	SafeSearch     = "safe_search"
 	Flood          = "flood"
 )
 
@@ -52,6 +53,10 @@ const (
 
 	guestStart = 3 * time.Minute
 
+	safeSearchStart  = 15 * time.Second
+	minSafeSearchGap = 10 * time.Second
+	maxSafeSearchGap = 2 * time.Minute
+
 	// The flood is over and worked off before the next scenario begins: what is asked meanwhile may get lost with it.
 	floodStart     = 40 * time.Second
 	floodQuestions = 400_000
@@ -63,7 +68,7 @@ const (
 
 // DefaultScenarios returns every scenario but Flood.
 func DefaultScenarios() []string {
-	return []string{Ads, Threat, NewDestination, NXBurst, LookupData, Beacon, Rotate, Guest}
+	return []string{Ads, Threat, NewDestination, NXBurst, LookupData, Beacon, Rotate, Guest, SafeSearch}
 }
 
 func allScenarios() []string { return append(DefaultScenarios(), Flood) }
@@ -184,7 +189,8 @@ func Run(ctx context.Context, o Options) error {
 	}
 	for name, script := range map[string]func(context.Context){
 		Ads: r.ads, Threat: r.threat, NewDestination: r.newDestination, NXBurst: r.nxBurst,
-		LookupData: r.lookupData, Beacon: r.beacon, Rotate: r.rotate, Guest: r.guest, Flood: r.flood,
+		LookupData: r.lookupData, Beacon: r.beacon, Rotate: r.rotate, Guest: r.guest,
+		SafeSearch: r.safeSearch, Flood: r.flood,
 	} {
 		if r.on[name] {
 			wg.Go(func() { script(ctx) })
@@ -323,6 +329,37 @@ func (r *runner) guest(ctx context.Context) {
 	}
 	ask()
 	r.play(ctx, guest, len(r.world.Devices))
+}
+
+// safeSearch asks for the search names again and again, each round in another order: in a fixed one a name would come
+// in a rhythm.
+func (r *runner) safeSearch(ctx context.Context) {
+	names := r.world.Search()
+	withHTTPS := names[0]
+	rng := newRand(r.seed, safeSearchStream)
+	s := stage{
+		scenario: SafeSearch, from: stable(r.world.Kid()), start: safeSearchStart,
+		what:   "search engines and YouTube now and then",
+		expect: "safe search answers and blocked engines in the query log",
+	}
+	if !pause(ctx, s.start) {
+		return
+	}
+	r.started(ctx, s)
+	for {
+		rng.Shuffle(len(names), func(i, j int) { names[i], names[j] = names[j], names[i] })
+		for _, name := range names {
+			r.ask(ctx, s.from, name, dns.TypeA, false)
+			r.ask(ctx, s.from, name, dns.TypeAAAA, false)
+			if name == withHTTPS {
+				r.ask(ctx, s.from, name, dns.TypeHTTPS, false)
+			}
+			gap := minSafeSearchGap + time.Duration(rng.Int64N(int64(maxSafeSearchGap-minSafeSearchGap)+1))
+			if !pause(ctx, gap) {
+				return
+			}
+		}
+	}
 }
 
 func (r *runner) flood(ctx context.Context) {

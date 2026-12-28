@@ -561,6 +561,9 @@ type fakeAPI struct {
 	lists         []map[string]any
 	channels      []map[string]string
 	behaviour     map[string]any
+	policies      []map[string]any // beside the default one
+	noKid         bool             // the kid's device is not known
+	puts          []string         // path and body, only of the policies and devices
 	posts         map[string]int
 	polls         int
 }
@@ -622,6 +625,23 @@ func (a *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		fallthrough
 	case "GET /api/v1/behaviour":
 		httpx.WriteJSON(w, http.StatusOK, a.behaviour)
+	case "GET /api/v1/policies":
+		all := append([]map[string]any{{"id": 1, "name": "Default"}}, a.policies...)
+		httpx.WriteJSON(w, http.StatusOK, map[string]any{"policies": all})
+	case "POST /api/v1/policies":
+		p := map[string]any{"id": 5, "name": body[map[string]string](r)["name"]}
+		a.policies = append(a.policies, p)
+		httpx.WriteJSON(w, http.StatusCreated, p)
+	case "GET /api/v1/devices":
+		devices := []map[string]any{{"id": 7, "name": "other.lan"}}
+		if !a.noKid {
+			devices = append(devices, map[string]any{"id": 8, "name": kidDevice})
+		}
+		httpx.WriteJSON(w, http.StatusOK, map[string]any{"devices": devices})
+	case "PUT /api/v1/policies/5", "PUT /api/v1/devices/8/policy":
+		b, _ := io.ReadAll(r.Body)
+		a.puts = append(a.puts, r.URL.Path+" "+string(b))
+		w.WriteHeader(http.StatusNoContent)
 	default:
 		http.NotFound(w, r)
 	}
@@ -649,7 +669,10 @@ func body[T any](r *http.Request) (v T) {
 	return v
 }
 
-const listServer = "http://127.0.0.1:8081/"
+const (
+	listServer = "http://127.0.0.1:8081/"
+	kidDevice  = "ipad-kinder.lan"
+)
 
 // setUp runs the setup against s and returns what it printed.
 func setUp(t *testing.T, s *httptest.Server, password string) (string, error) {
@@ -661,7 +684,7 @@ func setUp(t *testing.T, s *httptest.Server, password string) (string, error) {
 	defer c.http.CloseIdleConnections()
 	c.healthPoll, c.listPoll = time.Millisecond, time.Millisecond
 	var out bytes.Buffer
-	err = c.setUpWhenReady(waittest.Context(t), password, listServer, (&printer{w: &out}).printf)
+	err = c.setUpWhenReady(waittest.Context(t), password, listServer, kidDevice, (&printer{w: &out}).printf)
 	return out.String(), err
 }
 
@@ -669,8 +692,11 @@ func TestSetUp_idempotent(t *testing.T) {
 	a := &fakeAPI{unready: 3, loadAfter: 5}
 	s := startAPI(t, a)
 	for pass, posts := range []map[string]int{
-		{"/api/v1/auth/setup": 1, "/api/v1/lists": 2, "/api/v1/channels": 1},
-		{"/api/v1/auth/setup": 1, "/api/v1/lists": 2, "/api/v1/channels": 1, "/api/v1/auth/login": 1},
+		{"/api/v1/auth/setup": 1, "/api/v1/lists": 2, "/api/v1/channels": 1, "/api/v1/policies": 1},
+		{
+			"/api/v1/auth/setup": 1, "/api/v1/lists": 2, "/api/v1/channels": 1, "/api/v1/policies": 1,
+			"/api/v1/auth/login": 1,
+		},
 	} {
 		if out, err := setUp(t, s, "simulator-password"); err != nil || out != "" {
 			t.Fatalf("pass %d: %v, printed %q", pass, err, out)
@@ -697,6 +723,39 @@ func TestSetUp_idempotent(t *testing.T) {
 		"sensitivity": "high", "digestHour": 7.0, "rdap": false, "weeklySummary": true,
 	}); !maps.Equal(a.behaviour, want) {
 		t.Errorf("behaviour %v, want %v", a.behaviour, want)
+	}
+}
+
+func TestSetUp_kids(t *testing.T) {
+	const (
+		safe   = `/api/v1/policies/5 {"safeSearch":true,"youtube":"moderate"}`
+		device = `/api/v1/devices/8/policy {"policy":5}`
+	)
+	a := &fakeAPI{}
+	if out, err := setUp(t, startAPI(t, a), "simulator-password"); err != nil || out != "" {
+		t.Fatalf("%v, printed %q", err, out)
+	}
+	if len(a.policies) != 1 || a.policies[0]["name"] != "Kids" {
+		t.Errorf("policies %v, want Kids", a.policies)
+	}
+	if want := []string{safe, device}; !slices.Equal(a.puts, want) {
+		t.Errorf("puts %q, want %q", a.puts, want)
+	}
+
+	a = &fakeAPI{noKid: true}
+	out, err := setUp(t, startAPI(t, a), "simulator-password")
+	if err != nil || out != "no device ipad-kinder.lan for the profile Kids\n" {
+		t.Errorf("without the device: %v, printed %q", err, out)
+	}
+	if want := []string{safe}; !slices.Equal(a.puts, want) {
+		t.Errorf("without the device: puts %q, want %q", a.puts, want)
+	}
+}
+
+func TestSummary_kids(t *testing.T) {
+	w := newWorld(t)
+	if got, want := summary(parse(t), w), "\nProfile:    Kids with Safe Search, for "+w.Kid().Name+".lan\n"; !strings.Contains(got, want) {
+		t.Errorf("summary %q lacks %q", got, want)
 	}
 }
 

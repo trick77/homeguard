@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/trick77/homeguard/internal/behaviour"
+	"github.com/trick77/homeguard/internal/safesearch"
 )
 
 // LocalDomain is the domain of the home network's own names.
@@ -219,7 +220,19 @@ func New(seed int64, devices int) (*World, error) {
 	w.know(w.ThreatNames...)
 	s := &w.Scenarios
 	w.know(s.NewDestination, s.Beacon, s.LookupDomain, s.FloodDomain)
+	w.know(searchProviders()...)
 	return w, nil
+}
+
+// searchProviders returns every real name Safe Search redirects, the names it redirects to and the domains it blocks.
+func searchProviders() []string {
+	names := safesearch.Entries().Blocked
+	for _, level := range []string{safesearch.YouTubeModerate, safesearch.YouTubeStrict} {
+		for name, target := range safesearch.Redirects(safesearch.Choice{Search: true, YouTube: level}) {
+			names = append(names, name, target)
+		}
+	}
+	return names
 }
 
 // know makes the registrable domains of names exist.
@@ -243,11 +256,35 @@ func (w *World) TV() *Device { return w.Devices[2] }
 // Sensor returns the device that asks for the scenarios' NewDestination.
 func (w *World) Sensor() *Device { return w.Devices[3] }
 
+// Kid returns the device of the profile with Safe Search, which asks for Search: the first tablet. A world too small
+// for one gives another device that is not quiet and in no other scenario, and without that the TV, whose beacon the
+// search names do not touch.
+func (w *World) Kid() *Device {
+	rest := w.Devices[minDevices:] // the first ones have the scenarios
+	if i := slices.IndexFunc(rest, func(d *Device) bool { return d.Kind == Tablet }); i >= 0 {
+		return rest[i]
+	}
+	if i := slices.IndexFunc(rest, func(d *Device) bool { return !d.Quiet }); i >= 0 {
+		return rest[i]
+	}
+	return w.TV()
+}
+
+// Search returns the real names Kid asks for, in a slice of its own: ones Safe Search redirects and ones it blocks.
+// They are in no device's Names.
+func (w *World) Search() []string {
+	return []string{
+		"www.google.com", "www.google.ch", "www.bing.com", "duckduckgo.com", "www.youtube.com", "m.youtube.com",
+		"startpage.com", "www.startpage.com",
+	}
+}
+
 // All returns Devices, without the guest, in a slice of its own.
 func (w *World) All() []*Device { return slices.Clone(w.Devices) }
 
 // Exists reports whether the fake internet has name (normalized): true for every name at or below a registrable domain
-// of a device, a list or a scenario, false for the scenarios' NXDomains and for what the world did not invent.
+// of a device, a list, a scenario or a search provider Safe Search knows, false for the scenarios' NXDomains and for
+// everything else.
 func (w *World) Exists(name string) bool {
 	domain, ok := behaviour.Registrable(name)
 	return ok && w.known[domain]
@@ -453,7 +490,8 @@ func (g *generator) hexLabel() string {
 	return string(b)
 }
 
-// A domain is head + tail + "-" + noun: the first two make a word that means nothing, so no real company is hit.
+// An invented domain is head + tail + "-" + noun: the first two make a word that means nothing, so no real company is
+// hit. The only real names are those of searchProviders.
 var (
 	domainHeads = []string{
 		"balvo", "brumi", "corva", "dalmu", "drevo", "elspa", "farno", "fenvi", "galdo", "grunva",

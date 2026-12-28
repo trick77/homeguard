@@ -284,6 +284,28 @@ func TestRun_scenarios(t *testing.T) {
 		wantOnce(t, w, rec.askedFor(s.NXDomains...), s.NXDomains, 90*time.Second, 270*time.Second)
 		wantOnce(t, w, rec.askedFor(s.LookupNames...), s.LookupNames, 120*time.Second, 300*time.Second)
 	})
+	t.Run("safe search", func(t *testing.T) {
+		names := w.Search()
+		asked := map[string]map[uint16]int{}
+		for _, q := range rec.askedFor(names...) {
+			if q.from != w.Kid().V4 {
+				t.Errorf("%s asked by %s, want the kid's device only", q.name, q.from)
+			}
+			if asked[q.name] == nil {
+				asked[q.name] = map[uint16]int{}
+			}
+			asked[q.name][q.qtype]++
+		}
+		for i, name := range names {
+			n := asked[name]
+			if n[dns.TypeA] < 2 || n[dns.TypeAAAA] != n[dns.TypeA] {
+				t.Errorf("%s: asked %v, want A and AAAA again and again", name, n)
+			}
+			if https := n[dns.TypeHTTPS] > 0; https != (i == 0) {
+				t.Errorf("%s: HTTPS asked %v, want it for the first name only", name, https)
+			}
+		}
+	})
 	t.Run("quiet devices", func(t *testing.T) {
 		for _, q := range rec.asked(func(q question) bool { return of[q.from].Quiet }) {
 			d := of[q.from]
@@ -305,7 +327,8 @@ func TestRun_scenarios(t *testing.T) {
 			t.Errorf("%d lines %q, want 1 in %q", len(got), phone, rec.lines)
 		}
 		for scenario, want := range map[string]int{
-			Ads: 1, Threat: 1, NewDestination: 1, NXBurst: 2, LookupData: 2, Beacon: 1, Rotate: 15, Guest: 1, Flood: 0,
+			Ads: 1, Threat: 1, NewDestination: 1, NXBurst: 2, LookupData: 2, Beacon: 1, Rotate: 15, Guest: 1,
+			SafeSearch: 1, Flood: 0,
 			"failed": 0,
 		} {
 			if got := rec.logged(scenario + ":"); len(got) != want {
@@ -703,9 +726,9 @@ func TestRun_refusesBadOptions(t *testing.T) {
 
 func TestParseScenarios(t *testing.T) {
 	for in, want := range map[string][]string{
-		"":                      {Ads, Threat, NewDestination, NXBurst, LookupData, Beacon, Rotate, Guest},
+		"":                      {Ads, Threat, NewDestination, NXBurst, LookupData, Beacon, Rotate, Guest, SafeSearch},
 		"none":                  {},
-		"all":                   {Ads, Threat, NewDestination, NXBurst, LookupData, Beacon, Rotate, Guest, Flood},
+		"all":                   {Ads, Threat, NewDestination, NXBurst, LookupData, Beacon, Rotate, Guest, SafeSearch, Flood},
 		"flood":                 {Flood},
 		"rotate,guest":          {Rotate, Guest},
 		" threat , ads,threat ": {Threat, Ads},

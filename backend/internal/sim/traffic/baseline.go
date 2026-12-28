@@ -17,10 +17,11 @@ const (
 
 // The streams of newRand. A world has far fewer than 1000 devices.
 const (
-	beaconStream = 0
-	rotateStream = 1
-	mixStream    = 1000 // of the first device, the others follow, then the guest
-	choiceStream = 2000 // likewise
+	beaconStream     = 0
+	rotateStream     = 1
+	safeSearchStream = 2
+	mixStream        = 1000 // of the first device, the others follow, then the guest
+	choiceStream     = 2000 // likewise
 )
 
 // newRand returns a generator of its own for one goroutine: the stream tells apart those of one seed.
