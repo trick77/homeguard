@@ -106,7 +106,7 @@ test("shows result, reason and answer of a query", async () => {
   ).toBeInTheDocument();
   expect(screen.getByRole("link", { name: "settings" })).toHaveAttribute(
     "href",
-    "/settings",
+    "/settings?tab=system",
   );
   expect(
     screen.queryByRole("button", { name: "Load more" }),

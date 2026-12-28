@@ -19,11 +19,13 @@ type Counters struct {
 	Limited   map[netip.Addr]uint64 // queries the rate limit dropped, by client; the zero Addr has those beyond the bound
 }
 
-// UpstreamCounters is what one upstream was asked.
+// UpstreamCounters is what one upstream was asked. An attempt cut off by the shutdown or the query's own timeout is not
+// in it.
 type UpstreamCounters struct {
-	Upstream        string         // Upstream.String(): no path, so no key
-	Queries, Failed uint64         // attempts, and those that returned an error
-	Millis          map[int]uint64 // duration of the attempts that answered, per whole millisecond; above 5000 under 5001
+	Upstream string         // Upstream.String(): no path, so no key
+	Queries  uint64         // attempts
+	Failed   uint64         // those of them with an error, or an answer that says nothing about the name (see noAnswer)
+	Millis   map[int]uint64 // duration of the others, per whole millisecond; above 5000 under 5001
 }
 
 // TakeCounters returns what was counted since the last call and starts over. The home network's own resolver does not
@@ -55,7 +57,7 @@ func (a *attempts) none() []UpstreamCounters {
 }
 
 // add counts an attempt at the nth upstream. A nil a counts nothing.
-func (a *attempts) add(n int, took time.Duration, err error) {
+func (a *attempts) add(n int, took time.Duration, answered bool) {
 	if a == nil {
 		return
 	}
@@ -63,7 +65,7 @@ func (a *attempts) add(n int, took time.Duration, err error) {
 	defer a.mu.Unlock()
 	c := &a.by[n]
 	c.Queries++
-	if err != nil {
+	if !answered {
 		c.Failed++
 		return
 	}

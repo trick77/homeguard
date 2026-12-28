@@ -413,8 +413,8 @@ Go types:
 
 | Column | Type | Null | Default | PK |
 | --- | --- | --- | --- | --- |
-| `hour` | INTEGER | no |  | 1 |
-| `kind` | TEXT | no |  | 2 |
+| `hour` | INTEGER | no |  | 2 |
+| `kind` | TEXT | no |  | 1 |
 | `key` | TEXT | no |  | 3 |
 | `count` | INTEGER | no |  |  |
 

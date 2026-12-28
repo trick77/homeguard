@@ -85,7 +85,9 @@ type cache struct {
 
 // cacheCounts is what happened since the start.
 type cacheCounts struct {
-	evicted     uint64 // pushed out for want of room, not expired or removed
+	// evicted entries were dropped for want of room, by a new one or a smaller size, while a lookup would still have
+	// served them. Expired and removed ones do not count, nor what goes when the cache is switched off.
+	evicted     uint64
 	servedStale uint64
 	refreshed   uint64 // answers a background refresh renewed
 }
@@ -125,9 +127,13 @@ func (c *cache) clear() {
 
 // shrink drops the oldest entries until the size is kept. The caller holds mu.
 func (c *cache) shrink() {
+	now := c.now()
 	for c.order.Len() > max(c.opt.Size, 0) {
-		c.remove(c.order.Back())
-		c.counts.evicted++
+		el := c.order.Back()
+		if _, served := el.Value.(*entry).left(c.opt, now); served && c.opt.Size > 0 {
+			c.counts.evicted++
+		}
+		c.remove(el)
 	}
 }
 
@@ -244,15 +250,13 @@ func (c *cache) removeMatching(text string) int {
 func (c *cache) removeIf(match func(key) bool) int {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.generation++ // also when nothing matches: the answer may be on its way
 	rows := map[row]bool{}
 	for k, el := range c.byKey {
 		if match(k) {
 			rows[k.row()] = true
 			c.remove(el)
 		}
-	}
-	if len(rows) > 0 {
-		c.generation++
 	}
 	return len(rows)
 }

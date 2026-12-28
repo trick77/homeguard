@@ -43,7 +43,7 @@ func Handler(d fs.FS) http.Handler {
 // typo does not look like an empty page.
 func shellRoute(path string) bool {
 	switch path {
-	case "/", "/incidents", "/signals", "/queries", "/devices", "/lists", "/settings":
+	case "/", "/incidents", "/signals", "/queries", "/statistics", "/devices", "/lists", "/settings":
 		return true
 	}
 	return false

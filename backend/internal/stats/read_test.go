@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"fmt"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -125,6 +126,33 @@ func TestReadNames(t *testing.T) {
 	equal(t, "names", r.Names, want)
 	equal(t, "since names", r.SinceNames, t0.Add(time.Hour))
 	equal(t, "since answers", r.SinceAnswers, time.Time{})
+}
+
+// None walks the rows of other kinds, of which the names are by far the most.
+func TestRead_usesTheKey(t *testing.T) {
+	db := openDB(t)
+	for _, query := range []string{hoursQuery, totalsQuery, namesQuery, sinceNamesQuery} {
+		rows, err := db.QueryContext(t.Context(), `EXPLAIN QUERY PLAN `+query, 0, 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = rows.Close() }()
+		var plan []string
+		for rows.Next() {
+			var id, parent, unused int
+			var detail string
+			if err := rows.Scan(&id, &parent, &unused, &detail); err != nil {
+				t.Fatal(err)
+			}
+			plan = append(plan, detail)
+		}
+		if err := rows.Err(); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(strings.Join(plan, "\n"), "PRIMARY KEY (kind=? AND hour>? AND hour<?)") {
+			t.Errorf("%s\nplan: %q", query, plan)
+		}
+	}
 }
 
 func TestPercentile(t *testing.T) {

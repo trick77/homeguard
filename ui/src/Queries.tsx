@@ -184,7 +184,7 @@ export function Queries() {
           )}
           <p className="note">
             How long queries are kept is set in the{" "}
-            <Link to="/settings">settings</Link>.
+            <Link to="/settings?tab=system">settings</Link>.
           </p>
         </>
       )}

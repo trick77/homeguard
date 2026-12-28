@@ -93,14 +93,27 @@ type reader struct {
 	since, until time.Time
 }
 
+// The queries, their two parameters are the range. Each names its kinds, the first column of the primary key: without
+// them it would walk the rows of all names.
+const (
+	hoursQuery = `SELECT hour, kind, CASE kind WHEN 'limited' THEN '' ELSE key END AS k, sum(count) FROM stat_hour
+		WHERE kind IN ('time_cache', 'time_upstream', 'limited') AND hour >= ? AND hour < ? GROUP BY hour, kind, k`
+	totalsQuery = `SELECT kind, key, sum(count), min(hour) FROM stat_hour
+		WHERE kind IN ('qtype', 'rcode', 'blocked_ads', 'blocked_threats', 'upstream_queries', 'upstream_failed',
+			'upstream_time', 'limited') AND hour >= ? AND hour < ?
+		GROUP BY kind, key ORDER BY kind, key`
+	namesQuery = `SELECT key, sum(count) FROM stat_hour WHERE kind = 'name' AND hour >= ? AND hour < ?
+		GROUP BY key ORDER BY sum(count) DESC, key LIMIT 10`
+	sinceNamesQuery = `SELECT hour FROM stat_hour WHERE kind = 'name' AND hour >= ? AND hour < ? ORDER BY hour LIMIT 1`
+)
+
 // readHours reads what the report has per hour. Its totals are added up here, not read again: the collectors write in
 // between, and the hours would not match them.
 func (r *reader) readHours(ctx context.Context) error {
 	cache := make(classes)
 	upstream := make(classes)
 	perHour := make([]classes, len(r.Hours)) // of the answers from an upstream
-	err := r.query(ctx, `SELECT hour, kind, CASE kind WHEN 'limited' THEN '' ELSE key END AS k, sum(count) FROM stat_hour
-		WHERE hour >= ? AND hour < ? AND kind IN ('time_cache', 'time_upstream', 'limited') GROUP BY hour, kind, k`,
+	err := r.query(ctx, hoursQuery,
 		func(rows *sql.Rows) error {
 			var hour, n int64
 			var kind, key string
@@ -158,9 +171,7 @@ func (r *reader) readTotals(ctx context.Context) error {
 		}
 		return u
 	}
-	err := r.query(ctx, `SELECT kind, key, sum(count), min(hour) FROM stat_hour
-		WHERE hour >= ? AND hour < ? AND kind NOT IN ('name', 'time_cache', 'time_upstream')
-		GROUP BY kind, key ORDER BY kind, key`,
+	err := r.query(ctx, totalsQuery,
 		func(rows *sql.Rows) error {
 			var kind, key string
 			var n, first int64
@@ -228,8 +239,7 @@ func (r *reader) readTotals(ctx context.Context) error {
 }
 
 func (r *reader) readNames(ctx context.Context) error {
-	err := r.query(ctx, `SELECT key, sum(count) FROM stat_hour WHERE hour >= ? AND hour < ? AND kind = 'name'
-		GROUP BY key ORDER BY sum(count) DESC, key LIMIT 10`,
+	err := r.query(ctx, namesQuery,
 		func(rows *sql.Rows) error {
 			var n NameCount
 			if err := rows.Scan(&n.Name, &n.Count); err != nil {
@@ -241,7 +251,7 @@ func (r *reader) readNames(ctx context.Context) error {
 	if err != nil || len(r.Names) == 0 {
 		return err
 	}
-	return r.query(ctx, `SELECT hour FROM stat_hour WHERE hour >= ? AND hour < ? AND kind = 'name' ORDER BY hour LIMIT 1`,
+	return r.query(ctx, sinceNamesQuery,
 		func(rows *sql.Rows) error {
 			var hour int64
 			if err := rows.Scan(&hour); err != nil {

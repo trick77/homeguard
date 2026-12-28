@@ -151,7 +151,7 @@ func (c *Collector) store(ctx context.Context, now time.Time) error {
 	}
 	defer func() { _ = tx.Rollback() }()
 	stmt, err := tx.PrepareContext(ctx, `INSERT INTO stat_hour (hour, kind, key, count) VALUES (?, ?, ?, ?)
-		ON CONFLICT (hour, kind, key) DO UPDATE SET count = count + excluded.count`)
+		ON CONFLICT (kind, hour, key) DO UPDATE SET count = count + excluded.count`)
 	if err != nil {
 		return err
 	}

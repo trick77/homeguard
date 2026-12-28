@@ -2,6 +2,7 @@ package dnsproxy
 
 import (
 	"context"
+	"errors"
 	"maps"
 	"net/netip"
 	"reflect"
@@ -59,13 +60,65 @@ func TestTakeCounters_upstreams(t *testing.T) {
 		ask(s, query("a.example."))
 		check("an answer to another question is a failure",
 			UpstreamCounters{"one", 1, 1, map[int]uint64{}}, UpstreamCounters{"two", 1, 0, map[int]uint64{30: 1}})
+
+		refusals := []int{dns.RcodeServerFailure, dns.RcodeRefused, dns.RcodeNotImplemented, dns.RcodeFormatError}
+		for _, rcode := range refusals {
+			one.fn = reply(rcode)
+			ask(s, query("a.example."))
+			check(dns.RcodeToString[rcode]+" is a failure",
+				UpstreamCounters{"one", 1, 1, map[int]uint64{}}, UpstreamCounters{"two", 1, 0, map[int]uint64{30: 1}})
+		}
+		one.fn = reply(dns.RcodeNameError)
+		ask(s, query("a.example."))
+		check("no such name is an answer", UpstreamCounters{"one", 1, 0, map[int]uint64{12: 1}})
 	})
+}
+
+// What the end of the query cut off is not the upstream's failure, and the next one is not asked any more.
+func TestExchange_endOfTheQuery(t *testing.T) {
+	const total = attemptTimeout + time.Second
+	for _, tc := range []struct {
+		what   string
+		second Upstream // still busy at the end
+		cancel bool
+		want   error
+	}{
+		{"timeout", slowUpstream{}, false, context.DeadlineExceeded},
+		{"timeout, the connection's comes first", &timed{"two", time.Second, broken}, false, context.DeadlineExceeded},
+		{"shutdown", slowUpstream{}, true, context.Canceled},
+	} {
+		synctest.Test(t, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			if tc.cancel {
+				time.AfterFunc(total, cancel)
+			} else {
+				ctx, cancel = context.WithTimeout(ctx, total)
+			}
+			defer cancel()
+			third := &fake{fn: reply(dns.RcodeSuccess)}
+			p := newPool(slowUpstream{}, tc.second, third)
+			p.count = newAttempts(p.ups)
+			if m, err := p.Exchange(ctx, query("a.example.")); !errors.Is(err, tc.want) {
+				t.Errorf("%s: answer = %v, %v, want %v", tc.what, m, err, tc.want)
+			}
+			if third.calls != 0 {
+				t.Errorf("%s: the third was asked", tc.what)
+			}
+			want := []UpstreamCounters{{"slow", 1, 1, map[int]uint64{}}}
+			if got := p.count.take(); !reflect.DeepEqual(got, want) {
+				t.Errorf("%s: counted %+v, want only the first one's failure %+v", tc.what, got, want)
+			}
+			if m, err := p.Exchange(ctx, query("a.example.")); !errors.Is(err, tc.want) || p.count.take() != nil {
+				t.Errorf("%s: after the end = %v, %v, want %v and nothing counted", tc.what, m, err, tc.want)
+			}
+		})
+	}
 }
 
 func TestAttempts_longOnesShareAPlace(t *testing.T) {
 	a := newAttempts([]Upstream{&fake{}})
 	for _, took := range []time.Duration{5 * time.Second, 5001 * time.Millisecond, time.Minute} {
-		a.add(0, took, nil)
+		a.add(0, took, true)
 	}
 	if got := a.take()[0].Millis; !maps.Equal(got, map[int]uint64{5000: 1, 5001: 2}) {
 		t.Errorf("millis = %v", got)

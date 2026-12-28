@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/netip"
+	"slices"
 	"strconv"
 	"sync"
 	"time"
@@ -308,7 +309,7 @@ func countStats(stats map[statKey]int, hour int64, e event.Event) {
 
 func writeStats(ctx context.Context, tx *sql.Tx, stats map[statKey]int) error {
 	ups, err := tx.PrepareContext(ctx, `INSERT INTO stat_hour (hour, kind, key, count) VALUES (?, ?, ?, ?)
-		ON CONFLICT (hour, kind, key) DO UPDATE SET count = count + excluded.count`)
+		ON CONFLICT (kind, hour, key) DO UPDATE SET count = count + excluded.count`)
 	if err != nil {
 		return err
 	}
@@ -332,40 +333,53 @@ func note(e event.Event) string {
 	return ""
 }
 
-// pruned is the tables with a retention. query deletes at most a number of rows from before a time.
-var pruned = [...]struct {
+// prunable is rows with a retention. query deletes at most a number of them from before a time, its parameters are
+// args, the time and the number.
+type prunable struct {
 	query string
+	args  []any
 	keep  func(*Log) time.Duration // the caller holds mu
-}{
-	{
-		`DELETE FROM query WHERE id IN (SELECT id FROM query WHERE ts < ? ORDER BY ts LIMIT ?)`,
-		func(l *Log) time.Duration { return l.keep },
-	},
-	{
-		`DELETE FROM query_hour WHERE (hour, result, cached) IN
-			(SELECT hour, result, cached FROM query_hour WHERE hour < ? LIMIT ?)`,
-		func(l *Log) time.Duration { return l.keepHours },
-	},
-	{
-		`DELETE FROM stat_hour WHERE (hour, kind, key) IN
-			(SELECT hour, kind, key FROM stat_hour WHERE hour < ? LIMIT ?)`,
-		func(l *Log) time.Duration { return l.keepHours },
-	},
-	{
-		`DELETE FROM stat_hour WHERE (hour, kind, key) IN
-			(SELECT hour, kind, key FROM stat_hour WHERE hour < ? AND kind = '` + store.StatName + `' LIMIT ?)`,
-		func(l *Log) time.Duration { return min(l.keepHours, maxKeepNames) },
-	},
 }
 
-// pruneNext deletes one chunk of what is older than the retention from a table of pruned and returns the table to go on
+// pruned is a table each, and stat_hour one kind after the other: its key begins with the kind.
+var pruned = func() []prunable {
+	keepHours := func(l *Log) time.Duration { return l.keepHours }
+	all := []prunable{
+		{
+			query: `DELETE FROM query WHERE id IN (SELECT id FROM query WHERE ts < ? ORDER BY ts LIMIT ?)`,
+			keep:  func(l *Log) time.Duration { return l.keep },
+		},
+		{
+			query: `DELETE FROM query_hour WHERE (hour, result, cached) IN
+				(SELECT hour, result, cached FROM query_hour WHERE hour < ? LIMIT ?)`,
+			keep: keepHours,
+		},
+	}
+	for _, kind := range store.StatKinds {
+		p := prunable{
+			// Up to the last row of the chunk, not IN its rows: for that SQLite walks the whole table.
+			query: `DELETE FROM stat_hour WHERE kind = ?1 AND (hour, key) <= (SELECT hour, key FROM
+				(SELECT hour, key FROM stat_hour WHERE kind = ?1 AND hour < ?2 ORDER BY hour, key LIMIT ?3)
+				ORDER BY hour DESC, key DESC LIMIT 1)`,
+			args: []any{kind},
+			keep: keepHours,
+		}
+		if kind == store.StatName {
+			p.keep = func(l *Log) time.Duration { return min(l.keepHours, maxKeepNames) }
+		}
+		all = append(all, p)
+	}
+	return all
+}()
+
+// pruneNext deletes one chunk of what is older than the retention from an entry of pruned and returns the one to go on
 // with: the same after a full chunk, the next one after a smaller one or a failure.
 func (l *Log) pruneNext(ctx context.Context, table int, now time.Time) int {
 	p := pruned[table]
 	l.mu.Lock()
 	keep := p.keep(l) // read for every chunk: a longer retention saves what is not deleted yet
 	l.mu.Unlock()
-	n, err := l.deleteChunk(ctx, p.query, now.Add(-keep))
+	n, err := l.deleteChunk(ctx, p, now.Add(-keep))
 	if err != nil && ctx.Err() == nil {
 		l.opt.Log.Warn("deleting old queries failed", "err", err)
 	}
@@ -375,8 +389,8 @@ func (l *Log) pruneNext(ctx context.Context, table int, now time.Time) int {
 	return table
 }
 
-func (l *Log) deleteChunk(ctx context.Context, query string, before time.Time) (int64, error) {
-	res, err := l.opt.DB.ExecContext(ctx, query, before.UnixMilli(), l.chunk)
+func (l *Log) deleteChunk(ctx context.Context, p prunable, before time.Time) (int64, error) {
+	res, err := l.opt.DB.ExecContext(ctx, p.query, append(slices.Clone(p.args), before.UnixMilli(), l.chunk)...)
 	if err != nil {
 		return 0, err
 	}
