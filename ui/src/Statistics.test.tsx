@@ -122,6 +122,7 @@ beforeEach(() => {
   vi.stubGlobal("scrollTo", vi.fn());
 });
 afterEach(() => {
+  vi.useRealTimers();
   vi.unstubAllGlobals();
   window.history.replaceState(null, "", "/");
 });
@@ -135,6 +136,19 @@ const asked = () =>
 const pressed = () => screen.getByRole("button", { pressed: true });
 const titles = (chart: HTMLElement) =>
   [...chart.querySelectorAll("title")].map((title) => title.textContent);
+
+test.each([
+  ["24h", 5_000],
+  ["7d", 60_000],
+  ["30d", 60_000],
+])("asks for %s again after %i ms", async (range, every) => {
+  vi.useFakeTimers();
+  show({}, `/statistics?range=${range}`);
+  await act(() => vi.advanceTimersByTimeAsync(every - 1));
+  expect(asked()).toHaveLength(1);
+  await act(() => vi.advanceTimersByTimeAsync(1));
+  expect(asked()).toHaveLength(2);
+});
 
 test("shows every section in its order", async () => {
   show();

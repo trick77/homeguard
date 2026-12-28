@@ -113,42 +113,38 @@ export function Settings() {
           onChange={(next) => navigate(`/settings?tab=${next}`)}
         />
       </div>
-      {tab === "notifications" && (
-        <>
-          <Section
-            title="Notification channels"
-            lead="Threats and unusual behaviour are reported to every channel that is on. Ads are never reported."
-          >
-            <Channels />
-          </Section>
-          <Section title="What is reported">
-            <Panel>
-              <ul className="rows">
-                {reported.map((sentence) => (
-                  <li key={sentence}>{sentence}</li>
-                ))}
-              </ul>
-            </Panel>
-          </Section>
-        </>
-      )}
-      {tab === "detection" && (
-        <>
-          <Section
-            title="Behaviour"
-            lead="Homeguard learns what is normal for each device and signals what is not."
-          >
-            <Behaviour />
-          </Section>
-          <Section
-            title="Model"
-            lead="A language model rates signals and writes explanations. It is set up through the environment."
-          >
-            <Model />
-          </Section>
-        </>
-      )}
-      {tab === "dns" && (
+      <TabPanel open={tab === "notifications"}>
+        <Section
+          title="Notification channels"
+          lead="Threats and unusual behaviour are reported to every channel that is on. Ads are never reported."
+        >
+          <Channels />
+        </Section>
+        <Section title="What is reported">
+          <Panel>
+            <ul className="rows">
+              {reported.map((sentence) => (
+                <li key={sentence}>{sentence}</li>
+              ))}
+            </ul>
+          </Panel>
+        </Section>
+      </TabPanel>
+      <TabPanel open={tab === "detection"}>
+        <Section
+          title="Behaviour"
+          lead="Homeguard learns what is normal for each device and signals what is not."
+        >
+          <Behaviour />
+        </Section>
+        <Section
+          title="Model"
+          lead="A language model rates signals and writes explanations. It is set up through the environment."
+        >
+          <Model />
+        </Section>
+      </TabPanel>
+      <TabPanel open={tab === "dns"}>
         <Section
           title="DNS"
           lead="How much a client may ask and how long answers are reused."
@@ -165,21 +161,29 @@ export function Settings() {
             )}
           </DnsLoaded>
         </Section>
-      )}
-      {tab === "system" && (
-        <>
-          <Section title="Password">
-            <ChangePassword />
-          </Section>
-          <Section title="Retention">
-            <DnsLoaded of={dns}>
-              {(stored) => <Retention stored={stored} dns={dns} />}
-            </DnsLoaded>
-          </Section>
-        </>
-      )}
+      </TabPanel>
+      <TabPanel open={tab === "system"}>
+        <Section title="Password">
+          <ChangePassword />
+        </Section>
+        <Section title="Retention">
+          <DnsLoaded of={dns}>
+            {(stored) => <Retention stored={stored} dns={dns} />}
+          </DnsLoaded>
+        </Section>
+      </TabPanel>
     </>
   );
+}
+
+/**
+ * What a tab shows. Once opened it stays mounted, or what was typed and not
+ * saved would be lost; before that it asks the server nothing.
+ */
+function TabPanel({ open, children }: { open: boolean; children: ReactNode }) {
+  const [opened, setOpened] = useState(open);
+  if (open && !opened) setOpened(true);
+  return opened && <div hidden={!open}>{children}</div>;
 }
 
 interface DnsState {
@@ -673,6 +677,7 @@ function Retention({ stored, dns }: { stored: Dns; dns: DnsState }) {
           <ul className="rows">
             <NumberRow
               label="Keep queries for"
+              hint="The names asked stay in the statistics, without the device, for up to 30 days."
               unit="days"
               value={form.keepQueriesDays}
               onChange={(keepQueriesDays) => edit({ keepQueriesDays })}

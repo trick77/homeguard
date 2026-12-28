@@ -108,13 +108,19 @@ function Bars({
   const slot = (right - left) / Math.max(1, bars.length);
   const barWidth = slot * 0.72;
 
+  /** The middle of a label, the last one kept off the right edge. */
+  const labelX = (index: number) =>
+    Math.min(left + slot * (index + 0.5), width - halfLabel[step]);
   // Counted from the end, so that today has its label.
   const everyDays = Math.ceil(daySpace / slot);
+  const today = bars.length - 1;
   const axisLabel = (start: string, index: number): string | undefined => {
-    if (step === "day")
-      return (bars.length - 1 - index) % everyDays === 0
-        ? dayAndMonth(start)
-        : undefined;
+    if (step === "day") {
+      const due = (today - index) % everyDays === 0;
+      // Moved in from the edge, today's may need the place of the one before.
+      const free = index === today || labelX(today) - labelX(index) >= daySpace;
+      return due && free ? dayAndMonth(start) : undefined;
+    }
     return new Date(start).getHours() % 6 === 0
       ? formatTime(start).slice(0, 5)
       : undefined;
@@ -177,7 +183,7 @@ function Bars({
               ))}
               {text && (
                 <text
-                  x={Math.min(slotLeft + slot / 2, width - halfLabel[step])}
+                  x={labelX(index)}
                   y={bottom + 18}
                   textAnchor="middle"
                   className="fill-muted text-[12px]"

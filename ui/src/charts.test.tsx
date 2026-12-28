@@ -183,6 +183,36 @@ test("days are labelled by date, as many as fit, today always", () => {
     expect(at[i]! - at[i - 1]!).toBeGreaterThan(40);
 });
 
+test("on a phone today's label takes the place of the one it would touch", () => {
+  let resize!: (width: number) => void;
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      constructor(callback: (entries: unknown[]) => void) {
+        resize = (width) => act(() => callback([{ contentRect: { width } }]));
+      }
+      observe() {}
+      disconnect() {}
+    },
+  );
+  render(
+    <LimitedChart
+      step="day"
+      span="30 days"
+      buckets={buckets(31, daily, () => ({ limited: 1 }))}
+    />,
+  );
+  for (const width of [280, 326, 358, 400, 480]) {
+    resize(width);
+    const labels = screen.getAllByText(/^\d+ Dec$/, { selector: "text" });
+    expect(labels.length).toBeGreaterThan(2);
+    expect(labels[labels.length - 1]).toHaveTextContent("31 Dec");
+    const at = labels.map((label) => Number(label.getAttribute("x")));
+    for (let i = 1; i < at.length; i++)
+      expect(at[i]! - at[i - 1]!).toBeGreaterThanOrEqual(50);
+  }
+});
+
 test("the upstreams' time is drawn by class, a gap where none was asked", () => {
   const { container, rerender } = render(
     <UpstreamTimeChart

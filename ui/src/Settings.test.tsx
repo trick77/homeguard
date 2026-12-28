@@ -570,6 +570,13 @@ test("changes how long queries and counters are kept", async () => {
       "The query log holds about 1,234,567 rows. Incidents are kept.",
     ),
   ).toBeInTheDocument();
+  expect(
+    retention
+      .getByText(
+        "The names asked stay in the statistics, without the device, for up to 30 days.",
+      )
+      .closest("li"),
+  ).toContainElement(retention.getByLabelText("Keep queries for"));
   const history = "Keep hourly counters and closed signals for";
   for (const [label, value, problem] of [
     ["Keep queries for", "0", "from 1 to 365."],
@@ -591,6 +598,29 @@ test("changes how long queries and counters are kept", async () => {
   expect(backend.sent("PUT dns")).toEqual([
     { ...before, keepQueriesDays: 7, keepHistoryDays: 365 },
   ]);
+});
+
+test("an edit in one tab outlives a save in another", async () => {
+  const backend = stubBackend([]);
+  renderTab("dns");
+  await formOf("DNS", "Rate limit per client");
+  type("Cache size", "77");
+  press("System");
+  expect(screen.getByLabelText("Cache size")).not.toBeVisible();
+  const retention = await formOf("Retention", "Keep queries for");
+  type("Keep queries for", "7");
+  retention.save();
+  expect(await retention.findByText("Saved.")).toBeInTheDocument();
+  // Not saved, so not sent with the other form.
+  expect(backend.sent("PUT dns")).toEqual([
+    expect.objectContaining({ cacheSize: 10_000, keepQueriesDays: 7 }),
+  ]);
+  press("DNS");
+  expect(screen.getByLabelText("Cache size")).toBeVisible();
+  expect(screen.getByLabelText("Cache size")).toHaveValue("77");
+  // Never opened, so never asked.
+  for (const call of ["GET channels", "GET behaviour", "GET model"])
+    expect(backend.sent(call)).toEqual([]);
 });
 
 test("without a known tab in the address the channels are open", async () => {

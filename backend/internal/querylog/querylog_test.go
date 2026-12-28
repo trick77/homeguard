@@ -9,6 +9,7 @@ import (
 	"maps"
 	"net/netip"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -463,6 +464,61 @@ func TestPrune_stats(t *testing.T) {
 	left(2, 3)
 	l.SetKeep(0, 10*day) // shorter than what names get at most
 	left(1, 1)
+}
+
+func TestPrune_everyKindOfStats(t *testing.T) {
+	db := openDB(t)
+	l := newLog(db, nil)
+	l.chunk = 2 // more than one chunk
+	for _, kind := range store.StatKinds {
+		for _, age := range []time.Duration{day, 91 * day, 92 * day, 93 * day, 94 * day, 95 * day} {
+			exec(t, db, `INSERT INTO stat_hour (hour, kind, key, count) VALUES (?, ?, '1', 1)`,
+				t0.Add(-age).UnixMilli(), kind)
+		}
+	}
+	stat := slices.IndexFunc(pruned, func(p prunable) bool { return len(p.args) > 0 })
+	if n, err := l.deleteChunk(t.Context(), pruned[stat], t0); n != 2 || err != nil {
+		t.Errorf("a chunk = %d rows, %v, want 2", n, err)
+	}
+	l.prune(t.Context(), t0)
+	want(t, db, len(store.StatKinds), `SELECT count(*) FROM stat_hour`)
+	want(t, db, len(store.StatKinds), `SELECT count(*) FROM stat_hour WHERE hour = ?`, t0.Add(-day).UnixMilli())
+}
+
+// A chunk holds the write lock: it must not walk the rows of other kinds, or those that stay.
+func TestPrune_statsUseTheKey(t *testing.T) {
+	db := openDB(t)
+	for _, p := range pruned {
+		if !strings.Contains(p.query, "stat_hour") {
+			continue
+		}
+		searches := 0
+		rows, err := db.QueryContext(t.Context(), `EXPLAIN QUERY PLAN `+p.query, append(slices.Clone(p.args), 1, 1)...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = rows.Close() }()
+		for rows.Next() {
+			var id, parent, unused int
+			var detail string
+			if err := rows.Scan(&id, &parent, &unused, &detail); err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(detail, "stat_hour") {
+				continue
+			}
+			searches++
+			if !strings.Contains(detail, "PRIMARY KEY (kind=? AND hour<?)") {
+				t.Errorf("%s %v\nplan: %s", p.query, p.args, detail)
+			}
+		}
+		if err := rows.Err(); err != nil {
+			t.Fatal(err)
+		}
+		if searches != 2 {
+			t.Errorf("%s\nreads stat_hour %d times, want for the chunk's end and to delete", p.query, searches)
+		}
+	}
 }
 
 func TestSetKeep_prunesAtOnce(t *testing.T) {

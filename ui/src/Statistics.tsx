@@ -42,7 +42,8 @@ export function Statistics() {
     ranges.find(({ value }) => value === wanted) ?? ranges[0]!;
   const { data, error } = usePoll(
     (signal) => getStatistics(range, signal),
-    5_000,
+    // The long ranges read many rows and hardly change.
+    range === "24h" ? 5_000 : 60_000,
     range,
   );
   return (

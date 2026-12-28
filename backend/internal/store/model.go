@@ -42,6 +42,12 @@ const (
 	StatLimited         = "limited"          // the client's address, "" for the rest
 )
 
+// StatKinds are all kinds of stat_hour. Old rows are deleted by kind: one missing here would be kept forever.
+var StatKinds = []string{
+	StatQtype, StatRcode, StatTimeCache, StatTimeUpstream, StatBlockedAds, StatBlockedThreats, StatName,
+	StatUpstreamQueries, StatUpstreamFailed, StatUpstreamTime, StatLimited,
+}
+
 // TimeClasses are the upper bounds in ms of the classes response times are counted in. Stored rows hold them: a changed
 // bound no longer matches the old ones.
 var TimeClasses = [...]int64{1, 2, 5, 10, 20, 50, 100, 200, 500, 1000, 2000, 5000}

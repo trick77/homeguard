@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"testing"
 	"testing/fstest"
@@ -379,6 +380,22 @@ func TestOneOpenIncident(t *testing.T) {
 	}
 }
 
+// A kind the table takes but StatKinds lacks would never be deleted.
+func TestStatKinds_complete(t *testing.T) {
+	var table string
+	if err := fresh(t).DB.QueryRowContext(t.Context(), `SELECT sql FROM sqlite_schema WHERE name = 'stat_hour'`).
+		Scan(&table); err != nil {
+		t.Fatal(err)
+	}
+	var kinds []string
+	for _, m := range regexp.MustCompile(`'(\w+)'`).FindAllStringSubmatch(table, -1) {
+		kinds = append(kinds, m[1])
+	}
+	if !slices.Equal(slices.Sorted(slices.Values(kinds)), slices.Sorted(slices.Values(StatKinds))) {
+		t.Errorf("StatKinds = %v, the table takes %v", StatKinds, kinds)
+	}
+}
+
 // The constants and the CHECK constraints spell the same values.
 func TestEnumerations(t *testing.T) {
 	st := fresh(t)
@@ -394,9 +411,7 @@ func TestEnumerations(t *testing.T) {
 		{`INSERT INTO rule (domain, action) VALUES (?1, ?1)`, []string{ActionAllow, ActionBlock}},
 		{`INSERT INTO query_hour (hour, result, cached, count) VALUES (1, ?, 0, 1)`,
 			[]string{ResultAllowed, ResultAdBlocked, ResultThreatBlocked}},
-		{`INSERT INTO stat_hour (hour, kind, key, count) VALUES (1, ?, '', 1)`,
-			[]string{StatQtype, StatRcode, StatTimeCache, StatTimeUpstream, StatBlockedAds, StatBlockedThreats, StatName,
-				StatUpstreamQueries, StatUpstreamFailed, StatUpstreamTime, StatLimited}},
+		{`INSERT INTO stat_hour (hour, kind, key, count) VALUES (1, ?, '', 1)`, StatKinds},
 		{`INSERT INTO query (ts, client_ip, name, qtype, result, cached, rcode, duration_ms, note)
 			VALUES (1, '192.0.2.1', 'a.example', 1, 'allowed', 0, 0, 1, ?)`, []string{"", NotePaused, NoteRewritten}},
 		{`INSERT INTO incident (device_id, indicator, kind, class, state, count, first_seen, last_seen)

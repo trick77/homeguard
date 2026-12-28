@@ -410,22 +410,21 @@ func TestCache_removes(t *testing.T) {
 		keep(t, c, "other.example", nil, "other.example. 60 IN A 192.0.2.1")
 	}
 	for _, tc := range []struct {
-		what     string
-		remove   func() int
-		want     int
-		left     string
-		inFlight bool // an answer asked for before is still kept
+		what   string
+		remove func() int
+		want   int
+		left   string
 	}{
 		{"one", func() int { return c.removeEntry("a.shop.example", dns.TypeA) }, 1,
-			"other.example shop.example a.shop.example", false},
-		{"a type not there", func() int { return c.removeEntry("shop.example", dns.TypeAAAA) }, 0,
-			"other.example shop.example a.shop.example a.shop.example a.shop.example", true},
-		{"matching", func() int { return c.removeMatching("shop") }, 3, "other.example", false},
-		{"matching nothing", func() int { return c.removeMatching("none") }, 0,
-			"other.example shop.example a.shop.example a.shop.example a.shop.example", true},
+			"other.example shop.example a.shop.example"},
+		{"one on its way", func() int { return c.removeEntry("new.example", dns.TypeA) }, 0,
+			"other.example shop.example a.shop.example a.shop.example a.shop.example"},
+		{"matching", func() int { return c.removeMatching("shop") }, 3, "other.example"},
+		{"matching one on its way", func() int { return c.removeMatching("new") }, 0,
+			"other.example shop.example a.shop.example a.shop.example a.shop.example"},
 	} {
 		fill()
-		k := key{name: "a.shop.example", qtype: dns.TypeA, cd: true}
+		k := key{name: "new.example", qtype: dns.TypeA}
 		f := c.lookup(k)
 		if n := tc.remove(); n != tc.want {
 			t.Errorf("%s: removed %d, want %d", tc.what, n, tc.want)
@@ -433,11 +432,12 @@ func TestCache_removes(t *testing.T) {
 		if got := order(c); got != tc.left {
 			t.Errorf("%s: left %s, want %s", tc.what, got, tc.left)
 		}
-		if stored := c.put(k, answer(t, "a.example. 60 IN A 192.0.2.1"), f.generation); stored != tc.inFlight {
-			t.Errorf("%s: the answer on its way stored = %t, want %t", tc.what, stored, tc.inFlight)
+		m := answer(t, "a.example. 60 IN A 192.0.2.1")
+		if c.put(k, m, f.generation) || c.get(k) != nil {
+			t.Errorf("%s: the answer on its way was stored", tc.what)
 		}
-		if got := c.get(k) != nil; got != tc.inFlight {
-			t.Errorf("%s: the answer on its way kept = %t, want %t", tc.what, got, tc.inFlight)
+		if !c.put(k, m, c.lookup(k).generation) {
+			t.Errorf("%s: an answer asked for since was not stored", tc.what)
 		}
 	}
 	if c.counts != (cacheCounts{}) {
@@ -469,8 +469,21 @@ func TestCache_countsEvictions(t *testing.T) {
 	c.add(key{name: "a"}, m)
 	c.clear()
 	want("cleared", 0, 1, 3)
+	c.add(key{name: "a"}, m)
 	c.configure(CacheOptions{Size: -1})
 	want("switched off", 0, 0, 3)
+
+	c.configure(CacheOptions{Size: 2, Optimistic: true})
+	c.add(key{name: "a"}, m)
+	c.add(key{name: "b"}, m)
+	clock.add(time.Minute)
+	c.add(key{name: "c"}, m)
+	want("a stale one, still served", 2, 2, 4)
+	clock.add(maxStale)
+	c.add(key{name: "d"}, m)
+	want("one too old to serve", 2, 2, 4)
+	c.configure(CacheOptions{Size: 1})
+	want("smaller, the dropped one expired", 1, 1, 4)
 }
 
 func TestTTLOf(t *testing.T) {
