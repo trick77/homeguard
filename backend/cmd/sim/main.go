@@ -1,5 +1,9 @@
 // Command sim runs homeguard against a home network that does not exist: simulated devices, a fake upstream and fake
-// block lists, a week of history, and traffic that sets off the detections. Nothing leaves the machine.
+// block lists, a week of history, and traffic that sets off the detections. All of it runs in a network namespace
+// without a route out, so nothing leaves the machine.
+//
+// It is two processes. The outer one opens the UI's port on the host and starts the inner one, the same program, in the
+// namespace, which does everything else.
 package main
 
 import (
@@ -31,6 +35,7 @@ import (
 	kitrun "github.com/trick77/ship/kit/run"
 
 	"github.com/trick77/homeguard/internal/sim/fakenet"
+	"github.com/trick77/homeguard/internal/sim/lan"
 	"github.com/trick77/homeguard/internal/sim/seed"
 	"github.com/trick77/homeguard/internal/sim/traffic"
 	"github.com/trick77/homeguard/internal/sim/world"
@@ -50,9 +55,26 @@ const (
 	// stopTimeout is how long homeguard gets to stop before it is killed.
 	stopTimeout       = 10 * time.Second
 	readHeaderTimeout = 10 * time.Second
+
+	// insideHTTP and insideLists are where homeguard's UI and the list and notification server listen in the namespace,
+	// where nothing else can have the port.
+	insideHTTP  = "127.0.0.1:3080"
+	insideLists = "127.0.0.1:8081"
+	listsURL    = "http://" + insideLists
+	// insideUpstream is fixed too: homeguard keeps its upstreams in the database, and -keep has to find this one again.
+	insideUpstream = "127.0.0.1:5300"
+
+	// uiListenerFD is the descriptor of the listener the inner process inherits.
+	uiListenerFD = 3
 )
 
-const usage = `Runs homeguard on a simulated home network and sends traffic until Ctrl-C. Linux only.
+const usage = `Runs homeguard on a simulated home network and sends traffic until Ctrl-C.
+Needs Linux with unprivileged user namespaces and ip of iproute2, but no root.
+
+The network is 192.168.1.0/24 and fd7a:6c61:6e00:1::/64 in a network namespace of its own. Every device has its
+addresses and its MAC address there, homeguard is the router's address. The namespace has no route out: nothing leaves
+the machine, and only the UI can be reached from the host.
+
 Starts a fake upstream and a list server, seeds a database with a week of history, starts homeguard on them and sets
 it up: password, one ads and one threat list, a notification channel that prints here. No model, no registry lookups.
 
@@ -63,7 +85,9 @@ Scenarios:
   nx_burst         a laptop asks for many names that do not exist: a signal
   lookup_data      a laptop sends data in names: a signal, with nx_burst an incident
   beacon           a TV asks for one name in a rhythm: a signal after a good 2 hours
-  flood            a laptop asks 400000 questions within seconds: the query log drops entries
+  rotate           the phone takes a new temporary IPv6 address again and again: the same device
+  guest            a phone joins after 3 minutes: a new device, learning
+  flood            a laptop asks 400000 questions within seconds: the rate limit drops most, the overview says so
 
 The data directory is locked with a file next to it, <directory>.lock: a second simulator on it stops with an error.
 
@@ -78,11 +102,10 @@ type config struct {
 	keep      bool
 	homeguard string
 	http      string
-	dnsPort   string
-	lists     string
 	password  string
 	rate      float64
 	scenarios []string
+	rotate    time.Duration
 	duration  time.Duration
 }
 
@@ -91,16 +114,22 @@ func main() {
 	if errors.Is(err, flag.ErrHelp) {
 		return
 	}
+	exitCode := 0
 	if err == nil {
 		stopOnHangup()
 		ctx, stop := kitrun.Context(context.Background())
-		err = run(ctx, cfg, os.Stdout, os.Stderr)
+		if lan.Inside() {
+			err = runInside(ctx, cfg, os.Stdout, os.Stderr)
+		} else {
+			exitCode, err = runOutside(ctx, cfg, os.Args[1:], lan.Available)
+		}
 		stop()
 	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "sim:", err)
-		os.Exit(1)
+		exitCode = 1
 	}
+	os.Exit(exitCode)
 }
 
 // stopOnHangup makes the end of the terminal a shutdown signal like Ctrl-C, unless nohup made the process ignore it.
@@ -113,25 +142,26 @@ func stopOnHangup() {
 // parseFlags reads the command line. For -h it writes the usage to help and returns flag.ErrHelp.
 func parseFlags(args []string, help io.Writer) (config, error) {
 	var (
-		cfg            config
-		dns, scenarios string
+		cfg       config
+		scenarios string
 	)
 	flags := flag.NewFlagSet("sim", flag.ContinueOnError)
 	flags.SetOutput(io.Discard) // the caller prints the error
 	flags.Int64Var(&cfg.seed, "seed", 1, "`number` the devices and names are made from")
-	flags.IntVar(&cfg.devices, "devices", 12, "`number` of IPv4 devices, 4 to 200; one more at ::1 if the host has IPv6")
+	flags.IntVar(&cfg.devices, "devices", 12, "`number` of devices, 4 to 200, without the guest")
 	flags.StringVar(&cfg.data, "data", "data/sim", "data `directory`, deleted and seeded anew at every start")
 	flags.BoolVar(&cfg.keep, "keep", false,
 		"go on with the data of the last run, seeded anew if there is none or its seeding was cut short;\n"+
-			"give the same -seed, -devices, -lists and -password")
+			"give the same -seed, -devices and -password")
 	flags.StringVar(&cfg.homeguard, "homeguard", "../bin/homeguard", "`path` of the homeguard binary")
-	flags.StringVar(&cfg.http, "http", "127.0.0.1:3080", "`address` of homeguard's UI and API")
-	flags.StringVar(&dns, "dns", ":5354", "`:port` of homeguard's DNS, on all addresses")
-	flags.StringVar(&cfg.lists, "lists", "127.0.0.1:8081", "`address` of the list and notification server")
+	flags.StringVar(&cfg.http, "http", "127.0.0.1:3080", "`address` of homeguard's UI and API on this host")
 	flags.StringVar(&cfg.password, "password", "simulator-password", "`password` of the UI, at least 10 characters")
-	flags.Float64Var(&cfg.rate, "rate", 1, "`speed` of the everyday traffic; the scenarios keep their own")
+	flags.Float64Var(&cfg.rate, "rate", 1, "`speed` of the everyday traffic; the scenarios keep their own;\n"+
+		"above about 2 the everyday traffic itself may look like a detection")
 	flags.StringVar(&scenarios, "scenarios", "",
 		"comma-separated `names`, all or none (default all but flood)")
+	flags.DurationVar(&cfg.rotate, "rotate", 10*time.Minute,
+		"how often the phone takes a new temporary IPv6 address; real devices do it once a day")
 	flags.DurationVar(&cfg.duration, "duration", 0, "how long to send traffic, 0 for until Ctrl-C")
 
 	if err := flags.Parse(args); err != nil {
@@ -151,76 +181,132 @@ func parseFlags(args []string, help io.Writer) (config, error) {
 	if cfg.duration < 0 {
 		return config{}, errors.New("-duration must not be negative")
 	}
-	for name, addr := range map[string]string{"http": cfg.http, "lists": cfg.lists} {
-		if _, _, err := splitAddr(addr); err != nil {
-			return config{}, fmt.Errorf("-%s: %w", name, err)
-		}
+	if cfg.rotate <= 0 {
+		return config{}, errors.New("-rotate must be more than 0")
 	}
-	host, port, err := splitAddr(dns)
-	if err != nil {
-		return config{}, fmt.Errorf("-dns: %w", err)
+	if err := checkAddr(cfg.http); err != nil {
+		return config{}, fmt.Errorf("-http: %w", err)
 	}
-	if host != "" {
-		return config{}, fmt.Errorf("-dns: %q has a host, want :port, the devices need every loopback address", dns)
-	}
-	cfg.dnsPort = port
+	var err error
 	if cfg.scenarios, err = traffic.ParseScenarios(scenarios); err != nil {
 		return config{}, fmt.Errorf("-scenarios: %w", err)
 	}
 	return cfg, nil
 }
 
-// splitAddr splits a listen address. Port 0 is refused: nobody would learn the port.
-func splitAddr(addr string) (host, port string, err error) {
-	host, port, err = net.SplitHostPort(addr)
+// checkAddr checks a listen address. Port 0 is refused: nobody would learn the port.
+func checkAddr(addr string) error {
+	_, port, err := net.SplitHostPort(addr)
 	if err != nil {
-		return "", "", err
+		return err
 	}
 	if n, err := strconv.ParseUint(port, 10, 16); err != nil || n == 0 {
-		return "", "", fmt.Errorf("%q has no port from 1 to 65535", addr)
+		return fmt.Errorf("%q has no port from 1 to 65535", addr)
 	}
-	return host, port, nil
+	return nil
 }
 
-// run is the simulator, from the empty directory to the last question. It returns nil when ctx ends it.
-func run(ctx context.Context, cfg config, stdout, stderr io.Writer) error {
+// runOutside is the outer process: it finds what is in the way on this host, opens the UI's port and runs the simulator
+// with args in the namespace. It returns the exit code of that one, which has told its errors itself. available is
+// lan.Available. It leaves the data directory alone.
+func runOutside(ctx context.Context, cfg config, args []string, available func() error) (exitCode int, err error) {
+	if err := available(); err != nil {
+		return 0, fmt.Errorf("the simulated LAN needs Linux with unprivileged user namespaces and iproute2: %w", err)
+	}
+	if _, err := findHomeguard(cfg.homeguard); err != nil {
+		return 0, err
+	}
+	// Here, a socket stays in the namespace it was made in. Only the inner process accepts on it.
+	var lc net.ListenConfig
+	l, err := lc.Listen(ctx, "tcp", cfg.http)
+	if err != nil {
+		return 0, fmt.Errorf("-http: %w", err)
+	}
+	defer func() { _ = l.Close() }()
+	f, err := l.(*net.TCPListener).File()
+	if err != nil {
+		return 0, fmt.Errorf("-http: %w", err)
+	}
+	defer func() { _ = f.Close() }()
+	return lan.Reexec(ctx, args, os.Environ(), []*os.File{f})
+}
+
+// findHomeguard returns the absolute path of the binary.
+func findHomeguard(path string) (string, error) {
+	binary, err := exec.LookPath(path)
+	if err == nil {
+		binary, err = filepath.Abs(binary)
+	}
+	if err != nil {
+		return "", fmt.Errorf("no homeguard binary, run `make build` or `make sim` in the repository: %w", err)
+	}
+	return binary, nil
+}
+
+// runInside is the inner process: the simulator, from the empty directory to the last question. It returns nil when ctx
+// ends it.
+func runInside(ctx context.Context, cfg config, stdout, stderr io.Writer) error {
 	if err := simulate(ctx, cfg, &printer{w: stdout}, stderr); err != nil && ctx.Err() == nil {
 		return err
 	}
 	return nil
 }
 
+// inheritedListener returns the UI's listener that the outer process opened.
+func inheritedListener() (net.Listener, error) {
+	f := os.NewFile(uiListenerFD, "UI listener")
+	defer func() { _ = f.Close() }() // the listener has a copy
+	l, err := net.FileListener(f)
+	if err != nil {
+		return nil, fmt.Errorf("inherited UI listener: %w", err)
+	}
+	return l, nil
+}
+
+// lanHosts returns the addresses the devices of w have at the start. The guest has none before it joins.
+func lanHosts(w *world.World) []lan.Host {
+	var hosts []lan.Host
+	for _, d := range w.All() {
+		addrs := d.Addrs()
+		if d.Apple {
+			addrs = append(addrs, d.Temp(seed.TodayTemp))
+		}
+		for _, addr := range addrs {
+			hosts = append(hosts, lan.Host{Addr: addr, MAC: d.MAC})
+		}
+	}
+	return hosts
+}
+
 func simulate(ctx context.Context, cfg config, out *printer, stderr io.Writer) error {
+	ui, err := inheritedListener()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = ui.Close() }() // closed already once it was forwarded
 	w, err := world.New(cfg.seed, cfg.devices)
 	if err != nil {
 		return err
 	}
-	if err := traffic.Probe(w.Devices[0].Addr); err != nil {
-		return fmt.Errorf("simulated clients need to send from arbitrary 127.0.0.0/8 addresses, "+
-			"which only Linux allows without setting them up: %w", err)
-	}
-	if err := traffic.Probe(netip.IPv6Loopback()); err != nil {
-		out.printf("this host has no IPv6 loopback, the IPv6 device is left out")
-		w.V6 = nil
-	}
 
 	// All that can be in the way is found before the old data goes.
-	binary, err := exec.LookPath(cfg.homeguard)
+	binary, err := findHomeguard(cfg.homeguard)
 	if err != nil {
-		return fmt.Errorf("no homeguard binary, run `make build` or `make sim` in the repository: %w", err)
+		return err
 	}
-	if err := checkFree(ctx, cfg.http); err != nil {
-		return fmt.Errorf("-http: %w", err)
+	network, err := lan.Setup(ctx, []netip.Prefix{
+		netip.PrefixFrom(world.Router4, world.Prefix4.Bits()),
+		netip.PrefixFrom(world.Router6, world.Prefix6.Bits()),
+	}, lanHosts(w))
+	if err != nil {
+		return err
 	}
 	var lc net.ListenConfig
-	listener, err := lc.Listen(ctx, "tcp", cfg.lists)
+	listener, err := lc.Listen(ctx, "tcp", insideLists)
 	if err != nil {
-		return fmt.Errorf("-lists: %w", err)
+		return fmt.Errorf("list server: %w", err)
 	}
 	defer func() { _ = listener.Close() }() // closed already once the server ran
-	if err := checkDNSFree(ctx, ":"+cfg.dnsPort); err != nil {
-		return fmt.Errorf("-dns: %w", err)
-	}
 
 	data, err := filepath.Abs(cfg.data)
 	if err != nil {
@@ -232,7 +318,7 @@ func simulate(ctx context.Context, cfg config, out *printer, stderr io.Writer) e
 	}
 	defer unlock()
 
-	upstream, err := fakenet.ListenUpstream(w, "127.0.0.1:0")
+	upstream, err := fakenet.ListenUpstream(w, insideUpstream)
 	if err != nil {
 		return err
 	}
@@ -252,17 +338,22 @@ func simulate(ctx context.Context, cfg config, out *printer, stderr io.Writer) e
 	}()
 	defer func() { _ = srv.Close() }()
 
-	stop, err := startHomeguard(ctx, binary, childEnv(cfg, data, key, upstream.Addr()), stderr, fail)
+	stop, err := startHomeguard(ctx, binary, childEnv(data, key, upstream.Addr()), stderr, fail)
 	if err != nil {
 		return err
 	}
 	defer stop()
+	go func() {
+		if err := lan.Forward(ctx, ui, insideHTTP); err != nil {
+			fail(fmt.Errorf("UI port: %w", err))
+		}
+	}()
 
-	c, err := newClient(httpx.LocalURL(cfg.http, ""))
+	c, err := newClient("http://" + insideHTTP)
 	if err != nil {
 		return err
 	}
-	if err := c.setUpWhenReady(ctx, cfg.password, httpx.LocalURL(cfg.lists, ""), out.printf); err != nil {
+	if err := c.setUpWhenReady(ctx, cfg.password, listsURL, out.printf); err != nil {
 		if ctx.Err() != nil {
 			return context.Cause(ctx)
 		}
@@ -278,10 +369,14 @@ func simulate(ctx context.Context, cfg config, out *printer, stderr io.Writer) e
 	}
 	if err := traffic.Run(trafficCtx, traffic.Options{
 		World:     w,
-		Asker:     traffic.NewAsker("127.0.0.1:"+cfg.dnsPort, "[::1]:"+cfg.dnsPort),
+		Asker:     traffic.NewAsker(net.JoinHostPort(world.Router4.String(), "53"), net.JoinHostPort(world.Router6.String(), "53")),
 		Scenarios: cfg.scenarios,
 		Rate:      cfg.rate,
 		Seed:      cfg.seed,
+		Join:      func(addr netip.Addr) error { return network.AddAddr(trafficCtx, addr) },
+		Heard:     func(addr netip.Addr, mac string) error { return network.AddNeighbour(trafficCtx, addr, mac) },
+		TempStart: seed.TodayTemp,
+		Rotate:    cfg.rotate,
 		Logf: func(format string, args ...any) {
 			out.printf("%s %s", time.Now().Format(time.TimeOnly), fmt.Sprintf(format, args...))
 		},
@@ -300,34 +395,12 @@ func summary(cfg config, w *world.World) string {
 	return fmt.Sprintf(`
 UI:         %s
 Password:   %s
-DNS:        127.0.0.1:%s
 Devices:    %d
 Scenarios:  %s
+Ask it:     nsenter -U -n --preserve-credentials -t %d dig @%s %s
 Ctrl-C stops everything.
-`, strings.TrimSuffix(httpx.LocalURL(cfg.http, ""), "/"), cfg.password, cfg.dnsPort, len(w.All()), scenarios)
-}
-
-// checkFree fails when something listens on addr: setting up another homeguard there would change it.
-func checkFree(ctx context.Context, addr string) error {
-	var lc net.ListenConfig
-	l, err := lc.Listen(ctx, "tcp", addr)
-	if err != nil {
-		return err
-	}
-	return l.Close()
-}
-
-// checkDNSFree fails when something has addr for UDP or TCP.
-func checkDNSFree(ctx context.Context, addr string) error {
-	var lc net.ListenConfig
-	pc, err := lc.ListenPacket(ctx, "udp", addr)
-	if err != nil {
-		return err
-	}
-	if err := pc.Close(); err != nil {
-		return err
-	}
-	return checkFree(ctx, addr)
+`, strings.TrimSuffix(httpx.LocalURL(cfg.http, ""), "/"), cfg.password, len(w.All()), scenarios,
+		os.Getpid(), world.Router4, w.Phone().Names[0])
 }
 
 // lockData makes this simulator the only one to use dir until unlock, or fails when another one does. The lock is a
@@ -402,7 +475,7 @@ func seedData(ctx context.Context, dir string, w *world.World, now time.Time) (k
 	if err := os.WriteFile(seeding, nil, 0o600); err != nil {
 		return "", fmt.Errorf("data directory: %w", err)
 	}
-	if err := seed.Write(ctx, filepath.Join(dir, store.FileName), w, now); err != nil {
+	if err := seed.Write(ctx, filepath.Join(dir, store.FileName), w, now, listsAt(listsURL)); err != nil {
 		return "", errors.Join(err, wipe(dir))
 	}
 	secret := make([]byte, secretBytes)
@@ -459,14 +532,15 @@ func wipe(dir string) error {
 
 // childEnv is homeguard's whole environment. Of ours it gets the time zone alone, which the seeded history is in: a
 // model's key would send the simulated names to a real model.
-func childEnv(cfg config, dataDir, key, upstream string) []string {
+func childEnv(dataDir, key, upstream string) []string {
 	env := []string{
-		"BACKEND_ADDR=" + cfg.http,
-		"BACKEND_DNS_ADDR=:" + cfg.dnsPort,
+		"BACKEND_ADDR=" + insideHTTP,
+		"BACKEND_DNS_ADDR=:53",
 		"BACKEND_DATA_DIR=" + dataDir,
 		"BACKEND_SECRET_KEY=" + key,
 		"BACKEND_UPSTREAMS=" + upstream,
 		"BACKEND_LOCAL_UPSTREAM=" + upstream,
+		"BACKEND_LOCAL_DOMAINS=" + world.LocalDomain,
 		"BACKEND_LOG_LEVEL=info",
 	}
 	// An empty one counts: it means UTC, none means the host's.

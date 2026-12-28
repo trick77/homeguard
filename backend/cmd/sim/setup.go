@@ -12,6 +12,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/trick77/homeguard/internal/sim/seed"
 )
 
 const (
@@ -125,8 +127,14 @@ func poll(ctx context.Context, every time.Duration, check func() (bool, error), 
 	}
 }
 
+// listsAt returns the URLs of the lists of the server at base.
+func listsAt(base string) seed.Lists {
+	return seed.Lists{AdsURL: base + "/ads.txt", ThreatURL: base + "/threat.txt"}
+}
+
 // setUpWhenReady waits for the server, signs in with password, adds the lists and the notification channel of the
-// server at listsURL, switches the registry lookups off and waits for the lists. What is there already is left alone.
+// server at listsURL, switches the registry lookups off and waits for the lists. What is there already is left alone:
+// the seeded database has the lists, and homeguard loads one that never was at its start.
 func (c *client) setUpWhenReady(
 	ctx context.Context, password, listsURL string, printf func(format string, args ...any),
 ) error {
@@ -137,8 +145,8 @@ func (c *client) setUpWhenReady(
 		return err
 	}
 	listsURL = strings.TrimSuffix(listsURL, "/")
-	urls := []string{listsURL + "/ads.txt", listsURL + "/threat.txt"}
-	if err := c.addLists(ctx, map[string]string{urls[0]: "ads", urls[1]: "threat"}); err != nil {
+	urls := listsAt(listsURL)
+	if err := c.addLists(ctx, map[string]string{urls.AdsURL: "ads", urls.ThreatURL: "threat"}); err != nil {
 		return err
 	}
 	if err := c.addChannel(ctx, "generic+"+listsURL+"/notify", printf); err != nil {
@@ -147,7 +155,7 @@ func (c *client) setUpWhenReady(
 	if err := c.switchOffRDAP(ctx); err != nil {
 		return err
 	}
-	return c.waitLists(ctx, urls)
+	return c.waitLists(ctx, []string{urls.AdsURL, urls.ThreatURL})
 }
 
 func (c *client) waitReady(ctx context.Context) error {

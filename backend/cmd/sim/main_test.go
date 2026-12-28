@@ -9,10 +9,12 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"io/fs"
 	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -29,6 +31,7 @@ import (
 	kitrun "github.com/trick77/ship/kit/run"
 	"github.com/trick77/ship/kit/waittest"
 
+	"github.com/trick77/homeguard/internal/sim/seed"
 	"github.com/trick77/homeguard/internal/sim/traffic"
 	"github.com/trick77/homeguard/internal/sim/world"
 	"github.com/trick77/homeguard/internal/store"
@@ -142,22 +145,23 @@ func parse(t *testing.T, args ...string) config {
 
 func TestParseFlags(t *testing.T) {
 	cfg := parse(t)
-	if cfg.dnsPort != "5354" || cfg.http != "127.0.0.1:3080" || cfg.lists != "127.0.0.1:8081" ||
+	if cfg.http != "127.0.0.1:3080" || cfg.rotate != 10*time.Minute ||
 		!slices.Equal(cfg.scenarios, traffic.DefaultScenarios()) {
 		t.Errorf("defaults: %+v", cfg)
 	}
-	if cfg := parse(t, "-scenarios", "threat,flood", "-dns", ":99"); cfg.dnsPort != "99" ||
+	if cfg := parse(t, "-scenarios", "threat,flood", "-rotate", "2m"); cfg.rotate != 2*time.Minute ||
 		!slices.Equal(cfg.scenarios, []string{traffic.Threat, traffic.Flood}) {
 		t.Errorf("chosen: %+v", cfg)
 	}
 	for _, args := range [][]string{
 		{"-scenarios", "threat,nonsense"},
-		{"-dns", "127.0.0.1:5354"},
-		{"-dns", ":0"},
-		{"-dns", "5354"},
+		{"-dns", ":5354"},
+		{"-lists", "127.0.0.1:8081"},
 		{"-http", "127.0.0.1"},
-		{"-lists", "127.0.0.1:0"},
+		{"-http", "127.0.0.1:0"},
 		{"-rate", "0"},
+		{"-rotate", "0"},
+		{"-rotate", "-1m"},
 		{"-duration", "-1s"},
 		{"extra"},
 	} {
@@ -176,7 +180,7 @@ func TestParseFlags_help(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range append(all, "-keep", "-duration") {
+	for _, want := range append(all, "-keep", "-rotate", "-duration") {
 		if !strings.Contains(help.String(), "  "+want) {
 			t.Errorf("the usage lacks %s", want)
 		}
@@ -189,23 +193,23 @@ func TestChildEnv(t *testing.T) {
 	t.Setenv("BACKEND_LLM_MODEL", "x")
 	t.Setenv("TZ", "Europe/Zurich")
 	const upstream = "127.0.0.1:41234"
-	cfg := parse(t, "-http", "127.0.0.1:18080", "-dns", ":15354")
 	want := []string{
-		"BACKEND_ADDR=127.0.0.1:18080",
-		"BACKEND_DNS_ADDR=:15354",
+		"BACKEND_ADDR=127.0.0.1:3080",
+		"BACKEND_DNS_ADDR=:53",
 		"BACKEND_DATA_DIR=/data",
 		"BACKEND_SECRET_KEY=key",
 		"BACKEND_UPSTREAMS=" + upstream,
 		"BACKEND_LOCAL_UPSTREAM=" + upstream,
+		"BACKEND_LOCAL_DOMAINS=lan",
 		"BACKEND_LOG_LEVEL=info",
 	}
-	if got := childEnv(cfg, "/data", "key", upstream); !slices.Equal(got, append(slices.Clone(want), "TZ=Europe/Zurich")) {
+	if got := childEnv("/data", "key", upstream); !slices.Equal(got, append(slices.Clone(want), "TZ=Europe/Zurich")) {
 		t.Errorf("with TZ: %q", got)
 	}
 	if err := os.Unsetenv("TZ"); err != nil { // t.Setenv puts it back
 		t.Fatal(err)
 	}
-	if got := childEnv(cfg, "/data", "key", upstream); !slices.Equal(got, want) {
+	if got := childEnv("/data", "key", upstream); !slices.Equal(got, want) {
 		t.Errorf("without TZ: %q", got)
 	}
 }
@@ -245,7 +249,7 @@ func read(t *testing.T, path string) string {
 	return string(b)
 }
 
-// checkSeeded fails unless dir holds the marker with key and a database with the devices.
+// checkSeeded fails unless dir holds the marker with key and a database with the devices and the lists.
 func checkSeeded(t *testing.T, dir, key string) {
 	t.Helper()
 	if len(key) != 64 || read(t, filepath.Join(dir, markerName)) != key {
@@ -271,6 +275,15 @@ func checkSeeded(t *testing.T, dir, key string) {
 	}
 	if want := len(newWorld(t).All()); devices != want {
 		t.Errorf("%d devices in the database, want %d", devices, want)
+	}
+	var lists int
+	if err := st.DB.QueryRowContext(t.Context(), `SELECT count(*) FROM list WHERE enabled = 1 AND
+		(class = 'ads' AND url = 'http://127.0.0.1:8081/ads.txt' OR
+		class = 'threat' AND url = 'http://127.0.0.1:8081/threat.txt')`).Scan(&lists); err != nil {
+		t.Fatal(err)
+	}
+	if lists != 2 {
+		t.Errorf("%d of the lists of the list server in the database, want 2", lists)
 	}
 }
 
@@ -380,59 +393,90 @@ func TestPrepareData_locked(t *testing.T) {
 	}
 }
 
-func TestCheckDNSFree(t *testing.T) {
-	if runtime.GOOS != "linux" {
-		t.Skip("elsewhere a port taken on one address may still be free on all, and the simulator runs on Linux only")
-	}
-	pc, err := net.ListenPacket("udp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = pc.Close() }()
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = l.Close() }()
-	for what, addr := range map[string]net.Addr{"UDP": pc.LocalAddr(), "TCP": l.Addr()} {
-		_, port, err := net.SplitHostPort(addr.String())
+// snapshot returns everything below dir: the files' contents, and the mode and time of all.
+func snapshot(t *testing.T, dir string) map[string]string {
+	t.Helper()
+	all := map[string]string{}
+	if err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
-			t.Fatal(err)
+			return err
 		}
-		if err := checkDNSFree(t.Context(), ":"+port); !errors.Is(err, syscall.EADDRINUSE) {
-			t.Errorf("%s: error %v, want address in use", what, err)
+		info, err := d.Info()
+		if err != nil {
+			return err
 		}
+		all[path] = fmt.Sprint(info.Mode(), info.ModTime())
+		if !d.IsDir() {
+			all[path] += read(t, path)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
 	}
-	if err := checkDNSFree(t.Context(), ":0"); err != nil {
-		t.Errorf("free: %v", err)
+	return all
+}
+
+// A host that cannot run the LAN, or has the UI's port taken, keeps whatever is in the data directory.
+func TestRunOutside_leavesDataAlone(t *testing.T) {
+	taken, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = taken.Close() }()
+	noNamespace := errors.New("no namespaces here")
+
+	for name, fill := range map[string]func(t *testing.T, dir string){
+		"foreign": func(t *testing.T, dir string) {
+			t.Helper()
+			if err := os.Mkdir(dir, 0o750); err != nil {
+				t.Fatal(err)
+			}
+			write(t, filepath.Join(dir, "letter.txt"), "mine")
+		},
+		"simulator": func(t *testing.T, dir string) { t.Helper(); prepare(t, dir, false) },
+		"missing":   func(*testing.T, string) {},
+	} {
+		t.Run(name, func(t *testing.T) {
+			parent := t.TempDir()
+			dir := filepath.Join(parent, "sim")
+			fill(t, dir)
+			before := snapshot(t, parent)
+
+			args := []string{"-homeguard", os.Args[0], "-data", dir, "-http", taken.Addr().String()}
+			cfg := parse(t, args...)
+			_, err := runOutside(t.Context(), cfg, args, func() error { return noNamespace })
+			if !errors.Is(err, noNamespace) || !strings.Contains(err.Error(), noNamespace.Error()) {
+				t.Errorf("error %v, want one with the cause", err)
+			}
+			_, err = runOutside(t.Context(), cfg, args, func() error { return nil })
+			if !errors.Is(err, syscall.EADDRINUSE) || !strings.HasPrefix(err.Error(), "-http: ") {
+				t.Errorf("error %v, want -http in use", err)
+			}
+			if after := snapshot(t, parent); !maps.Equal(after, before) {
+				t.Error("the data changed")
+			}
+		})
 	}
 }
 
-// Nothing is deleted when the DNS port is taken.
-func TestRun_dnsPortTaken(t *testing.T) {
-	if err := traffic.Probe(newWorld(t).Devices[0].Addr); err != nil {
-		t.Skip(err)
+func TestLANHosts(t *testing.T) {
+	w := newWorld(t)
+	macs := map[netip.Addr]string{}
+	for _, h := range lanHosts(w) {
+		macs[h.Addr] = h.MAC
 	}
-	dir := filepath.Join(t.TempDir(), "sim")
-	prepare(t, dir, false)
-	before := read(t, filepath.Join(dir, store.FileName))
-	pc, err := net.ListenPacket("udp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
+	want := map[netip.Addr]string{}
+	for _, d := range w.Devices {
+		want[d.V4] = d.MAC
+		if d.V6.IsValid() {
+			want[d.V6] = d.MAC
+		}
+		if d.Apple {
+			want[d.Temp(seed.TodayTemp)] = d.MAC
+		}
 	}
-	defer func() { _ = pc.Close() }()
-	cfg := parse(t, "-homeguard", os.Args[0], "-data", dir)
-	// Port 0, which the flags refuse, is free whatever else runs here.
-	cfg.http, cfg.lists = "127.0.0.1:0", "127.0.0.1:0"
-	if _, cfg.dnsPort, err = net.SplitHostPort(pc.LocalAddr().String()); err != nil {
-		t.Fatal(err)
-	}
-	err = run(t.Context(), cfg, t.Output(), t.Output())
-	if err == nil || !strings.HasPrefix(err.Error(), "-dns: ") {
-		t.Errorf("error %v, want one about -dns", err)
-	}
-	if read(t, filepath.Join(dir, store.FileName)) != before {
-		t.Error("the database changed")
+	if !maps.Equal(macs, want) {
+		t.Errorf("hosts %v, want %v", macs, want)
 	}
 }
 
@@ -449,13 +493,11 @@ func TestPrepareData_interrupted(t *testing.T) {
 	}
 }
 
-func TestRun_noBinary(t *testing.T) {
-	if err := traffic.Probe(newWorld(t).Devices[0].Addr); err != nil {
-		t.Skip(err)
-	}
+func TestRunOutside_noBinary(t *testing.T) {
 	dir := t.TempDir()
-	cfg := parse(t, "-homeguard", filepath.Join(dir, "missing"), "-data", filepath.Join(dir, "sim"))
-	err := run(t.Context(), cfg, t.Output(), t.Output())
+	args := []string{"-homeguard", filepath.Join(dir, "missing"), "-data", filepath.Join(dir, "sim")}
+	cfg := parse(t, args...)
+	_, err := runOutside(t.Context(), cfg, args, func() error { return nil })
 	if err == nil || !strings.Contains(err.Error(), "make build") {
 		t.Errorf("error %v, want one that names make build", err)
 	}

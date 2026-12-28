@@ -19,8 +19,9 @@ build: fe-build
 run:
 	cd backend && go run ./cmd/homeguard
 
-# A homeguard on its own fake network: simulated devices, upstream and lists, with a week of history, and traffic that
-# sets off the detections (a beacon after a good 2 hours). Linux only; SIM_ARGS="-h" lists the flags. UI on :3080.
+# A homeguard on a simulated home LAN in a network namespace of its own, with no route out: devices with their MAC
+# addresses, upstream and lists, a week of history, and traffic that sets off the detections (a beacon after a good
+# 2 hours). Linux with unprivileged user namespaces and iproute2; SIM_ARGS="-h" lists the flags. UI on 127.0.0.1:3080.
 sim: build
 	cd backend && go run ./cmd/sim $(SIM_ARGS)
 
