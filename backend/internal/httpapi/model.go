@@ -3,6 +3,7 @@ package httpapi
 import (
 	"time"
 
+	"github.com/trick77/homeguard/internal/addrinfo"
 	"github.com/trick77/homeguard/internal/behaviour"
 )
 
@@ -114,6 +115,9 @@ type lookupEntry struct {
 	Cached   bool      `json:"cached"`
 	AnswerIP string    `json:"answerIp"`
 	Note     string    `json:"note"` // paused, rewritten or ""
+
+	AnswerInfo   *addrinfo.Info `json:"answerInfo"`   // of answerIp, stale or not, null when nothing is stored
+	AnswerPublic bool           `json:"answerPublic"` // answerIp can be looked up
 }
 
 // deliveryBody is what became of an incident's notification on one channel.
@@ -144,6 +148,9 @@ type queryBody struct {
 	AnswerIP   string    `json:"answerIp"`
 	DurationMS int64     `json:"durationMs"`
 	Note       string    `json:"note"` // paused, rewritten or ""
+
+	AnswerInfo   *addrinfo.Info `json:"answerInfo"`   // of answerIp, stale or not, null when nothing is stored
+	AnswerPublic bool           `json:"answerPublic"` // answerIp can be looked up
 }
 
 // topDevice is one of the devices that ask most, counted from the query log.

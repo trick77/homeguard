@@ -720,7 +720,7 @@ func TestWrongKey(t *testing.T) {
 	if err != nil || len(got) != 1 || got[0].Service != "" || got[0].LastResult != "failed" {
 		t.Errorf("channels = %+v, %v", got, err)
 	}
-	if _, err := f.box.open([]byte("short")); !errors.Is(err, errDecrypt) {
+	if _, err := f.openURL([]byte("short")); !errors.Is(err, errDecrypt) {
 		t.Errorf("short value: %v", err)
 	}
 	f.wantSent(0, 0)

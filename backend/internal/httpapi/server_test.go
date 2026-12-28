@@ -18,6 +18,7 @@ import (
 
 	"github.com/trick77/toolkit/notify"
 
+	"github.com/trick77/homeguard/internal/addrinfo"
 	"github.com/trick77/homeguard/internal/authn"
 	"github.com/trick77/homeguard/internal/behaviour"
 	"github.com/trick77/homeguard/internal/dnsconf"
@@ -51,6 +52,7 @@ type fixture struct {
 	conf    []dnsconf.Settings // every one handed on
 	model   llm.State          // answering unless a test changes it
 	sendErr error
+	gateway fakeGateway
 	bodies  bytes.Buffer // every answer so far
 }
 
@@ -143,13 +145,18 @@ func newFixture(t *testing.T) *fixture {
 			f.proxy.SetRewrites(out)
 		},
 	})
+	addresses, err := addrinfo.New(addrinfo.Options{
+		DB: st.DB, Log: log, Now: now, Key: bytes.Repeat([]byte{8}, 32), URL: "https://gateway.example",
+		HTTP: &http.Client{Transport: &f.gateway},
+	})
+	f.ok(err)
 	f.h = New(Options{
 		Log: log, Dist: fstest.MapFS{"index.html": {Data: []byte("INDEX")}}, DB: st.DB, Auth: auth,
 		Filter: f.filter, Lists: f.lists, Incidents: tracker, Behaviour: f.engine, Upstreams: ups,
 		DNSConf: conf, Proxy: f.proxy,
 		DNS:     func() dnsproxy.Stats { return f.dns },
 		Dropped: func() (uint64, time.Time) { return f.dropped, t0 },
-		Model:   func(context.Context) (llm.State, error) { return f.model, nil },
+		Model:   func(context.Context) (llm.State, error) { return f.model, nil }, AddrInfo: addresses,
 		Version: "v1", StartedAt: t0.Add(-time.Hour), Now: now,
 	})
 	return f
@@ -307,6 +314,10 @@ var dataRoutes = []struct {
 	{"GET", "rewrites", "", 200},
 	{"POST", "rewrites", `{"domain":"nas.example","answer":"192.0.2.1"}`, 201},
 	{"DELETE", "rewrites/1", "", 204},
+	{"GET", "addrinfo", "", 200},
+	{"PUT", "addrinfo", `{"key":"k"}`, 204},
+	{"POST", "addrinfo/lookup", `{"addresses":["192.168.1.1"]}`, 200},
+	{"DELETE", "addrinfo", "", 204},
 }
 
 func TestDataRoutes_needASession(t *testing.T) {

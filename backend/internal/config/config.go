@@ -3,6 +3,7 @@ package config
 
 import (
 	"net/netip"
+	"net/url"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -26,7 +27,7 @@ type Config struct {
 	Clients   []netip.Prefix // served besides loopback and private ranges
 	CacheSize int
 	Refresh   time.Duration
-	// Secret signs the sessions and encrypts the notification channels.
+	// Secret signs the sessions and encrypts the notification channels and the address gateway's key.
 	Secret string
 	// LLMModel rates signals, LLMTextModel writes. Their keys are llmwire's own variables.
 	LLMModel     string
@@ -34,6 +35,8 @@ type Config struct {
 	// The budget of a day, for both together. Tokens are input plus output.
 	LLMDailyCalls  int64
 	LLMDailyTokens int64
+	// AddrInfoURL is the gateway that knows whose an address is. Its key is set in the UI.
+	AddrInfoURL string
 }
 
 // minSecretChars is what a generated key easily has and a made-up password rarely does.
@@ -56,6 +59,10 @@ func Load(lookup func(string) string) (Config, error) {
 		LLMModel:       r.String("BACKEND_LLM_MODEL", "glm-5.3-flash"),
 		LLMDailyCalls:  positive(r, "BACKEND_LLM_DAILY_CALLS", 200),
 		LLMDailyTokens: positive(r, "BACKEND_LLM_DAILY_TOKENS", 400_000),
+		AddrInfoURL:    r.String("BACKEND_ADDRINFO_URL", "https://gateway.ipverse.net"),
+	}
+	if !httpURL(c.AddrInfoURL) {
+		r.Fail("BACKEND_ADDRINFO_URL is not an http(s) URL")
 	}
 	c.LLMTextModel = r.String("BACKEND_LLM_TEXT_MODEL", c.LLMModel)
 	if utf8.RuneCountInString(c.Secret) < minSecretChars {
@@ -126,6 +133,11 @@ func dnsAddrs(r *env.Reader) []string {
 		}
 	}
 	return addrs
+}
+
+func httpURL(s string) bool {
+	u, err := url.Parse(s)
+	return err == nil && (u.Scheme == "https" || u.Scheme == "http") && u.Host != ""
 }
 
 func loadLocal(r *env.Reader) dnsproxy.Local {

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 
+	"github.com/trick77/homeguard/internal/addrinfo"
 	"github.com/trick77/homeguard/internal/store"
 )
 
@@ -122,12 +123,15 @@ func (a api) readLookups(ctx context.Context, deviceID int64, indicator string) 
 			l     lookupEntry
 			ts    int64
 			qtype int
+			info  addrinfo.Row
 		)
-		err := rows.Scan(&ts, &l.Name, &qtype, &l.Result, &l.Cached, &l.AnswerIP, &l.Note)
+		err := rows.Scan(append([]any{&ts, &l.Name, &qtype, &l.Result, &l.Cached, &l.AnswerIP, &l.Note}, info.Dest()...)...)
 		l.TS, l.Qtype = fromMillis(ts), qtypeName(qtype)
+		l.AnswerInfo, l.AnswerPublic = info.Info(), publicAnswer(l.AnswerIP)
 		return l, err
-	}, `SELECT ts, name, qtype, result, cached, answer_ip, note FROM query
-		WHERE device_id = ?1 AND (name = ?2 OR rule = ?2) ORDER BY ts DESC, id DESC LIMIT ?3`,
+	}, `SELECT q.ts, q.name, q.qtype, q.result, q.cached, q.answer_ip, q.note, `+addrinfo.Columns+`
+		FROM query q LEFT JOIN addr_info ai ON ai.addr = q.answer_ip
+		WHERE q.device_id = ?1 AND (q.name = ?2 OR q.rule = ?2) ORDER BY q.ts DESC, q.id DESC LIMIT ?3`,
 		deviceID, indicator, maxLookups)
 	if err != nil {
 		return nil, fmt.Errorf("read an incident's lookups: %w", err)

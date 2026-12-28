@@ -14,6 +14,7 @@ import (
 
 	"github.com/trick77/ship/kit/httpx"
 
+	"github.com/trick77/homeguard/internal/addrinfo"
 	"github.com/trick77/homeguard/internal/authn"
 	"github.com/trick77/homeguard/internal/behaviour"
 	"github.com/trick77/homeguard/internal/dnsconf"
@@ -55,6 +56,7 @@ type Options struct {
 	Dropped func() (total uint64, last time.Time)
 	// Model is llm.Service's State; nil: no model is set up.
 	Model     func(ctx context.Context) (llm.State, error)
+	AddrInfo  *addrinfo.Service
 	Version   string
 	StartedAt time.Time
 	Now       func() time.Time // nil for time.Now
@@ -137,6 +139,10 @@ func (a api) patterns() map[string]handler {
 		"GET /api/v1/rewrites":                a.rewrites,
 		"POST /api/v1/rewrites":               a.addRewrite,
 		"DELETE /api/v1/rewrites/{id}":        a.removeRewrite,
+		"GET /api/v1/addrinfo":                a.addrInfo,
+		"PUT /api/v1/addrinfo":                a.setAddrInfoKey,
+		"DELETE /api/v1/addrinfo":             a.removeAddrInfoKey,
+		"POST /api/v1/addrinfo/lookup":        a.lookupAddresses,
 	}
 }
 
@@ -163,7 +169,8 @@ func (h handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	switch {
 	case errors.Is(err, lists.ErrInvalid), errors.Is(err, incident.ErrInvalidChannel),
-		errors.Is(err, behaviour.ErrInvalid), errors.Is(err, dnsconf.ErrInvalid):
+		errors.Is(err, behaviour.ErrInvalid), errors.Is(err, dnsconf.ErrInvalid),
+		errors.Is(err, addrinfo.ErrInvalid):
 		httpx.WriteError(w, http.StatusBadRequest, err.Error())
 	case errors.Is(err, lists.ErrNotFound), errors.Is(err, incident.ErrNotFound), errors.Is(err, behaviour.ErrNotFound),
 		errors.Is(err, dnsconf.ErrNotFound), errors.Is(err, sql.ErrNoRows):

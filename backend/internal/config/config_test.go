@@ -50,6 +50,24 @@ func TestLoad_defaults(t *testing.T) {
 		c.LLMDailyTokens != 400_000 {
 		t.Errorf("model = %+v", c)
 	}
+	if c.AddrInfoURL != "https://gateway.ipverse.net" {
+		t.Errorf("address gateway = %q", c.AddrInfoURL)
+	}
+}
+
+func TestLoad_addrInfoURL(t *testing.T) {
+	for v, ok := range map[string]bool{
+		"http://127.0.0.1:9000": true, "https://gateway.example/lens": true,
+		"gateway.example": false, "ftp://gateway.example": false, "https://": false,
+	} {
+		c, err := load(map[string]string{"BACKEND_UPSTREAMS": "192.0.2.1", "BACKEND_ADDRINFO_URL": v})
+		if ok && (err != nil || c.AddrInfoURL != v) {
+			t.Errorf("%s = %q, %v", v, c.AddrInfoURL, err)
+		}
+		if !ok && (err == nil || !strings.Contains(err.Error(), "BACKEND_ADDRINFO_URL")) {
+			t.Errorf("%s: %v", v, err)
+		}
+	}
 }
 
 func TestLoad_dnsAddrs(t *testing.T) {

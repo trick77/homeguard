@@ -10,6 +10,7 @@ import (
 
 	"github.com/miekg/dns"
 
+	"github.com/trick77/homeguard/internal/addrinfo"
 	"github.com/trick77/homeguard/internal/store"
 )
 
@@ -35,15 +36,20 @@ func (a api) queries(w http.ResponseWriter, r *http.Request) error {
 			q            queryBody
 			ts, list     int64
 			qtype, rcode int
+			info         addrinfo.Row
 		)
-		err := rows.Scan(&q.ID, &ts, &q.DeviceID, &q.DeviceName, &q.ClientIP, &q.Name, &qtype, &q.Result, &q.Cached,
-			&rcode, &list, &q.Rule, &q.AnswerIP, &q.DurationMS, &q.Note)
+		err := rows.Scan(append([]any{
+			&q.ID, &ts, &q.DeviceID, &q.DeviceName, &q.ClientIP, &q.Name, &qtype, &q.Result, &q.Cached, &rcode, &list,
+			&q.Rule, &q.AnswerIP, &q.DurationMS, &q.Note,
+		}, info.Dest()...)...)
 		q.TS, q.Qtype, q.Rcode, q.List = fromMillis(ts), qtypeName(qtype), rcodeName(rcode), names[list]
+		q.AnswerInfo, q.AnswerPublic = info.Info(), publicAnswer(q.AnswerIP)
 		return q, err
 	}, `SELECT q.id, q.ts, coalesce(q.device_id, 0), coalesce(d.name, ''), q.client_ip, q.name, q.qtype, q.result,
-			q.cached, q.rcode, coalesce(q.list_id, 0), q.rule, q.answer_ip, q.duration_ms, q.note
-		FROM query q LEFT JOIN device d ON d.id = q.device_id`+where+` ORDER BY q.id DESC LIMIT ?`,
-		append(args, queriesPerPage+1)...)
+			q.cached, q.rcode, coalesce(q.list_id, 0), q.rule, q.answer_ip, q.duration_ms, q.note,
+			`+addrinfo.Columns+`
+		FROM query q LEFT JOIN device d ON d.id = q.device_id LEFT JOIN addr_info ai ON ai.addr = q.answer_ip`+
+		where+` ORDER BY q.id DESC LIMIT ?`, append(args, queriesPerPage+1)...)
 	if err != nil {
 		return fmt.Errorf("read queries: %w", err)
 	}
