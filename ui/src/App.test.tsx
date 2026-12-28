@@ -208,10 +208,23 @@ test("the menu changes the view and the path", async () => {
   expect(
     screen.getByRole("heading", { level: 1, name: "Overview" }),
   ).toBeInTheDocument();
+  expect(
+    nav.getAllByRole("link").map((link) => link.textContent!.trim()),
+  ).toEqual([
+    "Overview",
+    "Incidents",
+    "Signals",
+    "Queries",
+    "Statistics",
+    "Devices",
+    "Lists",
+    "Settings",
+  ]);
   for (const name of [
     "Incidents",
     "Signals",
     "Queries",
+    "Statistics",
     "Devices",
     "Lists",
     "Settings",

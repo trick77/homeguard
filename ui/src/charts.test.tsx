@@ -1,7 +1,12 @@
 import { act, render, screen } from "@testing-library/react";
 
-import type { HourCounts } from "./api";
-import { HoursChart } from "./charts";
+import type { HourCounts, StatisticsBucket } from "./api";
+import {
+  AnswersChart,
+  HoursChart,
+  LimitedChart,
+  UpstreamTimeChart,
+} from "./charts";
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -101,4 +106,110 @@ test("without queries only the axis stands", () => {
   expect(note).toHaveAttribute("x", "420");
   expect(container.querySelectorAll("line.stroke-axis")).toHaveLength(1);
   expect(container.querySelectorAll("line.stroke-grid")).toHaveLength(0);
+});
+
+const buckets = (
+  count: number,
+  start: (index: number) => Date,
+  change: (index: number) => Partial<StatisticsBucket>,
+) =>
+  Array.from({ length: count }, (_, index): StatisticsBucket => ({
+    start: start(index).toISOString(),
+    fromCache: 0,
+    fromUpstream: 0,
+    upstreamClassMs: null,
+    limited: 0,
+    ...change(index),
+  }));
+const hourly = (index: number) => new Date(2026, 11, 27, index);
+const daily = (index: number) => new Date(2026, 11, 1 + index);
+
+const titles = (container: HTMLElement) =>
+  [...container.querySelectorAll("title")].map((title) => title.textContent);
+
+test("answers stack the cache under the upstream", () => {
+  const { container } = render(
+    <AnswersChart
+      step="hour"
+      span="24 hours"
+      buckets={buckets(24, hourly, () => ({
+        fromCache: 1_000,
+        fromUpstream: 250,
+      }))}
+    />,
+  );
+  expect(
+    screen.getByRole("img", {
+      name: "Answers per hour over the last 24 hours: 24,000 from the cache, 6,000 from an upstream",
+    }),
+  ).toHaveAttribute("viewBox", "0 0 840 230");
+  expect(titles(container)[9]).toMatch(
+    /09:00: 1,000 from the cache, 250 from an upstream$/,
+  );
+  const cache = container.querySelector("rect.fill-s1")!;
+  const upstream = container.querySelector("rect.fill-other")!;
+  const y = (rect: Element) => Number(rect.getAttribute("y"));
+  expect(y(cache) + heights(container, "fill-s1")[0]!).toBeCloseTo(196);
+  expect(y(upstream) + heights(container, "fill-other")[0]!).toBeCloseTo(
+    y(cache),
+  );
+});
+
+test("days are labelled by date, as many as fit, today always", () => {
+  const { container } = render(
+    <LimitedChart
+      step="day"
+      span="30 days"
+      buckets={buckets(31, daily, (index) => ({
+        limited: index === 3 ? 1 : index === 4 ? 90_000 : 0,
+      }))}
+    />,
+  );
+  expect(
+    screen.getByRole("img", {
+      name: "Dropped queries per day over the last 30 days: 90,001 dropped",
+    }),
+  ).toBeInTheDocument();
+  expect(titles(container)[3]).toMatch(/^4 Dec( 2026)?: 1 dropped$/);
+  const bars = heights(container, "fill-ochre");
+  expect(bars).toHaveLength(2);
+  // The lone one beside 90,000 still shows.
+  expect(bars[0]).toBeGreaterThanOrEqual(3);
+  const labels = screen.getAllByText(/^\d+ Dec$/, { selector: "text" });
+  expect(labels[labels.length - 1]).toHaveTextContent("31 Dec");
+  expect(labels.length).toBeGreaterThan(5);
+  const at = labels.map((label) => Number(label.getAttribute("x")));
+  for (let i = 1; i < at.length; i++)
+    expect(at[i]! - at[i - 1]!).toBeGreaterThan(40);
+});
+
+test("the upstreams' time is drawn by class, a gap where none was asked", () => {
+  const { container, rerender } = render(
+    <UpstreamTimeChart
+      step="hour"
+      span="24 hours"
+      buckets={buckets(24, hourly, (index) => ({
+        upstreamClassMs: index === 0 ? null : index === 1 ? 5_001 : 20,
+      }))}
+    />,
+  );
+  expect(
+    screen.getByRole("img", {
+      name: "Median response time of the upstreams per hour over the last 24 hours: at best ≤ 20 ms, at worst > 5 s",
+    }),
+  ).toBeInTheDocument();
+  expect(heights(container, "fill-s1")).toHaveLength(23);
+  expect(titles(container)[0]).toMatch(/00:00: –$/);
+  expect(titles(container)[1]).toMatch(/01:00: > 5 s$/);
+  expect(screen.getByText("2 s")).toBeInTheDocument();
+  rerender(
+    <UpstreamTimeChart
+      step="hour"
+      span="24 hours"
+      buckets={buckets(24, hourly, () => ({ upstreamClassMs: 20 }))}
+    />,
+  );
+  expect(
+    screen.getByRole("img", { name: /24 hours: ≤ 20 ms$/ }),
+  ).toBeInTheDocument();
 });

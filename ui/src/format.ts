@@ -60,9 +60,14 @@ export function formatPercent(part: number, whole: number): string {
 
 /** "27 Dec 21:14", with the year when it is not now's */
 export function formatDateTime(iso: string, now: Date = new Date()): string {
+  return `${formatDay(iso, now)} ${minutes.format(new Date(iso))}`;
+}
+
+/** "27 Dec", with the year when it is not now's */
+export function formatDay(iso: string, now: Date = new Date()): string {
   const date = new Date(iso);
   const format = date.getFullYear() === now.getFullYear() ? day : dayAndYear;
-  return `${format.format(date)} ${minutes.format(date)}`;
+  return format.format(date);
 }
 
 /** "14:32"; on another day than now "28 Dec 14:32" */
@@ -100,4 +105,15 @@ export function formatDuration(ms: number): string {
   if (ms < 1) return "< 1 ms";
   if (ms < 999.5) return `${integer.format(ms)} ms`;
   return `${oneDigit.format(ms / 1_000)} s`;
+}
+
+/** The last class of response times with an upper bound, in ms. */
+const longestClass = 5_000;
+
+/** A time class by its upper bound: 20 → "≤ 20 ms", 5001 → "> 5 s", null → "–" */
+export function formatTimeClass(ms: number | null): string {
+  if (ms === null) return "–";
+  return ms > longestClass
+    ? `> ${formatDuration(longestClass)}`
+    : `≤ ${formatDuration(ms)}`;
 }

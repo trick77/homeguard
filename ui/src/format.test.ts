@@ -3,11 +3,13 @@ import {
   deviceLabel,
   formatCompact,
   formatDateTime,
+  formatDay,
   formatDuration,
   formatInteger,
   formatPercent,
   formatRelative,
   formatTime,
+  formatTimeClass,
   formatUntil,
 } from "./format";
 
@@ -46,6 +48,21 @@ test("date and time", () => {
   expect(formatTime(now.toISOString())).toBe("21:55:08");
   const older = new Date(2025, 0, 2, 0, 4);
   expect(formatDateTime(older.toISOString(), now)).toBe("2 Jan 2025 00:04");
+});
+
+test("day", () => {
+  expect(formatDay(now.toISOString(), now)).toBe("27 Dec");
+  const older = new Date(2025, 0, 2, 0, 4);
+  expect(formatDay(older.toISOString(), now)).toBe("2 Jan 2025");
+});
+
+test("time class", () => {
+  expect(formatTimeClass(1)).toBe("≤ 1 ms");
+  expect(formatTimeClass(20)).toBe("≤ 20 ms");
+  expect(formatTimeClass(1_000)).toBe("≤ 1 s");
+  expect(formatTimeClass(5_000)).toBe("≤ 5 s");
+  expect(formatTimeClass(5_001)).toBe("> 5 s");
+  expect(formatTimeClass(null)).toBe("–");
 });
 
 test("until", () => {
