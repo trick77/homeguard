@@ -13,11 +13,13 @@ import (
 	"strings"
 	"time"
 
+	"github.com/trick77/homeguard/internal/safesearch"
 	"github.com/trick77/homeguard/internal/sim/seed"
 )
 
 const (
 	channelName = "simulator"
+	kidsName    = "Kids" // the profile with Safe Search
 
 	requestTimeout = 30 * time.Second // a login may queue for 15 s
 	maxResponse    = 1 << 20
@@ -133,10 +135,11 @@ func listsAt(base string) seed.Lists {
 }
 
 // setUpWhenReady waits for the server, signs in with password, adds the lists and the notification channel of the
-// server at listsURL, switches the registry lookups off and waits for the lists. What is there already is left alone:
-// the seeded database has the lists, and homeguard loads one that never was at its start.
+// server at listsURL, switches the registry lookups off, puts the device named kid into the Kids profile and waits for
+// the lists. The lists and the channel that are there already are left alone: the seeded database has the lists, and
+// homeguard loads one that never was at its start.
 func (c *client) setUpWhenReady(
-	ctx context.Context, password, listsURL string, printf func(format string, args ...any),
+	ctx context.Context, password, listsURL, kid string, printf func(format string, args ...any),
 ) error {
 	if err := c.waitReady(ctx); err != nil {
 		return err
@@ -153,6 +156,9 @@ func (c *client) setUpWhenReady(
 		return err
 	}
 	if err := c.switchOffRDAP(ctx); err != nil {
+		return err
+	}
+	if err := c.setUpKids(ctx, kid, printf); err != nil {
 		return err
 	}
 	return c.waitLists(ctx, []string{urls.AdsURL, urls.ThreatURL})
@@ -268,6 +274,44 @@ func (c *client) addChannel(ctx context.Context, url string, printf func(format 
 		return nil
 	}
 	return err
+}
+
+// setUpKids makes the Kids profile unless there is one, sets its Safe Search and puts the device named kid into it,
+// both again with kept data. The simulation goes on when the owner renamed the device there.
+func (c *client) setUpKids(ctx context.Context, kid string, printf func(format string, args ...any)) error {
+	type named struct {
+		ID   int64  `json:"id"`
+		Name string `json:"name"`
+	}
+	const policies, devices = "/api/v1/policies", "/api/v1/devices"
+	var have struct {
+		Policies []named `json:"policies"`
+		Devices  []named `json:"devices"`
+	}
+	if err := c.call(ctx, http.MethodGet, policies, http.StatusOK, nil, &have); err != nil {
+		return err
+	}
+	var kids named
+	if i := slices.IndexFunc(have.Policies, func(p named) bool { return p.Name == kidsName }); i >= 0 {
+		kids = have.Policies[i]
+	} else if err := c.call(ctx, http.MethodPost, policies, http.StatusCreated,
+		map[string]string{"name": kidsName}, &kids); err != nil {
+		return err
+	}
+	if err := c.call(ctx, http.MethodPut, fmt.Sprintf("%s/%d", policies, kids.ID), http.StatusNoContent,
+		map[string]any{"safeSearch": true, "youtube": safesearch.YouTubeModerate}, nil); err != nil {
+		return err
+	}
+	if err := c.call(ctx, http.MethodGet, devices, http.StatusOK, nil, &have); err != nil {
+		return err
+	}
+	i := slices.IndexFunc(have.Devices, func(d named) bool { return d.Name == kid })
+	if i < 0 {
+		printf("no device %s for the profile %s", kid, kidsName)
+		return nil
+	}
+	return c.call(ctx, http.MethodPut, fmt.Sprintf("%s/%d/policy", devices, have.Devices[i].ID), http.StatusNoContent,
+		map[string]int64{"policy": kids.ID}, nil)
 }
 
 // switchOffRDAP keeps the invented names from the real registries and leaves the other settings as they are.

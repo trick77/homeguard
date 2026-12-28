@@ -12,6 +12,7 @@ import (
 
 	"github.com/trick77/homeguard/internal/behaviour"
 	"github.com/trick77/homeguard/internal/oui"
+	"github.com/trick77/homeguard/internal/safesearch"
 )
 
 func mustNew(t *testing.T, seed int64, devices int) *World {
@@ -403,6 +404,55 @@ func TestExists(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestExists_searchProviders(t *testing.T) {
+	w := mustNew(t, 1, 4)
+	yes := []string{"www.google.ch", "forcesafesearch.google.com", "youtubei.googleapis.com", "restrict.youtube.com",
+		"restrictmoderate.youtube.com", "www.startpage.com"}
+	for _, level := range []string{safesearch.YouTubeModerate, safesearch.YouTubeStrict} {
+		for name, target := range safesearch.Redirects(safesearch.Choice{Search: true, YouTube: level}) {
+			yes = append(yes, name, target)
+		}
+	}
+	for _, name := range append(yes, safesearch.Entries().Blocked...) {
+		if !w.Exists(name) {
+			t.Errorf("Exists(%q) = false", name)
+		}
+	}
+}
+
+func TestSearch(t *testing.T) {
+	redirects := safesearch.Redirects(safesearch.Choice{Search: true, YouTube: safesearch.YouTubeModerate})
+	redirected, blocked := 0, 0
+	for _, name := range mustNew(t, 1, 4).Search() {
+		switch {
+		case redirects[name] != "":
+			redirected++
+		case behaviour.Under(name, safesearch.Entries().Blocked):
+			blocked++
+		default:
+			t.Errorf("Safe Search does not know %s", name)
+		}
+	}
+	if redirected == 0 || blocked == 0 {
+		t.Errorf("%d names redirected, %d blocked, want some of both", redirected, blocked)
+	}
+}
+
+func TestKid(t *testing.T) {
+	for devices, want := range map[int]Kind{4: TV, 6: TV, 7: Speaker, 8: Tablet, 12: Tablet, 200: Tablet} {
+		for _, seed := range []int64{-7, 0, 1, 42} {
+			w := mustNew(t, seed, devices)
+			kid := w.Kid()
+			if kid.Kind != want || !slices.Contains(w.Devices, kid) {
+				t.Errorf("seed %d, %d devices: %s is a %s, want a %s", seed, devices, kid.Name, kid.Kind, want)
+			}
+			if again := mustNew(t, seed, devices).Kid(); again.Name != kid.Name {
+				t.Errorf("seed %d, %d devices: %s, then %s", seed, devices, kid.Name, again.Name)
+			}
+		}
+	}
 }
 
 func TestPTR(t *testing.T) {

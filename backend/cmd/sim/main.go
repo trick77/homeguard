@@ -76,7 +76,8 @@ addresses and its MAC address there, homeguard is the router's address. The name
 the machine, and only the UI can be reached from the host.
 
 Starts a fake upstream and a list server, seeds a database with a week of history, starts homeguard on them and sets
-it up: password, one ads and one threat list, a notification channel that prints here. No model, no registry lookups.
+it up: password, one ads and one threat list, a notification channel that prints here, a profile Kids with Safe Search
+for one device. No model, no registry lookups.
 
 Scenarios:
   ads              names of the ads list: blocked, no incident
@@ -87,6 +88,7 @@ Scenarios:
   beacon           a TV asks for one name in a rhythm: a signal after a good 2 hours
   rotate           the phone takes a new temporary IPv6 address again and again: the same device
   guest            a phone joins after 3 minutes: a new device, learning
+  safe_search      the device of the profile Kids asks search engines and YouTube: safe search answers, some blocked
   flood            a laptop asks 400000 questions within seconds: the rate limit drops most, the overview says so
 
 The data directory is locked with a file next to it, <directory>.lock: a second simulator on it stops with an error.
@@ -365,7 +367,7 @@ func simulate(ctx context.Context, cfg config, out *printer, stderr io.Writer) e
 	if err != nil {
 		return err
 	}
-	if err := c.setUpWhenReady(ctx, cfg.password, listsURL, out.printf); err != nil {
+	if err := c.setUpWhenReady(ctx, cfg.password, listsURL, kidHost(w), out.printf); err != nil {
 		if ctx.Err() != nil {
 			return context.Cause(ctx)
 		}
@@ -400,6 +402,9 @@ func simulate(ctx context.Context, cfg config, out *printer, stderr io.Writer) e
 	return context.Cause(ctx) // nil after -duration
 }
 
+// kidHost is the name homeguard knows the kid's device by.
+func kidHost(w *world.World) string { return w.Kid().Name + "." + world.LocalDomain }
+
 // summary tells where homeguard is and what is about to happen.
 func summary(cfg config, w *world.World) string {
 	scenarios := "none"
@@ -410,10 +415,11 @@ func summary(cfg config, w *world.World) string {
 UI:         %s
 Password:   %s
 Devices:    %d
+Profile:    %s with Safe Search, for %s
 Scenarios:  %s
 Ask it:     nsenter -U -n --preserve-credentials -t %d dig @%s %s
 Ctrl-C stops everything.
-`, strings.TrimSuffix(httpx.LocalURL(cfg.http, ""), "/"), cfg.password, len(w.All()), scenarios,
+`, strings.TrimSuffix(httpx.LocalURL(cfg.http, ""), "/"), cfg.password, len(w.All()), kidsName, kidHost(w), scenarios,
 		os.Getpid(), world.Router4, w.Phone().Names[0])
 }
 
