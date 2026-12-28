@@ -9,8 +9,10 @@ import {
 
 import type {
   BehaviourSettings,
+  CacheEntry,
   Channel,
   ChannelTest,
+  Dns,
   DnsSettings,
   ModelState,
 } from "./api";
@@ -59,13 +61,24 @@ function stubBackend(channels: Channel[]) {
       keepHistoryDays: 90,
     } as DnsSettings,
     queryRows: 1_234_567,
+    cache: [] as CacheEntry[],
+    /** At most so many entries in an answer. */
+    cacheLimit: 50,
     /** Calls that answer with an error. */
     failing: new Set<string>(),
+    /** Calls that never answer, until they are aborted. */
+    hanging: new Set<string>(),
+    aborted: [] as string[],
     calls: [] as { call: string; body: unknown }[],
     sent: (call: string) =>
       backend.calls.filter((c) => c.call === call).map((c) => c.body),
   };
   const none = () => new Response(null, { status: 204 });
+  const dns = (): Dns => ({
+    ...backend.dns,
+    queryRows: backend.queryRows,
+    cacheEntries: backend.cache.length,
+  });
   vi.stubGlobal(
     "fetch",
     vi.fn(async (path: string, init: RequestInit) => {
@@ -74,6 +87,28 @@ function stubBackend(channels: Channel[]) {
       backend.calls.push({ call, body });
       if (backend.failing.has(call))
         return Response.json({ error: `${call} failed` }, { status: 500 });
+      if (backend.hanging.has(call))
+        return new Promise<Response>((_, reject) =>
+          init.signal!.addEventListener("abort", () => {
+            backend.aborted.push(call);
+            reject(init.signal!.reason as Error);
+          }),
+        );
+      if (/^\w+ dns\/cache(\/entries)?\?/.test(call)) {
+        const asked = new URLSearchParams(call.split("?")[1]);
+        const matches = (e: CacheEntry) =>
+          asked.has("search")
+            ? e.name.includes(asked.get("search")!)
+            : e.name === asked.get("name") && e.type === asked.get("type");
+        const found = backend.cache.filter(matches);
+        if (init.method === "GET")
+          return Response.json({
+            matches: found.length,
+            entries: found.slice(0, backend.cacheLimit),
+          });
+        backend.cache = backend.cache.filter((e) => !matches(e));
+        return Response.json({ removed: found.length });
+      }
       const id = Number(/^\w+ channels\/(\d+)/.exec(call)?.[1]);
       if (/^POST channels\/\d+\/test$/.test(call)) {
         const { ok, error } = backend.test;
@@ -109,13 +144,11 @@ function stubBackend(channels: Channel[]) {
           return Response.json(backend.behaviour);
         case "PUT dns":
           backend.dns = body;
-          return Response.json({ ...body, queryRows: backend.queryRows });
+          return Response.json(dns());
         case "GET dns":
-          return Response.json({
-            ...backend.dns,
-            queryRows: backend.queryRows,
-          });
+          return Response.json(dns());
         case "POST dns/cache/clear":
+          backend.cache = [];
           return none();
         case "GET model":
           return Response.json(backend.model);
@@ -132,10 +165,25 @@ function stubBackend(channels: Channel[]) {
   return backend;
 }
 
+beforeEach(() => {
+  window.history.replaceState(null, "", "/settings");
+  // jsdom has none.
+  vi.stubGlobal("scrollTo", vi.fn());
+});
+
 afterEach(() => {
   vi.useRealTimers();
   vi.unstubAllGlobals();
 });
+
+function renderTab(tab: string) {
+  window.history.replaceState(null, "", `/settings?tab=${tab}`);
+  return render(<Settings />);
+}
+const sections = () =>
+  screen
+    .getAllByRole("heading", { level: 2 })
+    .map((heading) => heading.textContent);
 
 const type = (label: string | RegExp, value: string) =>
   fireEvent.change(screen.getByLabelText(label), { target: { value } });
@@ -168,7 +216,7 @@ test("a channel shows how its last message went", async () => {
 test("says when unusual behaviour is reported", async () => {
   stubBackend([]);
   render(<Settings />);
-  await screen.findByLabelText("Daily summary");
+  await screen.findByText(/^No channel yet\./);
   for (const text of [
     "Threats and unusual behaviour are reported to every channel that is on. Ads are never reported.",
     "Several unusual signals on one device, or one on a freshly registered domain: at once.",
@@ -275,7 +323,7 @@ test("changes how behaviour is watched, one setting at a time", async () => {
     rdap: false,
     weeklySummary: true,
   };
-  render(<Settings />);
+  renderTab("detection");
   const hour = await digestHour();
   expect(hour).toHaveDisplayValue("21:00");
   expect(within(hour).getAllByRole("option")).toHaveLength(24);
@@ -303,7 +351,7 @@ test("changes how behaviour is watched, one setting at a time", async () => {
 
 test("a behaviour setting that was not saved goes back to the saved one", async () => {
   const backend = stubBackend([]);
-  render(<Settings />);
+  renderTab("detection");
   const hour = await digestHour();
   fireEvent.change(hour, { target: { value: "9" } });
   await waitFor(() => expect(hour).toBeEnabled());
@@ -318,7 +366,7 @@ test("a behaviour setting that was not saved goes back to the saved one", async 
 
 test("switches the weekly summary, and back when that is not saved", async () => {
   const backend = stubBackend([]);
-  render(<Settings />);
+  renderTab("detection");
   const weekly = await screen.findByRole("switch", { name: "Weekly summary" });
   expect(weekly).toBeChecked();
   expect(weekly.closest("li")).toHaveTextContent(
@@ -355,7 +403,7 @@ test("shows both models at work", async () => {
   backend.model.lastOkAt = new Date(
     Date.now() - 2 * 3_600_000 - 10_000,
   ).toISOString();
-  render(<Settings />);
+  renderTab("detection");
   const model = await modelSection();
   expect(model.getByText("small-model")).toBeInTheDocument();
   expect(model.getByText("large-model")).toBeInTheDocument();
@@ -373,7 +421,7 @@ test.each([
 ] as const)("a model that is %s", async (status, words) => {
   const backend = stubBackend([]);
   backend.model = { ...backend.model, status, lastError: "status 503" };
-  render(<Settings />);
+  renderTab("detection");
   const model = await modelSection();
   expect(model.getByText("small-model").closest("li")).toHaveTextContent(words);
   expect(model.getByText(words)).toHaveClass("warn");
@@ -393,7 +441,7 @@ test("without a model says what to set", async () => {
     status: "missing",
     textStatus: "missing",
   };
-  render(<Settings />);
+  renderTab("detection");
   const model = await modelSection();
   expect(model.getAllByText("Not set up")).toHaveLength(2);
   expect(model.getByText(noModel)).toBeInTheDocument();
@@ -403,7 +451,7 @@ test("without a model says what to set", async () => {
 test("without only the text model says what is lost", async () => {
   const backend = stubBackend([]);
   backend.model = { ...backend.model, textStatus: "missing" };
-  render(<Settings />);
+  renderTab("detection");
   const model = await modelSection();
   expect(model.getByText("large-model").closest("li")).toHaveTextContent(
     "Not set up",
@@ -415,7 +463,7 @@ test("without only the text model says what is lost", async () => {
 test("says why the behaviour settings did not load", async () => {
   const backend = stubBackend([]);
   backend.failing.add("GET behaviour");
-  render(<Settings />);
+  renderTab("detection");
   expect(await screen.findByRole("alert")).toHaveTextContent(
     "GET behaviour failed",
   );
@@ -434,7 +482,7 @@ const formOf = async (name: "DNS" | "Retention", label: string) => {
 
 test("saves the DNS settings with the retention as it is on the server", async () => {
   const backend = stubBackend([]);
-  render(<Settings />);
+  renderTab("dns");
   const dns = await formOf("DNS", "Rate limit per client");
   expect(dns.getByLabelText("Rate limit per client")).toHaveValue("20");
   expect(dns.getByLabelText("Never limited")).toHaveValue("192.168.1.7");
@@ -467,9 +515,11 @@ test("saves the DNS settings with the retention as it is on the server", async (
   expect(dns.getByLabelText("Never limited")).toHaveValue(
     "192.168.1.7\nfd00::/8",
   );
-  expect(screen.getByLabelText("Keep queries for")).toHaveValue("14");
   type("Cache size", "5");
   expect(dns.queryByText("Saved.")).not.toBeInTheDocument();
+  // The other tab shows what this one saved, without asking again.
+  press("System");
+  expect(screen.getByLabelText("Keep queries for")).toHaveValue("14");
 });
 
 test.each([
@@ -482,7 +532,7 @@ test.each([
   ["Never limited", "10.0.0.1\n".repeat(65), "At most 64"],
 ])("refuses %s %j", async (label, value, problem) => {
   const backend = stubBackend([]);
-  render(<Settings />);
+  renderTab("dns");
   const dns = await formOf("DNS", "Rate limit per client");
   type(label, value);
   dns.save();
@@ -492,7 +542,7 @@ test.each([
 
 test("refuses a minimum TTL above the maximum, and shows the server's no", async () => {
   const backend = stubBackend([]);
-  render(<Settings />);
+  renderTab("dns");
   const dns = await formOf("DNS", "Rate limit per client");
   type("Minimum TTL", "120");
   type("Maximum TTL", "60");
@@ -513,7 +563,7 @@ test("refuses a minimum TTL above the maximum, and shows the server's no", async
 
 test("changes how long queries and counters are kept", async () => {
   const backend = stubBackend([]);
-  render(<Settings />);
+  renderTab("system");
   const retention = await formOf("Retention", "Keep queries for");
   expect(
     retention.getByText(
@@ -536,19 +586,244 @@ test("changes how long queries and counters are kept", async () => {
   const { dns: before } = backend;
   type("Keep queries for", "7");
   type(history, "365");
-  // Not saved, so not sent with the other form.
-  type("Cache size", "77");
   retention.save();
   expect(await retention.findByText("Saved.")).toBeInTheDocument();
   expect(backend.sent("PUT dns")).toEqual([
     { ...before, keepQueriesDays: 7, keepHistoryDays: 365 },
   ]);
-  expect(screen.getByLabelText("Cache size")).toHaveValue("77");
+});
+
+test("without a known tab in the address the channels are open", async () => {
+  const backend = stubBackend([]);
+  renderTab("nonsense");
+  expect(screen.getByRole("button", { name: "Notifications" })).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+  await screen.findByText(/^No channel yet\./);
+  expect(sections()).toEqual(["Notification channels", "What is reported"]);
+  expect(backend.sent("GET behaviour")).toEqual([]);
+});
+
+test("the open tab is in the address, back and forward switch it", async () => {
+  stubBackend([]);
+  renderTab("dns");
+  expect(sections()).toEqual(["DNS"]);
+  press("System");
+  expect(window.location.pathname + window.location.search).toBe(
+    "/settings?tab=system",
+  );
+  expect(sections()).toEqual(["Password", "Retention"]);
+  press("Detection");
+  expect(sections()).toEqual(["Behaviour", "Model"]);
+  act(() => window.history.back());
+  await waitFor(() => expect(sections()).toEqual(["Password", "Retention"]));
+  act(() => window.history.forward());
+  await waitFor(() => expect(sections()).toEqual(["Behaviour", "Model"]));
+});
+
+const entry = (
+  name: string,
+  type: string,
+  more: Partial<CacheEntry> = {},
+): CacheEntry => ({
+  name,
+  type,
+  answer: "192.0.2.1",
+  more: 0,
+  state: "fresh",
+  seconds: 250,
+  ...more,
+});
+
+const hint = /cached\. Search a name to see or remove its entries\.$/;
+const removeButton = (what: string) =>
+  screen.getByRole("button", { name: `Remove ${what}` });
+const search = async (text: string) => {
+  fireEvent.change(await screen.findByLabelText("Search a name"), {
+    target: { value: text },
+  });
+  press("Search");
+};
+
+test("lists cached answers only once a name is searched", async () => {
+  const backend = stubBackend([]);
+  backend.cache = [
+    entry("github.com", "A", { more: 3 }),
+    entry("github.com", "AAAA", { answer: "", state: "no_data", seconds: 52 }),
+    entry("github.invalid", "A", {
+      answer: "",
+      state: "no_name",
+      seconds: 7_300,
+    }),
+    entry("old.github.com", "A", { state: "stale", seconds: 200 }),
+    entry("older.github.com", "A", { state: "stale", seconds: 200_000 }),
+    entry("example.org", "A"),
+  ];
+  renderTab("dns");
+  expect(await screen.findByText(hint)).toHaveTextContent(
+    "6 answers are cached.",
+  );
+  // Neither typing nor an empty search asks.
+  type("Search a name", "git");
+  await search("  ");
+  expect(backend.calls.filter((c) => c.call.includes("cache"))).toEqual([]);
+  expect(screen.queryByText("github.com")).not.toBeInTheDocument();
+
+  await search(" github ");
+  const text = async (what: string) =>
+    (await screen.findByRole("button", { name: `Remove ${what}` })).closest(
+      "li",
+    )!.textContent;
+  expect(await text("github.com A")).toBe(
+    "github.comA192.0.2.1 +3, 4 min leftRemove",
+  );
+  expect(await text("github.com AAAA")).toBe(
+    "github.comAAAAnegativeno record of this type, 52 s leftRemove",
+  );
+  expect(await text("github.invalid A")).toBe(
+    "github.invalidAnegativeno such name, 2 h leftRemove",
+  );
+  expect(await text("old.github.com A")).toBe(
+    "old.github.comAstale192.0.2.1, expired 3 min agoRemove",
+  );
+  expect(await text("older.github.com A")).toContain("expired 2 d ago");
+  expect(screen.getByText("All 5 matches")).toBeInTheDocument();
+  expect(screen.queryByText("example.org")).not.toBeInTheDocument();
+  expect(screen.queryByText(hint)).not.toBeInTheDocument();
+  expect(backend.sent("GET dns/cache?search=github")).toHaveLength(1);
+
+  await search("");
+  expect(screen.getByText(hint)).toBeInTheDocument();
+  expect(screen.queryByText("github.com")).not.toBeInTheDocument();
+});
+
+test("removes one answer without asking", async () => {
+  const backend = stubBackend([]);
+  backend.cache = [entry("github.com", "A"), entry("github.com", "AAAA")];
+  renderTab("dns");
+  await search("git");
+  await screen.findByText("All 2 matches");
+  const call = "DELETE dns/cache/entries?name=github.com&type=A";
+  backend.failing.add(call);
+  fireEvent.click(removeButton("github.com A"));
+  expect(await screen.findByRole("alert")).toHaveTextContent("failed");
+  expect(removeButton("github.com A").closest("li")).toContainElement(
+    screen.getByRole("alert"),
+  );
+
+  backend.failing.clear();
+  fireEvent.click(removeButton("github.com A"));
+  const status = await screen.findByText("Removed github.com A.");
+  expect(status).toHaveAttribute("role", "status");
+  expect(backend.sent(call)).toHaveLength(2);
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  expect(
+    screen.queryByRole("button", { name: "Remove github.com A" }),
+  ).not.toBeInTheDocument();
+  expect(screen.getByText("All 1 match")).toBeInTheDocument();
+
+  await search("");
+  expect(await screen.findByText(/^1 answer is cached\./)).toBeInTheDocument();
+  expect(status).toBeEmptyDOMElement();
+});
+
+test("removes all matches after asking, those not shown included", async () => {
+  const backend = stubBackend([]);
+  backend.cache = [
+    ...Array.from({ length: 132 }, (_, i) => entry(`h${i}.example`, "A")),
+    entry("other.test", "A"),
+  ];
+  renderTab("dns");
+  await search("example");
+  expect(
+    await screen.findByText("Showing 50 of 132. Narrow the search."),
+  ).toBeInTheDocument();
+  fireEvent.click(removeButton("h0.example A"));
+  expect(
+    await screen.findByText("Showing 49 of 131. Narrow the search."),
+  ).toBeInTheDocument();
+
+  const call = "DELETE dns/cache/entries?search=example";
+  await waitFor(() => expect(removeButton("all 131 matches")).toBeEnabled());
+  // What is typed since is not what is shown.
+  type("Search a name", "other");
+  fireEvent.click(removeButton("all 131 matches"));
+  expect(screen.getByText("Remove all 131 matches?")).toBeInTheDocument();
+  press("No");
+  expect(backend.sent(call)).toEqual([]);
+
+  backend.failing.add(call);
+  fireEvent.click(removeButton("all 131 matches"));
+  press("Yes");
+  expect(await screen.findByRole("alert")).toHaveTextContent("failed");
+  backend.failing.clear();
+  press("Yes");
+  expect(await screen.findByText("Removed 131 answers.")).toBeInTheDocument();
+  expect(screen.getByText("No cached answer matches.")).toBeInTheDocument();
+  expect(backend.cache).toHaveLength(1);
+});
+
+test("asks again when the last shown of more matches is removed", async () => {
+  const backend = stubBackend([]);
+  backend.cache = [entry("a.example", "A"), entry("b.example", "A")];
+  backend.cacheLimit = 1;
+  renderTab("dns");
+  await search("example");
+  await screen.findByText("Showing 1 of 2. Narrow the search.");
+  fireEvent.click(removeButton("a.example A"));
+  expect(await screen.findByText("b.example")).toBeInTheDocument();
+  expect(screen.getByText("Removed a.example A.")).toBeInTheDocument();
+  expect(screen.getByText("All 1 match")).toBeInTheDocument();
+});
+
+test("says when no cached answer matches, or the search failed", async () => {
+  const backend = stubBackend([]);
+  renderTab("dns");
+  await search("gitbuh");
+  expect(
+    await screen.findByText("No cached answer matches."),
+  ).toBeInTheDocument();
+  backend.failing.add("GET dns/cache?search=git");
+  await search("git");
+  expect(await screen.findByRole("alert")).toHaveTextContent("failed");
+  expect(
+    screen.queryByText("No cached answer matches."),
+  ).not.toBeInTheDocument();
+  await search("");
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+});
+
+test("a newer search takes the place of the one under way", async () => {
+  const backend = stubBackend([]);
+  backend.cache = [entry("slow.example", "A"), entry("fast.example", "A")];
+  backend.hanging.add("GET dns/cache?search=slow");
+  renderTab("dns");
+  await search("slow");
+  expect(screen.getByRole("button", { name: "Clear cache" })).toBeDisabled();
+  await search("fast");
+  expect(await screen.findByText("fast.example")).toBeInTheDocument();
+  expect(backend.aborted).toEqual(["GET dns/cache?search=slow"]);
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  expect(removeButton("fast.example A")).toBeEnabled();
+});
+
+test("clearing the cache empties the list and the count", async () => {
+  const backend = stubBackend([]);
+  backend.cache = [entry("github.com", "A")];
+  renderTab("dns");
+  await search("git");
+  await screen.findByText("github.com");
+  press("Clear cache");
+  expect(await screen.findByText("Cache cleared.")).toBeInTheDocument();
+  expect(screen.queryByText("github.com")).not.toBeInTheDocument();
+  await search("");
+  expect(await screen.findByText(/^0 answers are cached\./)).toBeVisible();
 });
 
 test("clears the cache and says so", async () => {
   const backend = stubBackend([]);
-  render(<Settings />);
+  renderTab("dns");
   const dns = await formOf("DNS", "Rate limit per client");
   backend.failing.add("POST dns/cache/clear");
   press("Clear cache");
@@ -562,7 +837,7 @@ test("clears the cache and says so", async () => {
 
 test("changes the password", async () => {
   const backend = stubBackend([]);
-  render(<Settings />);
+  renderTab("system");
   const alert = () => screen.getByRole("alert");
   press("Change password");
   expect(alert()).toHaveTextContent("Enter the current password.");

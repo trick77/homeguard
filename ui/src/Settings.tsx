@@ -1,8 +1,18 @@
-import { type FormEvent, type ReactNode, useId, useState } from "react";
+import {
+  type FormEvent,
+  type ReactNode,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 
 import {
   addChannel,
   type BehaviourSettings,
+  type CacheEntry,
+  type CacheSearch,
   changePassword,
   type Channel,
   type ChannelTest,
@@ -16,12 +26,16 @@ import {
   getDns,
   getModel,
   type ModelStatus,
+  removeCacheEntry,
+  removeCacheMatches,
+  searchCache,
   setBehaviour,
   setChannelEnabled,
   setDns,
   testChannel,
 } from "./api";
 import { counted, formatInteger, formatRelative } from "./format";
+import { navigate } from "./router";
 import {
   type Action,
   Button,
@@ -63,59 +77,107 @@ const addressShapes = [
   "generic+https://example.com/hook",
 ];
 
+const tabs = [
+  { value: "notifications", label: "Notifications" },
+  { value: "detection", label: "Detection" },
+  { value: "dns", label: "DNS" },
+  { value: "system", label: "System" },
+] as const;
+
+type Tab = (typeof tabs)[number]["value"];
+
+function onNavigate(onChange: () => void) {
+  window.addEventListener("popstate", onChange);
+  return () => window.removeEventListener("popstate", onChange);
+}
+
+/** The tab in the address; none or an unknown one is the first. */
+function useTab(): Tab {
+  const search = useSyncExternalStore(onNavigate, () => window.location.search);
+  const wanted = new URLSearchParams(search).get("tab");
+  return (tabs.find(({ value }) => value === wanted) ?? tabs[0]).value;
+}
+
 export function Settings() {
+  const tab = useTab();
+  // Here, not in a tab: what one tab saves, the other shows.
   const dns = useDns();
   return (
     <>
       <PageHead title="Settings" />
-      <Section
-        title="Notification channels"
-        lead="Threats and unusual behaviour are reported to every channel that is on. Ads are never reported."
-      >
-        <Channels />
-      </Section>
-      <Section title="What is reported">
-        <Panel>
-          <ul className="rows">
-            {reported.map((sentence) => (
-              <li key={sentence}>{sentence}</li>
-            ))}
-          </ul>
-        </Panel>
-      </Section>
-      <Section
-        title="Behaviour"
-        lead="Homeguard learns what is normal for each device and signals what is not."
-      >
-        <Behaviour />
-      </Section>
-      <Section
-        title="Model"
-        lead="A language model rates signals and writes explanations. It is set up through the environment."
-      >
-        <Model />
-      </Section>
-      <Section
-        title="DNS"
-        lead="How much a client may ask and how long answers are reused."
-      >
-        <DnsLoaded of={dns}>
-          {(stored) => (
-            <>
-              <DnsForm stored={stored} dns={dns} />
-              <ClearCache />
-            </>
-          )}
-        </DnsLoaded>
-      </Section>
-      <Section title="Password">
-        <ChangePassword />
-      </Section>
-      <Section title="Retention">
-        <DnsLoaded of={dns}>
-          {(stored) => <Retention stored={stored} dns={dns} />}
-        </DnsLoaded>
-      </Section>
+      <div className="filters">
+        <Seg
+          label="Settings"
+          options={tabs}
+          value={tab}
+          onChange={(next) => navigate(`/settings?tab=${next}`)}
+        />
+      </div>
+      {tab === "notifications" && (
+        <>
+          <Section
+            title="Notification channels"
+            lead="Threats and unusual behaviour are reported to every channel that is on. Ads are never reported."
+          >
+            <Channels />
+          </Section>
+          <Section title="What is reported">
+            <Panel>
+              <ul className="rows">
+                {reported.map((sentence) => (
+                  <li key={sentence}>{sentence}</li>
+                ))}
+              </ul>
+            </Panel>
+          </Section>
+        </>
+      )}
+      {tab === "detection" && (
+        <>
+          <Section
+            title="Behaviour"
+            lead="Homeguard learns what is normal for each device and signals what is not."
+          >
+            <Behaviour />
+          </Section>
+          <Section
+            title="Model"
+            lead="A language model rates signals and writes explanations. It is set up through the environment."
+          >
+            <Model />
+          </Section>
+        </>
+      )}
+      {tab === "dns" && (
+        <Section
+          title="DNS"
+          lead="How much a client may ask and how long answers are reused."
+        >
+          <DnsLoaded of={dns}>
+            {(stored) => (
+              <>
+                <DnsForm stored={stored} dns={dns} />
+                <CachedAnswers
+                  count={stored.cacheEntries}
+                  onChanged={dns.reload}
+                />
+              </>
+            )}
+          </DnsLoaded>
+        </Section>
+      )}
+      {tab === "system" && (
+        <>
+          <Section title="Password">
+            <ChangePassword />
+          </Section>
+          <Section title="Retention">
+            <DnsLoaded of={dns}>
+              {(stored) => <Retention stored={stored} dns={dns} />}
+            </DnsLoaded>
+          </Section>
+        </>
+      )}
     </>
   );
 }
@@ -128,11 +190,13 @@ interface DnsState {
   busy: boolean;
   /** Sends all settings: the others as they are on the server now. */
   save: (part: Partial<DnsSettings>) => Promise<void>;
+  /** Asks the server now. */
+  reload: () => void;
 }
 
 /** One for both forms, DNS and retention: they are stored together. */
 function useDns(): DnsState {
-  const { data, error } = usePoll(
+  const { data, error, reload } = usePoll(
     (signal) => stamped(getDns(signal)),
     pollEvery,
   );
@@ -142,6 +206,7 @@ function useDns(): DnsState {
     stored: saved && !(data && data.at > saved.at) ? saved.value : data?.value,
     error,
     busy,
+    reload,
     save: async (part) => {
       setBusy(true);
       try {
@@ -343,18 +408,186 @@ function DnsForm({ stored, dns }: { stored: Dns; dns: DnsState }) {
   );
 }
 
-function ClearCache() {
-  const action = useAction();
-  const [cleared, setCleared] = useState(false);
+/** 40 → "40 s", 250 → "4 min", 7300 → "2 h", 200000 → "2 d" */
+function shortTime(seconds: number): string {
+  if (seconds < 60) return `${seconds} s`;
+  if (seconds < 3_600) return `${Math.floor(seconds / 60)} min`;
+  if (seconds < 86_400) return `${Math.floor(seconds / 3_600)} h`;
+  return `${Math.floor(seconds / 86_400)} d`;
+}
 
-  async function clear() {
+const entryKey = ({ name, type }: CacheEntry) => `${name} ${type}`;
+
+function CachedAnswers({
+  count,
+  onChanged,
+}: {
+  /** All that are cached now. */
+  count: number;
+  /** Answers are gone, count is wrong now. */
+  onChanged: () => void;
+}) {
+  const [text, setText] = useState("");
+  /** Of the last search; undefined before one. */
+  const [found, setFound] = useState<CacheSearch & { search: string }>();
+  const lookup = useAction();
+  // Not lookup.busy: that one ends with a search that a newer one aborted.
+  const [searching, setSearching] = useState(false);
+  const running = useRef<AbortController>(undefined);
+  useEffect(() => () => running.current?.abort(), []);
+
+  const removal = useAction();
+  // What the last removal was about, its problem shows there: an entry's key,
+  // "all" or "cache". No key is like these, a key has a space.
+  const [target, setTarget] = useState("");
+  const [removed, setRemoved] = useState("");
+  const [cleared, setCleared] = useState(false);
+  // One at a time: a search under way would bring back what is removed now.
+  const busy = searching || removal.busy;
+
+  function forgetLast() {
+    setRemoved("");
     setCleared(false);
-    setCleared(await action.run(clearCache));
+    removal.fail(undefined);
   }
 
+  async function look(search: string) {
+    running.current?.abort();
+    const controller = new AbortController();
+    running.current = controller;
+    const { signal } = controller;
+    setSearching(true);
+    const done = await lookup.run(async () => {
+      try {
+        const answer = await searchCache(search, signal);
+        if (!signal.aborted) setFound({ ...answer, search });
+      } catch (error) {
+        if (!signal.aborted) throw error;
+      }
+    });
+    if (signal.aborted) return;
+    setSearching(false);
+    if (!done) setFound(undefined);
+  }
+
+  function submit(event: FormEvent) {
+    event.preventDefault();
+    forgetLast();
+    const search = text.trim();
+    if (search) return void look(search);
+    running.current?.abort();
+    setSearching(false);
+    setFound(undefined);
+    lookup.fail(undefined);
+  }
+
+  async function remove(about: string, send: () => Promise<unknown>) {
+    forgetLast();
+    setTarget(about);
+    const done = await removal.run(send);
+    if (done) onChanged();
+    return done;
+  }
+
+  async function removeEntry(entry: CacheEntry) {
+    const { name, type } = entry;
+    if (!(await remove(entryKey(entry), () => removeCacheEntry(name, type))))
+      return;
+    setRemoved(`Removed ${name} ${type}.`);
+    if (!found) return;
+    const entries = found.entries.filter((other) => other !== entry);
+    const matches = Math.max(found.matches - 1, entries.length);
+    setFound({ ...found, entries, matches });
+    // The last one shown, but the search had cut off others.
+    if (!entries.length && matches) await look(found.search);
+  }
+
+  const emptyList = () =>
+    setFound((now) => now && { ...now, matches: 0, entries: [] });
+
+  async function removeAll(search: string) {
+    const done = await remove("all", async () => {
+      const answer = await removeCacheMatches(search);
+      setRemoved(`Removed ${counted(answer.removed, "answer")}.`);
+    });
+    if (done) emptyList();
+    return done;
+  }
+
+  async function clear() {
+    if (!(await remove("cache", clearCache))) return;
+    setCleared(true);
+    emptyList();
+  }
+
+  const matches = found && counted(found.matches, "match", "matches");
   return (
-    <Panel>
-      <div className="rows">
+    <Panel title="Cached answers">
+      <div className="pad">
+        <form noValidate className="form" onSubmit={submit}>
+          <TextField label="Search a name" value={text} onChange={setText} />
+          <Button type="submit" disabled={removal.busy}>
+            Search
+          </Button>
+        </form>
+        <Problem of={lookup} />
+        {!found && (
+          <p className="mt-2.5 text-[13px] text-muted">
+            {counted(count, "answer is", "answers are")} cached. Search a name
+            to see or remove its entries.
+          </p>
+        )}
+        <p
+          role="status"
+          className="name text-[13px] text-muted not-empty:mt-2.5"
+        >
+          {removed}
+        </p>
+      </div>
+      {found && (
+        <div className="border-t border-border-soft">
+          {found.entries.length ? (
+            <ul className="rows">
+              {found.entries.map((entry) => {
+                const key = entryKey(entry);
+                return (
+                  <CacheRow
+                    key={key}
+                    entry={entry}
+                    busy={busy}
+                    onRemove={() => void removeEntry(entry)}
+                  >
+                    {target === key && <Problem of={removal} />}
+                  </CacheRow>
+                );
+              })}
+              <li>
+                <div className="min-w-0 flex-[1_1_220px]">
+                  {/* What the button beside it is about: it only says "Remove". */}
+                  <p>All {matches}</p>
+                  {found.matches > found.entries.length && (
+                    <p className="text-[13px] text-muted">
+                      {`Showing ${formatInteger(found.entries.length)} of ${formatInteger(found.matches)}. Narrow the search.`}
+                    </p>
+                  )}
+                </div>
+                <Remove
+                  // Another search takes the question back.
+                  key={found.search}
+                  name={`all ${matches}`}
+                  question={`Remove all ${matches}?`}
+                  busy={busy}
+                  onRemove={() => removeAll(found.search)}
+                />
+                {target === "all" && <Problem of={removal} />}
+              </li>
+            </ul>
+          ) : (
+            <Empty>No cached answer matches.</Empty>
+          )}
+        </div>
+      )}
+      <div className="rows border-t border-border-soft">
         <div>
           <div className="min-w-0 flex-[1_1_220px]">
             <p>Stored answers</p>
@@ -369,14 +602,58 @@ function ClearCache() {
             >
               {cleared && "Cache cleared."}
             </span>
-            <Button disabled={action.busy} onClick={() => void clear()}>
+            <Button disabled={busy} onClick={() => void clear()}>
               Clear cache
             </Button>
           </div>
-          <Problem of={action} />
+          {target === "cache" && <Problem of={removal} />}
         </div>
       </div>
     </Panel>
+  );
+}
+
+function CacheRow({
+  entry: { name, type, answer, more, state, seconds },
+  busy,
+  onRemove,
+  children,
+}: {
+  entry: CacheEntry;
+  busy: boolean;
+  onRemove: () => void;
+  /** On a line of its own. */
+  children: ReactNode;
+}) {
+  const negative = state === "no_name" || state === "no_data";
+  const time = shortTime(seconds);
+  return (
+    <li>
+      <div className="min-w-0 flex-[1_1_220px]">
+        <p className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
+          <span className="name font-mono text-[13px]">{name}</span>
+          <Pill>{type}</Pill>
+          {negative && <Pill variant="muted">negative</Pill>}
+          {state === "stale" && <Pill variant="muted">stale</Pill>}
+        </p>
+        <p className="text-[13px] text-muted">
+          {state === "no_name" && "no such name"}
+          {state === "no_data" && "no record of this type"}
+          {!negative && <span className="mono name">{answer}</span>}
+          {more > 0 && ` +${formatInteger(more)}`},{" "}
+          {state === "stale" ? `expired ${time} ago` : `${time} left`}
+        </p>
+      </div>
+      <Button
+        variant="plain"
+        aria-label={`Remove ${name} ${type}`}
+        disabled={busy}
+        onClick={onRemove}
+      >
+        Remove
+      </Button>
+      {children}
+    </li>
   );
 }
 
