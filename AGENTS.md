@@ -10,6 +10,7 @@ Filtering DNS proxy for a home network. Go backend (`backend/`), React UI (`ui/`
 - Database: read `docs/schema.md` first (generated, its header has the command).
 - Never name comparable software (other DNS filters) in code, docs, UI or commits. Resolvers, blocklists and routers may be named.
 - Stored names (database file, cookie, setting keys) never carry the product's name: a rename would lose data and sessions.
+- Change touches what DNS traffic produces or how it is shown (query path, device recognition, lists and blocking, detectors, incidents, notifications, statistics, the views of those) → run `make sim` and look at the result in its UI. Not for copy, colours, layout, docs, CI, packaging.
 
 ## Why it is this way
 
@@ -36,3 +37,4 @@ Filtering DNS proxy for a home network. Go backend (`backend/`), React UI (`ui/`
 - Testing against a public upstream: a home firewall may redirect port 53 to its own filter. An allowed name answered 0.0.0.0 with a TTL other than 10 is that filter's work, not ours.
 - On OPNsense it runs as root: FreeBSD lets only root bind below 1024 (owner's decision, as is usual there); the container stays unprivileged.
 - FreeBSD never ran in CI: no runner action above the star bar. The package is checked on the box, `docs/opnsense.md`.
+- Simulator is not a home network: one upstream that answers at once and never fails, no CNAME, no DNSSEC, invented names; no model, registry lookups and address details off, so signals stay unrated and it never says "No anomalies detected."; MACs are static neighbour entries, not ARP. Green there says nothing about those. Its namespace tests skip where a runner forbids unprivileged user namespaces.
