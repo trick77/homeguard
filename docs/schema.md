@@ -2,7 +2,7 @@
 
 # Database schema
 
-23 tables; the diagram is at the end. Go types are the `model.go` structs whose rows they hold.
+25 tables; the diagram is at the end. Go types are the `model.go` structs whose rows they hold.
 
 ## addr_info
 
@@ -123,9 +123,12 @@ Go types:
 | `kind_at` | INTEGER | yes |  |  |
 | `policy_id` | INTEGER | yes |  |  |
 | `name_owner` | INTEGER | no | `0` |  |
+| `same_as` | INTEGER | yes |  |  |
+| `same_as_off` | INTEGER | no | `0` |  |
 
 Foreign keys:
 
+- `same_as` → `device` (`id`), on delete SET NULL
 - `policy_id` → `policy` (`id`), on delete SET NULL
 
 Indexes:
@@ -136,6 +139,7 @@ Checks:
 
 - `CHECK (kind IN ('', 'phone', 'tablet', 'computer', 'tv', 'speaker', 'camera', 'console', 'printer', 'appliance', 'network', 'wearable', 'server', 'other'))`
 - `CHECK (name_owner IN (0, 1))`
+- `CHECK (same_as_off IN (0, 1))`
 
 ## device_addr
 
@@ -152,6 +156,22 @@ Foreign keys:
 Indexes:
 
 - `device_addr_device` (`device_id`)
+
+## device_claim
+
+| Column | Type | Null | Default | PK |
+| --- | --- | --- | --- | --- |
+| `device_id` | INTEGER | no |  | 1 |
+| `claim` | TEXT | no |  | 2 |
+| `seen_at` | INTEGER | no |  |  |
+
+Foreign keys:
+
+- `device_id` → `device` (`id`), on delete CASCADE
+
+Indexes:
+
+- `device_claim_claim` (`claim`)
 
 ## device_domain
 
@@ -175,6 +195,28 @@ Indexes:
 
 - `device_domain_domain` (`domain`)
 - `device_domain_last_seen` (`last_seen`)
+
+## device_mac
+
+| Column | Type | Null | Default | PK |
+| --- | --- | --- | --- | --- |
+| `mac` | TEXT | no |  | 1 |
+| `device_id` | INTEGER | no |  |  |
+| `first_seen` | INTEGER | no |  |  |
+| `last_seen` | INTEGER | no |  |  |
+| `joined` | TEXT | no |  |  |
+
+Foreign keys:
+
+- `device_id` → `device` (`id`), on delete CASCADE
+
+Indexes:
+
+- `device_mac_device` (`device_id`)
+
+Checks:
+
+- `CHECK (joined IN ('seen', 'name', 'owner'))`
 
 ## domain_age
 
@@ -656,11 +698,18 @@ erDiagram
         INTEGER kind_at
         INTEGER policy_id FK
         INTEGER name_owner
+        INTEGER same_as FK
+        INTEGER same_as_off
     }
     device_addr {
         TEXT ip PK
         INTEGER device_id FK
         INTEGER last_seen
+    }
+    device_claim {
+        INTEGER device_id PK, FK
+        TEXT claim PK
+        INTEGER seen_at
     }
     device_domain {
         INTEGER device_id PK, FK
@@ -668,6 +717,13 @@ erDiagram
         INTEGER first_seen
         INTEGER last_seen
         INTEGER queries
+    }
+    device_mac {
+        TEXT mac PK
+        INTEGER device_id FK
+        INTEGER first_seen
+        INTEGER last_seen
+        TEXT joined
     }
     domain_age {
         TEXT domain PK
@@ -809,9 +865,12 @@ erDiagram
     }
     delivery }o--|| channel : "channel_id"
     delivery }o--o| incident : "incident_id"
+    device }o--o| device : "same_as"
     device }o--o| policy : "policy_id"
     device_addr }o--|| device : "device_id"
+    device_claim }o--|| device : "device_id"
     device_domain }o--|| device : "device_id"
+    device_mac }o--|| device : "device_id"
     incident }o--|| device : "device_id"
     normal }o--|| device : "device_id"
     policy_list }o--|| list : "list_id"

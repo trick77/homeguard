@@ -102,6 +102,46 @@ func TestPolicy_byMAC(t *testing.T) {
 	}
 }
 
+func TestPolicy_byAnyMAC(t *testing.T) {
+	f := newPolicyFixture(t)
+	f.macs[ip1], f.macs[ip2] = macA, macB
+	from, to := f.resolve(ip1, t0), f.resolve(ip2, t0)
+	f.setPolicy(from, guests)
+	f.setPolicy(to, kids)
+	f.merge(from, to, JoinedName)
+	other := netip.MustParseAddr("192.0.2.50") // nothing was resolved there
+	want := func(policy int64, macs, ips int) {
+		t.Helper()
+		for _, f := range []*fixture{f, f.reloaded()} {
+			for _, mac := range []string{macA, macB} {
+				f.macs[other] = mac
+				f.wantPolicy(other, policy)
+			}
+			f.wantPolicy(ip1, policy)
+			f.wantPolicy(ip2, policy)
+			f.wantHeld(macs, ips)
+		}
+	}
+	want(kids, 2, 2)
+	f.setPolicy(to, guests)
+	want(guests, 2, 2)
+	f.setPolicy(to, filter.DefaultPolicy)
+	want(filter.DefaultPolicy, 0, 0)
+}
+
+// The target is in the default policy: nothing of the other's is left for its MAC and address.
+func TestPolicy_mergeIntoTheDefault(t *testing.T) {
+	f := newPolicyFixture(t)
+	f.macs[ip1], f.macs[ip2] = macA, macB
+	from, to := f.resolve(ip1, t0), f.resolve(ip2, t0)
+	f.setPolicy(from, kids)
+	f.merge(from, to, JoinedOwner)
+	for _, f := range []*fixture{f, f.reloaded()} {
+		f.wantPolicy(ip1, filter.DefaultPolicy)
+		f.wantHeld(0, 0)
+	}
+}
+
 // After a DHCP change the address says who had it before, the MAC who has it now.
 func TestPolicy_unknownMACIsNotItsPredecessor(t *testing.T) {
 	f := newPolicyFixture(t)
@@ -244,6 +284,7 @@ func TestLoad_invalidAddress(t *testing.T) {
 	f := newPolicyFixture(t)
 	f.opt.Log = slog.New(slog.DiscardHandler)
 	f.exec(`INSERT INTO device (id, mac, policy_id, first_seen, last_seen) VALUES (1, ?, ?, 1, 1)`, macA, kids)
+	f.exec(`INSERT INTO device_mac (mac, device_id, first_seen, last_seen, joined) VALUES (?, 1, 1, 1, 'seen')`, macA)
 	f.exec(`INSERT INTO device_addr (ip, device_id, last_seen) VALUES ('nonsense', 1, 1)`)
 	f.macs[ip1] = macA
 	f.reloaded().wantPolicy(ip1, kids)

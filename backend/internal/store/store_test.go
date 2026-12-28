@@ -383,6 +383,49 @@ func TestPolicyMigration(t *testing.T) {
 	}
 }
 
+// 0010 moves what a device is recognised by to device_mac: every device stays what it was, with the MAC it had.
+func TestMigrateDeviceIdentity(t *testing.T) {
+	path := filepath.Join(t.TempDir(), FileName)
+	old := openAt(t, path, "0001_init.sql", "0002_behaviour.sql", "0003_model.sql", "0004_dns.sql", "0005_stats.sql",
+		"0006_addr_info.sql", "0007_policy.sql", "0008_upstream.sql", "0009_device_name.sql")
+	old.exec(t, `INSERT INTO policy (id, name) VALUES (2, 'Kids')`)
+	old.exec(t, `INSERT INTO device (id, mac, name, name_owner, name_checked_at, policy_id, first_seen, last_seen) VALUES
+		(1, '02:00:00:00:00:01', 'tv', 0, 9, NULL, 1, 2), (2, NULL, 'Tablet', 1, NULL, 2, 3, 4),
+		(5, '02:00:00:00:00:05', 'Phone', 1, 9, 2, 5, 6)`)
+	old.exec(t, `INSERT INTO device_addr (ip, device_id, last_seen) VALUES ('192.0.2.1', 1, 1)`)
+	queries := []string{
+		`SELECT id, mac, name, name_owner, policy_id, first_seen, last_seen FROM device ORDER BY id`,
+		`SELECT * FROM device_addr`,
+	}
+	var before [][]string
+	for _, q := range queries {
+		before = append(before, old.rows(t, q))
+	}
+	if err := old.DB.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	st := open(t, path)
+	for i, q := range queries {
+		if got := st.rows(t, q); len(got) == 0 || !slices.Equal(got, before[i]) {
+			t.Errorf("%s\n got %v\nwant %v", q, got, before[i])
+		}
+	}
+	for query, want := range map[string][]string{
+		`SELECT mac, device_id, first_seen, last_seen, joined FROM device_mac ORDER BY mac`: {
+			"[02:00:00:00:00:01 1 1 2 seen]", "[02:00:00:00:00:05 5 5 6 seen]",
+		},
+		`SELECT count(*) FROM device_claim`: {"[0]"},
+		`SELECT name_checked_at, same_as, same_as_off FROM device`: {
+			"[<nil> <nil> 0]", "[<nil> <nil> 0]", "[<nil> <nil> 0]",
+		},
+	} {
+		if got := st.rows(t, query); !slices.Equal(got, want) {
+			t.Errorf("%s = %v, want %v", query, got, want)
+		}
+	}
+}
+
 // A deleted policy takes its domains and the use of its lists along and leaves its devices to the default one.
 func TestDeletePolicy(t *testing.T) {
 	st := fresh(t)
@@ -515,6 +558,9 @@ func TestEnumerations(t *testing.T) {
 		{`INSERT INTO verdict (kind, subject, device_kind, verdict, created_at)
 			VALUES ('beacon', ?1, '', ?1, 1)`, verdicts},
 		{`INSERT INTO device (kind, first_seen, last_seen) VALUES (?, 1, 1)`, append([]string{""}, DeviceKinds...)},
+		// As device.Joined*: that package's tests import this one.
+		{`INSERT INTO device_mac (mac, device_id, first_seen, last_seen, joined) VALUES (?1, 1, 1, 1, ?1)`,
+			[]string{"seen", "name", "owner"}},
 	} {
 		for _, v := range tc.values {
 			st.exec(t, tc.query, v)
@@ -550,11 +596,16 @@ func TestTimeClass(t *testing.T) {
 	}
 }
 
-// A deleted device takes its addresses, incidents, their deliveries and all it learned along; its queries stay, without
-// it.
+// A deleted device takes its addresses, MACs, names, incidents, their deliveries and all it learned along; its queries
+// stay, without it, and so does a device it was suggested for.
 func TestDeleteDevice(t *testing.T) {
 	st := fresh(t)
 	st.exec(t, addDevice, 1)
+	st.exec(t, addDevice, 2)
+	st.exec(t, `UPDATE device SET same_as = 1 WHERE id = 2`)
+	st.exec(t, `INSERT INTO device_mac (mac, device_id, first_seen, last_seen, joined)
+		VALUES ('02:00:00:00:00:01', 1, 1, 1, 'seen')`)
+	st.exec(t, `INSERT INTO device_claim (device_id, claim, seen_at) VALUES (1, 'tv', 1)`)
 	st.exec(t, `INSERT INTO device_addr (ip, device_id, last_seen) VALUES ('192.0.2.1', 1, 1)`)
 	st.exec(t, `INSERT INTO channel (id, name, url_enc) VALUES (1, 'c', x'00')`)
 	st.exec(t, addIncident, 1, "bad.example", ClassThreat, IncidentOpen)
@@ -564,8 +615,11 @@ func TestDeleteDevice(t *testing.T) {
 	st.exec(t, `INSERT INTO device_domain (device_id, domain, first_seen, last_seen) VALUES (1, 'a.example', 1, 1)`)
 	st.exec(t, addSignal, 1, SignalBeacon, "a.example", SignalOpen)
 	st.exec(t, addNormal, 1, SignalBeacon, "a.example", NormalOwner)
-	st.exec(t, `DELETE FROM device`)
+	st.exec(t, `DELETE FROM device WHERE id = 1`)
 	for query, want := range map[string]int{
+		`SELECT count(*) FROM device WHERE same_as IS NULL`:  1,
+		`SELECT count(*) FROM device_mac`:                    0,
+		`SELECT count(*) FROM device_claim`:                  0,
 		`SELECT count(*) FROM device_domain`:                 0,
 		`SELECT count(*) FROM signal`:                        0,
 		`SELECT count(*) FROM normal`:                        0,
