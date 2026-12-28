@@ -331,13 +331,27 @@ export interface QueryPage {
   next: string | null;
 }
 
+export interface DeviceMAC {
+  mac: string;
+  /** Both 1970 for one restored from a backup that was not seen since. */
+  firstSeen: string;
+  lastSeen: string;
+  /** How it came to the device: it was seen there, by the name, by the owner. */
+  joined: "seen" | "name" | "owner";
+}
+
 export interface Device {
   id: number;
   /** "" for none. */
   name: string;
   /** The owner gave the name; otherwise it was looked up. */
   nameOwner: boolean;
+  /** The last seen one, "" when unknown. */
   mac: string;
+  /** All of them, the last seen one first. */
+  macs: DeviceMAC[];
+  /** Another device it may well be, not always one of the list. */
+  sameAs: { id: number; name: string; lastSeen: string } | null;
   /** Of the MAC; "" when unknown. */
   vendor: string;
   /** The device made its MAC up, so it has no vendor. */
@@ -815,6 +829,14 @@ export const renameDevice = (id: number, name: string) =>
 /** With its incidents, signals and what was learned; the query log stays. */
 export const deleteDevice = (id: number) =>
   request<void>(`devices/${id}`, { method: "DELETE" });
+
+/** The device goes, all that is known of it goes to into, which stays. */
+export const mergeDevice = (id: number, into: number) =>
+  request<void>(`devices/${id}/merge`, { method: "POST", body: { into } });
+
+/** For good: the device in its sameAs is never suggested again. */
+export const declineSameDevice = (id: number) =>
+  request<void>(`devices/${id}/same-as`, { method: "DELETE" });
 
 /** The default one first. */
 export const getPolicies = (signal?: AbortSignal) =>

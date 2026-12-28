@@ -1,11 +1,14 @@
 import { type FormEvent, type ReactNode, useRef, useState } from "react";
 
 import {
+  declineSameDevice,
   deleteDevice,
   type Device,
+  type DeviceMAC,
   errorMessage,
   getDevices,
   getPolicies,
+  mergeDevice,
   muteDevice,
   type Policy,
   renameDevice,
@@ -15,6 +18,7 @@ import {
   counted,
   deviceLabel,
   formatDateTime,
+  formatDay,
   formatInteger,
   formatPercent,
   formatRelative,
@@ -109,7 +113,19 @@ export function Devices() {
                       <DeviceRow
                         key={device.id}
                         device={device}
+                        devices={devices}
                         busy={busy}
+                        onMerge={(into) =>
+                          change(async () => {
+                            await mergeDevice(device.id, into);
+                            // What both had open is one now.
+                            announceIncidentsChanged();
+                            announceSignalsChanged();
+                          })
+                        }
+                        onDecline={() =>
+                          change(() => declineSameDevice(device.id))
+                        }
                         onMute={(hours) =>
                           void change(() => muteDevice(device.id, hours))
                         }
@@ -268,16 +284,191 @@ function RenameDevice({
   );
 }
 
+/** As the list names it, with its address when another one has that name. */
+function distinctLabel(device: Device, devices: Device[]): string {
+  const label = ({ name, addresses }: Device) =>
+    deviceLabel(name, addresses[0]);
+  const own = label(device);
+  const detail = device.addresses[0] ?? device.mac;
+  return detail &&
+    devices.some((other) => other.id !== device.id && label(other) === own)
+    ? `${own} (${detail})`
+    : own;
+}
+
+/** Asks whether the device is one that was there before. */
+function SameDevice({
+  name,
+  other,
+  lastSeen,
+  busy,
+  onMerge,
+  onDecline,
+}: {
+  name: string;
+  other: string;
+  lastSeen: string;
+  busy: boolean;
+  /** Both resolve to whether it went through. */
+  onMerge: () => Promise<boolean>;
+  onDecline: () => Promise<boolean>;
+}) {
+  // Until the list without it is there.
+  const [answered, setAnswered] = useState(false);
+  const disabled = busy || answered;
+  const answer = async (send: () => Promise<boolean>) => {
+    if (await send()) setAnswered(true);
+  };
+  return (
+    <div className="mt-2 flex flex-wrap items-center gap-2">
+      <span className="basis-full text-[13px] text-ink-dim">
+        Looks like {other}, last seen {formatRelative(lastSeen)}. Same device?
+      </span>
+      <Button
+        variant="plain"
+        aria-label={`Merge ${name} into ${other}`}
+        disabled={disabled}
+        onClick={() => void answer(onMerge)}
+      >
+        Merge
+      </Button>
+      <Button
+        variant="plain"
+        aria-label={`Different device: ${name} is not ${other}`}
+        disabled={disabled}
+        onClick={() => void answer(onDecline)}
+      >
+        Different device
+      </Button>
+    </div>
+  );
+}
+
+/** Picks the device this one is, then asks before merging. */
+function MergeDevice({
+  device,
+  devices,
+  busy,
+  onMerge,
+  onCancel,
+}: {
+  device: Device;
+  /** All of the list, this one too. */
+  devices: Device[];
+  busy: boolean;
+  /** Resolves to whether it went through. */
+  onMerge: (into: number) => Promise<boolean>;
+  onCancel: () => void;
+}) {
+  const [into, setInto] = useState<number>();
+  const [merged, setMerged] = useState(false);
+  const others = devices.filter(({ id }) => id !== device.id);
+  // Undefined again when the chosen one left the list meanwhile.
+  const other = others.find(({ id }) => id === into);
+  const name = distinctLabel(device, devices);
+  const otherName = other && distinctLabel(other, devices);
+  const disabled = busy || merged;
+  return (
+    <div className="mt-2 flex flex-wrap items-center gap-2">
+      <select
+        className="field w-full"
+        aria-label={`${name} is the same device as`}
+        autoFocus
+        disabled={disabled}
+        value={other?.id ?? ""}
+        onChange={(event) => setInto(Number(event.target.value))}
+      >
+        <option value="" disabled>
+          Choose a device
+        </option>
+        {others.map((each) => (
+          <option key={each.id} value={each.id}>
+            {distinctLabel(each, devices)}
+          </option>
+        ))}
+      </select>
+      {other && (
+        <>
+          <span className="basis-full text-[13px] text-ink-dim">
+            Merge {name} into {otherName}?{" "}
+            {/* The owner's name wins over one that was looked up. */}
+            {device.nameOwner && !other.nameOwner
+              ? `${otherName} keeps its profile and takes the name ${device.name}.`
+              : `${otherName} keeps its name and profile.`}{" "}
+            This cannot be undone.
+          </span>
+          <Button
+            variant="plain"
+            aria-label={`Merge ${name} into ${otherName}`}
+            disabled={disabled}
+            onClick={async () => {
+              if (await onMerge(other.id)) setMerged(true);
+            }}
+          >
+            Merge
+          </Button>
+        </>
+      )}
+      <Button variant="plain" disabled={disabled} onClick={onCancel}>
+        Cancel
+      </Button>
+    </div>
+  );
+}
+
+/** One restored from a backup has 1970 until it is seen. */
+const wasSeen = (iso: string) => new Date(iso).getTime() > 0;
+
+/** The MACs a device had before its latest one. */
+function EarlierMACs({ name, macs }: { name: string; macs: DeviceMAC[] }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <>
+      <Button
+        variant="plain"
+        className="mt-1"
+        aria-label={`+${macs.length} earlier: ${name}`}
+        aria-expanded={open}
+        onClick={() => setOpen(!open)}
+      >
+        +{macs.length} earlier
+      </Button>
+      {open && (
+        <ul className="mt-1">
+          {macs.map(({ mac, lastSeen }) => (
+            <li key={mac} className="mt-1">
+              <span className="mono whitespace-nowrap">{mac}</span>
+              <small>
+                {wasSeen(lastSeen)
+                  ? `last seen ${formatDay(lastSeen)}`
+                  : "not seen yet"}
+              </small>
+            </li>
+          ))}
+        </ul>
+      )}
+    </>
+  );
+}
+
 function DeviceRow({
   device,
+  devices,
   busy,
+  onMerge,
+  onDecline,
   onMute,
   onRenamed,
   onRemove,
   children,
 }: {
   device: Device;
+  /** All of the list, this one too. */
+  devices: Device[];
   busy: boolean;
+  /** Both resolve to whether it went through. */
+  onMerge: (into: number) => Promise<boolean>;
+  onDecline: () => Promise<boolean>;
   onMute: (hours: number) => void;
   onRenamed: () => void;
   /** Resolves to whether it is gone. */
@@ -287,7 +478,11 @@ function DeviceRow({
 }) {
   const [renaming, setRenaming] = useState(false);
   const renameButton = useRef<HTMLButtonElement>(null);
+  const [merging, setMerging] = useState(false);
+  const mergeButton = useRef<HTMLButtonElement>(null);
   const name = deviceLabel(device.name, device.addresses[0]);
+  const { sameAs } = device;
+  const [latest, ...earlier] = device.macs;
   const more = device.addresses.slice(maxAddresses);
   const maker = [
     device.randomMac ? "Private address" : device.vendor,
@@ -324,7 +519,50 @@ function DeviceRow({
               busy={busy}
               onRemove={onRemove}
             />
+            {devices.length > 1 && (
+              <Button
+                ref={mergeButton}
+                variant="plain"
+                aria-label={`Same device as…: ${name}`}
+                aria-expanded={merging}
+                onClick={() => setMerging(!merging)}
+              >
+                Same device as…
+              </Button>
+            )}
           </div>
+          {merging && devices.length > 1 && (
+            <MergeDevice
+              device={device}
+              devices={devices}
+              busy={busy}
+              onMerge={onMerge}
+              onCancel={() => {
+                setMerging(false);
+                // The button that had the focus is gone.
+                mergeButton.current?.focus();
+              }}
+            />
+          )}
+          {sameAs && (
+            <SameDevice
+              key={sameAs.id}
+              name={name}
+              other={deviceLabel(
+                sameAs.name,
+                devices.find(({ id }) => id === sameAs.id)?.addresses[0],
+              )}
+              lastSeen={sameAs.lastSeen}
+              busy={busy}
+              onMerge={() => onMerge(sameAs.id)}
+              onDecline={async () => {
+                const done = await onDecline();
+                // The button that had the focus goes.
+                if (done) renameButton.current?.focus();
+                return done;
+              }}
+            />
+          )}
           {renaming && (
             <RenameDevice
               device={device}
@@ -357,6 +595,12 @@ function DeviceRow({
         )}
         {/* A long name must not take the width from the other columns. */}
         {maker && <small className="max-w-[180px]">{maker}</small>}
+        {latest?.joined === "name" && (
+          <small className="max-w-[180px]">
+            Recognised by its name on {formatDay(latest.firstSeen)}
+          </small>
+        )}
+        {earlier.length > 0 && <EarlierMACs name={name} macs={earlier} />}
       </td>
       <td
         className="whitespace-nowrap [grid-area:first]"
