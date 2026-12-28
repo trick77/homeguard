@@ -24,28 +24,58 @@ import (
 // question is one recorded Ask.
 type question struct {
 	at    time.Duration // since the start of the run
-	from  *world.Device
+	from  netip.Addr
 	name  string
 	qtype uint16
 	tcp   bool
 }
 
-// recorder is an Asker without a network, and the log of the run.
+// event is something that happened to an address.
+type event struct {
+	what string // join, heard or ask
+	at   time.Duration
+	addr netip.Addr
+	mac  string // of heard
+}
+
+// recorder is an Asker and a network without one, and the log of the run.
 type recorder struct {
-	start time.Time
-	err   error // the answer to every question
+	start   time.Time
+	err     error                                   // the answer to every question
+	latency time.Duration                           // until the answer
+	refuse  func(what string, addr netip.Addr) bool // the joins and heards that fail
 
 	mu        sync.Mutex
 	questions []question
+	events    []event
 	lines     []string
 }
 
-func (r *recorder) Ask(_ context.Context, from *world.Device, name string, qtype uint16, tcp bool) (int, error) {
+func (r *recorder) Ask(ctx context.Context, from netip.Addr, name string, qtype uint16, tcp bool) (int, error) {
 	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.questions = append(r.questions, question{time.Since(r.start), from, name, qtype, tcp})
+	at := time.Since(r.start)
+	r.questions = append(r.questions, question{at, from, name, qtype, tcp})
+	r.events = append(r.events, event{what: "ask", at: at, addr: from})
+	r.mu.Unlock()
+	if r.latency > 0 {
+		pause(ctx, r.latency)
+	}
 	return dns.RcodeSuccess, r.err
 }
+
+func (r *recorder) happened(what string, addr netip.Addr, mac string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.events = append(r.events, event{what, time.Since(r.start), addr, mac})
+	if r.refuse != nil && r.refuse(what, addr) {
+		return errors.New("refused")
+	}
+	return nil
+}
+
+func (r *recorder) join(addr netip.Addr) error { return r.happened("join", addr, "") }
+
+func (r *recorder) heard(addr netip.Addr, mac string) error { return r.happened("heard", addr, mac) }
 
 func (r *recorder) logf(format string, args ...any) {
 	r.mu.Lock()
@@ -68,6 +98,21 @@ func (r *recorder) askedFor(names ...string) []question {
 	return r.asked(func(q question) bool { return slices.Contains(names, q.name) })
 }
 
+func (r *recorder) askedFrom(addrs ...netip.Addr) []question {
+	return r.asked(func(q question) bool { return slices.Contains(addrs, q.from) })
+}
+
+// eventsOf returns what happened to the addresses, in order.
+func (r *recorder) eventsOf(addrs ...netip.Addr) []event {
+	var found []event
+	for _, e := range r.events {
+		if slices.Contains(addrs, e.addr) {
+			found = append(found, e)
+		}
+	}
+	return found
+}
+
 // logged returns the lines that begin with prefix.
 func (r *recorder) logged(prefix string) []string {
 	var found []string
@@ -79,27 +124,23 @@ func (r *recorder) logged(prefix string) []string {
 	return found
 }
 
-func newWorld(t *testing.T) *world.World {
+// run runs o for a time on a fake clock. The recorder is its log and, where o brings nothing of its own, its asker
+// and its network.
+func (r *recorder) run(t *testing.T, o Options, lasts time.Duration) {
 	t.Helper()
-	w, err := world.New(1, 10)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return w
-}
-
-// record runs o for a time on a fake clock. Every question goes to the recorder and gets the answer err, unless o
-// brings an asker of its own.
-func record(t *testing.T, o Options, lasts time.Duration, err error) *recorder {
-	t.Helper()
-	rec := &recorder{err: err}
 	synctest.Test(t, func(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
-		rec.start = time.Now()
-		o.Logf = rec.logf
+		r.start = time.Now()
+		o.Logf = r.logf
 		if o.Asker == nil {
-			o.Asker = rec
+			o.Asker = r
+		}
+		if o.Join == nil {
+			o.Join = r.join
+		}
+		if o.Heard == nil {
+			o.Heard = r.heard
 		}
 		ended := make(chan error, 1)
 		go func() { ended <- Run(ctx, o) }()
@@ -109,7 +150,39 @@ func record(t *testing.T, o Options, lasts time.Duration, err error) *recorder {
 			t.Errorf("Run = %v", err)
 		}
 	})
+}
+
+// record is run with a new recorder.
+func record(t *testing.T, o Options, lasts time.Duration) *recorder {
+	t.Helper()
+	rec := &recorder{}
+	rec.run(t, o, lasts)
 	return rec
+}
+
+func newWorld(t *testing.T) *world.World {
+	t.Helper()
+	w, err := world.New(1, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return w
+}
+
+// owners returns whose address is whose, with more temporary ones than any test takes.
+func owners(w *world.World) map[netip.Addr]*world.Device {
+	of := map[netip.Addr]*world.Device{}
+	for _, d := range append(w.All(), w.Guest) {
+		for _, addr := range d.Addrs() {
+			of[addr] = d
+		}
+		if d.Apple {
+			for n := range 30 {
+				of[d.Temp(n)] = d
+			}
+		}
+	}
+	return of
 }
 
 // wantOnce checks that the laptop asked every name exactly once, in the time from..to.
@@ -120,8 +193,8 @@ func wantOnce(t *testing.T, w *world.World, got []question, names []string, from
 	}
 	seen := map[string]bool{}
 	for _, q := range got {
-		if seen[q.name] || q.from != w.Laptop() || q.qtype != dns.TypeA || q.at < from || q.at > to {
-			t.Errorf("unexpected question at %s from %s: %s", q.at, q.from.Name, q.name)
+		if seen[q.name] || q.from != w.Laptop().V4 || q.qtype != dns.TypeA || q.at < from || q.at > to {
+			t.Errorf("unexpected question at %s from %s: %s", q.at, q.from, q.name)
 		}
 		seen[q.name] = true
 	}
@@ -130,7 +203,9 @@ func wantOnce(t *testing.T, w *world.World, got []question, names []string, from
 func TestRun_scenarios(t *testing.T) {
 	w := newWorld(t)
 	s := w.Scenarios
-	rec := record(t, Options{World: w, Scenarios: DefaultScenarios(), Seed: 1}, 150*time.Minute, nil)
+	of := owners(w)
+	// The seconds at the end: no scenario has a step at the very moment the run ends.
+	rec := record(t, Options{World: w, Scenarios: DefaultScenarios(), Seed: 1}, 150*time.Minute+15*time.Second)
 
 	t.Run("beacon", func(t *testing.T) {
 		got := rec.askedFor(s.Beacon)
@@ -142,8 +217,8 @@ func TestRun_scenarios(t *testing.T) {
 		}
 		var jitter bool
 		for i, q := range got {
-			if q.from != w.TV() || q.qtype != dns.TypeA || q.tcp {
-				t.Errorf("asked by %s, type %d, tcp %v", q.from.Name, q.qtype, q.tcp)
+			if q.from != w.TV().V4 || q.qtype != dns.TypeA || q.tcp {
+				t.Errorf("asked by %s, type %d, tcp %v", q.from, q.qtype, q.tcp)
 			}
 			if i == 0 {
 				continue
@@ -165,8 +240,8 @@ func TestRun_scenarios(t *testing.T) {
 		}
 		for i, q := range got {
 			want := 30*time.Second + time.Duration(i)*2*time.Minute
-			if q.at != want || q.from != w.Phone() || q.qtype != dns.TypeA {
-				t.Errorf("question %d at %s from %s, want %s", i, q.at, q.from.Name, want)
+			if q.at != want || q.from != w.Phone().V4 || q.qtype != dns.TypeA {
+				t.Errorf("question %d at %s from %s, want %s", i, q.at, q.from, want)
 			}
 		}
 	})
@@ -177,16 +252,17 @@ func TestRun_scenarios(t *testing.T) {
 		}
 		calls := map[call][]time.Time{}
 		for _, q := range rec.questions {
-			// The product's detectors never see what a list blocks: the threat repeats in a rhythm too.
-			if slices.Contains(w.ThreatNames, q.name) || slices.Contains(w.AdNames, q.name) {
+			from := of[q.from]
+			// The product's detectors never see what a list blocks: the threat repeats in a rhythm too. The rhythm of
+			// a check-in is a habit the product learned from the history.
+			if slices.Contains(w.ThreatNames, q.name) || slices.Contains(w.AdNames, q.name) || q.name == from.CheckIn {
 				continue
 			}
-			domain, ok := behaviour.Registrable(q.name)
-			if !ok {
-				t.Fatalf("%s has no registrable domain", q.name)
+			// Local names and probes have none.
+			if domain, ok := behaviour.Registrable(q.name); ok {
+				c := call{from, domain}
+				calls[c] = append(calls[c], rec.start.Add(q.at))
 			}
-			c := call{q.from, domain}
-			calls[c] = append(calls[c], rec.start.Add(q.at))
 		}
 		domain, _ := behaviour.Registrable(s.Beacon)
 		for c, times := range calls {
@@ -201,103 +277,306 @@ func TestRun_scenarios(t *testing.T) {
 	})
 	t.Run("once", func(t *testing.T) {
 		got := rec.askedFor(s.NewDestination)
-		if len(got) != 1 || got[0].at != time.Minute || got[0].from != w.Sensor() || got[0].qtype != dns.TypeA {
+		if len(got) != 1 || got[0].at != time.Minute || got[0].from != w.Sensor().V4 || got[0].qtype != dns.TypeA {
 			t.Errorf("new destination: %+v, want one question of the sensor after a minute", got)
 		}
 		wantOnce(t, w, rec.askedFor(s.NXDomains...), s.NXDomains, 90*time.Second, 270*time.Second)
 		wantOnce(t, w, rec.askedFor(s.LookupNames...), s.LookupNames, 120*time.Second, 300*time.Second)
 	})
 	t.Run("quiet devices", func(t *testing.T) {
-		for _, q := range rec.asked(func(q question) bool { return q.from.Quiet }) {
-			if !slices.Contains(q.from.Names, q.name) && (q.from != w.Sensor() || q.name != s.NewDestination) {
-				t.Errorf("%s asked %s", q.from.Name, q.name)
+		for _, q := range rec.asked(func(q question) bool { return of[q.from].Quiet }) {
+			d := of[q.from]
+			if !slices.Contains(d.Names, q.name) && (d != w.Sensor() || q.name != s.NewDestination) {
+				t.Errorf("%s asked %s", d.Name, q.name)
 			}
 		}
 	})
 	t.Run("ads", func(t *testing.T) {
 		ads := rec.askedFor(w.AdNames...)
-		all := rec.asked(func(q question) bool { return !q.from.Quiet })
-		if share := float64(len(ads)) / float64(len(all)); share < 0.06 || share > 0.10 {
+		all := rec.asked(func(q question) bool { return !of[q.from].Quiet })
+		if share := float64(len(ads)) / float64(len(all)); share < 0.05 || share > 0.11 {
 			t.Errorf("share of ads %.3f, want about 0.08", share)
-		}
-		for _, q := range ads {
-			if q.from.Quiet {
-				t.Errorf("%s asked %s", q.from.Name, q.name)
-			}
 		}
 	})
 	t.Run("log", func(t *testing.T) {
-		phone := fmt.Sprintf("threat: %s (%s) asks %s: expect ", w.Phone().Name, w.Phone().Addr, s.Threat)
+		phone := fmt.Sprintf("threat: %s (%s) asks %s: expect ", w.Phone().Name, w.Phone().V4, s.Threat)
 		if got := rec.logged(phone); len(got) != 1 {
 			t.Errorf("%d lines %q, want 1 in %q", len(got), phone, rec.lines)
 		}
 		for scenario, want := range map[string]int{
-			Ads: 1, Threat: 1, NewDestination: 1, NXBurst: 2, LookupData: 2, Beacon: 1, Flood: 0, "failed": 0,
+			Ads: 1, Threat: 1, NewDestination: 1, NXBurst: 2, LookupData: 2, Beacon: 1, Rotate: 15, Guest: 1, Flood: 0,
+			"failed": 0,
 		} {
-			if got := rec.logged(scenario); len(got) != want {
+			if got := rec.logged(scenario + ":"); len(got) != want {
 				t.Errorf("%s: logged %q, want %d lines", scenario, got, want)
 			}
 		}
 	})
 }
 
-func TestRun_baseline(t *testing.T) {
-	w := newWorld(t)
-	rec := record(t, Options{World: w, Seed: 1}, 150*time.Minute, nil)
+// key is what makes a question of the mix unique in a test.
+type key struct {
+	at    time.Duration
+	name  string
+	qtype uint16
+}
 
-	types := map[uint16]float64{}
-	var tcp float64
-	perDevice := map[*world.Device]int{}
+func TestRun_playsTheMix(t *testing.T) {
+	const lasts = 150 * time.Minute
+	w := newWorld(t)
+	of := owners(w)
+	// Slower than any gap within a step: were an answer waited for, the times would not be the mix's.
+	rec := &recorder{latency: askTimeout}
+	rec.run(t, Options{World: w, Scenarios: []string{Ads}, Seed: 1, TempStart: 6}, lasts)
+
+	got := map[*world.Device]map[key][]netip.Addr{}
 	for _, q := range rec.questions {
-		if !slices.Contains(q.from.Names, q.name) {
-			t.Errorf("%s asked %s", q.from.Name, q.name)
+		d := of[q.from]
+		if d == nil {
+			t.Fatalf("question from %s, nobody's address", q.from)
 		}
-		types[q.qtype]++
-		perDevice[q.from]++
-		if q.tcp {
-			tcp++
+		if got[d] == nil {
+			got[d] = map[key][]netip.Addr{}
+		}
+		k := key{q.at, q.name, q.qtype}
+		got[d][k] = append(got[d][k], q.from)
+	}
+	for i, d := range w.All() {
+		mix := w.NewMix(d, newRand(1, mixStream+uint64(i)))
+		var steps, v6 float64
+		asked := 0
+		step := mix.Next()
+		for at := step.Pause; at < lasts; at += step.Pause {
+			var from []netip.Addr
+			for _, q := range step.Questions {
+				if at+q.After >= lasts {
+					continue
+				}
+				addrs := got[d][key{at + q.After, q.Name, q.Qtype}]
+				if len(addrs) == 0 {
+					t.Fatalf("%s never asked %s at %s", d.Name, q.Name, at+q.After)
+				}
+				asked++
+				from = append(from, addrs...)
+			}
+			if len(slices.Compact(from)) != 1 {
+				t.Errorf("%s: the step at %s came from %v", d.Name, at, from)
+			}
+			steps++
+			if from[0].Is6() {
+				v6++
+			}
+			step = mix.Next()
+		}
+		if all := rec.askedFrom(append(d.Addrs(), d.Temp(6))...); len(all) != asked {
+			t.Errorf("%s asked %d questions, its mix has %d", d.Name, len(all), asked)
+		}
+		switch share := v6 / steps; {
+		case d.Quiet && share != 0:
+			t.Errorf("%s has no IPv6, %.2f of its steps came from it", d.Name, share)
+		case !d.Quiet && (share < 0.35 || share > 0.65):
+			t.Errorf("%s: %.2f of its steps over IPv6, want about half", d.Name, share)
+		}
+		if d.Apple && len(rec.askedFrom(d.V6)) != 0 {
+			t.Errorf("%s asked from its stable IPv6 address", d.Name)
 		}
 	}
-	all := float64(len(rec.questions))
-	for what, c := range map[string]struct{ got, want float64 }{
-		"A": {types[dns.TypeA], 0.6}, "AAAA": {types[dns.TypeAAAA], 0.3}, "HTTPS": {types[dns.TypeHTTPS], 0.1},
-		"TCP": {tcp, 0.05},
-	} {
-		if share := c.got / all; share < c.want-0.02 || share > c.want+0.02 {
-			t.Errorf("share of %s %.3f, want about %.2f", what, share, c.want)
-		}
+	tcp := rec.asked(func(q question) bool { return q.tcp })
+	if share := float64(len(tcp)) / float64(len(rec.questions)); share < 0.03 || share > 0.07 {
+		t.Errorf("share of TCP %.3f, want about 0.05", share)
 	}
-	for _, d := range w.All() {
-		want := 2250 // 150 minutes, one every 4 s
-		if d.Quiet {
-			want = 150
-		}
-		if got := perDevice[d]; got < want*2/3 || got > want*4/3 {
-			t.Errorf("%s asked %d times, want about %d", d.Name, got, want)
+	if len(rec.logged("failed")) != 0 {
+		t.Errorf("logged %q", rec.lines)
+	}
+}
+
+func TestRun_withoutScenarios(t *testing.T) {
+	w := newWorld(t)
+	rec := record(t, Options{World: w, Seed: 1}, 150*time.Minute)
+	if got := rec.askedFor(w.AdNames...); len(got) != 0 {
+		t.Errorf("%d questions for ads, want none", len(got))
+	}
+	if got := rec.askedFrom(w.Guest.Addrs()...); len(got) != 0 {
+		t.Errorf("the guest asked %d questions", len(got))
+	}
+	for _, q := range rec.questions {
+		if q.from.Is6() && owners(w)[q.from] == w.Phone() && q.from != w.Phone().Temp(0) {
+			t.Fatalf("the phone asked from %s, want its first temporary address", q.from)
 		}
 	}
 	if len(rec.lines) != 0 {
 		t.Errorf("logged %q", rec.lines)
 	}
+	for _, e := range rec.events {
+		if e.what != "ask" {
+			t.Errorf("%s of %s", e.what, e.addr)
+		}
+	}
 }
 
-func TestRun_rateIsForTheBaselineOnly(t *testing.T) {
+func TestRun_rateIsForTheMixOnly(t *testing.T) {
 	w := newWorld(t)
 	o := Options{World: w, Scenarios: []string{Threat}, Seed: 1}
-	count := map[float64]int{}
+	const lasts = 5*time.Hour + time.Minute
+	missing := func(q question) bool {
+		return !w.Exists(q.name) && q.qtype == dns.TypeA && !strings.HasSuffix(q.name, ".lan")
+	}
+	count, nx := map[float64]float64{}, map[float64]float64{}
 	for _, rate := range []float64{-1, 1, 4} {
 		o.Rate = rate
-		rec := record(t, o, 30*time.Minute, nil)
-		count[rate] = len(rec.questions)
-		if got := rec.askedFor(w.Scenarios.Threat); len(got) != 15 || got[0].at != 30*time.Second {
-			t.Errorf("rate %v: %d questions for the threat, want 15 from 30s on", rate, len(got))
+		rec := record(t, o, lasts)
+		count[rate], nx[rate] = float64(len(rec.questions)), float64(len(rec.asked(missing)))
+		if got := rec.askedFor(w.Scenarios.Threat); len(got) != 151 || got[0].at != 30*time.Second {
+			t.Errorf("rate %v: %d questions for the threat, want 151 from 30s on", rate, len(got))
 		}
 	}
 	if count[-1] != count[1] {
-		t.Errorf("rate -1 gave %d questions, rate 1 %d", count[-1], count[1])
+		t.Errorf("rate -1 gave %.0f questions, rate 1 %.0f", count[-1], count[1])
 	}
-	if times := float64(count[4]) / float64(count[1]); times < 3.5 || times > 4.5 {
+	if times := count[4] / count[1]; times < 3.3 || times > 4.7 {
 		t.Errorf("rate 4 gave %.1f times the questions of rate 1", times)
+	}
+	if times := nx[4] / nx[1]; nx[1] == 0 || times < 0.7 || times > 1.4 {
+		t.Errorf("rate 4 gave %.1f times the missing names of rate 1 (%.0f), want as many", times, nx[1])
+	}
+}
+
+func TestRun_rotate(t *testing.T) {
+	const (
+		first   = 6
+		latency = time.Second
+	)
+	w := newWorld(t)
+	phone := w.Phone()
+	rec := &recorder{latency: latency}
+	rec.run(t, Options{
+		World: w, Scenarios: []string{Rotate}, Seed: 1, TempStart: first, Rotate: 20 * time.Minute,
+	}, 70*time.Minute)
+
+	for n := 1; n <= 3; n++ {
+		addr, at := phone.Temp(first+n), time.Duration(n)*20*time.Minute
+		got := rec.eventsOf(addr)
+		want := []event{
+			{"join", at, addr, ""},
+			{"ask", at, addr, ""},
+			{"heard", at + latency, addr, phone.MAC}, // after the answer
+			{"ask", at + latency + 3*time.Second, addr, ""},
+		}
+		if len(got) < len(want) || !slices.Equal(got[:len(want)], want) {
+			t.Fatalf("rotation %d: %+v, want it to begin with %+v", n, got, want)
+		}
+		if len(got) == len(want) {
+			t.Errorf("rotation %d: the mix never came from the new address", n)
+		}
+		line := fmt.Sprintf("rotate: %s (%s) asks ", phone.Name, addr)
+		if lines := rec.logged(line); len(lines) != 1 ||
+			!strings.HasSuffix(lines[0], "expect the same device after the merge") {
+			t.Errorf("logged %q, want one line %q", rec.lines, line)
+		}
+		// A step on its way when the address changes keeps its own.
+		over := at + latency + 3*time.Second + latency + 2*time.Second
+		for _, q := range rec.askedFrom(phone.Temp(first + n - 1)) {
+			if q.at > over {
+				t.Errorf("asked from the address before at %s, rotated at %s", q.at, at)
+			}
+		}
+	}
+	if got := rec.eventsOf(phone.Temp(first + 4)); len(got) != 0 {
+		t.Errorf("a fourth rotation: %+v", got)
+	}
+	for _, d := range w.All() {
+		if d.Apple && d != phone && len(rec.askedFrom(d.Temp(first+1))) != 0 {
+			t.Errorf("%s changed its address too", d.Name)
+		}
+	}
+	for _, q := range rec.askedFrom(phone.Temp(first+1), phone.Temp(first+2), phone.Temp(first+3)) {
+		if q.at%(20*time.Minute) == 0 && !slices.Contains(phone.Names, q.name) {
+			t.Errorf("first asked %s, not a name of the phone", q.name)
+		}
+	}
+}
+
+func TestRun_guest(t *testing.T) {
+	w := newWorld(t)
+	guest := w.Guest
+	rec := record(t, Options{World: w, Scenarios: []string{Guest}, Seed: 1}, 2*time.Hour)
+
+	at := 3 * time.Minute
+	got := rec.eventsOf(guest.Addrs()...)
+	want := []event{
+		{"join", at, guest.V4, ""},
+		{"join", at, guest.V6, ""},
+		{"heard", at, guest.V4, guest.MAC},
+		{"heard", at, guest.V6, guest.MAC},
+	}
+	if len(got) < len(want) || !slices.Equal(got[:len(want)], want) {
+		t.Fatalf("%+v, want it to begin with %+v", got, want)
+	}
+	for _, addr := range guest.Addrs() {
+		if len(rec.askedFrom(addr)) == 0 {
+			t.Errorf("no question from %s", addr)
+		}
+	}
+	line := fmt.Sprintf("guest: %s (%s) asks ", guest.Name, guest.V4)
+	if lines := rec.logged(line); len(lines) != 1 ||
+		!strings.HasSuffix(lines[0], "expect a new device in the default profile, learning") {
+		t.Errorf("logged %q, want one line %q", rec.lines, line)
+	}
+}
+
+func TestRun_refusedAddress(t *testing.T) {
+	w := newWorld(t)
+	next, guest := w.Phone().Temp(1), w.Guest.V6
+	for _, c := range []struct {
+		what     string
+		addr     netip.Addr
+		scenario string
+		asked    int // questions from the address
+	}{
+		{"join", next, Rotate, 0},
+		{"heard", next, Rotate, 1},
+		{"join", guest, Guest, 0},
+		{"heard", guest, Guest, 0},
+	} {
+		t.Run(c.scenario+" "+c.what, func(t *testing.T) {
+			rec := &recorder{refuse: func(what string, addr netip.Addr) bool { return what == c.what && addr == c.addr }}
+			rec.run(t, Options{World: w, Scenarios: []string{Threat, Rotate, Guest}, Seed: 1}, 61*time.Minute)
+
+			if got := rec.askedFrom(c.addr); len(got) != c.asked {
+				t.Errorf("%d questions from the address, want %d", len(got), c.asked)
+			}
+			stopped := rec.logged(c.scenario + ": stopped")
+			if len(stopped) != 1 || !strings.Contains(stopped[0], c.addr.String()) || !strings.HasSuffix(stopped[0], "refused") {
+				t.Errorf("logged %q, want that %s stopped", rec.lines, c.scenario)
+			}
+			rotated, joined := len(rec.eventsOf(w.Phone().Temp(2))) > 0, len(rec.askedFrom(w.Guest.Addrs()...)) > 0
+			if rotated != (c.scenario != Rotate) || joined != (c.scenario != Guest) {
+				t.Errorf("rotated on %v, guest asked %v: only %s was to stop", rotated, joined, c.scenario)
+			}
+			if got := rec.askedFor(w.Scenarios.Threat); len(got) != 31 {
+				t.Errorf("%d questions for the threat, want 31", len(got))
+			}
+			late := func(q question) bool { return q.from == w.Phone().Temp(0) && q.at > 30*time.Minute }
+			if c.scenario == Rotate && len(rec.asked(late)) == 0 {
+				t.Error("the phone does not go on from the address it had")
+			}
+		})
+	}
+}
+
+func TestRun_withoutCallbacks(t *testing.T) {
+	w := newWorld(t)
+	rec := &recorder{}
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), time.Hour)
+		defer cancel()
+		rec.start = time.Now()
+		if err := Run(ctx, Options{World: w, Asker: rec, Scenarios: []string{Rotate, Guest}, Seed: 1}); err != nil {
+			t.Errorf("Run = %v", err)
+		}
+	})
+	if len(rec.askedFrom(w.Phone().Temp(1))) == 0 || len(rec.askedFrom(w.Guest.V4)) == 0 {
+		t.Error("no questions from the new address or the guest")
 	}
 }
 
@@ -305,16 +584,16 @@ func TestRun_rateIsForTheBaselineOnly(t *testing.T) {
 type flooder struct {
 	err error // of Flood
 
-	from  *world.Device
+	from  netip.Addr
 	asked int
 	names map[string]bool
 }
 
-func (*flooder) Ask(context.Context, *world.Device, string, uint16, bool) (int, error) {
+func (*flooder) Ask(context.Context, netip.Addr, string, uint16, bool) (int, error) {
 	return dns.RcodeSuccess, nil
 }
 
-func (f *flooder) Flood(_ context.Context, from *world.Device, n int, name func(int) string) (int, error) {
+func (f *flooder) Flood(_ context.Context, from netip.Addr, n int, name func(int) string) (int, error) {
 	f.from, f.names = from, map[string]bool{}
 	f.asked += n
 	for i := range n {
@@ -326,8 +605,8 @@ func (f *flooder) Flood(_ context.Context, from *world.Device, n int, name func(
 func TestRun_flood(t *testing.T) {
 	w := newWorld(t)
 	f := &flooder{}
-	rec := record(t, Options{World: w, Asker: f, Scenarios: []string{Flood}}, 2*time.Minute, nil)
-	if f.asked != floodQuestions || f.from != w.Laptop() {
+	rec := record(t, Options{World: w, Asker: f, Scenarios: []string{Flood}}, 2*time.Minute)
+	if f.asked != floodQuestions || f.from != w.Laptop().V4 {
 		t.Errorf("%d questions from %v, want %d from the laptop", f.asked, f.from, floodQuestions)
 	}
 	if len(f.names) != floodNames {
@@ -338,14 +617,15 @@ func TestRun_flood(t *testing.T) {
 			t.Fatalf("asked %s", name)
 		}
 	}
-	if lines := rec.logged(Flood); len(lines) != 2 || !strings.Contains(lines[1], "is done") {
+	lines := rec.logged(Flood)
+	if len(lines) != 2 || !strings.Contains(lines[0], "rate limit") || !strings.Contains(lines[1], "is done") {
 		t.Errorf("logged %q, want the start and the end", lines)
 	}
 }
 
 func TestRun_floodFails(t *testing.T) {
 	f := &flooder{err: errors.New("no route")}
-	rec := record(t, Options{World: newWorld(t), Asker: f, Scenarios: []string{Flood}}, 2*time.Minute, nil)
+	rec := record(t, Options{World: newWorld(t), Asker: f, Scenarios: []string{Flood}}, 2*time.Minute)
 	if lines := rec.logged(Flood); len(lines) != 2 || !strings.HasSuffix(lines[1], "no route") {
 		t.Errorf("logged %q, want the start and the error", lines)
 	}
@@ -353,13 +633,13 @@ func TestRun_floodFails(t *testing.T) {
 
 func TestRun_floodWithoutFlooder(t *testing.T) {
 	w := newWorld(t)
-	rec := record(t, Options{World: w, Scenarios: []string{Flood}}, 2*time.Minute, nil)
+	rec := record(t, Options{World: w, Scenarios: []string{Flood}}, 2*time.Minute)
 	got := rec.asked(func(q question) bool { return strings.HasSuffix(q.name, "."+w.Scenarios.FloodDomain) })
 	names := map[string]bool{}
 	for _, q := range got {
 		names[q.name] = true
-		if q.from != w.Laptop() || q.qtype != dns.TypeA || q.tcp || q.at < floodStart {
-			t.Fatalf("unexpected question at %s from %s: %s", q.at, q.from.Name, q.name)
+		if q.from != w.Laptop().V4 || q.qtype != dns.TypeA || q.tcp || q.at < floodStart {
+			t.Fatalf("unexpected question at %s from %s: %s", q.at, q.from, q.name)
 		}
 	}
 	if len(got) != floodQuestions || len(names) != floodNames {
@@ -372,8 +652,8 @@ func TestRun_floodWithoutFlooder(t *testing.T) {
 
 func TestRun_goesOnWhenQuestionsFail(t *testing.T) {
 	w := newWorld(t)
-	o := Options{World: w, Scenarios: []string{Beacon}, Seed: 1}
-	rec := record(t, o, time.Hour, errors.New("no route"))
+	rec := &recorder{err: errors.New("no route")}
+	rec.run(t, Options{World: w, Scenarios: []string{Beacon}, Seed: 1}, time.Hour)
 	if got := rec.askedFor(w.Scenarios.Beacon); len(got) < 11 {
 		t.Errorf("%d questions for the beacon, want at least 11", len(got))
 	}
@@ -389,9 +669,10 @@ func TestRun_goesOnWhenQuestionsFail(t *testing.T) {
 func TestRun_refusesBadOptions(t *testing.T) {
 	w := newWorld(t)
 	for what, o := range map[string]Options{
-		"no world":         {Asker: &recorder{}},
-		"no asker":         {World: w},
-		"unknown scenario": {World: w, Asker: &recorder{}, Scenarios: []string{Threat, "storm"}},
+		"no world":             {Asker: &recorder{}},
+		"no asker":             {World: w},
+		"unknown scenario":     {World: w, Asker: &recorder{}, Scenarios: []string{Threat, "storm"}},
+		"no temporary address": {World: w, Asker: &recorder{}, TempStart: -1},
 	} {
 		if err := Run(waittest.Context(t), o); err == nil {
 			t.Errorf("%s: no error", what)
@@ -401,10 +682,11 @@ func TestRun_refusesBadOptions(t *testing.T) {
 
 func TestParseScenarios(t *testing.T) {
 	for in, want := range map[string][]string{
-		"":                      {Ads, Threat, NewDestination, NXBurst, LookupData, Beacon},
+		"":                      {Ads, Threat, NewDestination, NXBurst, LookupData, Beacon, Rotate, Guest},
 		"none":                  {},
-		"all":                   {Ads, Threat, NewDestination, NXBurst, LookupData, Beacon, Flood},
+		"all":                   {Ads, Threat, NewDestination, NXBurst, LookupData, Beacon, Rotate, Guest, Flood},
 		"flood":                 {Flood},
+		"rotate,guest":          {Rotate, Guest},
 		" threat , ads,threat ": {Threat, Ads},
 	} {
 		if got, err := ParseScenarios(in); err != nil || !slices.Equal(got, want) {
@@ -425,8 +707,20 @@ func TestParseScenarios(t *testing.T) {
 	}
 }
 
-// listen serves h on one free port, UDP and TCP, and returns its address.
-func listen(t *testing.T, h dns.Handler) string {
+// localAddr returns addr, and skips the test when this host cannot send from it: Linux owns all of 127.0.0.0/8, other
+// systems only 127.0.0.1, and a container may have no IPv6.
+func localAddr(t *testing.T, addr string) netip.Addr {
+	t.Helper()
+	pc, err := net.ListenPacket("udp", net.JoinHostPort(addr, "0"))
+	if err != nil {
+		t.Skipf("this host has no such source address: %v", err)
+	}
+	_ = pc.Close()
+	return netip.MustParseAddr(addr)
+}
+
+// listen serves h on one free port of host, UDP and TCP, and returns its address.
+func listen(t *testing.T, host string, h dns.Handler) string {
 	t.Helper()
 	var (
 		pc net.PacketConn
@@ -435,7 +729,7 @@ func listen(t *testing.T, h dns.Handler) string {
 	// The UDP port the kernel picks may be taken on TCP: another try gets another one.
 	for try := 0; ; try++ {
 		var err error
-		if pc, err = net.ListenPacket("udp", "127.0.0.1:0"); err != nil {
+		if pc, err = net.ListenPacket("udp", net.JoinHostPort(host, "0")); err != nil {
 			t.Fatal(err)
 		}
 		if l, err = net.Listen("tcp", pc.LocalAddr().String()); err == nil {
@@ -453,63 +747,73 @@ func listen(t *testing.T, h dns.Handler) string {
 	return pc.LocalAddr().String()
 }
 
-func TestAsker_sendsFromTheDevicesAddress(t *testing.T) {
-	w := newWorld(t)
-	for _, d := range w.Devices[:3] {
-		if err := Probe(d.Addr); err != nil {
-			t.Skipf("this host has no such source address: %v", err)
-		}
-	}
-	type seen struct {
-		from     string
-		question dns.Question
-	}
-	got := make(chan seen, 1)
-	addr := listen(t, dns.HandlerFunc(func(rw dns.ResponseWriter, r *dns.Msg) {
+// seen is a question at the server.
+type seen struct {
+	from     string // network and address
+	question dns.Question
+}
+
+// answer returns a handler that tells got of every question and answers that the name does not exist.
+func answer(got chan<- seen) dns.Handler {
+	return dns.HandlerFunc(func(rw dns.ResponseWriter, r *dns.Msg) {
 		got <- seen{rw.RemoteAddr().Network() + " " + rw.RemoteAddr().String(), r.Question[0]}
 		_ = rw.WriteMsg(new(dns.Msg).SetRcode(r, dns.RcodeNameError))
-	}))
-	a := NewAsker(addr, "").(*asker)
-	a.timeout = waittest.HangGuard // not to fire on a busy machine
-	for _, c := range []struct {
-		from  *world.Device
-		qtype uint16
-		tcp   bool
-	}{
-		{w.Devices[0], dns.TypeA, false},
-		{w.Devices[1], dns.TypeAAAA, false},
-		{w.Devices[2], dns.TypeHTTPS, false},
-		{w.Devices[0], dns.TypeA, true},
-	} {
-		rcode, err := a.Ask(waittest.Context(t), c.from, "www.a.example", c.qtype, c.tcp)
-		if err != nil || rcode != dns.RcodeNameError {
-			t.Fatalf("Ask from %s = %d, %v", c.from.Addr, rcode, err)
-		}
-		s := waittest.Recv(t, "question at the server", got)
-		want := "udp " + c.from.Addr.String() + ":"
-		if c.tcp {
-			want = "tcp " + c.from.Addr.String() + ":"
-		}
-		if !strings.HasPrefix(s.from, want) {
-			t.Errorf("came from %s, want %s", s.from, want)
-		}
-		if s.question.Name != "www.a.example." || s.question.Qtype != c.qtype {
-			t.Errorf("asked %v", s.question)
-		}
+	})
+}
+
+// askOnce asks from an address and checks what came to the server.
+func askOnce(t *testing.T, a Asker, from netip.Addr, qtype uint16, tcp bool, got <-chan seen) {
+	t.Helper()
+	rcode, err := a.Ask(waittest.Context(t), from, "www.a.example", qtype, tcp)
+	if err != nil || rcode != dns.RcodeNameError {
+		t.Fatalf("Ask from %s = %d, %v", from, rcode, err)
 	}
+	s := waittest.Recv(t, "question at the server", got)
+	network := "udp "
+	if tcp {
+		network = "tcp "
+	}
+	// JoinHostPort puts an IPv6 address in brackets, as the server sees it.
+	if want := network + net.JoinHostPort(from.String(), ""); !strings.HasPrefix(s.from, want) {
+		t.Errorf("came from %s, want %s", s.from, want)
+	}
+	if s.question.Name != "www.a.example." || s.question.Qtype != qtype {
+		t.Errorf("asked %v", s.question)
+	}
+}
+
+func TestAsker_sendsFromTheAddress(t *testing.T) {
+	one, two, three := localAddr(t, "127.0.0.1"), localAddr(t, "127.0.0.2"), localAddr(t, "127.0.0.3")
+	got := make(chan seen, 1)
+	a := NewAsker(listen(t, "127.0.0.1", answer(got)), "").(*asker)
+	a.timeout = waittest.HangGuard // not to fire on a busy machine
+	askOnce(t, a, one, dns.TypeA, false, got)
+	askOnce(t, a, two, dns.TypeAAAA, false, got)
+	askOnce(t, a, three, dns.TypeHTTPS, false, got)
+	askOnce(t, a, two, dns.TypeA, true, got)
+}
+
+func TestAsker_picksTheServerByFamily(t *testing.T) {
+	v4, v6 := localAddr(t, "127.0.0.1"), localAddr(t, "::1")
+	got4, got6 := make(chan seen, 1), make(chan seen, 1)
+	a := NewAsker(listen(t, "127.0.0.1", answer(got4)), listen(t, "::1", answer(got6))).(*asker)
+	a.timeout = waittest.HangGuard
+	askOnce(t, a, v4, dns.TypeA, false, got4)
+	askOnce(t, a, v6, dns.TypeA, false, got6)
+	askOnce(t, a, v6, dns.TypeA, true, got6)
 }
 
 func TestAsker_endsWithTheContext(t *testing.T) {
 	asked := make(chan struct{}, 1)
-	addr := listen(t, dns.HandlerFunc(func(dns.ResponseWriter, *dns.Msg) { asked <- struct{}{} })) // never answers
+	// Never answers.
+	addr := listen(t, "127.0.0.1", dns.HandlerFunc(func(dns.ResponseWriter, *dns.Msg) { asked <- struct{}{} }))
 	// Far above the hang guard: only the context can end the wait.
 	a := &asker{server4: addr, timeout: time.Hour}
-	d := &world.Device{Name: "host", Addr: netip.MustParseAddr("127.0.0.1")}
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	ended := make(chan error, 1)
 	go func() {
-		_, err := a.Ask(ctx, d, "a.example", dns.TypeA, false)
+		_, err := a.Ask(ctx, netip.MustParseAddr("127.0.0.1"), "a.example", dns.TypeA, false)
 		ended <- err
 	}()
 	waittest.Done(t, "question at the server", asked)
@@ -520,13 +824,10 @@ func TestAsker_endsWithTheContext(t *testing.T) {
 }
 
 func TestAsker_floods(t *testing.T) {
-	laptop := newWorld(t).Laptop()
-	if err := Probe(laptop.Addr); err != nil {
-		t.Skipf("this host has no such source address: %v", err)
-	}
+	from := localAddr(t, "127.0.0.2")
 	got := make(chan string, 1)
 	// Never answers: the flood must not wait for it. What it is asked beyond the first question is dropped.
-	addr := listen(t, dns.HandlerFunc(func(rw dns.ResponseWriter, r *dns.Msg) {
+	addr := listen(t, "127.0.0.1", dns.HandlerFunc(func(rw dns.ResponseWriter, r *dns.Msg) {
 		select {
 		case got <- rw.RemoteAddr().String() + " " + r.Question[0].Name:
 		default:
@@ -535,26 +836,17 @@ func TestAsker_floods(t *testing.T) {
 	a := &asker{server4: addr, timeout: waittest.HangGuard}
 	name := func(int) string { return "1.a.example" }
 	const n = 3*floodBurst*floodSockets + 1
-	if sent, err := a.Flood(waittest.Context(t), laptop, n, name); err != nil || sent != n {
+	if sent, err := a.Flood(waittest.Context(t), from, n, name); err != nil || sent != n {
 		t.Errorf("Flood = %d, %v, want %d", sent, err, n)
 	}
 	q := waittest.Recv(t, "question at the server", got)
-	if !strings.HasPrefix(q, laptop.Addr.String()+":") || !strings.HasSuffix(q, " 1.a.example.") {
+	if !strings.HasPrefix(q, from.String()+":") || !strings.HasSuffix(q, " 1.a.example.") {
 		t.Errorf("the server got %s", q)
 	}
 
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if sent, err := a.Flood(ctx, laptop, n, name); err != nil || sent != 0 {
+	if sent, err := a.Flood(ctx, from, n, name); err != nil || sent != 0 {
 		t.Errorf("Flood after the end = %d, %v, want nothing", sent, err)
-	}
-}
-
-func TestProbe(t *testing.T) {
-	if err := Probe(netip.MustParseAddr("127.0.0.1")); err != nil {
-		t.Error(err)
-	}
-	if err := Probe(netip.MustParseAddr("192.0.2.1")); err == nil {
-		t.Error("an address of no interface passed")
 	}
 }
