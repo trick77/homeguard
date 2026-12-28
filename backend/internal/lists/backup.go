@@ -38,11 +38,13 @@ type OwnBackup struct {
 
 // PolicyBackup is one policy.
 type PolicyBackup struct {
-	Name    string    `json:"name"`
-	Default bool      `json:"default"`
-	Allow   []string  `json:"allow"`
-	Block   []string  `json:"block"`
-	Lists   []ListRef `json:"lists"`
+	Name       string    `json:"name"`
+	Default    bool      `json:"default"`
+	Allow      []string  `json:"allow"`
+	Block      []string  `json:"block"`
+	Lists      []ListRef `json:"lists"`
+	SafeSearch *bool     `json:"safeSearch"`
+	YouTube    *string   `json:"youtube"` // as Policy.YouTube
 }
 
 // ListRef names a list within the file: a catalogue list by CatalogID, an own one by URL, a pasted one by Name and Class.
@@ -120,6 +122,10 @@ func (m *Manager) Backup(ctx context.Context, tx *sql.Tx) (Backup, error) {
 	}
 	for name, id := range ids {
 		p := PolicyBackup{Name: name, Default: id == filter.DefaultPolicy, Lists: []ListRef{}}
+		if err := tx.QueryRowContext(ctx, `SELECT safe_search, youtube FROM policy WHERE id = ?`, id).
+			Scan(&p.SafeSearch, &p.YouTube); err != nil {
+			return Backup{}, fmt.Errorf("read safe search: %w", err)
+		}
 		p.Allow, p.Block = domains[id].both()
 		for _, u := range used {
 			if u.policy == id {
@@ -275,10 +281,13 @@ func checkOwn(l OwnBackup) (o ownList, err error) {
 }
 
 func checkPolicy(p PolicyBackup, known map[ListRef]filter.Class) (PolicyBackup, error) {
-	if p.Allow == nil || p.Block == nil || p.Lists == nil {
-		return p, fmt.Errorf("%w: allow, block and lists are all needed", ErrInvalid)
+	if p.Allow == nil || p.Block == nil || p.Lists == nil || p.SafeSearch == nil || p.YouTube == nil {
+		return p, fmt.Errorf("%w: allow, block, lists, safeSearch and youtube are all needed", ErrInvalid)
 	}
-	var err error
+	err := checkYouTube(*p.YouTube)
+	if err != nil {
+		return p, err
+	}
 	if p.Name, err = checkPolicyName(p.Name); err != nil {
 		return p, err
 	}
@@ -444,14 +453,17 @@ func restorePolicies(ctx context.Context, tx *sql.Tx, ps []PolicyBackup, out *Re
 		return err
 	}
 	for _, p := range ps {
-		if _, ok := out.Policies[p.Name]; ok {
-			continue
+		id, ok := out.Policies[p.Name]
+		if !ok {
+			if err := tx.QueryRowContext(ctx, `INSERT INTO policy (name) VALUES (?) RETURNING id`, p.Name).Scan(&id); err != nil {
+				return err
+			}
+			out.Policies[p.Name] = id
 		}
-		var id int64
-		if err := tx.QueryRowContext(ctx, `INSERT INTO policy (name) VALUES (?) RETURNING id`, p.Name).Scan(&id); err != nil {
+		if _, err := tx.ExecContext(ctx, `UPDATE policy SET safe_search = ?, youtube = ? WHERE id = ?`,
+			p.SafeSearch, p.YouTube, id); err != nil {
 			return err
 		}
-		out.Policies[p.Name] = id
 	}
 	return nil
 }
@@ -504,7 +516,7 @@ func restoreUses(
 	return syncEnabled(ctx, tx)
 }
 
-// AfterRestore brings the filter and the policies' pauses in step once the transaction of RestoreTx is committed.
+// AfterRestore brings the filter, the policies' pauses and their safe search in step once the transaction of RestoreTx is committed.
 func (m *Manager) AfterRestore(ctx context.Context, r Restored) error {
 	err := m.Reload(ctx)
 	for _, id := range r.removedPolicies { // as in RemovePolicy

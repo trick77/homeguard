@@ -11,9 +11,9 @@ import (
 )
 
 // backupJSON is about the smallest configuration there is.
-const backupJSON = `{"version":1,
+const backupJSON = `{"version":2,
 	"lists":{"catalogue":[],"own":[],"allow":[],"block":["ads.example"],
-		"policies":[{"name":"Home","default":true,"allow":[],"block":[],"lists":[]}]},
+		"policies":[{"name":"Home","default":true,"allow":[],"block":[],"safeSearch":false,"youtube":"","lists":[]}]},
 	"dns":{"settings":{"rateLimit":20,"rateLimitExempt":[],"cacheSize":100,"cacheMinTtl":0,"cacheMaxTtl":600,
 		"cacheOptimistic":true,"keepQueriesDays":7,"keepHistoryDays":30},
 		"rewrites":[],"upstreams":["192.0.2.9"]},
@@ -23,7 +23,8 @@ const backupJSON = `{"version":1,
 // A restored device shows once it asks, not before.
 func TestBackup_devicesHaveNotAsked(t *testing.T) {
 	f := signedIn(t)
-	file := strings.Replace(backupJSON, `"lists":[]}]`, `"lists":[]},{"name":"Kids","allow":[],"block":[],"lists":[]}]`, 1)
+	file := strings.Replace(backupJSON, `"lists":[]}]`,
+		`"lists":[]},{"name":"Kids","allow":[],"block":[],"safeSearch":true,"youtube":"strict","lists":[]}]`, 1)
 	f.call("POST", "backup", strings.Replace(file, `"devices":[]`, `"devices":[
 		{"mac":"02:00:00:00:00:0a","addresses":["192.168.1.20"],"name":"Tablet","nameOwner":true,"policy":"Kids"},
 		{"mac":"","addresses":["192.168.1.21"],"name":"TV","nameOwner":true,"policy":"Home"}]`, 1), 200)
@@ -90,7 +91,7 @@ func TestBackup(t *testing.T) {
 
 	for body, want := range map[string]string{
 		strings.Replace(file, "https://192.0.2.1/key/", "https://dns.example/key/", 1): "upstream 1: ",
-		strings.Replace(file, `"version":1`, `"version":2`, 1):                         "version 2 is unknown",
+		strings.Replace(file, `"version":2`, `"version":1`, 1):                         "version 1 is unknown",
 		strings.Replace(file, `"name":"phone"`, `"name":""`, 1):                        `channel 1 "": `,
 	} {
 		if got := f.call("POST", "backup", body, 400).Body.String(); !strings.Contains(got, strings.ReplaceAll(want, `"`, `\"`)) {

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/netip"
 	"path/filepath"
@@ -26,6 +27,7 @@ import (
 	"github.com/trick77/homeguard/internal/filter"
 	"github.com/trick77/homeguard/internal/incident"
 	"github.com/trick77/homeguard/internal/lists"
+	"github.com/trick77/homeguard/internal/safesearch"
 	"github.com/trick77/homeguard/internal/store"
 )
 
@@ -65,6 +67,7 @@ type instance struct {
 	rewrites  []dnsconf.Rewrite
 	upstreams []string
 	pauses    map[int64]time.Time
+	safe      map[int64]safesearch.Choice
 }
 
 func newInstance(t *testing.T, key []byte) *instance {
@@ -84,6 +87,7 @@ func newInstance(t *testing.T, key []byte) *instance {
 	i.lists = lists.New(lists.Options{
 		DB: st.DB, Filter: i.filter, Log: log, Now: clock,
 		OnPolicyPause: func(policy int64, until time.Time) { i.pauses[policy] = until },
+		OnSafeSearch:  func(by map[int64]safesearch.Choice) { i.safe = by },
 	})
 	i.ok(i.lists.Start(t.Context()))
 	i.devices = device.New(device.Options{
@@ -234,6 +238,8 @@ func (i *instance) furnish() {
 	i.ok(i.lists.SetPolicyList(ctx, filter.DefaultPolicy, pasted, false))
 	i.ok(i.lists.SetPolicyRules(ctx, kids, []string{"school.example"}, []string{"videos.example"}))
 	i.ok(i.lists.RenamePolicy(ctx, filter.DefaultPolicy, "Family"))
+	i.ok(i.lists.SetPolicySafeSearch(ctx, filter.DefaultPolicy, nil, new(safesearch.YouTubeModerate)))
+	i.ok(i.lists.SetPolicySafeSearch(ctx, kids, new(true), new(safesearch.YouTubeStrict)))
 
 	i.macs[kid] = macKid
 	i.ok(i.devices.SetPolicy(ctx, i.resolve(kid), kids))
@@ -293,6 +299,12 @@ func TestRoundTrip_emptyInstance(t *testing.T) {
 	}
 	if !reflect.DeepEqual(to.settings, from.settings) || len(to.rewrites) != 1 {
 		t.Errorf("handed on: settings %+v, rewrites %+v", to.settings, to.rewrites)
+	}
+	if want := (map[int64]safesearch.Choice{
+		filter.DefaultPolicy:   {YouTube: safesearch.YouTubeModerate},
+		to.devices.Policy(kid): {Search: true, YouTube: safesearch.YouTubeStrict},
+	}); !maps.Equal(to.safe, want) {
+		t.Errorf("safe search handed on = %+v, want %+v", to.safe, want)
 	}
 	if n := to.number(`SELECT count(*) FROM device`); n != 2 {
 		t.Errorf("%d devices, want the 2 of the file", n)
@@ -431,7 +443,8 @@ func TestRestore_invalid(t *testing.T) {
 		change func(d *Document)
 		want   string // names the entry
 	}{
-		{func(d *Document) { d.Version = 2 }, "version 2"},
+		{func(d *Document) { d.Version = 1 }, "version 1 is unknown, this server reads version 2"},
+		{func(d *Document) { d.Version = 3 }, "version 3"},
 		{func(d *Document) { d.Lists = nil }, "lists"},
 		{func(d *Document) { d.Lists.Catalogue[1].Enabled = nil }, "catalogue list 2"},
 		{func(d *Document) { d.Lists.Own[0].URL = "ftp://s3cret.example/s3cret" }, `own list 1`},
@@ -444,6 +457,9 @@ func TestRestore_invalid(t *testing.T) {
 		{func(d *Document) { d.Lists.Policies = nil }, "profiles"},
 		{func(d *Document) { d.Lists.Policies[1].Default = true }, "default"},
 		{func(d *Document) { d.Lists.Policies[1].Lists[0].CatalogID = "nope" }, `profile 2 "Kids": invalid input: its list 1`},
+		{func(d *Document) { d.Lists.Policies[0].SafeSearch = nil }, `profile 1 "Family": invalid input: allow`},
+		{func(d *Document) { d.Lists.Policies[1].YouTube = nil }, `profile 2 "Kids": invalid input: allow`},
+		{func(d *Document) { *d.Lists.Policies[1].YouTube = "x" }, `profile 2 "Kids": invalid input: the YouTube level`},
 		{func(d *Document) { d.DNS.Rewrites[0].Answer = "192.168.1.400" }, `rewrite 1 "nas.example"`},
 		{func(d *Document) { d.DNS.Rewrites = append(d.DNS.Rewrites, d.DNS.Rewrites[0]) }, "rewrite 2"},
 		{func(d *Document) { *d.DNS.Settings.CacheMaxTTL = 1 << 62 }, "maximum TTL"},

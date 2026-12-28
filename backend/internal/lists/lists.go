@@ -21,6 +21,7 @@ import (
 
 	"github.com/trick77/homeguard/internal/catalog"
 	"github.com/trick77/homeguard/internal/filter"
+	"github.com/trick77/homeguard/internal/safesearch"
 	"github.com/trick77/homeguard/internal/store"
 )
 
@@ -55,6 +56,10 @@ type Options struct {
 	// OnPolicyPause is told when the pause of each policy ends, the zero time for none: by Start, after every change, and
 	// when a policy is gone. It must not change the Manager. nil: not called.
 	OnPolicyPause func(policy int64, until time.Time)
+	// OnSafeSearch is told what every policy enforces, also those with nothing on: by Start and after every change. by
+	// replaces the one before, a policy that is gone is not in it, and is the callee's to keep. It must not change the
+	// Manager. nil: not called.
+	OnSafeSearch func(by map[int64]safesearch.Choice)
 }
 
 // Manager changes lists, rules and policies. Safe for concurrent use.
@@ -97,6 +102,9 @@ func New(o Options) *Manager {
 	}
 	if o.OnPolicyPause == nil {
 		o.OnPolicyPause = func(int64, time.Time) {}
+	}
+	if o.OnSafeSearch == nil {
+		o.OnSafeSearch = func(map[int64]safesearch.Choice) {}
 	}
 	return &Manager{opt: o, entries: catalog.Entries}
 }
@@ -656,8 +664,8 @@ func writeRules(ctx context.Context, tx *sql.Tx, policy int64, allow, block []st
 	return nil
 }
 
-// Reload hands the lists in use, the rules and the policies to the filter, and the policies' pauses on, after every
-// change of them in the database.
+// Reload hands the lists in use, the rules and the policies to the filter, and the policies' pauses and safe search on,
+// after every change of them in the database.
 func (m *Manager) Reload(ctx context.Context) error {
 	m.reload.Lock()
 	defer m.reload.Unlock()
@@ -678,8 +686,10 @@ func (m *Manager) Reload(ctx context.Context) error {
 		return err
 	}
 	policies := make([]filter.PolicySpec, 0, len(ps))
+	choices := make(map[int64]safesearch.Choice, len(ps))
 	for _, p := range ps {
 		policies = append(policies, filter.PolicySpec{ID: p.ID, Allow: p.Allow, Block: p.Block, Lists: p.Lists})
+		choices[p.ID] = safesearch.Choice{Search: p.SafeSearch, YouTube: p.YouTube}
 	}
 	var specs []filter.ListSpec
 	for _, r := range rows {
@@ -693,6 +703,7 @@ func (m *Manager) Reload(ctx context.Context) error {
 	}
 	m.opt.Filter.SetPolicies(allow, block, policies)
 	m.opt.Filter.SetLists(specs)
+	m.opt.OnSafeSearch(choices)
 	for _, p := range ps {
 		m.opt.OnPolicyPause(p.ID, p.PausedUntil)
 	}

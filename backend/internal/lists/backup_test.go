@@ -8,9 +8,11 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/trick77/homeguard/internal/filter"
+	"github.com/trick77/homeguard/internal/safesearch"
 )
 
 func (f *fixture) backup() Backup {
@@ -52,8 +54,56 @@ func (f *fixture) idOf(url string) (id int64) {
 	return id
 }
 
+// policyBackup is a policy without domains and safe search.
+func policyBackup(name string, refs ...ListRef) PolicyBackup {
+	return PolicyBackup{Name: name, Allow: []string{}, Block: []string{}, Lists: append([]ListRef{}, refs...),
+		SafeSearch: new(false), YouTube: new("")}
+}
+
 func home(refs ...ListRef) PolicyBackup {
-	return PolicyBackup{Name: "Home", Default: true, Allow: []string{}, Block: []string{}, Lists: append([]ListRef{}, refs...)}
+	p := policyBackup("Home", refs...)
+	p.Default = true
+	return p
+}
+
+// The default policy, one that is there and a new one all get the file's.
+func TestRestore_safeSearch(t *testing.T) {
+	f := newFixture(t)
+	f.start()
+	kids := f.addPolicy("Kids")
+	f.ok(f.SetPolicySafeSearch(t.Context(), kids.ID, nil, new(safesearch.YouTubeStrict)))
+	b := Backup{Catalogue: []CatalogueBackup{}, Own: []OwnBackup{}, Allow: []string{}, Block: []string{},
+		Policies: []PolicyBackup{home(), policyBackup("Guests"), policyBackup("Kids")}}
+	b.Policies[0].SafeSearch, b.Policies[0].YouTube = new(true), new(safesearch.YouTubeModerate)
+	b.Policies[1].YouTube = new(safesearch.YouTubeStrict)
+	b.Policies[2].SafeSearch = new(true)
+	r := f.restore(b)
+	f.wantSafe(map[int64]safesearch.Choice{
+		filter.DefaultPolicy: {Search: true, YouTube: safesearch.YouTubeModerate},
+		r.Policies["Guests"]: {YouTube: safesearch.YouTubeStrict},
+		kids.ID:              {Search: true},
+	})
+	f.wantBackup(b)
+
+	b.Policies = []PolicyBackup{home()}
+	f.restore(b)
+	f.wantSafe(map[int64]safesearch.Choice{filter.DefaultPolicy: {}})
+}
+
+func TestCheckBackup_safeSearch(t *testing.T) {
+	for what, change := range map[string]func(p *PolicyBackup){
+		"safeSearch and youtube are all needed": func(p *PolicyBackup) { p.SafeSearch = nil },
+		"youtube are all needed":                func(p *PolicyBackup) { p.YouTube = nil },
+		"the YouTube level":                     func(p *PolicyBackup) { p.YouTube = new("off") },
+	} {
+		p := home()
+		change(&p)
+		_, err := CheckBackup(Backup{Catalogue: []CatalogueBackup{}, Own: []OwnBackup{}, Allow: []string{},
+			Block: []string{}, Policies: []PolicyBackup{p}})
+		if !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), what) {
+			t.Errorf("error = %v, want %q in it", err, what)
+		}
+	}
 }
 
 func TestBackup_namesListsByWhatTheyAre(t *testing.T) {
@@ -67,6 +117,8 @@ func TestBackup_namesListsByWhatTheyAre(t *testing.T) {
 		_, err := f.Add(t.Context(), n)
 		f.ok(err)
 	}
+	def := policyBackup("Default", ListRef{Class: filter.Ads}, ListRef{Class: filter.Ads, Number: 2}, ListRef{CatalogID: "a"})
+	def.Default = true
 	f.wantBackup(Backup{
 		Catalogue: []CatalogueBackup{{"a", new(true)}, {"t", new(false)}},
 		Own: []OwnBackup{
@@ -75,9 +127,7 @@ func TestBackup_namesListsByWhatTheyAre(t *testing.T) {
 			{Name: "Own", URL: "https://own.example/x.txt", Class: filter.Threat, Enabled: new(true)},
 		},
 		Allow: []string{}, Block: []string{},
-		Policies: []PolicyBackup{{Name: "Default", Default: true, Allow: []string{}, Block: []string{}, Lists: []ListRef{
-			{Class: filter.Ads}, {Class: filter.Ads, Number: 2}, {CatalogID: "a"},
-		}}},
+		Policies: []PolicyBackup{def},
 	})
 }
 
@@ -88,8 +138,9 @@ func TestRestore_policyNames(t *testing.T) {
 	old := f.addPolicy("Home")
 	b := Backup{
 		Catalogue: []CatalogueBackup{}, Own: []OwnBackup{}, Allow: []string{}, Block: []string{},
-		Policies: []PolicyBackup{home(), {Name: "Default", Allow: []string{}, Block: []string{"x.example"}, Lists: []ListRef{}}},
+		Policies: []PolicyBackup{home(), policyBackup("Default")},
 	}
+	b.Policies[1].Block = []string{"x.example"}
 	r := f.restore(b)
 	b.Catalogue = []CatalogueBackup{{"a", new(false)}}
 	f.wantBackup(b)
@@ -114,7 +165,7 @@ func TestRestore_otherCatalogue(t *testing.T) {
 		Allow:     []string{}, Block: []string{},
 		Policies: []PolicyBackup{
 			home(ListRef{CatalogID: threat.ID}),
-			{Name: "Kids", Allow: []string{}, Block: []string{}, Lists: []ListRef{{URL: own.URL}}},
+			policyBackup("Kids", ListRef{URL: own.URL}),
 		},
 	})
 	f.wantUsed(f.idOf(was.URL), true, filter.DefaultPolicy, kids.ID)
