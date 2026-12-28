@@ -16,7 +16,7 @@ import (
 func newPolicyBody(p lists.Policy) policyBody {
 	return policyBody{
 		ID: p.ID, Name: p.Name, Default: p.ID == filter.DefaultPolicy, Allow: p.Allow, Block: p.Block, Lists: p.Lists,
-		PausedUntil: optional(p.PausedUntil), Devices: p.Devices,
+		SafeSearch: p.SafeSearch, YouTube: p.YouTube, PausedUntil: optional(p.PausedUntil), Devices: p.Devices,
 	}
 }
 
@@ -54,9 +54,11 @@ func (a api) addPolicy(w http.ResponseWriter, r *http.Request) error {
 }
 
 type changePolicyBody struct { // a missing one stays as it is
-	Name  *string  `json:"name"`
-	Allow []string `json:"allow"`
-	Block []string `json:"block"`
+	Name       *string  `json:"name"`
+	Allow      []string `json:"allow"`
+	Block      []string `json:"block"`
+	SafeSearch *bool    `json:"safeSearch"`
+	YouTube    *string  `json:"youtube"`
 }
 
 func (a api) changePolicy(w http.ResponseWriter, r *http.Request) error {
@@ -71,12 +73,18 @@ func (a api) changePolicy(w http.ResponseWriter, r *http.Request) error {
 	if (b.Allow == nil) != (b.Block == nil) {
 		return badRequest("allow and block are both needed") // as in setRules
 	}
-	if b.Name == nil && b.Allow == nil {
-		return badRequest("name, or allow and block are needed")
+	safe := b.SafeSearch != nil || b.YouTube != nil
+	if b.Name == nil && b.Allow == nil && !safe {
+		return badRequest("name, safeSearch, youtube, or allow and block are needed")
 	}
 	// One after the other, as in changeList.
 	if b.Allow != nil {
 		if err := a.Lists.SetPolicyRules(r.Context(), id, b.Allow, b.Block); err != nil {
+			return err
+		}
+	}
+	if safe {
+		if err := a.Lists.SetPolicySafeSearch(r.Context(), id, b.SafeSearch, b.YouTube); err != nil {
 			return err
 		}
 	}

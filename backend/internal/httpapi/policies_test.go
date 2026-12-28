@@ -36,7 +36,8 @@ func TestPolicies(t *testing.T) {
 	f := signedIn(t)
 	f.household()
 	if raw := f.call("GET", "policies", "", 200).Body.String(); strings.TrimSpace(raw) != `{"policies":[{"id":1,`+
-		`"name":"Default","default":true,"allow":[],"block":[],"lists":[],"pausedUntil":null,"devices":2}]}` {
+		`"name":"Default","default":true,"allow":[],"block":[],"lists":[],"safeSearch":false,"youtube":"",`+
+		`"pausedUntil":null,"devices":2}]}` {
 		t.Errorf("policies = %s", raw)
 	}
 	list := f.paste(filter.Ads, "games.example")

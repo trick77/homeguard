@@ -66,7 +66,9 @@ type policyBody struct {
 	Default     bool       `json:"default"` // the one of new devices, it cannot be removed
 	Allow       []string   `json:"allow"`   // its own domains, on top of those of /rules
 	Block       []string   `json:"block"`
-	Lists       []int64    `json:"lists"`       // ids of the ads and allow lists it uses; threat lists count for all
+	Lists       []int64    `json:"lists"` // ids of the ads and allow lists it uses; threat lists count for all
+	SafeSearch  bool       `json:"safeSearch"`
+	YouTube     string     `json:"youtube"`     // moderate or strict, "" for off
 	PausedUntil *time.Time `json:"pausedUntil"` // null: not paused
 	Devices     int        `json:"devices"`
 }

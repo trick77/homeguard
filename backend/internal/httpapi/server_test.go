@@ -29,6 +29,7 @@ import (
 	"github.com/trick77/homeguard/internal/incident"
 	"github.com/trick77/homeguard/internal/lists"
 	"github.com/trick77/homeguard/internal/llm"
+	"github.com/trick77/homeguard/internal/safesearch"
 	"github.com/trick77/homeguard/internal/store"
 )
 
@@ -119,7 +120,17 @@ func newFixture(t *testing.T) *fixture {
 		Dir: t.TempDir(), Refresh: time.Hour, Client: http.DefaultClient, Log: slog.New(slog.DiscardHandler),
 		OnUpdate: func(s filter.ListState) { f.lists.Updated(s) },
 	})
-	f.lists = lists.New(lists.Options{DB: st.DB, Filter: f.filter, Log: slog.New(slog.DiscardHandler), Now: now})
+	f.proxy = &countingProxy{Server: dnsproxy.New(dnsproxy.Options{Matcher: f.filter, Log: log, Now: now})}
+	f.lists = lists.New(lists.Options{
+		DB: st.DB, Filter: f.filter, Log: slog.New(slog.DiscardHandler), Now: now,
+		OnSafeSearch: func(by map[int64]safesearch.Choice) { // as in cmd/homeguard
+			out := map[int64]dnsproxy.SafeSearch{}
+			for policy, c := range by {
+				out[policy] = dnsproxy.SafeSearch{Redirect: safesearch.Redirects(c), Block: safesearch.Blocked(c)}
+			}
+			f.proxy.SetSafeSearch(out)
+		},
+	})
 	f.ok(f.lists.Start(t.Context()))
 	f.devices = device.New(device.Options{DB: st.DB, Log: log})
 	tracker, err := incident.New(incident.Options{
@@ -139,7 +150,6 @@ func newFixture(t *testing.T) *fixture {
 		f.ok(err)
 		ups = append(ups, u)
 	}
-	f.proxy = &countingProxy{Server: dnsproxy.New(dnsproxy.Options{Matcher: f.filter, Log: log, Now: now})}
 	conf := dnsconf.New(dnsconf.Options{
 		DB: st.DB, Log: log, Now: now, CacheSize: 10_000, Upstreams: ups, OnUpstreams: f.proxy.SetUpstreams,
 		Probe:      func(context.Context, dnsproxy.Upstream) error { return f.probeErr },
@@ -340,6 +350,7 @@ var dataRoutes = []struct {
 	{"PUT", "addrinfo", `{"key":"k"}`, 204},
 	{"POST", "addrinfo/lookup", `{"addresses":["192.168.1.1"]}`, 200},
 	{"DELETE", "addrinfo", "", 204},
+	{"GET", "safesearch", "", 200},
 	{"GET", "policies", "", 200},
 	{"POST", "policies", `{"name":"Kids"}`, 201},
 	{"PUT", "policies/2", `{"name":"Children","allow":[],"block":["games.example"]}`, 204},
@@ -659,7 +670,11 @@ func TestBadInput(t *testing.T) {
 		{"PUT", "policies/1", `{"name":"x","block":[]}`, 400},
 		{"PUT", "policies/1", `{"allow":["no domain"],"block":[]}`, 400},
 		{"PUT", "policies/1", `{"name":" "}`, 400},
+		{"PUT", "policies/1", `{"youtube":"off"}`, 400},
+		{"PUT", "policies/1", `{"safeSearch":true,"allow":[]}`, 400},
 		{"PUT", "policies/99", `{"name":"x"}`, 404},
+		{"PUT", "policies/99", `{"safeSearch":true}`, 404},
+		{"PUT", "policies/99", `{"youtube":"strict"}`, 404},
 		{"PUT", "policies/99", `{"allow":[],"block":[]}`, 404},
 		{"PUT", "policies/x", `{"name":"x"}`, 404},
 		{"DELETE", "policies/1", "", 409},
@@ -677,7 +692,7 @@ func TestBadInput(t *testing.T) {
 		{"PUT", "devices/99/policy", `{"policy":1}`, 404},
 		{"POST", "backup", `{`, 400},
 		{"POST", "backup", `{}`, 400},
-		{"POST", "backup", `{"version":1}`, 400},
+		{"POST", "backup", `{"version":2}`, 400},
 		{"POST", "backup", `{"version":"` + strings.Repeat("a", maxBackupBody) + `"}`, 413},
 	} {
 		f.call(r.method, r.path, r.body, r.want)

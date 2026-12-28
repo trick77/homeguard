@@ -34,6 +34,7 @@ type Proxy interface {
 	RemoveCacheEntry(name string, qtype uint16) int
 	RemoveCacheMatching(text string) int
 	LookupRewrite(name string) []dnsproxy.Rewrite
+	LookupSafeSearch(policy int64, name string) dnsproxy.SafeSearchOutcome
 }
 
 type pauseBody struct {
