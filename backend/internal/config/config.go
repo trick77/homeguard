@@ -58,10 +58,10 @@ func Load(lookup func(string) string) (Config, error) {
 		Secret:    r.String("BACKEND_SECRET_KEY", ""),
 
 		LLMModel:       r.String("BACKEND_LLM_MODEL", "glm-5.3-flash"),
-		LLMTextModel:   r.String("BACKEND_LLM_TEXT_MODEL", "glm-5.3-flash"),
 		LLMDailyCalls:  positive(r, "BACKEND_LLM_DAILY_CALLS", 200),
 		LLMDailyTokens: positive(r, "BACKEND_LLM_DAILY_TOKENS", 400_000),
 	}
+	c.LLMTextModel = r.String("BACKEND_LLM_TEXT_MODEL", c.LLMModel)
 	if utf8.RuneCountInString(c.Secret) < minSecretChars {
 		r.Fail("BACKEND_SECRET_KEY is required, at least %d characters", minSecretChars)
 	}

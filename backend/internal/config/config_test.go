@@ -59,6 +59,12 @@ func TestLoad_model(t *testing.T) {
 	if err != nil || c.LLMModel != "a" || c.LLMTextModel != "b" || c.LLMDailyCalls != 1 || c.LLMDailyTokens != 2 {
 		t.Errorf("config = %+v, %v", c, err)
 	}
+	c, err = load(map[string]string{
+		"BACKEND_UPSTREAMS": "192.0.2.1", "BACKEND_LLM_MODEL": "a", "BACKEND_LLM_TEXT_MODEL": "",
+	})
+	if err != nil || c.LLMTextModel != "a" {
+		t.Errorf("text model = %q, %v, want the first one", c.LLMTextModel, err)
+	}
 	for _, name := range []string{"BACKEND_LLM_DAILY_CALLS", "BACKEND_LLM_DAILY_TOKENS"} {
 		for _, v := range []string{"0", "-1", "many"} {
 			_, err := load(map[string]string{"BACKEND_UPSTREAMS": "192.0.2.1", name: v})

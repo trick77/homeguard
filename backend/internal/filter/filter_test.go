@@ -96,6 +96,8 @@ func TestParse_published(t *testing.T) {
 		"# Last modified: 27 Dec 2026 23:05 CEST":              {},
 		"# Updated: 03/04/2026":                                {},
 		"# Updated: daily":                                     {},
+		"# Updated: 9999-12-31T23:59:59-01:00":                 {},
+		"# Updated: 0000-01-01T00:00:00+01:00":                 {},
 		"a.example\n# Date: 26 December 2026 21:00:37 (UTC)\n": {},
 	} {
 		if got := parse(t, text).Published(); !got.Equal(want) {
@@ -387,6 +389,43 @@ func TestRun_afterARestartCountsFromTheStoredCopy(t *testing.T) {
 		}
 		if !maps.Equal(got, want) {
 			t.Errorf("first downloads after %v, want %v", got, want)
+		}
+	})
+}
+
+func TestRun_noticesAClockSetRight(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		o := options(t)
+		downloads := 0
+		o.Client = &http.Client{Transport: roundTrip(func(*http.Request) (*http.Response, error) {
+			downloads++
+			rec := httptest.NewRecorder()
+			_, _ = rec.WriteString("||ads.example^")
+			return rec.Result(), nil
+		})}
+		const u = "http://lists.example/a"
+		file := New(o).path(u)
+		if err := os.WriteFile(file, []byte("||ads.example^"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(file, time.Now(), time.Now()); err != nil {
+			t.Fatal(err)
+		}
+		f := newFilter(o, u)
+		go f.Run(t.Context())
+		time.Sleep(time.Second)
+		synctest.Wait()
+		if downloads != 0 {
+			t.Fatalf("%d downloads of a fresh list", downloads)
+		}
+		// The fake clock cannot jump ahead, so the list's time moves back instead.
+		f.mu.Lock()
+		f.lists[0].due = time.Now().Add(-24 * time.Hour)
+		f.mu.Unlock()
+		time.Sleep(clockCheck)
+		synctest.Wait()
+		if downloads != 1 {
+			t.Errorf("%d downloads after the clock was set right, want 1", downloads)
 		}
 	})
 }

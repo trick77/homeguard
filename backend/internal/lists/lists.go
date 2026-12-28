@@ -290,6 +290,23 @@ func (m *Manager) Updated(s filter.ListState) {
 	}
 }
 
+// adopt stores the state of every copy the filter loaded that is newer than its row: after a crash, or beside a
+// restored database, no download comes to correct the row before the copy is due.
+func (m *Manager) adopt(ctx context.Context) {
+	for _, s := range m.opt.Filter.Lists() {
+		// One from the future would keep the list from ever counting as stale.
+		if s.UpdatedAt.IsZero() || s.UpdatedAt.After(time.Now()) {
+			continue
+		}
+		// Compared in the statement: a download may store a later state meanwhile.
+		if _, err := m.opt.DB.ExecContext(ctx, `UPDATE list SET rules = ?, updated_at = ?, error = ?
+			WHERE id = ? AND coalesce(updated_at, 0) < ?`,
+			s.Rules, s.UpdatedAt.UnixMilli(), s.Error, s.ID, s.UpdatedAt.UnixMilli()); err != nil {
+			m.opt.Log.Error("storing a list's state failed", "list", s.ID, logging.Err(err))
+		}
+	}
+}
+
 // Lists returns the catalogue's lists in its order, then the user's own. One in use carries the filter's state, which
 // knows of the copy loaded from disk before the first download.
 func (m *Manager) Lists(ctx context.Context) ([]List, error) {
@@ -653,6 +670,7 @@ func (m *Manager) Reload(ctx context.Context) error {
 	}
 	m.opt.Filter.SetRules(allow, block)
 	m.opt.Filter.SetLists(specs)
+	m.adopt(ctx)
 	return nil
 }
 
