@@ -142,7 +142,50 @@ export interface IncidentPage {
   total: number;
 }
 
-export interface IncidentLookup {
+/** What the gateway knows about an address; a field it left out is "" or 0. */
+export interface AddressInfo {
+  address: string;
+  checkedAt: string;
+  /** false: no network is known for it. */
+  routed: boolean;
+  asn: number;
+  organization: string;
+  asCountry: string;
+  category: string;
+  networkRole: string;
+  prefix: string;
+  prefixCountry: string;
+  ipClass: string;
+  hostname: string;
+  threat: "clean" | "suspicious" | "malicious" | "unknown";
+  /** Threat feeds that name the address. */
+  feedCount: number;
+  /** Of the network. */
+  reputation:
+    "" | "pristine" | "good" | "fair" | "shady" | "poor" | "dirty" | "evil";
+  flaggedPercent: number;
+}
+
+/** off: no key. quota: the month's lookups are used up. */
+export type AddrInfoStatus =
+  "off" | "ready" | "key_refused" | "quota" | "failing";
+
+export interface AddrInfoState {
+  keySet: boolean;
+  status: AddrInfoStatus;
+  lastError: string;
+  quotaResetAt: string | null;
+}
+
+/** How a row says what is known about the address it answered. */
+export interface AnswerDetails {
+  /** As stored, however old; null: never looked up. */
+  answerInfo: AddressInfo | null;
+  /** Only public addresses can be looked up. */
+  answerPublic: boolean;
+}
+
+export interface IncidentLookup extends AnswerDetails {
   ts: string;
   name: string;
   qtype: string;
@@ -255,7 +298,7 @@ export interface ModelState {
   dailyCalls: number;
 }
 
-export interface Query {
+export interface Query extends AnswerDetails {
   id: number;
   ts: string;
   deviceId: number;
@@ -660,6 +703,25 @@ export const setBehaviour = ({
 
 export const getModel = (signal?: AbortSignal) =>
   request<ModelState>("model", { signal });
+
+export const getAddrInfo = (signal?: AbortSignal) =>
+  request<AddrInfoState>("addrinfo", { signal });
+
+export const setAddrInfoKey = (key: string) =>
+  request<void>("addrinfo", { method: "PUT", body: { key } });
+
+export const removeAddrInfoKey = () =>
+  request<void>("addrinfo", { method: "DELETE" });
+
+/** Per call. */
+export const maxLookupAddresses = 25;
+
+/** Answers with what is known, also when the gateway is not answering. */
+export const lookUpAddresses = (addresses: string[]) =>
+  request<{ details: AddressInfo[]; status: AddrInfoStatus }>(
+    "addrinfo/lookup",
+    { method: "POST", body: { addresses } },
+  );
 
 export const getQueries = (
   { before, result, device, q }: QueryFilter = {},

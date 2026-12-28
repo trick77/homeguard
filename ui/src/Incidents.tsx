@@ -1,4 +1,11 @@
-import { type ReactNode, useId, useState } from "react";
+import {
+  type ReactNode,
+  useEffect,
+  useEffectEvent,
+  useId,
+  useRef,
+  useState,
+} from "react";
 
 import {
   allowIncident,
@@ -9,6 +16,7 @@ import {
   type Incident,
   type IncidentDetail,
   type IncidentFilter,
+  maxLookupAddresses,
   muteDevice,
   resolveIncident,
 } from "./api";
@@ -19,7 +27,13 @@ import {
   formatInteger,
   formatRelative,
 } from "./format";
-import { Answer, LogTime, ResultPill } from "./Queries";
+import {
+  type AddressDetails,
+  Answer,
+  LogTime,
+  ResultPill,
+  useAddressDetails,
+} from "./Queries";
 import { Link } from "./router";
 import { KindPill, SignalActions } from "./Signals";
 import {
@@ -229,6 +243,29 @@ function IncidentRows({
   );
 }
 
+/**
+ * Looks up the public addresses the incident holds when it is opened. Those a
+ * poll adds wait for a click: each one new counts against the month's lookups.
+ */
+function useLookupOnce(
+  lookups: IncidentDetail["lookups"] | undefined,
+  { keySet, lookUp }: AddressDetails,
+) {
+  const sent = useRef(false);
+  const send = useEffectEvent((lookups: IncidentDetail["lookups"]) => {
+    const addresses = [
+      ...new Set(lookups.filter((l) => l.answerPublic).map((l) => l.answerIp)),
+    ];
+    if (sent.current || addresses.length === 0) return;
+    sent.current = true;
+    for (let i = 0; i < addresses.length; i += maxLookupAddresses)
+      void lookUp(addresses.slice(i, i + maxLookupAddresses), true);
+  });
+  useEffect(() => {
+    if (keySet && lookups) send(lookups);
+  }, [keySet, lookups]);
+}
+
 function Detail({ id, onChanged }: { id: number; onChanged: () => void }) {
   const { data, error, reload } = usePoll(
     (signal) => getIncident(id, signal),
@@ -236,6 +273,8 @@ function Detail({ id, onChanged }: { id: number; onChanged: () => void }) {
     String(id),
   );
   useSignalsChanged(reload);
+  const details = useAddressDetails();
+  useLookupOnce(data?.lookups, details);
   const [problem, setProblem] = useState<string>();
   const [busy, setBusy] = useState(false);
 
@@ -308,7 +347,7 @@ function Detail({ id, onChanged }: { id: number; onChanged: () => void }) {
             </div>
           ) : (
             <Block title="Lookups">
-              <Lookups lookups={data.lookups} />
+              <Lookups lookups={data.lookups} details={details} />
             </Block>
           )}
         </div>
@@ -355,11 +394,32 @@ function IncidentSignals({ signals }: { signals: IncidentDetail["signals"] }) {
   );
 }
 
-function Lookups({ lookups }: { lookups: IncidentDetail["lookups"] }) {
+/**
+ * Stay with their lookup when a poll puts new ones on top, or an unfolded
+ * answer would move to another row.
+ */
+function lookupKeys(lookups: IncidentDetail["lookups"]): string[] {
+  const seen = new Map<string, number>();
+  return lookups.map(({ ts, qtype, answerIp }) => {
+    const key = `${ts} ${qtype} ${answerIp}`;
+    const count = seen.get(key) ?? 0;
+    seen.set(key, count + 1);
+    return `${key} ${count}`;
+  });
+}
+
+function Lookups({
+  lookups,
+  details,
+}: {
+  lookups: IncidentDetail["lookups"];
+  details: AddressDetails;
+}) {
   if (lookups.length === 0)
     return (
       <p className="text-muted">The lookups are no longer in the query log.</p>
     );
+  const keys = lookupKeys(lookups);
   return (
     <table className="t">
       <thead>
@@ -372,7 +432,7 @@ function Lookups({ lookups }: { lookups: IncidentDetail["lookups"] }) {
       </thead>
       <tbody>
         {lookups.map((lookup, index) => (
-          <tr key={index}>
+          <tr key={keys[index]}>
             <td>
               <LogTime ts={lookup.ts} />
             </td>
@@ -385,7 +445,12 @@ function Lookups({ lookups }: { lookups: IncidentDetail["lookups"] }) {
               />
             </td>
             <td>
-              <Answer ip={lookup.answerIp} />
+              <Answer
+                ip={lookup.answerIp}
+                isPublic={lookup.answerPublic}
+                stored={lookup.answerInfo}
+                details={details}
+              />
             </td>
           </tr>
         ))}
