@@ -12,6 +12,7 @@ import {
   addChannel,
   type AddrInfoState,
   type AddrInfoStatus,
+  addUpstream,
   type BehaviourSettings,
   type CacheEntry,
   type CacheSearch,
@@ -20,15 +21,19 @@ import {
   type ChannelTest,
   clearCache,
   deleteChannel,
+  deleteUpstream,
   type Dns,
   type DnsSettings,
+  type DnsUpstream,
   errorMessage,
   getAddrInfo,
   getBehaviour,
   getChannels,
   getDns,
   getModel,
+  getUpstreams,
   type ModelStatus,
+  orderUpstreams,
   removeAddrInfoKey,
   removeCacheEntry,
   removeCacheMatches,
@@ -68,6 +73,8 @@ import {
 } from "./ui";
 
 const pollEvery = 10_000;
+/** By then the first DNSSEC probe of a new upstream is mostly through. */
+const probeTime = 3_000;
 const minLength = 10;
 
 const reported = [
@@ -163,19 +170,22 @@ export function Settings() {
       <TabPanel open={tab === "dns"}>
         <Section
           title="DNS"
-          lead="How much a client may ask and how long answers are reused."
+          lead="Who is asked, how much a client may ask and how long answers are reused."
         >
-          <DnsLoaded of={dns}>
-            {(stored) => (
-              <>
-                <DnsForm stored={stored} dns={dns} />
-                <CachedAnswers
-                  count={stored.cacheEntries}
-                  onChanged={dns.reload}
-                />
-              </>
-            )}
-          </DnsLoaded>
+          <div className="grid gap-4">
+            <Upstreams />
+            <DnsLoaded of={dns}>
+              {(stored) => (
+                <>
+                  <DnsForm stored={stored} dns={dns} />
+                  <CachedAnswers
+                    count={stored.cacheEntries}
+                    onChanged={dns.reload}
+                  />
+                </>
+              )}
+            </DnsLoaded>
+          </div>
         </Section>
       </TabPanel>
       <TabPanel open={tab === "system"}>
@@ -200,6 +210,213 @@ function TabPanel({ open, children }: { open: boolean; children: ReactNode }) {
   const [opened, setOpened] = useState(open);
   if (open && !opened) setOpened(true);
   return opened && <div hidden={!open}>{children}</div>;
+}
+
+const upstreamShapes = [
+  "192.0.2.1",
+  "tls://192.0.2.1",
+  "https://192.0.2.1/dns-query",
+];
+
+function Upstreams() {
+  const { data, error, reload } = usePoll(
+    (signal) => stamped(getUpstreams(signal)),
+    pollEvery,
+  );
+  // One for all rows: moving and removing both change the order.
+  const action = useAction();
+  // Shown until an answer asked for after it was saved arrives, like useSwitch.
+  const [sent, setSent] = useState<{ ids: number[]; at: number }>();
+  const [added, setAdded] = useState(0);
+
+  useEffect(() => {
+    if (!added) return;
+    const timer = window.setTimeout(reload, probeTime);
+    return () => window.clearTimeout(timer);
+  }, [added, reload]);
+
+  const upstreams =
+    data && sent && data.at < sent.at
+      ? inOrder(data.value, sent.ids)
+      : data?.value;
+
+  async function move(from: number, to: number) {
+    const ids = upstreams!.map(({ id }) => id);
+    ids.splice(to, 0, ...ids.splice(from, 1));
+    setSent({ ids, at: Infinity });
+    const done = await action.run(async () => {
+      await orderUpstreams(ids);
+      const { at } = await stamped(Promise.resolve());
+      setSent({ ids, at });
+    });
+    if (!done) setSent(sent);
+    // After a failure too: the list may have changed elsewhere.
+    reload();
+  }
+
+  return (
+    <>
+      {error && <ErrorBox>{errorMessage(error)}</ErrorBox>}
+      {!upstreams && !error && <p className="text-muted">Loading …</p>}
+      {upstreams && (
+        <Panel
+          title="Upstreams"
+          note="Asked in this order: the next one stands in for one that fails. One that is not encrypted, behind one that is, then sends queries in clear text."
+        >
+          <ol className="rows">
+            {upstreams.map((upstream, index) => (
+              <UpstreamRow
+                key={upstream.id}
+                upstream={upstream}
+                index={index}
+                count={upstreams.length}
+                busy={action.busy}
+                onMove={(to) => void move(index, to)}
+                onRemove={async () => {
+                  const done = await action.run(() =>
+                    deleteUpstream(upstream.id),
+                  );
+                  if (done) reload();
+                  return done;
+                }}
+              />
+            ))}
+          </ol>
+        </Panel>
+      )}
+      <Problem of={action} />
+      <AddUpstream
+        onDone={() => {
+          reload();
+          setAdded((n) => n + 1);
+        }}
+      />
+    </>
+  );
+}
+
+/** One that ids does not know yet goes last, as on the server. */
+function inOrder(upstreams: DnsUpstream[], ids: number[]): DnsUpstream[] {
+  const place = ({ id }: DnsUpstream) =>
+    ids.includes(id) ? ids.indexOf(id) : ids.length;
+  return [...upstreams].sort((a, b) => place(a) - place(b));
+}
+
+const dnssecStates: Record<DnsUpstream["dnssec"], string> = {
+  validates: "Validates DNSSEC",
+  does_not: "Does not validate DNSSEC",
+  unknown: "DNSSEC unknown",
+};
+
+function UpstreamRow({
+  upstream: { address, encrypted, dnssec, checkedAt },
+  index,
+  count,
+  busy,
+  onMove,
+  onRemove,
+}: {
+  upstream: DnsUpstream;
+  index: number;
+  count: number;
+  busy: boolean;
+  onMove: (to: number) => void;
+  onRemove: () => Promise<boolean>;
+}) {
+  // With its position: two can show the same address.
+  const name = `upstream ${index + 1}, ${address}`;
+  return (
+    <li>
+      <div className="min-w-0 flex-[1_1_220px]">
+        <p className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
+          <span className="text-muted tabular-nums">{index + 1}</span>
+          <span className="name min-w-0 font-mono text-[13px]">{address}</span>
+          <Pill variant={encrypted ? "plain" : "warn"}>
+            {encrypted ? "Encrypted" : "Not encrypted"}
+          </Pill>
+        </p>
+        <p className="text-[13px] text-muted">
+          {dnssecStates[dnssec]} ·{" "}
+          {checkedAt
+            ? `checked ${formatRelative(checkedAt)}`
+            : "not checked yet"}
+        </p>
+      </div>
+      <div className="flex flex-wrap items-center gap-2">
+        <Button
+          variant="plain"
+          aria-label={`Move up ${name}`}
+          disabled={busy || index === 0}
+          onClick={() => onMove(index - 1)}
+        >
+          Move up
+        </Button>
+        <Button
+          variant="plain"
+          aria-label={`Move down ${name}`}
+          disabled={busy || index === count - 1}
+          onClick={() => onMove(index + 1)}
+        >
+          Move down
+        </Button>
+        {count > 1 && (
+          <Remove
+            name={name}
+            question="Remove this upstream?"
+            busy={busy}
+            onRemove={onRemove}
+          />
+        )}
+      </div>
+    </li>
+  );
+}
+
+function AddUpstream({ onDone }: { onDone: () => void }) {
+  const action = useAction();
+  const [address, setAddress] = useState("");
+
+  async function submit(event: FormEvent) {
+    event.preventDefault();
+    const typed = address.trim();
+    if (!typed) return action.fail("Enter an address.");
+    if (!(await action.run(() => addUpstream(typed)))) return;
+    // What was typed meanwhile stays.
+    setAddress((now) => (now === address ? "" : now));
+    onDone();
+  }
+
+  return (
+    <Panel title="Add upstream" padded>
+      <form
+        noValidate
+        className="form"
+        onSubmit={(event) => void submit(event)}
+      >
+        <TextField
+          label="Address"
+          placeholder={upstreamShapes[1]}
+          value={address}
+          onChange={setAddress}
+        />
+        <Button type="submit" variant="primary" disabled={action.busy}>
+          {action.busy ? "Checking …" : "Add upstream"}
+        </Button>
+      </form>
+      <Problem of={action} />
+      <p className="note">
+        IP addresses only, no names. It is saved only if it answers. It looks
+        like one of these:
+      </p>
+      <ul className="mt-1.5 grid gap-1">
+        {upstreamShapes.map((shape) => (
+          <li key={shape} className="mono name">
+            {shape}
+          </li>
+        ))}
+      </ul>
+    </Panel>
+  );
 }
 
 interface DnsState {
