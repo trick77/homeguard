@@ -115,6 +115,24 @@ type list struct {
 	cancel    context.CancelFunc // of the download in flight, nil for none
 }
 
+// DefaultPolicy is the policy of whoever has no other.
+const DefaultPolicy int64 = 1
+
+// PolicySpec is one policy: its own domains and the ads and allow lists it uses. Threat lists are no part of it, they
+// count for every policy.
+type PolicySpec struct {
+	ID           int64
+	Allow, Block []string // normalized
+	Lists        []int64  // ListSpec.ID of the lists of class Ads and Allow in use
+}
+
+// policy is a PolicySpec in use. Filter.mu guards lists, the rest never changes.
+type policy struct {
+	allow, block rules
+	uses         map[int64]bool // PolicySpec.Lists
+	lists        []*list        // the threat lists and those in uses, in the order of SetLists
+}
+
 // Filter matches names against the configured domains and blocklists. Safe for concurrent use.
 type Filter struct {
 	opt  Options
@@ -125,23 +143,46 @@ type Filter struct {
 	setMu sync.Mutex
 
 	mu           sync.RWMutex
-	allow, block rules
+	allow, block rules // of every policy
 	lists        []*list
-	threats      []*list // those of lists of class Threat
+	threats      []*list           // those of lists of class Threat
+	policies     map[int64]*policy // DefaultPolicy is always there
 }
 
-// New returns a Filter without lists and rules, see SetLists and SetRules.
+// New returns a Filter without lists and rules, see SetLists and SetPolicies.
 func New(o Options) *Filter {
-	return &Filter{opt: o, wake: make(chan struct{}, 1)}
+	return &Filter{opt: o, wake: make(chan struct{}, 1), policies: map[int64]*policy{DefaultPolicy: {}}}
 }
 
-// SetRules replaces the configured domains: allow is never blocked, over every other rule, block always. The names
-// have to be normalized.
-func (f *Filter) SetRules(allow, block []string) {
+// SetPolicies replaces the domains that count for every policy, and all policies. A list that SetLists does not know
+// is ignored until it does: the two can be called in either order.
+func (f *Filter) SetPolicies(allow, block []string, policies []PolicySpec) {
 	a, b := domains(allow), domains(block)
+	ps := make(map[int64]*policy, len(policies)+1)
+	ps[DefaultPolicy] = &policy{}
+	for _, sp := range policies {
+		p := &policy{allow: domains(sp.Allow), block: domains(sp.Block), uses: make(map[int64]bool, len(sp.Lists))}
+		for _, id := range sp.Lists {
+			p.uses[id] = true
+		}
+		ps[sp.ID] = p
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.allow, f.block = a, b
+	f.allow, f.block, f.policies = a, b, ps
+	f.resolvePolicies()
+}
+
+// resolvePolicies picks every policy's lists out of f.lists. The caller holds f.mu for writing.
+func (f *Filter) resolvePolicies() {
+	for _, p := range f.policies {
+		p.lists = nil
+		for _, l := range f.lists {
+			if l.state.Class == Threat || p.uses[l.state.ID] {
+				p.lists = append(p.lists, l)
+			}
+		}
+	}
 }
 
 // SetLists replaces the lists. One whose URL was configured before keeps its rules and state. A new one starts with
@@ -191,6 +232,7 @@ func (f *Filter) SetLists(specs []ListSpec) {
 			f.threats = append(f.threats, l)
 		}
 	}
+	f.resolvePolicies()
 	for k, l := range old {
 		// A removed list's slow download must not hold up the others.
 		if !seen[k] && l.cancel != nil {
@@ -275,25 +317,39 @@ func display(rawURL string) string {
 	return u.Scheme + "://" + u.Host + dir + file
 }
 
-// Match decides about a normalized name. The configured domains win over the lists, allow over block. A list's
-// exception counts for the other lists too, except against an important rule; one of an ads list never counts against
-// a threat list: it keeps a site working, it does not vouch for it. The rules of a list of class Allow count like an
-// ads list's exceptions, all of them. A name that the threat lists block is theirs, whatever else blocks it: only a
-// threat raises an alarm.
-func (f *Filter) Match(name string) Verdict {
+// Match decides about a normalized name for a policy, an unknown one counts as DefaultPolicy. The configured domains
+// win over the lists, allow over block, but a policy's own block over the allow of every policy. A list's exception
+// counts for the policy's other lists too, except against an important rule; one of an ads list never counts against a
+// threat list: it keeps a site working, it does not vouch for it. The rules of a list of class Allow count like an ads
+// list's exceptions, all of them. A name that the threat lists block is theirs, whatever else blocks it: only a threat
+// raises an alarm.
+func (f *Filter) Match(policy int64, name string) Verdict {
 	f.mu.RLock()
 	defer f.mu.RUnlock()
-	if r := f.allow.match(name); r != "" {
+	p := f.policies[policy]
+	if p == nil {
+		p = f.policies[DefaultPolicy]
+	}
+	if r := p.allow.match(name); r != "" {
 		return Verdict{Allowed: true, Rule: r, Source: "allow"}
+	}
+	blocked := p.block.match(name)
+	if blocked == "" {
+		if r := f.allow.match(name); r != "" {
+			return Verdict{Allowed: true, Rule: r, Source: "allow"}
+		}
 	}
 	threat := decide(f.threats, name)
 	if threat.Blocked {
 		return threat
 	}
-	if r := f.block.match(name); r != "" {
-		return Verdict{Blocked: true, Rule: r, Source: "block"}
+	if blocked == "" {
+		blocked = f.block.match(name)
 	}
-	v := decide(f.lists, name)
+	if blocked != "" {
+		return Verdict{Blocked: true, Rule: blocked, Source: "block"}
+	}
+	v := decide(p.lists, name)
 	if v.Allowed && threat.Allowed {
 		return threat // it vouches for more than an ads list's exception, whichever of the two comes first
 	}
