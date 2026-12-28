@@ -99,7 +99,11 @@ func TestBlocked_onlyWithSearch(t *testing.T) {
 		t.Errorf("blocked without search: %v", got)
 	}
 	got := Blocked(Choice{Search: true})
-	for _, d := range []string{"startpage.com", "search.yahoo.com", "html.duckduckgo.com"} {
+	for _, d := range []string{
+		"startpage.com", "search.yahoo.com", "yandex.kz", "yandex.by", "yandex.com.tr", "yandex.uz",
+		// Hosts of a redirected engine that serve results past its safe-search name.
+		"html.duckduckgo.com", "start.duckduckgo.com", "noai.duckduckgo.com", "cn.bing.com",
+	} {
 		if !slices.Contains(got, d) {
 			t.Errorf("%s is not blocked", d)
 		}

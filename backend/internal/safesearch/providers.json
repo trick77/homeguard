@@ -21,6 +21,10 @@
     "search.yahoo.com",
     "yandex.com",
     "yandex.ru",
+    "yandex.kz",
+    "yandex.by",
+    "yandex.com.tr",
+    "yandex.uz",
     "ya.ru",
     "startpage.com",
     "qwant.com",
@@ -33,6 +37,9 @@
     "metager.org",
     "metager.de",
     "html.duckduckgo.com",
-    "lite.duckduckgo.com"
+    "lite.duckduckgo.com",
+    "start.duckduckgo.com",
+    "noai.duckduckgo.com",
+    "cn.bing.com"
   ]
 }

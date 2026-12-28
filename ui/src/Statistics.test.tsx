@@ -244,6 +244,22 @@ test("names, and lists that are removed or the owner's own", async () => {
   expect(removed.getByText("Threat")).toHaveClass("bad");
 });
 
+test("blocks of Safe Search are not the owner's own rules", async () => {
+  show({
+    lists: [
+      { id: -1, name: "", class: "ads", count: 7 },
+      { id: 0, name: "", class: "ads", count: 3 },
+    ],
+  });
+  await region("Names and lists");
+  expect(
+    screen.getByRole("row", { name: "Safe Search Ads & tracking 7" }),
+  ).toBeInTheDocument();
+  expect(
+    screen.getByRole("row", { name: "Own rules Ads & tracking 3" }),
+  ).toBeInTheDocument();
+});
+
 test("upstreams and the rate limit", async () => {
   show();
   const rows = (await region("Upstreams")).getAllByRole("listitem");

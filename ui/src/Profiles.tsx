@@ -112,6 +112,14 @@ const youtubeLevels = [
   { value: "strict", label: "Strict" },
 ] as const satisfies { value: YouTubeLevel; label: string }[];
 
+/** What a pause leaves on, as a sentence to append; "" for nothing. */
+function staysOn({ safeSearch, youtube }: Policy): string {
+  if (safeSearch && youtube)
+    return " Safe Search and the YouTube setting stay on.";
+  if (safeSearch) return " Safe Search stays on.";
+  return youtube ? " The YouTube setting stays on." : "";
+}
+
 function Profile({
   policy,
   at,
@@ -243,7 +251,7 @@ function Profile({
         {pausedUntil !== null && (
           <p role="status" className="text-sm text-ochre">
             Paused until {formatUntil(pausedUntil)}. Nothing is blocked for its
-            devices, threats are still reported. Safe Search stays on.
+            devices, threats are still reported.{staysOn(policy)}
           </p>
         )}
         {action.problem && <ErrorBox>{action.problem}</ErrorBox>}
@@ -256,8 +264,11 @@ function Profile({
                   {safeSearch && (
                     <p className="text-[13px] text-muted">
                       {safeSearch.enforced.join(", ")} answer with their safe
-                      mode. Other search engines are blocked while it is on (
-                      {counted(safeSearch.blocked.length, "domain")}).
+                      mode. Other search engines{" "}
+                      {paused && policy.safeSearch
+                        ? "pass while the profile is paused"
+                        : "are blocked while it is on"}{" "}
+                      ({counted(safeSearch.blocked.length, "domain")}).
                     </p>
                   )}
                 </div>

@@ -311,7 +311,7 @@ export function ResultPill({
     case "ad_blocked":
       return note === "safesearch" ? (
         <span title="Blocked by Safe Search">
-          <Pill variant="muted">ad blocked</Pill>
+          <Pill variant="muted">safe search blocked</Pill>
         </span>
       ) : (
         <Pill variant="muted">ad blocked</Pill>

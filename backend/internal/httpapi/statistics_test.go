@@ -104,6 +104,7 @@ func TestStatistics(t *testing.T) {
 	f.count(1, store.StatBlockedThreats, fmt.Sprint(own.ID), 30)
 	f.count(1, store.StatBlockedAds, "999", 20)
 	f.count(1, store.StatBlockedAds, "0", 10)
+	f.count(1, store.StatBlockedAds, fmt.Sprint(store.StatSafeSearchID), 9)
 	f.count(1, store.StatTimeCache, "1", 7)
 	f.count(1, store.StatTimeUpstream, "20", 8)
 	const doh = "https://192.0.2.1"
@@ -148,6 +149,7 @@ func TestStatistics(t *testing.T) {
 	}
 	equal("lists", b.Lists, []listCount{
 		{own.ID, "Mine", filter.Threat, 30}, {999, "", filter.Ads, 20}, {0, "", filter.Ads, 10},
+		{-1, "", filter.Ads, 9},
 	})
 	equal("upstreams", b.Upstreams, []upstreamStatsBody{
 		{upstreamBody: upstreamBody{doh, true}, Queries: 9, Failed: 2, MedianMs: ms(50)},

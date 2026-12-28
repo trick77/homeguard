@@ -1,5 +1,7 @@
 package store
 
+import "math"
+
 // The enumerations below are repeated in the migrations' CHECK constraints: a new value needs a migration too.
 
 // Classes of a blocklist, and of the incidents it raises.
@@ -35,14 +37,18 @@ const (
 	StatRcode           = "rcode"            // the code's number
 	StatTimeCache       = "time_cache"       // the time class; answers from the cache
 	StatTimeUpstream    = "time_upstream"    // the time class; answers an upstream was asked for
-	StatBlockedAds      = "blocked_ads"      // the list's id, 0 for the owner's own rules
-	StatBlockedThreats  = "blocked_threats"  // the same
+	StatBlockedAds      = "blocked_ads"      // the list's id, 0 for the owner's own rules, or StatSafeSearchID
+	StatBlockedThreats  = "blocked_threats"  // the list's id, 0 for the owner's own rules
 	StatName            = "name"             // the name asked for
 	StatUpstreamQueries = "upstream_queries" // the upstream as it is shown
 	StatUpstreamFailed  = "upstream_failed"  // the same
 	StatUpstreamTime    = "upstream_time"    // the upstream as it is shown, a tab, the time class
 	StatLimited         = "limited"          // the client's address, "" for the rest
 )
+
+// StatSafeSearchID stands for a list's id where Safe Search blocked. A number no list gets: the reader skips a key that
+// is not one, or is negative.
+const StatSafeSearchID int64 = math.MaxInt64
 
 // StatKinds are all kinds of stat_hour. Old rows are deleted by kind: one missing here would be kept forever.
 var StatKinds = []string{

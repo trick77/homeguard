@@ -297,7 +297,11 @@ func countStats(stats map[statKey]int, hour int64, e event.Event) {
 	case e.Upstream:
 		add(store.StatTimeUpstream, class)
 	}
-	list := strconv.FormatInt(e.ListID, 10)
+	id := e.ListID
+	if e.SafeSearch && e.Result == event.AdBlocked { // a threat is never blocked by Safe Search
+		id = store.StatSafeSearchID
+	}
+	list := strconv.FormatInt(id, 10)
 	switch e.Result {
 	case event.AdBlocked:
 		add(store.StatBlockedAds, list)

@@ -11,6 +11,7 @@ import (
 
 	"github.com/trick77/homeguard/internal/filter"
 	"github.com/trick77/homeguard/internal/lists"
+	"github.com/trick77/homeguard/internal/safesearch"
 )
 
 func newPolicyBody(p lists.Policy) policyBody {
@@ -76,6 +77,9 @@ func (a api) changePolicy(w http.ResponseWriter, r *http.Request) error {
 	safe := b.SafeSearch != nil || b.YouTube != nil
 	if b.Name == nil && b.Allow == nil && !safe {
 		return badRequest("name, safeSearch, youtube, or allow and block are needed")
+	}
+	if b.YouTube != nil && !safesearch.ValidYouTube(*b.YouTube) { // before the first write
+		return badRequest("the YouTube level is moderate, strict or empty for off")
 	}
 	// One after the other, as in changeList.
 	if b.Allow != nil {

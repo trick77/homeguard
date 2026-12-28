@@ -117,6 +117,18 @@ func TestLookup_rewriteTargetByPolicy(t *testing.T) {
 	}
 }
 
+func TestChangePolicy_unknownYouTubeLevelChangesNothing(t *testing.T) {
+	f := signedIn(t)
+	f.call("PUT", "policies/1", `{"allow":["good.example"],"block":["chat.example"]}`, 204)
+	before := f.policies()
+	const change = `{"name":"Other","allow":[],"block":["games.example"],"safeSearch":true,"youtube":%q}`
+	f.call("PUT", "policies/1", fmt.Sprintf(change, "off"), 400)
+	if got := f.policies(); !reflect.DeepEqual(got, before) {
+		t.Errorf("policies = %+v\nwant %+v", got, before)
+	}
+	f.call("PUT", "policies/1", fmt.Sprintf(change, "strict"), 204) // the level was all that was wrong
+}
+
 func TestPolicyPause(t *testing.T) {
 	f := signedIn(t)
 	f.call("POST", "policies", `{"name":"Kids"}`, 201)
