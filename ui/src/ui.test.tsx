@@ -10,6 +10,7 @@ import {
   PageHead,
   Panel,
   Pill,
+  Remove,
   Section,
   Seg,
   Switch,
@@ -76,6 +77,31 @@ test("controls report the new value", () => {
     "type",
     "button",
   );
+});
+
+test("Remove is named after what goes, by its label if it has one", () => {
+  const props = {
+    name: "all 3 matches",
+    question: "Remove all 3 matches?",
+    busy: false,
+    onRemove: vi.fn(async () => true),
+  };
+  const { rerender } = render(<Remove {...props} />);
+  expect(
+    screen.getByRole("button", { name: "Remove all 3 matches" }),
+  ).toHaveTextContent(/^Remove$/);
+
+  rerender(<Remove {...props} label="Remove every match" />);
+  const button = screen.getByRole("button", { name: "Remove every match" });
+  expect(button).toHaveTextContent(/^Remove every match$/);
+  expect(button).not.toHaveAttribute("aria-label");
+  fireEvent.click(button);
+  expect(screen.getByText("Remove all 3 matches?")).toBeInTheDocument();
+  expect(props.onRemove).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "No" }));
+  expect(
+    screen.getByRole("button", { name: "Remove every match" }),
+  ).toHaveFocus();
 });
 
 test("a signal change reaches its listeners alone, until they unmount", () => {

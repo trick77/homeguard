@@ -688,7 +688,11 @@ test("lists cached answers only once a name is searched", async () => {
     "old.github.comAstale192.0.2.1, expired 3 min agoRemove",
   );
   expect(await text("older.github.com A")).toContain("expired 2 d ago");
-  expect(screen.getByText("All 5 matches")).toBeInTheDocument();
+  expect(removeButton("all 5 matches")).toHaveTextContent(
+    /^Remove all 5 matches$/,
+  );
+  expect(screen.queryByText("All 5 matches")).not.toBeInTheDocument();
+  expect(screen.queryByText(/Narrow the search/)).not.toBeInTheDocument();
   expect(screen.queryByText("example.org")).not.toBeInTheDocument();
   expect(screen.queryByText(hint)).not.toBeInTheDocument();
   expect(backend.sent("GET dns/cache?search=github")).toHaveLength(1);
@@ -703,7 +707,7 @@ test("removes one answer without asking", async () => {
   backend.cache = [entry("github.com", "A"), entry("github.com", "AAAA")];
   renderTab("dns");
   await search("git");
-  await screen.findByText("All 2 matches");
+  await screen.findByText("Remove all 2 matches");
   const call = "DELETE dns/cache/entries?name=github.com&type=A";
   backend.failing.add(call);
   fireEvent.click(removeButton("github.com A"));
@@ -721,7 +725,7 @@ test("removes one answer without asking", async () => {
   expect(
     screen.queryByRole("button", { name: "Remove github.com A" }),
   ).not.toBeInTheDocument();
-  expect(screen.getByText("All 1 match")).toBeInTheDocument();
+  expect(screen.getByText("Remove all 1 match")).toBeInTheDocument();
 
   await search("");
   expect(await screen.findByText(/^1 answer is cached\./)).toBeInTheDocument();
@@ -774,7 +778,7 @@ test("asks again when the last shown of more matches is removed", async () => {
   fireEvent.click(removeButton("a.example A"));
   expect(await screen.findByText("b.example")).toBeInTheDocument();
   expect(screen.getByText("Removed a.example A.")).toBeInTheDocument();
-  expect(screen.getByText("All 1 match")).toBeInTheDocument();
+  expect(screen.getByText("Remove all 1 match")).toBeInTheDocument();
 });
 
 test("says when no cached answer matches, or the search failed", async () => {

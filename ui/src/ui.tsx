@@ -403,14 +403,17 @@ export function TextArea({
   );
 }
 
-/** "Remove", then the question with Yes and No in its place. */
+/** "Remove" or the label, then the question with Yes and No in its place. */
 export function Remove({
   name,
+  label,
   question,
   busy,
   onRemove,
 }: {
   name: string;
+  /** Says by itself what goes, so it is the accessible name too. */
+  label?: string;
   question: string;
   busy: boolean;
   /** Resolves to whether it is gone. */
@@ -423,13 +426,13 @@ export function Remove({
     return (
       <Button
         variant="plain"
-        aria-label={`Remove ${name}`}
+        aria-label={label ? undefined : `Remove ${name}`}
         // The button that had the focus is gone.
         autoFocus={step === "declined"}
         disabled={busy}
         onClick={() => setStep("asking")}
       >
-        Remove
+        {label || "Remove"}
       </Button>
     );
   const disabled = busy || step === "gone";
