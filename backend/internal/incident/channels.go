@@ -25,7 +25,18 @@ var (
 	ErrInvalidChannel = errors.New("invalid channel")
 	// ErrNameTaken is a new channel under the name of another.
 	ErrNameTaken = errors.New("a channel of this name exists")
+
+	errDecrypt = errors.New("the channel's URL cannot be decrypted: the key changed since it was stored")
 )
+
+// openURL decrypts a channel's URL.
+func (t *Tracker) openURL(enc []byte) (string, error) {
+	url, err := t.box.Open(enc)
+	if err != nil {
+		return "", errDecrypt
+	}
+	return url, nil
+}
 
 // Channels returns all channels by name. One whose URL cannot be decrypted is listed too, so it can be deleted.
 func (t *Tracker) Channels(ctx context.Context) ([]Channel, error) {
@@ -45,7 +56,7 @@ func (t *Tracker) Channels(ctx context.Context) ([]Channel, error) {
 		if err := rows.Scan(&c.ID, &c.Name, &enc, &c.Enabled, &c.LastResult, &c.LastError, &at); err != nil {
 			return nil, fmt.Errorf("read channels: %w", err)
 		}
-		if url, err := t.box.open(enc); err == nil {
+		if url, err := t.openURL(enc); err == nil {
 			c.Service = notify.Scheme(url)
 		}
 		if at.Valid {
@@ -71,7 +82,7 @@ func (t *Tracker) AddChannel(ctx context.Context, name, url string) (Channel, er
 		}
 		return Channel{}, fmt.Errorf("%w: %w", ErrInvalidChannel, err)
 	}
-	res, err := t.opt.DB.ExecContext(ctx, `INSERT INTO channel (name, url_enc) VALUES (?, ?)`, name, t.box.seal(url))
+	res, err := t.opt.DB.ExecContext(ctx, `INSERT INTO channel (name, url_enc) VALUES (?, ?)`, name, t.box.Seal(url))
 	if errors.Is(err, sqlite3.CONSTRAINT_UNIQUE) {
 		return Channel{}, ErrNameTaken
 	}

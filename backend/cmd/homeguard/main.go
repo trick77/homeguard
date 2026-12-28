@@ -20,6 +20,7 @@ import (
 	"github.com/trick77/ship/kit/version"
 	"github.com/trick77/toolkit/llmwire"
 
+	"github.com/trick77/homeguard/internal/addrinfo"
 	"github.com/trick77/homeguard/internal/authn"
 	"github.com/trick77/homeguard/internal/behaviour"
 	"github.com/trick77/homeguard/internal/config"
@@ -45,6 +46,7 @@ const (
 	// shutdownTimeout lets in-flight requests finish on SIGTERM.
 	shutdownTimeout = 5 * time.Second
 	reloadTimeout   = 30 * time.Second
+	addrInfoTimeout = 15 * time.Second
 )
 
 func main() {
@@ -198,16 +200,34 @@ func wire(ctx context.Context, cfg config.Config, st *store.Store, log *slog.Log
 	if err != nil {
 		return nil, err
 	}
+	addresses, err := newAddrInfo(cfg, st, log, t)
+	if err != nil {
+		return nil, err
+	}
 	return &app{
-		proxy:      proxy,
-		background: []func(context.Context){f.Run, devices.Run, queries.Run, tracker.Run, engine.Run, models.Run},
+		proxy: proxy,
+		background: []func(context.Context){
+			f.Run, devices.Run, queries.Run, tracker.Run, engine.Run, models.Run, addresses.Run,
+		},
 		statistics: stats.New(stats.Options{DB: st.DB, Take: proxy.TakeCounters, Log: log}).Run,
 		handler: httpapi.New(httpapi.Options{
 			Log: log, Dist: web.Dist(), DB: st.DB, Auth: signIn, Filter: f, Lists: manager, Incidents: tracker,
 			Behaviour: engine, DNSConf: conf, Proxy: proxy, Upstreams: cfg.Upstreams, DNS: proxy.Stats,
-			Dropped: queries.Dropped, Model: models.State, Version: version.String(), StartedAt: time.Now(),
+			Dropped: queries.Dropped, Model: models.State, AddrInfo: addresses, Version: version.String(),
+			StartedAt: time.Now(),
 		}),
 	}, nil
+}
+
+// newAddrInfo reaches the address gateway through t.
+func newAddrInfo(cfg config.Config, st *store.Store, log *slog.Logger, t http.RoundTripper) (*addrinfo.Service, error) {
+	return addrinfo.New(addrinfo.Options{
+		DB: st.DB, Log: log, URL: cfg.AddrInfoURL, Key: auth.DeriveKey(cfg.Secret, "addr-info-key"),
+		HTTP: &http.Client{
+			Transport: t, Timeout: addrInfoTimeout,
+			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+		},
+	})
 }
 
 // newDNSConf hands the owner's DNS settings to whoever they are for.

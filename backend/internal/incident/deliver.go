@@ -171,7 +171,7 @@ func backoff(attempts int) time.Duration {
 
 // send sends m to the channel with the encrypted URL enc. Its error is one short line without the URL's credentials.
 func (t *Tracker) send(ctx context.Context, enc []byte, m notify.Message) error {
-	target, err := t.box.open(enc)
+	target, err := t.openURL(enc)
 	if err != nil {
 		return err
 	}

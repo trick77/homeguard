@@ -185,6 +185,7 @@ func TestQueries_filters(t *testing.T) {
 	want := queryBody{
 		ID: 1, TS: t0.Add(-time.Minute), DeviceID: 1, DeviceName: "laptop", ClientIP: "192.168.1.10", Name: "a_b.example",
 		Qtype: "TYPE65400", Result: "allowed", Cached: true, Rcode: "NXDOMAIN", AnswerIP: "192.0.2.9", DurationMS: 12,
+		AnswerPublic: true,
 	}
 	if qs[3] != want {
 		t.Errorf("query = %+v, want %+v", qs[3], want)

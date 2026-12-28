@@ -19,6 +19,8 @@ Filtering DNS proxy for a home network. Go backend (`backend/`), React UI (`ui/`
 - Learning phase files what it sees as normal for the device: one that arrives infected stays unnoticed for that behaviour. Accepted, the alternative floods on day one.
 - "New destination" counts only for quiet devices: a laptop asks for dozens of new domains a day.
 - RDAP only for domains that already raised a signal: the registry sees the name.
+- Address details only for an opened incident's addresses and on a click: the gateway sees the address, quota is 1000 a month.
+- Address details only show: never open, raise or notify anything, never reach the model. Red there without an incident is the owner's decision.
 - No catalogue list is on by itself: the owner switches them on.
 - Query log never slows DNS: buffer, then drop and count. Incidents do not depend on it: a dropped log entry never loses an incident.
 - "No anomalies detected." never while detection is blind (no threat list, list never loaded, entries dropped): then "Detection is limited."

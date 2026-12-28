@@ -17,6 +17,7 @@ import (
 	"github.com/trick77/toolkit/notify"
 
 	"github.com/trick77/homeguard/internal/event"
+	"github.com/trick77/homeguard/internal/sealbox"
 	"github.com/trick77/homeguard/internal/store"
 )
 
@@ -48,6 +49,8 @@ var ErrNotFound = errors.New("not found")
 // ErrNoIndicator is the answer to allowing a behaviour incident: it is about no name that a rule could allow.
 var ErrNoIndicator = errors.New("incident has no name to allow")
 
+var errKey = errors.New("the channel key has to be 32 bytes")
+
 // Options configures a Tracker.
 type Options struct {
 	DB  *sql.DB
@@ -68,7 +71,7 @@ type Options struct {
 // Tracker is an event.Recorder. Safe for concurrent use.
 type Tracker struct {
 	opt     Options
-	box     box
+	box     sealbox.Box // of the channel URLs: they hold credentials
 	queue   chan event.Event
 	pauses  []time.Duration
 	grace   time.Duration // of the drain
@@ -84,9 +87,9 @@ var _ event.Recorder = (*Tracker)(nil)
 
 // New returns a Tracker that does nothing until Run.
 func New(o Options) (*Tracker, error) {
-	b, err := newBox(o.Key)
+	b, err := sealbox.New(o.Key)
 	if err != nil {
-		return nil, err
+		return nil, errKey
 	}
 	if o.Send == nil {
 		o.Send = sendNotify
