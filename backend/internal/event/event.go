@@ -37,6 +37,9 @@ type Event struct {
 	Passed Result
 	// Rewritten is set when one of the owner's rewrites answered.
 	Rewritten bool
+	// SafeSearch is set when Safe Search made this answer: a redirect to the
+	// provider's safe-search name, or the block of a search engine without one.
+	SafeSearch bool
 	// Cached is set when the upstream's answer came from the cache. It is a
 	// trait and not a Result: a cached answer can be allowed or blocked.
 	Cached bool
