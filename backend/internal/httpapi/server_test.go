@@ -20,6 +20,7 @@ import (
 
 	"github.com/trick77/homeguard/internal/addrinfo"
 	"github.com/trick77/homeguard/internal/authn"
+	"github.com/trick77/homeguard/internal/backup"
 	"github.com/trick77/homeguard/internal/behaviour"
 	"github.com/trick77/homeguard/internal/device"
 	"github.com/trick77/homeguard/internal/dnsconf"
@@ -163,6 +164,10 @@ func newFixture(t *testing.T) *fixture {
 		Log: log, Dist: fstest.MapFS{"index.html": {Data: []byte("INDEX")}}, DB: st.DB, Auth: auth,
 		Filter: f.filter, Lists: f.lists, Devices: f.devices, Incidents: tracker, Behaviour: f.engine,
 		DNSConf: conf, Proxy: f.proxy,
+		Backup: backup.New(backup.Options{
+			DB: st.DB, Log: log, Lists: f.lists, DNSConf: conf, Devices: f.devices, Behaviour: f.engine,
+			Incidents: tracker, Now: now,
+		}),
 		DNSSEC: func(address string) (dnsproxy.DNSSEC, time.Time) {
 			if s, ok := f.dnssec[address]; ok {
 				return s, t0
@@ -348,6 +353,8 @@ var dataRoutes = []struct {
 	{"POST", "upstreams", `{"address":"tls://192.0.2.3"}`, 201},
 	{"PUT", "upstreams/order", `{"ids":[3,1,2]}`, 204},
 	{"DELETE", "upstreams/1", "", 204},
+	{"GET", "backup", "", 200},
+	{"POST", "backup", backupJSON, 200},
 }
 
 func TestDataRoutes_needASession(t *testing.T) {
@@ -525,6 +532,10 @@ func TestBadInput(t *testing.T) {
 		{"PUT", "devices/1/policy", `{"policy":0}`, 400},
 		{"PUT", "devices/1/policy", `{"policy":99}`, 400},
 		{"PUT", "devices/99/policy", `{"policy":1}`, 404},
+		{"POST", "backup", `{`, 400},
+		{"POST", "backup", `{}`, 400},
+		{"POST", "backup", `{"version":1}`, 400},
+		{"POST", "backup", `{"version":"` + strings.Repeat("a", maxBackupBody) + `"}`, 413},
 	} {
 		f.call(r.method, r.path, r.body, r.want)
 	}

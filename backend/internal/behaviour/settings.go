@@ -64,22 +64,12 @@ func (e *Engine) Settings(ctx context.Context) (Settings, error) {
 
 // SetSettings stores s; a running engine follows it at once. ErrInvalid for a value out of range.
 func (e *Engine) SetSettings(ctx context.Context, s Settings) error {
-	if _, ok := ParseLevel(string(s.Sensitivity)); !ok {
-		return fmt.Errorf("%w: sensitivity %q", ErrInvalid, s.Sensitivity)
-	}
-	if !validHour(s.DigestHour) {
-		return fmt.Errorf("%w: digest hour %d", ErrInvalid, s.DigestHour)
+	if err := s.check(); err != nil {
+		return err
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	err := e.tx(ctx, "store behaviour settings", func(tx *sql.Tx) error {
-		return errors.Join(
-			setSetting(ctx, tx, keySensitivity, string(s.Sensitivity)),
-			setSetting(ctx, tx, keyDigestHour, strconv.Itoa(s.DigestHour)),
-			setSetting(ctx, tx, keyRDAP, strconv.FormatBool(s.RDAP)),
-			setSetting(ctx, tx, keyWeeklySummary, strconv.FormatBool(s.WeeklySummary)),
-		)
-	})
+	err := e.tx(ctx, "store behaviour settings", func(tx *sql.Tx) error { return s.store(ctx, tx) })
 	if err != nil {
 		return err
 	}
@@ -87,6 +77,68 @@ func (e *Engine) SetSettings(ctx context.Context, s Settings) error {
 	nudge(e.rearm)
 	nudge(e.rearmSummary)
 	return nil
+}
+
+func (s Settings) check() error {
+	if _, ok := ParseLevel(string(s.Sensitivity)); !ok {
+		return fmt.Errorf("%w: sensitivity %q", ErrInvalid, s.Sensitivity)
+	}
+	if !validHour(s.DigestHour) {
+		return fmt.Errorf("%w: digest hour %d", ErrInvalid, s.DigestHour)
+	}
+	return nil
+}
+
+func (s Settings) store(ctx context.Context, tx *sql.Tx) error {
+	return errors.Join(
+		setSetting(ctx, tx, keySensitivity, string(s.Sensitivity)),
+		setSetting(ctx, tx, keyDigestHour, strconv.Itoa(s.DigestHour)),
+		setSetting(ctx, tx, keyRDAP, strconv.FormatBool(s.RDAP)),
+		setSetting(ctx, tx, keyWeeklySummary, strconv.FormatBool(s.WeeklySummary)),
+	)
+}
+
+// Backup is what a backup holds of the settings; a missing one is a fault.
+type Backup struct {
+	Sensitivity   *Level `json:"sensitivity"`
+	DigestHour    *int   `json:"digestHour"`
+	RDAP          *bool  `json:"rdap"`
+	WeeklySummary *bool  `json:"weeklySummary"`
+}
+
+// NewBackup is s as a backup holds it.
+func NewBackup(s Settings) Backup {
+	return Backup{&s.Sensitivity, &s.DigestHour, &s.RDAP, &s.WeeklySummary}
+}
+
+// CheckBackup returns the settings in b, ErrInvalid for one that is missing or out of range.
+func CheckBackup(b Backup) (Settings, error) {
+	if b.Sensitivity == nil || b.DigestHour == nil || b.RDAP == nil || b.WeeklySummary == nil {
+		return Settings{}, fmt.Errorf("behaviour: %w: sensitivity, digestHour, rdap and weeklySummary are all needed",
+			ErrInvalid)
+	}
+	s := Settings{*b.Sensitivity, *b.DigestHour, *b.RDAP, *b.WeeklySummary}
+	if err := s.check(); err != nil {
+		return Settings{}, fmt.Errorf("behaviour: %w", err)
+	}
+	return s, nil
+}
+
+// RestoreTx stores s, which CheckBackup returned. A running engine follows it after AfterRestore.
+func (e *Engine) RestoreTx(ctx context.Context, tx *sql.Tx, s Settings) error {
+	if err := s.store(ctx, tx); err != nil {
+		return fmt.Errorf("restore behaviour settings: %w", err)
+	}
+	return nil
+}
+
+// AfterRestore has the engine read its settings again, once the transaction of RestoreTx is committed.
+func (e *Engine) AfterRestore() {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.settings = nil
+	nudge(e.rearm)
+	nudge(e.rearmSummary)
 }
 
 func validHour(h int) bool { return h >= 0 && h <= 23 }

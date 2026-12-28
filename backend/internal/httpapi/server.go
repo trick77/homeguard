@@ -16,6 +16,7 @@ import (
 
 	"github.com/trick77/homeguard/internal/addrinfo"
 	"github.com/trick77/homeguard/internal/authn"
+	"github.com/trick77/homeguard/internal/backup"
 	"github.com/trick77/homeguard/internal/behaviour"
 	"github.com/trick77/homeguard/internal/device"
 	"github.com/trick77/homeguard/internal/dnsconf"
@@ -37,6 +38,8 @@ const (
 	maxRulesBody = 1 << 20
 	// maxListBody is for a pasted list of 2 MiB and its escaped line breaks. Above it 413, not lists' own message.
 	maxListBody = 5 << 20
+	// maxBackupBody is 40 MiB, for a backup with some 16 full pasted lists. A restore holds it in memory.
+	maxBackupBody = 8 * maxListBody
 )
 
 // Options is what the API reports on and changes.
@@ -51,6 +54,7 @@ type Options struct {
 	Incidents *incident.Tracker
 	Behaviour *behaviour.Engine
 	DNSConf   *dnsconf.Conf
+	Backup    *backup.Service
 	Proxy     Proxy
 	DNS       func() dnsproxy.Stats
 	// DNSSEC is dnsproxy.Prober's State: whether the upstream with this full address validates, and since when we know.
@@ -160,6 +164,8 @@ func (a api) patterns() map[string]handler {
 		"POST /api/v1/upstreams":              a.addUpstream,
 		"PUT /api/v1/upstreams/order":         a.orderUpstreams,
 		"DELETE /api/v1/upstreams/{id}":       a.removeUpstream,
+		"GET /api/v1/backup":                  a.backup,
+		"POST /api/v1/backup":                 a.restore,
 
 		"PUT /api/v1/policies/{id}/lists/{list}": a.switchPolicyList,
 	}
@@ -189,7 +195,7 @@ func (h handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case errors.Is(err, lists.ErrInvalid), errors.Is(err, incident.ErrInvalidChannel),
 		errors.Is(err, behaviour.ErrInvalid), errors.Is(err, dnsconf.ErrInvalid), errors.Is(err, device.ErrUnknownPolicy),
-		errors.Is(err, device.ErrInvalid), errors.Is(err, addrinfo.ErrInvalid):
+		errors.Is(err, device.ErrInvalid), errors.Is(err, addrinfo.ErrInvalid), errors.Is(err, backup.ErrInvalid):
 		httpx.WriteError(w, http.StatusBadRequest, err.Error())
 	case errors.Is(err, lists.ErrNotFound), errors.Is(err, incident.ErrNotFound), errors.Is(err, behaviour.ErrNotFound),
 		errors.Is(err, dnsconf.ErrNotFound), errors.Is(err, lists.ErrPolicyNotFound), errors.Is(err, device.ErrNotFound),
