@@ -145,6 +145,7 @@ function DeviceRow({
     .filter(Boolean)
     .join(", ");
   const muted =
+    // eslint-disable-next-line react-hooks/purity -- each render asks the clock, so a mute that ran out shows as over
     device.mutedUntil !== null && new Date(device.mutedUntil) > new Date();
   return (
     // data-label: the column's title, for a card, which has no head.
