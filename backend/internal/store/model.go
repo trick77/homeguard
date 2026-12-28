@@ -21,10 +21,12 @@ const (
 	ResultThreatBlocked = "threat_blocked"
 )
 
-// Notes on a query, most have none (""): a rule would have blocked it but blocking was paused, or a rewrite answered it.
+// Notes on a query, most have none (""): a rule would have blocked it but blocking was paused, a rewrite answered it, or
+// Safe Search made the answer.
 const (
-	NotePaused    = "paused"
-	NoteRewritten = "rewritten"
+	NotePaused     = "paused"
+	NoteRewritten  = "rewritten"
+	NoteSafeSearch = "safesearch"
 )
 
 // Kinds of stat_hour, the hourly counters, and what the key of each holds.

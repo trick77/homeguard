@@ -378,10 +378,17 @@ Go types:
 | `id` | INTEGER | no |  | 1 |
 | `name` | TEXT | no |  |  |
 | `paused_until` | INTEGER | yes |  |  |
+| `safe_search` | INTEGER | no | `0` |  |
+| `youtube` | TEXT | no | `''` |  |
 
 Indexes:
 
 - `sqlite_autoindex_policy_1` (`name`) unique
+
+Checks:
+
+- `CHECK (safe_search IN (0, 1))`
+- `CHECK (youtube IN ('', 'moderate', 'strict'))`
 
 ## policy_list
 
@@ -441,7 +448,7 @@ Checks:
 
 - `CHECK (result IN ('allowed', 'ad_blocked', 'threat_blocked'))`
 - `CHECK (cached IN (0, 1))`
-- `CHECK (note IN ('', 'paused', 'rewritten'))`
+- `CHECK (note IN ('', 'paused', 'rewritten', 'safesearch'))`
 
 ## query_hour
 
@@ -798,6 +805,8 @@ erDiagram
         INTEGER id PK
         TEXT name
         INTEGER paused_until
+        INTEGER safe_search
+        TEXT youtube
     }
     policy_list {
         INTEGER policy_id PK, FK

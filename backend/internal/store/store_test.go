@@ -432,6 +432,84 @@ func TestMigrateDeviceIdentity(t *testing.T) {
 	st.refused(t, sqlite3.CONSTRAINT_CHECK, addClaim, "other")
 }
 
+// 0011 rebuilds the query log: every row stays, and no id of a deleted one is given again, also when none is left.
+func TestSafeSearchMigration(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		delete string
+		left   int
+	}{
+		{"highest ids deleted", `DELETE FROM query WHERE id > 5`, 3},
+		{"all deleted", `DELETE FROM query`, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), FileName)
+			old := openAt(t, path, "0001_init.sql", "0002_behaviour.sql", "0003_model.sql", "0004_dns.sql",
+				"0005_stats.sql", "0006_addr_info.sql", "0007_policy.sql", "0008_upstream.sql", "0009_device_name.sql",
+				"0010_device_identity.sql")
+			old.exec(t, `INSERT INTO policy (id, name) VALUES (2, 'Kids')`)
+			old.exec(t, addDevice, 1)
+			old.exec(t, `INSERT INTO query (id, ts, device_id, client_ip, name, qtype, result, cached, rcode, list_id, rule,
+				answer_ip, duration_ms, note) VALUES
+				(2, 10, 1, '192.0.2.1', 'a.example', 1, 'allowed', 1, 0, NULL, '', '198.51.100.1', 7, ''),
+				(3, 11, NULL, '192.0.2.2', 'b.example', 28, 'allowed', 0, 3, 4, 'example', '', 8, 'paused'),
+				(5, 12, 1, '192.0.2.1', 'c.example', 65, 'ad_blocked', 0, 0, 6, 'c.example', '', 9, 'rewritten'),
+				(8, 13, 1, '192.0.2.1', 'd.example', 1, 'allowed', 0, 0, NULL, '', '', 1, ''),
+				(9, 14, 1, '192.0.2.1', 'e.example', 1, 'allowed', 0, 0, NULL, '', '', 1, '')`)
+			old.exec(t, tc.delete)
+			const log = `SELECT id, ts, device_id, client_ip, name, qtype, result, cached, rcode, list_id, rule, answer_ip,
+				duration_ms, note FROM query ORDER BY id`
+			before := old.rows(t, log)
+			if len(before) != tc.left {
+				t.Fatalf("%d rows before, want %d", len(before), tc.left)
+			}
+			if err := old.DB.Close(); err != nil {
+				t.Fatal(err)
+			}
+
+			st := open(t, path)
+			if got := st.rows(t, log); !slices.Equal(got, before) {
+				t.Errorf("query\n got %v\nwant %v", got, before)
+			}
+			const addNote = `INSERT INTO query (ts, device_id, client_ip, name, qtype, result, cached, rcode, duration_ms, note)
+				VALUES (20, 1, '192.0.2.1', 'new.example', 1, 'allowed', 0, 0, 1, ?)`
+			st.exec(t, addNote, NoteSafeSearch)
+			st.refused(t, sqlite3.CONSTRAINT_CHECK, addNote, "other")
+			for query, want := range map[string][]string{
+				`SELECT id, note FROM query WHERE ts = 20`:                      {"[10 safesearch]"},
+				`SELECT name FROM sqlite_sequence WHERE name LIKE 'query%'`:     {"[query]"},
+				`SELECT id, name, safe_search, youtube FROM policy ORDER BY id`: {"[1 Default 0 ]", "[2 Kids 0 ]"},
+				`SELECT name FROM sqlite_schema WHERE type = 'index' AND tbl_name = 'query' ORDER BY name`: {
+					"[query_device_ts]", "[query_ts]",
+				},
+			} {
+				if got := st.rows(t, query); !slices.Equal(got, want) {
+					t.Errorf("%s = %v, want %v", query, got, want)
+				}
+			}
+
+			// The rebuilt log still lets go of a deleted device.
+			st.exec(t, `DELETE FROM device WHERE id = 1`)
+			if got := st.rows(t, `SELECT count(*) FROM query WHERE device_id IS NOT NULL`); !slices.Equal(got, []string{"[0]"}) {
+				t.Errorf("queries of the deleted device = %v, want [[0]]", got)
+			}
+
+			const (
+				setSafeSearch = `UPDATE policy SET safe_search = ? WHERE id = 2`
+				setYouTube    = `UPDATE policy SET youtube = ? WHERE id = 2`
+			)
+			for _, v := range []int{1, 0} {
+				st.exec(t, setSafeSearch, v)
+			}
+			st.refused(t, sqlite3.CONSTRAINT_CHECK, setSafeSearch, 2)
+			for _, v := range []string{"moderate", "strict", ""} {
+				st.exec(t, setYouTube, v)
+			}
+			st.refused(t, sqlite3.CONSTRAINT_CHECK, setYouTube, "other")
+		})
+	}
+}
+
 // A deleted policy takes its domains and the use of its lists along and leaves its devices to the default one.
 func TestDeletePolicy(t *testing.T) {
 	st := fresh(t)
@@ -549,7 +627,7 @@ func TestEnumerations(t *testing.T) {
 			[]string{ResultAllowed, ResultAdBlocked, ResultThreatBlocked}},
 		{`INSERT INTO stat_hour (hour, kind, key, count) VALUES (1, ?, '', 1)`, StatKinds},
 		{`INSERT INTO query (ts, client_ip, name, qtype, result, cached, rcode, duration_ms, note)
-			VALUES (1, '192.0.2.1', 'a.example', 1, 'allowed', 0, 0, 1, ?)`, []string{"", NotePaused, NoteRewritten}},
+			VALUES (1, '192.0.2.1', 'a.example', 1, 'allowed', 0, 0, 1, ?)`, []string{"", NotePaused, NoteRewritten, NoteSafeSearch}},
 		{`INSERT INTO incident (device_id, indicator, kind, class, state, count, first_seen, last_seen)
 			VALUES (1, 'kind ' || ?1, ?1, 'threat', 'open', 1, 1, 1)`, []string{IncidentKindList, IncidentKindBehaviour}},
 		{`INSERT INTO signal (device_id, kind, state, first_seen, last_seen) VALUES (1, ?, 'open', 1, 1)`, signalKinds},
