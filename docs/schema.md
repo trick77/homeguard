@@ -104,6 +104,7 @@ Go types:
 - `device.entry` (internal/device): entry is what the database is known to hold for an address.
 - `httpapi.deviceBody` (internal/httpapi): deviceBody is a device as the API lists it.
 - `httpapi.learningBody` (internal/httpapi): learningBody is how far a device's profile is.
+- `httpapi.sameAsBody` (internal/httpapi): sameAsBody is the device another one may well be. It carries what the UI shows: the list leaves out one not seen for long.
 
 | Column | Type | Null | Default | PK |
 | --- | --- | --- | --- | --- |
@@ -197,6 +198,10 @@ Indexes:
 - `device_domain_last_seen` (`last_seen`)
 
 ## device_mac
+
+Go types:
+
+- `httpapi.deviceMAC` (internal/httpapi): deviceMAC is one MAC of a device.
 
 | Column | Type | Null | Default | PK |
 | --- | --- | --- | --- | --- |

@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/trick77/homeguard/internal/device"
 	"github.com/trick77/homeguard/internal/filter"
 	"github.com/trick77/homeguard/internal/oui"
 	"github.com/trick77/homeguard/internal/store"
@@ -37,15 +38,17 @@ func (a api) devices(w http.ResponseWriter, r *http.Request) error {
 	now := a.Now()
 	ds, err := selectAll(r.Context(), a.DB, func(rows *sql.Rows) (deviceBody, error) {
 		var (
-			d           deviceBody
-			addresses   string
-			first, last int64
-			muted       sql.NullInt64
-			learned     sql.NullInt64
+			d               deviceBody
+			addresses, macs string
+			first, last     int64
+			muted           sql.NullInt64
+			learned         sql.NullInt64
+			sameID, sameAt  sql.NullInt64
+			sameName        sql.NullString
 		)
 		if err := rows.Scan(&d.ID, &d.Name, &d.MAC, &d.Kind, &first, &last, &d.Queries, &d.Blocked, &muted,
 			&learned, &d.Learning.ActiveDays, &d.OpenIncidents, &d.OpenSignals, &addresses, &d.Policy,
-			&d.NameOwner); err != nil {
+			&d.NameOwner, &macs, &sameID, &sameName, &sameAt); err != nil {
 			return d, err
 		}
 		d.FirstSeen, d.LastSeen = fromMillis(first), fromMillis(last)
@@ -58,7 +61,14 @@ func (a api) devices(w http.ResponseWriter, r *http.Request) error {
 		if muted.Int64 > now.UnixMilli() {
 			d.MutedUntil = nullTime(muted)
 		}
+		if sameID.Valid {
+			d.SameAs = &sameAsBody{ID: sameID.Int64, Name: sameName.String, LastSeen: fromMillis(sameAt.Int64)}
+		}
 		err := json.Unmarshal([]byte(addresses), &d.Addresses)
+		if err != nil {
+			return d, err
+		}
+		d.MACs, err = parseMACs(macs)
 		return d, err
 	}, `SELECT d.id, d.name, coalesce(d.mac, ''), d.kind, d.first_seen, d.last_seen, d.queries, d.blocked,
 			d.muted_until, d.learned_at, d.active_days,
@@ -66,8 +76,12 @@ func (a api) devices(w http.ResponseWriter, r *http.Request) error {
 			(SELECT count(*) FROM signal s WHERE s.device_id = d.id AND s.state = ?5 AND `+signalCounts+`) AS open_signals,
 			(SELECT json_group_array(ip) FROM
 				(SELECT ip FROM device_addr WHERE device_id = d.id ORDER BY last_seen DESC, ip LIMIT ?2)),
-			coalesce(d.policy_id, ?6), d.name_owner
-		FROM device d WHERE d.last_seen >= ?3 OR open_incidents > 0 OR open_signals > 0
+			coalesce(d.policy_id, ?6), d.name_owner,
+			(SELECT json_group_array(json_object('mac', mac, 'first', first_seen, 'last', last_seen, 'joined', joined)) FROM
+				(SELECT * FROM device_mac WHERE device_id = d.id ORDER BY last_seen DESC, mac)),
+			o.id, o.name, o.last_seen
+		FROM device d LEFT JOIN device o ON o.id = d.same_as
+		WHERE d.last_seen >= ?3 OR open_incidents > 0 OR open_signals > 0
 		ORDER BY d.last_seen DESC, d.id DESC LIMIT ?4`,
 		store.IncidentOpen, maxAddresses, now.Add(-deviceAge).UnixMilli(), maxDevices, store.SignalOpen,
 		filter.DefaultPolicy)
@@ -75,6 +89,24 @@ func (a api) devices(w http.ResponseWriter, r *http.Request) error {
 		return fmt.Errorf("read devices: %w", err)
 	}
 	return ok(w, devicesBody{Devices: ds})
+}
+
+// parseMACs reads the MACs as the query returns them, with the times as stored.
+func parseMACs(s string) ([]deviceMAC, error) {
+	var stored []struct {
+		MAC, Joined string
+		First, Last int64
+	}
+	if err := json.Unmarshal([]byte(s), &stored); err != nil {
+		return nil, err
+	}
+	macs := make([]deviceMAC, 0, len(stored)) // never null
+	for _, m := range stored {
+		macs = append(macs, deviceMAC{
+			MAC: m.MAC, FirstSeen: fromMillis(m.First), LastSeen: fromMillis(m.Last), Joined: m.Joined,
+		})
+	}
+	return macs, nil
 }
 
 type muteBody struct {
@@ -113,6 +145,33 @@ func (a api) renameDevice(w http.ResponseWriter, r *http.Request) error {
 		return badRequest("name is missing")
 	}
 	return done(w, a.Devices.Rename(r.Context(), id, *b.Name))
+}
+
+type mergeBody struct {
+	Into int64 `json:"into"` // the device that stays
+}
+
+func (a api) mergeDevice(w http.ResponseWriter, r *http.Request) error {
+	id, err := pathID(r)
+	if err != nil {
+		return err
+	}
+	b, err := decode[mergeBody](w, r)
+	if err != nil {
+		return err
+	}
+	if b.Into < 1 {
+		return badRequest("into is missing")
+	}
+	return done(w, a.Devices.Merge(r.Context(), id, b.Into, device.JoinedOwner))
+}
+
+func (a api) declineSameAs(w http.ResponseWriter, r *http.Request) error {
+	id, err := pathID(r)
+	if err != nil {
+		return err
+	}
+	return done(w, a.Devices.NotSame(r.Context(), id))
 }
 
 func (a api) removeDevice(w http.ResponseWriter, r *http.Request) error {

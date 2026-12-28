@@ -123,6 +123,8 @@ func (a api) patterns() map[string]handler {
 		"POST /api/v1/devices/{id}/mute":      a.muteDevice,
 		"PUT /api/v1/devices/{id}/policy":     a.setDevicePolicy,
 		"PUT /api/v1/devices/{id}/name":       a.renameDevice,
+		"POST /api/v1/devices/{id}/merge":     a.mergeDevice,
+		"DELETE /api/v1/devices/{id}/same-as": a.declineSameAs,
 		"DELETE /api/v1/devices/{id}":         a.removeDevice,
 		"GET /api/v1/policies":                a.policies,
 		"POST /api/v1/policies":               a.addPolicy,
