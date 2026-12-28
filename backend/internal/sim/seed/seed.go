@@ -86,6 +86,39 @@ func Write(ctx context.Context, dbPath string, w *world.World, now time.Time, li
 	return nil
 }
 
+// Known returns what a seeded database at dbPath knows from earlier runs: the index of the phone's latest temporary
+// address, TodayTemp when there was no rotation, and whether the guest was there. It only reads, but opens the database
+// as the product does, migrations included; the product must not run yet.
+func Known(ctx context.Context, dbPath string, w *world.World) (tempStart int, guest bool, err error) {
+	st, err := store.Open(ctx, dbPath)
+	if err != nil {
+		return 0, false, fmt.Errorf("read kept data: %w", err)
+	}
+	defer func() {
+		if cerr := st.Close(); cerr != nil && err == nil {
+			err = fmt.Errorf("read kept data: close database: %w", cerr)
+		}
+	}()
+	// Today's own may be missing, seeded shortly after midnight: the search begins with the one after it.
+	for tempStart = TodayTemp; ; tempStart++ {
+		var next bool
+		if err := st.DB.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM device_addr WHERE ip = ?)`,
+			w.Phone().Temp(tempStart+1).String()).Scan(&next); err != nil {
+			return 0, false, fmt.Errorf("read kept data: addresses of the phone: %w", err)
+		}
+		if !next {
+			break
+		}
+	}
+	g := w.Guest
+	if err := st.DB.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM device WHERE mac = ?)
+		OR EXISTS (SELECT 1 FROM device_addr WHERE ip IN (?, ?))`,
+		g.MAC, g.V4.String(), g.V6.String()).Scan(&guest); err != nil {
+		return 0, false, fmt.Errorf("read kept data: the guest: %w", err)
+	}
+	return tempStart, guest, nil
+}
+
 func write(ctx context.Context, db *sql.DB, w *world.World, now time.Time, lists Lists) error {
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {

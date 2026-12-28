@@ -83,7 +83,7 @@ func (r *runner) address(d *world.Device, choice *rand.Rand) netip.Addr {
 	case d == r.world.Phone():
 		return d.Temp(int(r.phoneTemp.Load()))
 	default:
-		return d.Temp(r.tempStart)
+		return d.Temp(r.otherTemp)
 	}
 }
 

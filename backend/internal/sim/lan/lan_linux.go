@@ -41,6 +41,20 @@ func Available() error {
 			"(see sysctl user.max_user_namespaces, kernel.unprivileged_userns_clone, "+
 			"kernel.apparmor_restrict_unprivileged_userns): %w", err)
 	}
+	cmd = exec.CommandContext(context.Background(), path, "-batch", "-") //nolint:gosec // as above
+	cmd.SysProcAttr = namespaceAttr()
+	return probeIPv6(cmd)
+}
+
+// probeIPv6 lets cmd, an ip that reads commands, give an interface an IPv6 address, which a kernel with IPv6 switched
+// off refuses. The interface is new: the switch is per interface too.
+func probeIPv6(cmd *exec.Cmd) error {
+	cmd.Stdin = strings.NewReader("link add " + device + " type dummy\n" +
+		addrCommand(netip.MustParsePrefix("fd00::1/64")) + "\n")
+	if err := runIP(cmd); err != nil {
+		return fmt.Errorf("the simulated LAN needs IPv6, this kernel has it switched off "+
+			"(see sysctl net.ipv6.conf.default.disable_ipv6, kernel parameter ipv6.disable): %w", err)
+	}
 	return nil
 }
 
