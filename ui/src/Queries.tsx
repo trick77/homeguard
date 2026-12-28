@@ -250,6 +250,7 @@ function QueryTable({ queries }: { queries: Query[] }) {
 
 /** The time to the second, with the day below it when it is not today. */
 export function LogTime({ ts }: { ts: string }) {
+  // eslint-disable-next-line react-hooks/purity -- each render asks which day it is, a kept one would be stale after midnight
   const today = new Date().toDateString() === new Date(ts).toDateString();
   return (
     <span className="whitespace-nowrap text-muted tabular-nums">
