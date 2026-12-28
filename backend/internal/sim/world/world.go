@@ -8,9 +8,24 @@ import (
 	"fmt"
 	"math/rand/v2"
 	"net/netip"
+	"slices"
 	"strconv"
+	"strings"
+	"time"
 
 	"github.com/trick77/homeguard/internal/behaviour"
+)
+
+// LocalDomain is the domain of the home network's own names.
+const LocalDomain = "lan"
+
+// The home network.
+var (
+	Prefix4 = netip.MustParsePrefix("192.168.1.0/24")
+	Prefix6 = netip.MustParsePrefix("fd7a:6c61:6e00:1::/64")
+	// Router4 and Router6 are the router's, where homeguard answers.
+	Router4 = netip.MustParseAddr("192.168.1.1")
+	Router6 = netip.MustParseAddr("fd7a:6c61:6e00:1::1")
 )
 
 const (
@@ -28,6 +43,18 @@ const (
 	nxDomains      = 40
 	lookupNames    = 50
 	lookupLabelLen = 32
+
+	// The last byte of the devices' IPv4 addresses.
+	firstHost = 20
+	lastHost  = 250
+
+	// A quiet device checks in every so many minutes.
+	minCheckIn = 5
+	maxCheckIn = 30
+
+	// workLaptop is the first device: it leaves the house on workdays, see Activity.
+	workLaptop = "work-laptop"
+	guestName  = "handy-gast"
 )
 
 // Kind is the sort of device a simulated client is.
@@ -52,13 +79,53 @@ func (k Kind) quiet() bool {
 	return k == Sensor || k == Camera || k == Printer
 }
 
+// randomMAC says whether devices of this kind make up a MAC address per network instead of showing their vendor's.
+func (k Kind) randomMAC() bool {
+	return k == Phone || k == Tablet || k == Laptop
+}
+
 // Device is one simulated client.
 type Device struct {
-	Name  string     // host name, one label, e.g. "wohnzimmer-tv"; its PTR name is Name + ".lan"
-	Addr  netip.Addr // the source address it sends from
+	Name  string // host name, one label, e.g. "wohnzimmer-tv"; its PTR name is Name + ".lan"
 	Kind  Kind
-	Quiet bool     // sensor, camera, printer: rarely asks for anything new
-	Names []string // full host names it asks for in everyday life (normalized: lower case, no trailing dot)
+	Quiet bool       // sensor, camera, printer: rarely asks for anything new
+	Apple bool       // has temporary IPv6 addresses and asks for HTTPS records too
+	MAC   string     // lower case, with colons
+	V4    netip.Addr // in Prefix4
+	V6    netip.Addr // the stable one, in Prefix6; the zero Addr for a quiet device, which has IPv4 only
+	Names []string   // full host names it asks for in everyday life (normalized: lower case, no trailing dot)
+
+	// CheckIn is the one of Names a quiet device asks for in a fixed rhythm, every CheckInEvery. No other of its names
+	// is under the same domain, it would blur the rhythm. "" and 0 for a device that is not quiet.
+	CheckIn      string
+	CheckInEvery time.Duration
+}
+
+// Temp returns the n-th temporary IPv6 address (n from 0 on) of an Apple device, in Prefix6; the zero Addr for any
+// other device.
+func (d *Device) Temp(n int) netip.Addr {
+	if !d.Apple || n < 0 {
+		return netip.Addr{}
+	}
+	return d.addr6("temporary " + strconv.Itoa(n))
+}
+
+// Addrs returns the addresses that stay: V4, then V6 when the device has one.
+func (d *Device) Addrs() []netip.Addr {
+	addrs := []netip.Addr{d.V4}
+	if d.V6.IsValid() {
+		addrs = append(addrs, d.V6)
+	}
+	return addrs
+}
+
+// addr6 returns the address in Prefix6 for a use of the device. 64 bits of a hash over the unique MAC do not collide
+// among the few addresses of a world.
+func (d *Device) addr6(use string) netip.Addr {
+	sum := sha256.Sum256([]byte(d.MAC + " " + use))
+	addr := Prefix6.Addr().As16()
+	copy(addr[8:], sum[:8])
+	return netip.AddrFrom16(addr)
 }
 
 // Domains returns the distinct registrable domains of d.Names, in order of first appearance.
@@ -91,8 +158,9 @@ type Scenarios struct {
 // World is the simulated home network and the part of the internet it talks to. It is read-only after New and then
 // safe for concurrent use.
 type World struct {
-	Devices     []*Device // the IPv4 devices; the first four are laptop, phone, TV and sensor
-	V6          *Device   // one more device, at ::1; nil when the caller dropped it for a host without IPv6 loopback
+	Devices     []*Device // the first four are laptop, phone, TV and sensor
+	Guest       *Device   // a phone that is not in Devices: it joins the network later
+	Local       []string  // names of the home network: every device's, without the guest's, and what clients look for
 	AdNames     []string  // host names on the ads list, under domains of their own
 	ThreatNames []string  // host names on the threat list, under domains of their own
 	Scenarios   Scenarios
@@ -100,7 +168,7 @@ type World struct {
 	known map[string]bool // the registrable domains that exist
 }
 
-// New invents the world of a seed with that many IPv4 devices. The same arguments always give the same world.
+// New invents the world of a seed with that many devices. The same arguments always give the same world.
 func New(seed int64, devices int) (*World, error) {
 	if devices < minDevices || devices > maxDevices {
 		return nil, fmt.Errorf("world: %d devices, want %d to %d", devices, minDevices, maxDevices)
@@ -111,6 +179,7 @@ func New(seed int64, devices int) (*World, error) {
 		domains: map[string]bool{},
 		hosts:   map[string]int{},
 		addrs:   map[netip.Addr]bool{},
+		macs:    map[string]bool{},
 	}
 	popular := make([]string, popularDomains)
 	for i := range popular {
@@ -120,9 +189,20 @@ func New(seed int64, devices int) (*World, error) {
 	w := &World{known: map[string]bool{}}
 	kinds := []Kind{Laptop, Phone, TV, Sensor, Camera, Printer, Speaker, Tablet, Console, Computer}
 	for i := range devices {
-		w.Devices = append(w.Devices, g.device(kinds[i%len(kinds)], g.addr(), popular))
+		kind := kinds[i%len(kinds)]
+		// The phone every world has is the Apple device every world has.
+		apple := i == 1 || i > 1 && kind.randomMAC() && g.r.IntN(2) == 0
+		name := workLaptop
+		if i > 0 {
+			name = g.deviceName(kind, apple)
+		}
+		w.Devices = append(w.Devices, g.device(name, kind, apple, popular))
 	}
-	w.V6 = g.device(Computer, netip.IPv6Loopback(), popular)
+	w.Guest = g.device(guestName, Phone, false, popular)
+	for _, d := range w.Devices {
+		w.Local = append(w.Local, d.Name+"."+LocalDomain)
+	}
+	w.Local = append(w.Local, localProxy, localServices)
 	for range adNames {
 		w.AdNames = append(w.AdNames, g.host(adHosts))
 	}
@@ -134,6 +214,7 @@ func New(seed int64, devices int) (*World, error) {
 	for _, d := range w.All() {
 		w.know(d.Names...)
 	}
+	w.know(w.Guest.Names...)
 	w.know(w.AdNames...)
 	w.know(w.ThreatNames...)
 	s := &w.Scenarios
@@ -162,15 +243,8 @@ func (w *World) TV() *Device { return w.Devices[2] }
 // Sensor returns the device that asks for the scenarios' NewDestination.
 func (w *World) Sensor() *Device { return w.Devices[3] }
 
-// All returns Devices followed by V6 unless that is nil, in a slice of its own.
-func (w *World) All() []*Device {
-	all := make([]*Device, 0, len(w.Devices)+1)
-	all = append(all, w.Devices...)
-	if w.V6 != nil {
-		all = append(all, w.V6)
-	}
-	return all
-}
+// All returns Devices, without the guest, in a slice of its own.
+func (w *World) All() []*Device { return slices.Clone(w.Devices) }
 
 // Exists reports whether the fake internet has name (normalized): true for every name at or below a registrable domain
 // of a device, a list or a scenario, false for the scenarios' NXDomains and for what the world did not invent.
@@ -179,16 +253,34 @@ func (w *World) Exists(name string) bool {
 	return ok && w.known[domain]
 }
 
-// PTR returns the host name of the device with that address ("wohnzimmer-tv.lan"), false for an address of no device.
+// PTR returns the host name of the device, or the guest, with that IPv4 address ("wohnzimmer-tv.lan"), false for any
+// other address. IPv6 ones are unknown as they are to a router: its DHCP never handed them out.
 func (w *World) PTR(addr netip.Addr) (string, bool) {
 	addr = addr.Unmap()
-	for _, d := range w.All() {
-		if d.Addr == addr {
-			return d.Name + ".lan", true
+	for _, d := range w.withGuest() {
+		if d.V4 == addr {
+			return d.Name + "." + LocalDomain, true
 		}
 	}
 	return "", false
 }
+
+// LocalAddr returns the addresses of a device, or the guest, by its name in the home network ("wohnzimmer-tv.lan");
+// v6 is the zero Addr when it has none. ok is false for any other name.
+func (w *World) LocalAddr(name string) (v4, v6 netip.Addr, ok bool) {
+	host, ok := strings.CutSuffix(name, "."+LocalDomain)
+	if !ok {
+		return netip.Addr{}, netip.Addr{}, false
+	}
+	for _, d := range w.withGuest() {
+		if d.Name == host {
+			return d.V4, d.V6, true
+		}
+	}
+	return netip.Addr{}, netip.Addr{}, false
+}
+
+func (w *World) withGuest() []*Device { return append(w.All(), w.Guest) }
 
 // Addr4 returns the IPv4 address of an existing name, from 198.51.100.0/24. It depends on the name only, in every
 // world; with so few addresses many names share one.
@@ -211,6 +303,7 @@ type generator struct {
 	domains map[string]bool
 	hosts   map[string]int // how many devices have this base name
 	addrs   map[netip.Addr]bool
+	macs    map[string]bool
 }
 
 // between returns a number from lo to hi, both included.
@@ -248,11 +341,12 @@ func (g *generator) host(labels []string) string {
 	return g.pick(labels) + "." + g.domain()
 }
 
-// addr returns a loopback address not given out before; never 127.0.0.1, which is the host itself.
+// addr returns an IPv4 address of the home network not given out before.
 func (g *generator) addr() netip.Addr {
 	for {
-		c, d := byte(g.between(1, 250)), byte(g.between(1, 250)) //nolint:gosec // both fit
-		a := netip.AddrFrom4([4]byte{127, 0, c, d})
+		b := Prefix4.Addr().As4()
+		b[3] = byte(g.between(firstHost, lastHost)) //nolint:gosec // fits
+		a := netip.AddrFrom4(b)
 		if !g.addrs[a] {
 			g.addrs[a] = true
 			return a
@@ -260,9 +354,32 @@ func (g *generator) addr() netip.Addr {
 	}
 }
 
+// mac returns a MAC address not given out before: a locally administered one, or one with a prefix of a vendor of
+// such devices.
+func (g *generator) mac(kind Kind) string {
+	for {
+		var prefix string
+		if kind.randomMAC() {
+			first := g.r.IntN(256)&^0x01 | 0x02 // not a group address, locally administered
+			prefix = fmt.Sprintf("%02x:%02x:%02x", first, g.r.IntN(256), g.r.IntN(256))
+		} else {
+			prefix = g.pick(vendorPrefixes[kind])
+		}
+		mac := fmt.Sprintf("%s:%02x:%02x:%02x", prefix, g.r.IntN(256), g.r.IntN(256), g.r.IntN(256))
+		if !g.macs[mac] {
+			g.macs[mac] = true
+			return mac
+		}
+	}
+}
+
 // deviceName returns a host name for a device, numbered from the second one of the same name on.
-func (g *generator) deviceName(kind Kind) string {
-	base := g.pick(deviceNames[kind])
+func (g *generator) deviceName(kind Kind, apple bool) string {
+	names := deviceNames
+	if apple {
+		names = appleNames
+	}
+	base := g.pick(names[kind])
 	g.hosts[base]++
 	if n := g.hosts[base]; n > 1 {
 		return base + "-" + strconv.Itoa(n)
@@ -270,13 +387,20 @@ func (g *generator) deviceName(kind Kind) string {
 	return base
 }
 
-func (g *generator) device(kind Kind, addr netip.Addr, popular []string) *Device {
-	d := &Device{Name: g.deviceName(kind), Addr: addr, Kind: kind, Quiet: kind.quiet()}
+func (g *generator) device(name string, kind Kind, apple bool, popular []string) *Device {
+	d := &Device{Name: name, Kind: kind, Quiet: kind.quiet(), Apple: apple, MAC: g.mac(kind), V4: g.addr()}
+	if d.Quiet {
+		d.CheckIn = g.host(checkInHosts)
+		d.CheckInEvery = time.Duration(g.between(minCheckIn, maxCheckIn)) * time.Minute
+		d.Names = append(d.Names, d.CheckIn)
+	} else {
+		d.V6 = d.addr6("stable")
+	}
 	labels, maxHosts := everydayHosts, 3
 	var domains []string
 	if d.Quiet {
 		labels, maxHosts = quietHosts, 2
-		for range g.between(2, 3) {
+		for range g.between(1, 2) { // besides the check-in's
 			domains = append(domains, g.domain())
 		}
 	} else {
@@ -350,14 +474,39 @@ var (
 var (
 	everydayHosts = []string{"www", "api", "cdn", "img", "static", "login", "app", "assets", "media", "push"}
 	quietHosts    = []string{"api", "cloud", "firmware", "sync", "telemetry", "time", "update"}
+	checkInHosts  = []string{"checkin", "heartbeat", "ping", "status"}
 	adHosts       = []string{"ads", "banner", "beacon", "click", "metrics", "pixel", "stats", "track"}
 	threatHosts   = []string{"account", "cdn", "download", "gate", "login", "panel", "secure", "verify"}
 )
 
-// deviceNames are the host names by kind. No name is in two kinds or ends in a number: the numbering of repeats could
-// then give one twice.
+// What clients look for in the home network by themselves: a proxy configuration and announced services.
+const (
+	localProxy    = "wpad." + LocalDomain
+	localServices = "_dns-sd._udp." + LocalDomain
+)
+
+// vendorPrefixes are the first halves of the MAC addresses by kind, of vendors that make such devices.
+var vendorPrefixes = map[Kind][]string{
+	TV:       {"8c:77:12", "00:a1:59", "5c:34:00", "18:89:47"}, // Samsung, LG, Hisense
+	Sensor:   {"3c:61:05", "24:0a:c4", "a4:cf:12"},             // Espressif
+	Camera:   {"e8:27:25", "f8:4d:fc", "ec:71:db"},             // Axis, Hikvision, Reolink
+	Printer:  {"30:05:5c", "fc:3f:db", "f8:d0:27"},             // Brother, Hewlett Packard, Epson
+	Speaker:  {"c4:38:75", "f0:f6:c1", "c8:7b:23"},             // Sonos, Bose
+	Console:  {"e8:da:20", "ec:c4:0d", "fc:0f:e6", "fc:ca:40"}, // Nintendo, Sony
+	Computer: {"fc:b3:bc", "fc:34:97", "f8:db:88"},             // Intel, ASUSTek, Dell
+}
+
+// appleNames are the host names of Apple devices, deviceNames those of all others. No name is in two lists or ends in
+// a number: the numbering of repeats could then give one twice. workLaptop and guestName are in none for the same
+// reason.
+var appleNames = map[Kind][]string{
+	Laptop: {"macbook-anna", "macbook-jonas", "macbook-buero", "macbook-mia"},
+	Phone:  {"iphone-anna", "iphone-jonas", "iphone-mia", "iphone-papa", "iphone-mama"},
+	Tablet: {"ipad-kinder", "ipad-kueche", "ipad-oma", "ipad-wohnzimmer"},
+}
+
 var deviceNames = map[Kind][]string{
-	Laptop:   {"laptop-anna", "laptop-jonas", "notebook-buero", "work-laptop", "schul-laptop", "notebook-mia"},
+	Laptop:   {"laptop-anna", "laptop-jonas", "notebook-buero", "schul-laptop", "notebook-mia"},
 	Phone:    {"handy-anna", "handy-jonas", "phone-mia", "handy-papa", "handy-mama", "phone-lukas"},
 	TV:       {"wohnzimmer-tv", "schlafzimmer-tv", "kitchen-tv", "keller-tv", "gaestezimmer-tv"},
 	Sensor:   {"temperatur-balkon", "feuchte-keller", "rauchmelder-flur", "door-sensor", "bewegung-garage"},

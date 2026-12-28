@@ -1,14 +1,17 @@
 package world
 
 import (
+	"net"
 	"net/netip"
 	"reflect"
 	"regexp"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/trick77/homeguard/internal/behaviour"
+	"github.com/trick77/homeguard/internal/oui"
 )
 
 func mustNew(t *testing.T, seed int64, devices int) *World {
@@ -63,21 +66,13 @@ func TestNew_deviceCount(t *testing.T) {
 			t.Errorf("%d devices, want %d", len(w.Devices), devices)
 		}
 		all := w.All()
-		if len(all) != devices+1 || all[devices] != w.V6 || !slices.Equal(all[:devices], w.Devices) {
-			t.Errorf("All() is not Devices followed by V6")
+		if !slices.Equal(all, w.Devices) || slices.Contains(all, w.Guest) {
+			t.Errorf("All() is not Devices alone")
+		}
+		if all[0] = nil; w.Devices[0] == nil {
+			t.Errorf("All() is not a slice of its own")
 		}
 	})
-}
-
-func TestAll_withoutV6(t *testing.T) {
-	w := mustNew(t, 1, 12)
-	w.V6 = nil
-	if !slices.Equal(w.All(), w.Devices) {
-		t.Error("All() is not Devices alone")
-	}
-	if got, ok := w.PTR(netip.IPv6Loopback()); ok {
-		t.Errorf("PTR(::1) = %q, want none", got)
-	}
 }
 
 func TestDevices_kinds(t *testing.T) {
@@ -89,13 +84,28 @@ func TestDevices_kinds(t *testing.T) {
 			}
 		}
 		for want, d := range map[Kind]*Device{
-			Laptop: w.Laptop(), Phone: w.Phone(), TV: w.TV(), Sensor: w.Sensor(), Computer: w.V6,
+			Laptop: w.Laptop(), Phone: w.Phone(), TV: w.TV(), Sensor: w.Sensor(),
 		} {
 			if d.Kind != want {
 				t.Errorf("%s is a %s, want %s", d.Name, d.Kind, want)
 			}
 		}
+		if w.Guest.Kind != Phone {
+			t.Errorf("the guest is a %s", w.Guest.Kind)
+		}
+		if !w.Phone().Apple {
+			t.Errorf("%s is no Apple device", w.Phone().Name)
+		}
 		for _, d := range w.All() {
+			if d.Apple && d.Kind != Phone && d.Kind != Tablet && d.Kind != Laptop {
+				t.Errorf("%s (%s) is an Apple device", d.Name, d.Kind)
+			}
+			if d.Kind == Phone || d.Kind == Tablet || d.Kind == Laptop {
+				prefix, _, _ := strings.Cut(d.Name, "-")
+				if apple := slices.Contains([]string{"iphone", "ipad", "macbook"}, prefix); apple != d.Apple {
+					t.Errorf("%s: Apple = %v", d.Name, d.Apple)
+				}
+			}
 			if want := d.Kind == Sensor || d.Kind == Camera || d.Kind == Printer; d.Quiet != want {
 				t.Errorf("%s (%s): Quiet = %v", d.Name, d.Kind, d.Quiet)
 			}
@@ -106,24 +116,131 @@ func TestDevices_kinds(t *testing.T) {
 func TestDevices_namesAndAddresses(t *testing.T) {
 	label := regexp.MustCompile(`^[a-z0-9]([a-z0-9-]*[a-z0-9])?$`)
 	eachWorld(t, func(t *testing.T, w *World, _ int) {
-		names, addrs := map[string]bool{}, map[netip.Addr]bool{}
-		for _, d := range w.All() {
-			if names[d.Name] || addrs[d.Addr] {
-				t.Errorf("%s at %s: name or address given twice", d.Name, d.Addr)
+		names, macs := map[string]bool{}, map[string]bool{}
+		addrs := map[netip.Addr]bool{Router4: true, Router6: true}
+		for _, d := range w.withGuest() {
+			if names[d.Name] || macs[d.MAC] {
+				t.Errorf("%s with %s: name or MAC given twice", d.Name, d.MAC)
 			}
-			names[d.Name], addrs[d.Addr] = true, true
+			names[d.Name], macs[d.MAC] = true, true
 			if !label.MatchString(d.Name) {
 				t.Errorf("%q is not a host label", d.Name)
 			}
-		}
-		for _, d := range w.Devices {
-			b := d.Addr.As4()
-			if b[0] != 127 || b[1] != 0 || b[2] < 1 || b[2] > 250 || b[3] < 1 || b[3] > 250 {
-				t.Errorf("%s has address %s", d.Name, d.Addr)
+			if b := d.V4.As4(); !Prefix4.Contains(d.V4) || b[3] < 20 || b[3] > 250 {
+				t.Errorf("%s has address %s", d.Name, d.V4)
+			}
+			want := []netip.Addr{d.V4}
+			if d.Quiet {
+				if d.V6.IsValid() {
+					t.Errorf("%s (%s) has the IPv6 address %s", d.Name, d.Kind, d.V6)
+				}
+			} else {
+				want = append(want, d.V6)
+			}
+			if got := d.Addrs(); !slices.Equal(got, want) {
+				t.Errorf("%s: Addrs() = %v, want %v", d.Name, got, want)
+			}
+			for n := range 10 {
+				temp := d.Temp(n)
+				if temp != d.Temp(n) || temp.IsValid() != d.Apple {
+					t.Errorf("%s: Temp(%d) = %s, Apple = %v", d.Name, n, temp, d.Apple)
+				}
+				if d.Apple {
+					want = append(want, temp)
+				}
+			}
+			for _, addr := range want {
+				if addrs[addr] {
+					t.Errorf("%s has %s, which is taken", d.Name, addr)
+				}
+				addrs[addr] = true
+				if !Prefix4.Contains(addr) && !Prefix6.Contains(addr) {
+					t.Errorf("%s has %s, which is not in the home network", d.Name, addr)
+				}
 			}
 		}
-		if w.V6.Addr != netip.IPv6Loopback() {
-			t.Errorf("V6 has address %s", w.V6.Addr)
+	})
+}
+
+func TestDevices_macs(t *testing.T) {
+	eachWorld(t, func(t *testing.T, w *World, _ int) {
+		for _, d := range w.withGuest() {
+			if hw, err := net.ParseMAC(d.MAC); err != nil || hw.String() != d.MAC || hw[0]&1 != 0 {
+				t.Errorf("%s has MAC %q", d.Name, d.MAC)
+			}
+			random := d.Kind == Phone || d.Kind == Tablet || d.Kind == Laptop
+			if _, ok := oui.Vendor(d.MAC); oui.Random(d.MAC) != random || ok == random {
+				t.Errorf("%s (%s) has MAC %s: random = %v, vendor known = %v",
+					d.Name, d.Kind, d.MAC, oui.Random(d.MAC), ok)
+			}
+		}
+	})
+	for kind, prefixes := range vendorPrefixes {
+		for _, prefix := range prefixes {
+			if _, ok := oui.Vendor(prefix + ":00:00:01"); !ok {
+				t.Errorf("%s: no vendor has the prefix %s", kind, prefix)
+			}
+		}
+	}
+}
+
+func TestDevices_nameLists(t *testing.T) {
+	seen := map[string]bool{workLaptop: true, guestName: true}
+	for _, lists := range []map[Kind][]string{appleNames, deviceNames} {
+		for kind, names := range lists {
+			for _, name := range names {
+				if seen[name] || strings.ContainsAny(name[len(name)-1:], "0123456789") {
+					t.Errorf("%s: %q is in two lists or ends in a number", kind, name)
+				}
+				seen[name] = true
+			}
+		}
+	}
+}
+
+func TestDevices_checkIn(t *testing.T) {
+	eachWorld(t, func(t *testing.T, w *World, _ int) {
+		for _, d := range w.withGuest() {
+			if !d.Quiet {
+				if d.CheckIn != "" || d.CheckInEvery != 0 {
+					t.Errorf("%s (%s) checks in at %q every %s", d.Name, d.Kind, d.CheckIn, d.CheckInEvery)
+				}
+				continue
+			}
+			if d.CheckInEvery < 5*time.Minute || d.CheckInEvery > 30*time.Minute {
+				t.Errorf("%s checks in every %s", d.Name, d.CheckInEvery)
+			}
+			var same []string
+			for _, name := range d.Names {
+				if registrable(t, name) == registrable(t, d.CheckIn) {
+					same = append(same, name)
+				}
+			}
+			if !slices.Equal(same, []string{d.CheckIn}) {
+				t.Errorf("%s has %v under the domain of its check-in %s", d.Name, same, d.CheckIn)
+			}
+		}
+	})
+}
+
+func TestLocal(t *testing.T) {
+	eachWorld(t, func(t *testing.T, w *World, _ int) {
+		var want []string
+		for _, d := range w.Devices {
+			want = append(want, d.Name+".lan")
+		}
+		if want = append(want, "wpad.lan", "_dns-sd._udp.lan"); !slices.Equal(w.Local, want) {
+			t.Errorf("Local = %v, want %v", w.Local, want)
+		}
+		for _, d := range w.withGuest() {
+			if v4, v6, ok := w.LocalAddr(d.Name + ".lan"); !ok || v4 != d.V4 || v6 != d.V6 {
+				t.Errorf("LocalAddr(%s.lan) = %s, %s, %v, want %s, %s", d.Name, v4, v6, ok, d.V4, d.V6)
+			}
+		}
+		for _, name := range []string{"", "lan", ".lan", "wpad.lan", "_dns-sd._udp.lan", w.Phone().Name, w.Phone().Names[0]} {
+			if v4, v6, ok := w.LocalAddr(name); ok || v4.IsValid() || v6.IsValid() {
+				t.Errorf("LocalAddr(%q) = %s, %s, %v, want none", name, v4, v6, ok)
+			}
 		}
 	})
 }
@@ -131,12 +248,12 @@ func TestDevices_namesAndAddresses(t *testing.T) {
 func TestDevices_domains(t *testing.T) {
 	eachWorld(t, func(t *testing.T, w *World, _ int) {
 		users := map[string]int{}
-		for _, d := range w.All() {
+		for _, d := range w.withGuest() {
 			for _, domain := range d.Domains() {
 				users[domain]++
 			}
 		}
-		for _, d := range w.All() {
+		for _, d := range w.withGuest() {
 			hosts, seen := map[string]int{}, map[string]bool{}
 			for _, name := range d.Names {
 				if seen[name] {
@@ -188,7 +305,7 @@ func TestNames_wellFormed(t *testing.T) {
 		s := w.Scenarios
 		names := slices.Concat(w.AdNames, w.ThreatNames, s.NXDomains, s.LookupNames,
 			[]string{s.Threat, s.NewDestination, s.LookupDomain, s.Beacon, s.FloodDomain})
-		for _, d := range w.All() {
+		for _, d := range w.withGuest() {
 			names = append(names, d.Names...)
 		}
 		for _, name := range names {
@@ -216,9 +333,12 @@ func TestScenarios_disjoint(t *testing.T) {
 			t.Errorf("Threat = %q, want %q", s.Threat, w.ThreatNames[0])
 		}
 		taken := map[string]string{}
-		for _, d := range w.All() {
+		for _, d := range w.withGuest() {
 			for _, domain := range d.Domains() {
 				taken[domain] = d.Name
+			}
+			if d.Quiet {
+				taken[registrable(t, d.CheckIn)] = d.Name
 			}
 		}
 		claim := func(owner string, names ...string) {
@@ -266,7 +386,7 @@ func TestExists(t *testing.T) {
 		s := w.Scenarios
 		yes := slices.Concat(w.AdNames, w.ThreatNames, s.LookupNames,
 			[]string{s.Threat, s.NewDestination, s.Beacon, s.LookupDomain, s.FloodDomain, "17." + s.FloodDomain})
-		for _, d := range w.All() {
+		for _, d := range w.withGuest() {
 			yes = append(yes, d.Names...)
 			yes = append(yes, d.Domains()...)
 		}
@@ -287,12 +407,16 @@ func TestExists(t *testing.T) {
 
 func TestPTR(t *testing.T) {
 	eachWorld(t, func(t *testing.T, w *World, _ int) {
-		for _, d := range w.All() {
-			if got, ok := w.PTR(d.Addr); !ok || got != d.Name+".lan" {
-				t.Errorf("PTR(%s) = %q, %v, want %s.lan", d.Addr, got, ok, d.Name)
+		for _, d := range w.withGuest() {
+			for _, addr := range []netip.Addr{d.V4, netip.AddrFrom16(d.V4.As16())} {
+				if got, ok := w.PTR(addr); !ok || got != d.Name+".lan" {
+					t.Errorf("PTR(%s) = %q, %v, want %s.lan", addr, got, ok, d.Name)
+				}
 			}
 		}
-		for _, addr := range []netip.Addr{{}, netip.MustParseAddr("127.0.0.1"), netip.MustParseAddr("2001:db8::1")} {
+		for _, addr := range []netip.Addr{
+			{}, Router4, w.Phone().V6, w.Phone().Temp(0), netip.MustParseAddr("192.168.1.251"), netip.MustParseAddr("127.0.0.1"),
+		} {
 			if got, ok := w.PTR(addr); ok || got != "" {
 				t.Errorf("PTR(%s) = %q, %v, want none", addr, got, ok)
 			}
