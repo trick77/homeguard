@@ -15,6 +15,7 @@ import type {
   ChannelTest,
   Dns,
   DnsSettings,
+  DnsUpstream,
   ModelState,
 } from "./api";
 import { Settings } from "./Settings";
@@ -30,9 +31,24 @@ const channel = (id: number, more: Partial<Channel> = {}): Channel => ({
   ...more,
 });
 
+const upstream = (
+  id: number,
+  more: Partial<DnsUpstream> = {},
+): DnsUpstream => ({
+  id,
+  address: `tls://192.0.2.${id}`,
+  encrypted: true,
+  dnssec: "validates",
+  checkedAt: new Date().toISOString(),
+  ...more,
+});
+
 function stubBackend(channels: Channel[]) {
   const backend = {
     channels,
+    upstreams: [upstream(1)],
+    /** Why an upstream is not added. */
+    refusal: undefined as { status: number; error: string } | undefined,
     test: { ok: true, error: "" } as ChannelTest,
     password: "correct horse",
     behaviour: {
@@ -136,7 +152,33 @@ function stubBackend(channels: Channel[]) {
         backend.channels = backend.channels.filter((c) => c.id !== id);
         return none();
       }
+      if (call.startsWith("DELETE upstreams/")) {
+        backend.upstreams = backend.upstreams.filter(
+          (u) => call !== `DELETE upstreams/${u.id}`,
+        );
+        return none();
+      }
       switch (call) {
+        case "GET upstreams":
+          return Response.json({ upstreams: backend.upstreams });
+        case "POST upstreams": {
+          if (backend.refusal) {
+            const { status, error } = backend.refusal;
+            return Response.json({ error }, { status });
+          }
+          const added = upstream(9, {
+            address: body.address,
+            dnssec: "unknown",
+            checkedAt: null,
+          });
+          backend.upstreams = [...backend.upstreams, added];
+          return Response.json(added, { status: 201 });
+        }
+        case "PUT upstreams/order":
+          backend.upstreams = (body.ids as number[]).map((id) =>
+            backend.upstreams.find((u) => u.id === id)!,
+          );
+          return none();
         case "GET channels":
           return Response.json({ channels: backend.channels });
         case "POST channels": {
@@ -991,6 +1033,173 @@ test("clears the cache and says so", async () => {
   press("Clear cache");
   expect(await dns.findByText("Cache cleared.")).toBeInTheDocument();
   expect(dns.queryByRole("alert")).not.toBeInTheDocument();
+});
+
+/** The rows of the upstreams, from the first asked to the last. */
+const upstreamsNow = () => {
+  const title = screen.getByRole("heading", { name: "Upstreams" });
+  return within(title.closest<HTMLElement>(".panel")!).getAllByRole("listitem");
+};
+const upstreamRows = async () => {
+  await screen.findByRole("heading", { name: "Upstreams" });
+  return upstreamsNow();
+};
+const upstreamButton = (name: string) => screen.getByRole("button", { name });
+
+test("shows the upstreams in order, with encryption and DNSSEC", async () => {
+  const backend = stubBackend([]);
+  const checkedAt = new Date(Date.now() - 2 * 3_600_000 - 10_000).toISOString();
+  backend.upstreams = [
+    upstream(3, { address: "https://192.0.2.3", checkedAt }),
+    upstream(1, {
+      address: "192.0.2.1:53",
+      encrypted: false,
+      dnssec: "does_not",
+      checkedAt,
+    }),
+    upstream(2, { dnssec: "unknown", checkedAt: null }),
+    upstream(4, { dnssec: "unknown", checkedAt }),
+  ];
+  renderTab("dns");
+  const rows = await upstreamRows();
+  expect(rows).toHaveLength(4);
+  expect(rows[0]).toHaveTextContent(
+    /^1https:\/\/192\.0\.2\.3EncryptedValidates DNSSEC · checked 2 hours ago/,
+  );
+  expect(rows[1]).toHaveTextContent(
+    /^2192\.0\.2\.1:53Not encryptedDoes not validate DNSSEC · checked 2 hours ago/,
+  );
+  // A warning, but no threat.
+  expect(within(rows[1]!).getByText("Not encrypted")).toHaveClass("warn");
+  expect(rows[2]).toHaveTextContent("DNSSEC unknown · not checked yet");
+  expect(rows[3]).toHaveTextContent("DNSSEC unknown · checked 2 hours ago");
+});
+
+test("says why the upstreams did not load", async () => {
+  const backend = stubBackend([]);
+  backend.failing.add("GET upstreams");
+  renderTab("dns");
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "GET upstreams failed",
+  );
+});
+
+test("adds an upstream, or shows why not", async () => {
+  const backend = stubBackend([]);
+  renderTab("dns");
+  await upstreamRows();
+  press("Add upstream");
+  expect(screen.getByRole("alert")).toHaveTextContent("Enter an address.");
+  expect(backend.sent("POST upstreams")).toEqual([]);
+
+  type("Address", " tls://192.0.2.9 ");
+  for (const refusal of [
+    { status: 400, error: "invalid input: no answer within 2 s" },
+    { status: 409, error: "this entry exists already" },
+  ]) {
+    backend.refusal = refusal;
+    press("Add upstream");
+    expect(upstreamButton("Checking …")).toBeDisabled();
+    expect(await screen.findByRole("alert")).toHaveTextContent(refusal.error);
+    expect(screen.getByLabelText("Address")).toHaveValue(" tls://192.0.2.9 ");
+    expect(upstreamsNow()).toHaveLength(1);
+  }
+
+  backend.refusal = undefined;
+  press("Add upstream");
+  await waitFor(() => expect(upstreamsNow()).toHaveLength(2));
+  expect(upstreamsNow()[1]).toHaveTextContent("tls://192.0.2.9");
+  expect(backend.sent("POST upstreams")[2]).toEqual({
+    address: "tls://192.0.2.9",
+  });
+  expect(screen.getByLabelText("Address")).toHaveValue("");
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+});
+
+test("asks once more for the DNSSEC state of a new upstream", async () => {
+  vi.useFakeTimers();
+  const backend = stubBackend([]);
+  const { unmount } = renderTab("dns");
+  const pass = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
+  const asked = () => backend.sent("GET upstreams").length;
+  await pass(0);
+  type("Address", "tls://192.0.2.9");
+  press("Add upstream");
+  await pass(0);
+  expect(screen.getByText(/not checked yet/)).toBeInTheDocument();
+  expect(asked()).toBe(2);
+
+  backend.upstreams = [upstream(1), upstream(9)];
+  await pass(3_000);
+  expect(screen.queryByText(/not checked yet/)).not.toBeInTheDocument();
+  expect(asked()).toBe(3);
+  await pass(6_000);
+  expect(asked()).toBe(3);
+
+  backend.upstreams = [upstream(1)];
+  type("Address", "tls://192.0.2.9");
+  press("Add upstream");
+  await pass(0);
+  expect(asked()).toBe(4);
+  unmount();
+  await pass(60_000);
+  expect(asked()).toBe(4);
+});
+
+test("moves an upstream up and down", async () => {
+  const backend = stubBackend([]);
+  // Two that show the same address are told apart by their position.
+  backend.upstreams = [
+    upstream(1),
+    upstream(2, { address: "https://192.0.2.2" }),
+    upstream(3, { address: "https://192.0.2.2" }),
+  ];
+  renderTab("dns");
+  await upstreamRows();
+  expect(upstreamButton("Move up upstream 1, tls://192.0.2.1")).toBeDisabled();
+  expect(
+    upstreamButton("Move down upstream 3, https://192.0.2.2"),
+  ).toBeDisabled();
+
+  press("Move up upstream 3, https://192.0.2.2");
+  await waitFor(() =>
+    expect(
+      upstreamButton("Move down upstream 1, tls://192.0.2.1"),
+    ).toBeEnabled(),
+  );
+  press("Move down upstream 1, tls://192.0.2.1");
+  await waitFor(() =>
+    expect(upstreamButton("Move up upstream 2, tls://192.0.2.1")).toBeEnabled(),
+  );
+  expect(backend.sent("PUT upstreams/order")).toEqual([
+    { ids: [1, 3, 2] },
+    { ids: [3, 1, 2] },
+  ]);
+
+  backend.failing.add("PUT upstreams/order");
+  press("Move up upstream 2, tls://192.0.2.1");
+  // At once, before the server has answered, and back when it says no.
+  expect(upstreamsNow()[0]).toHaveTextContent("tls://192.0.2.1");
+  expect(await screen.findByRole("alert")).toHaveTextContent("order failed");
+  expect(upstreamsNow()[1]).toHaveTextContent("tls://192.0.2.1");
+});
+
+test("removes an upstream after asking, but never the only one", async () => {
+  const backend = stubBackend([]);
+  backend.upstreams = [upstream(1), upstream(2)];
+  renderTab("dns");
+  await upstreamRows();
+  press("Remove upstream 1, tls://192.0.2.1");
+  expect(screen.getByText("Remove this upstream?")).toBeInTheDocument();
+  expect(backend.sent("DELETE upstreams/1")).toEqual([]);
+  press("Yes");
+  await waitFor(() => expect(upstreamsNow()).toHaveLength(1));
+  expect(backend.sent("DELETE upstreams/1")).toHaveLength(1);
+  const [last] = upstreamsNow();
+  expect(last).toHaveTextContent("tls://192.0.2.2");
+  expect(
+    within(last!).queryByRole("button", { name: /^Remove/ }),
+  ).not.toBeInTheDocument();
 });
 
 test("changes the password", async () => {

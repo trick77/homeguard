@@ -525,6 +525,17 @@ export interface Statistics {
   };
 }
 
+export interface DnsUpstream {
+  id: number;
+  /** Shortened: two can show the same one. */
+  address: string;
+  encrypted: boolean;
+  /** Whether it validates; unknown until a probe says so. */
+  dnssec: "validates" | "does_not" | "unknown";
+  /** Of dnssec; null before the first probe. */
+  checkedAt: string | null;
+}
+
 export interface Rewrite {
   id: number;
   /** A name, or *.name for all below it. */
@@ -915,6 +926,24 @@ export const removeCacheMatches = (search: string) =>
 
 export const getStatistics = (range: StatisticsRange, signal?: AbortSignal) =>
   request<Statistics>(`statistics${query({ range })}`, { signal });
+
+/** In the order they are asked. */
+export const getUpstreams = (signal?: AbortSignal) =>
+  request<{ upstreams: DnsUpstream[] }>("upstreams", { signal }).then(
+    (body) => body.upstreams,
+  );
+
+/** Asks it first: ApiError 400 when it does not answer, 409 when it exists. */
+export const addUpstream = (address: string) =>
+  request<DnsUpstream>("upstreams", { method: "POST", body: { address } });
+
+/** Takes the ids of all of them. */
+export const orderUpstreams = (ids: number[]) =>
+  request<void>("upstreams/order", { method: "PUT", body: { ids } });
+
+/** ApiError 400 for the last one. */
+export const deleteUpstream = (id: number) =>
+  request<void>(`upstreams/${id}`, { method: "DELETE" });
 
 export const getChannels = (signal?: AbortSignal) =>
   request<{ channels: Channel[] }>("channels", { signal }).then(
