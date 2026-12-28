@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -73,6 +74,33 @@ func TestParse(t *testing.T) {
 	}
 	if s.Rules() != 10 || s.Skipped() != 5 {
 		t.Errorf("rules, skipped = %d, %d, want 10, 5", s.Rules(), s.Skipped())
+	}
+}
+
+func TestParse_published(t *testing.T) {
+	utc := func(month time.Month, day, hour, minute, sec int) time.Time {
+		return time.Date(2026, month, day, hour, minute, sec, 0, time.UTC)
+	}
+	for text, want := range map[string]time.Time{
+		"! Title: x\n! Last modified: 27 Dec 2026 23:05 UTC\n||a.example^":     utc(12, 27, 23, 5, 0),
+		"! Last modified: 2026-12-28T05:06:54+0000":                            utc(12, 28, 5, 6, 54),
+		"# last updated:     Fri, 18 Dec 2026 18:55:06 GMT":                    utc(12, 18, 18, 55, 6),
+		"# Generated: 2026-12-28T05:03:29Z":                                    utc(12, 28, 5, 3, 29),
+		"# Updated: 2026-12-28T00:09:53Z\n# Expires: 12 hours":                 utc(12, 28, 0, 9, 53),
+		"# Date: 26 December 2026 21:00:37 (UTC)":                              utc(12, 26, 21, 0, 37),
+		"# Updated: 12/21/2026  16:10 (4:10 PM CST)":                           utc(12, 21, 22, 10, 0),
+		"# Updated: 7/4/2026  16:10 (4:10 PM CDT)":                             utc(7, 4, 21, 10, 0),
+		"# Date: 1 May 2026 10:00:00 (UTC)\n# Date: 2 May 2026 10:00:00 (UTC)": utc(5, 1, 10, 0, 0),
+		// Not sure, so none.
+		"# start date: Fri, 06 Jun 2003 00:00:00":              {},
+		"# Last modified: 27 Dec 2026 23:05 CEST":              {},
+		"# Updated: 03/04/2026":                                {},
+		"# Updated: daily":                                     {},
+		"a.example\n# Date: 26 December 2026 21:00:37 (UTC)\n": {},
+	} {
+		if got := parse(t, text).Published(); !got.Equal(want) {
+			t.Errorf("%q published %v, want %v", text, got, want)
+		}
 	}
 }
 
@@ -268,11 +296,15 @@ func TestUpdate_failureKeepsTheLastGoodRules(t *testing.T) {
 }
 
 func TestSetLists_startsWithTheStoredCopy(t *testing.T) {
-	s := newServer(t, "||ads.example^")
+	s := newServer(t, "! Last modified: 27 Dec 2026 23:05 UTC\n||ads.example^")
 	o := options(t)
-	updateAll(t, newFilter(o, s.URL))
+	before := newFilter(o, s.URL)
+	updateAll(t, before)
 	s.Close()
 	f := newFilter(o, s.URL)
+	if at := f.Lists()[0].PublishedAt; at.IsZero() || !at.Equal(before.Lists()[0].PublishedAt) {
+		t.Errorf("published %v, before the restart %v", at, before.Lists()[0].PublishedAt)
+	}
 	if !f.Match("ads.example").Blocked || f.Lists()[0].UpdatedAt.IsZero() {
 		t.Errorf("stored list not in use: %+v", f.Lists())
 	}
@@ -306,6 +338,55 @@ func TestRun_retriesSoonerAfterAFailure(t *testing.T) {
 		}
 		if healthy != 2 {
 			t.Errorf("the healthy list was downloaded %d times, want 2", healthy)
+		}
+	})
+}
+
+func TestRun_afterARestartCountsFromTheStoredCopy(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		o := options(t)
+		got := make(map[string]time.Duration) // the first download of each
+		o.Client = &http.Client{Transport: roundTrip(func(r *http.Request) (*http.Response, error) {
+			if _, ok := got[r.URL.Path]; !ok {
+				got[r.URL.Path] = time.Since(start)
+			}
+			rec := httptest.NewRecorder()
+			_, _ = rec.WriteString("||new.example^")
+			return rec.Result(), nil
+		})}
+		var urls []string
+		for _, c := range []struct {
+			path, body string
+			age        time.Duration
+		}{
+			{"/fresh", "||old.example^", 20 * time.Minute},
+			{"/overdue", "||old.example^", 3 * time.Hour},
+			{"/future", "||old.example^", -48 * time.Hour},
+			{"/empty", "", 20 * time.Minute},
+			{"/none", "", 0},
+		} {
+			u := "http://lists.example" + c.path
+			urls = append(urls, u)
+			if c.path == "/none" {
+				continue
+			}
+			file := New(o).path(u)
+			if err := os.WriteFile(file, []byte(c.body), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chtimes(file, start, start.Add(-c.age)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		go newFilter(o, urls...).Run(t.Context())
+		time.Sleep(o.Refresh)
+		synctest.Wait()
+		want := map[string]time.Duration{
+			"/fresh": o.Refresh - 20*time.Minute, "/overdue": 0, "/future": 0, "/empty": 0, "/none": 0,
+		}
+		if !maps.Equal(got, want) {
+			t.Errorf("first downloads after %v, want %v", got, want)
 		}
 	})
 }

@@ -22,6 +22,7 @@ const list = (id: number, more: Partial<BlockList> = {}): BlockList => ({
   recommended: false,
   rules: 1000,
   updatedAt: new Date().toISOString(),
+  publishedAt: null,
   error: "",
   ...more,
 });
@@ -230,6 +231,7 @@ test("lists stand in the section of their class, enabled ones count", async () =
       enabled: true,
       recommended: true,
       rules: 1_800_000,
+      publishedAt: new Date(Date.now() - 9.5 * 3_600_000).toISOString(),
     }),
     list(2, { name: "Phishing", updatedAt: null }),
     list(3, { name: "Banners", class: "ads", enabled: true, rules: 40_000 }),
@@ -237,14 +239,18 @@ test("lists stand in the section of their class, enabled ones count", async () =
   ]);
   render(<Lists />);
   expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("Lists");
-  expect(await title(/^2 lists on, 1\.84\sM rules\.$/)).toBeInTheDocument();
+  expect(
+    await screen.findByText(/^2 lists on, 1\.84M rules\.$/),
+  ).toBeInTheDocument();
 
   const [botnets, phishing] = section("Threats");
   expect(botnets).toHaveTextContent("Control servers.");
   expect(botnets).toHaveTextContent("feeds.example");
   expect(botnets).toHaveTextContent("recommended");
   expect(botnets).toHaveTextContent("1,800,000 rules");
-  expect(botnets).toHaveTextContent("Updated");
+  expect(botnets).toHaveTextContent("Source updated 9 hours ago");
+  expect(botnets).toHaveTextContent("Downloaded just now");
+  expect(phishing).not.toHaveTextContent("Source updated");
   expect(phishing).toHaveTextContent("Not loaded yet");
   expect(phishing).not.toHaveTextContent("recommended");
   expect(section("Ads & tracking")).toHaveLength(2);
@@ -265,7 +271,7 @@ test("with no list on, one button enables the recommended ones", async () => {
   render(<Lists />);
   expect(await title("No list is on.")).toBeInTheDocument();
   press("Enable recommended lists");
-  expect(await title(/^2 lists on/)).toBeInTheDocument();
+  expect(await screen.findByText(/^2 lists on/)).toBeInTheDocument();
   expect(backend.sent("PUT lists/1")).toEqual([{ enabled: true }]);
   expect(backend.sent("PUT lists/2")).toEqual([]);
   expect(backend.sent("PUT lists/3")).toEqual([{ enabled: true }]);
@@ -280,7 +286,7 @@ test("says so when only some recommended lists went on", async () => {
   render(<Lists />);
   await title("No list is on.");
   press("Enable recommended lists");
-  expect(await title(/^1 list on/)).toBeInTheDocument();
+  expect(await screen.findByText(/^1 list on/)).toBeInTheDocument();
   expect(screen.getByRole("alert")).toHaveTextContent("PUT lists/2 failed");
 });
 
@@ -295,7 +301,7 @@ test("a switch moves at once and stays", async () => {
   // The server has not answered: the lists it sent still say off.
   expect(screen.getByText("No list is on.")).toBeInTheDocument();
   open();
-  expect(await title(/^1 list on/)).toBeInTheDocument();
+  expect(await screen.findByText(/^1 list on/)).toBeInTheDocument();
   expect(toggle).toBeChecked();
   expect(toggle).toBeEnabled();
 });
@@ -324,7 +330,7 @@ test("a failed download names the copy that stays", async () => {
     list(3, { error: "refused", updatedAt: "2020-03-04T12:00:00Z" }),
   ]);
   render(<Lists />);
-  await title(/^2 lists on/);
+  await screen.findByText(/^2 lists on/);
   const [kept, never, off] = section("Threats");
   expect(off).toHaveTextContent("Last download failed: refused");
   expect(off).not.toHaveTextContent("stays active");

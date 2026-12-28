@@ -79,6 +79,7 @@ type List struct {
 	Recommended bool
 	Rules       int
 	UpdatedAt   time.Time // zero: never loaded; of the last change for a pasted one
+	PublishedAt time.Time // by its maintainer; zero: not in use, pasted, or the list does not say
 	Error       string    // of the last download
 }
 
@@ -313,7 +314,7 @@ func (m *Manager) Lists(ctx context.Context) ([]List, error) {
 			l.UpdatedAt = time.UnixMilli(*r.updated)
 		}
 		if s, ok := live[r.id]; ok && r.enabled {
-			l.Rules, l.Error = s.Rules, s.Error
+			l.Rules, l.PublishedAt, l.Error = s.Rules, s.PublishedAt, s.Error
 			if !r.pasted { // the filter does not know when it was pasted
 				l.UpdatedAt = s.UpdatedAt
 			}
