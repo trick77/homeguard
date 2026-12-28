@@ -1020,17 +1020,17 @@ func TestRename(t *testing.T) {
 	during = func() { rename(" Living room ") }
 	round(t0, 1)
 	want("Living room")
-	round(t0.Add(nameAge+time.Second), 1)
+	round(t0.Add(nameAge+time.Second), 2)
 	want("Living room")
 
 	during = func() {}
 	rename("")
 	want("")
-	round(t0, 2)
+	round(t0, 3)
 	want("tv.example")
 	rename("") // nothing to give back, but looked up again
 	want("tv.example")
-	round(t0, 3)
+	round(t0, 4)
 
 	for _, name := range []string{strings.Repeat("ü", maxNameRunes+1), "a\nb"} {
 		if err := f.Rename(t.Context(), id, name); !errors.Is(err, ErrInvalid) {
@@ -1061,6 +1061,193 @@ func TestNameDue_removedDuringTheLookup(t *testing.T) {
 	if !query[bool](f, `SELECT name = '' AND name_checked_at IS NULL FROM device`) {
 		t.Error("the new device was named by the old one's lookup")
 	}
+}
+
+func (f *fixture) nameRound(now time.Time) {
+	f.t.Helper()
+	if err := f.nameDue(f.t.Context(), now); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
+// claims are the keys of a device, in their order.
+func (f *fixture) claims(device int64) string {
+	f.t.Helper()
+	return query[string](f, `SELECT coalesce(group_concat(claim, ' ' ORDER BY claim), '') FROM device_claim
+		WHERE device_id = ?`, device)
+}
+
+func TestNameDue_ownersNameStays(t *testing.T) {
+	f := newFixture(t)
+	id := f.resolve(ip1, t0)
+	if err := f.Rename(t.Context(), id, "Living room"); err != nil {
+		t.Fatal(err)
+	}
+	asked := 0
+	f.opt.PTR = func(context.Context, netip.Addr) (string, bool, error) {
+		asked++
+		return "tv-1.lan.", true, nil
+	}
+	f.opt.Announced = func(context.Context, netip.Addr) (string, bool, error) { return "Dr. Max", true, nil }
+	for _, step := range []struct {
+		at        time.Duration
+		wantAsked int
+		wantSeen  time.Duration
+	}{{0, 1, 0}, {nameAge, 1, 0}, {nameAge + time.Second, 2, nameAge + time.Second}} {
+		f.nameRound(t0.Add(step.at))
+		if asked != step.wantAsked {
+			t.Errorf("after %s: asked %d times, want %d", step.at, asked, step.wantAsked)
+		}
+		if got := f.claims(id); got != "drmax tv1" {
+			t.Errorf("keys = %q", got)
+		}
+		if got := query[int64](f, `SELECT min(seen_at) FROM device_claim`); got != t0.Add(step.wantSeen).UnixMilli() {
+			t.Errorf("after %s: seen_at = %d", step.at, got)
+		}
+	}
+	if got := query[string](f, `SELECT name || name_owner FROM device`); got != "Living room1" {
+		t.Errorf("name = %q", got)
+	}
+}
+
+func TestNameDue_sources(t *testing.T) {
+	type answer struct {
+		name string
+		err  error
+	}
+	timeout := errors.New("timeout")
+	for _, tc := range []struct {
+		name           string
+		ptr, announced *answer // nil: no such source
+		wantName       string
+		wantClaims     string
+		wantChecked    bool
+	}{
+		{"both", &answer{name: "maxs-iphone.lan."}, &answer{name: "Maxs iPhone"}, "maxs-iphone.lan", "maxsiphone", true},
+		{"two names", &answer{name: "tv.lan"}, &answer{name: "Den"}, "tv.lan", "den tv", true},
+		{"announced alone", &answer{}, &answer{name: " Maxs\n iPhone "}, "Maxs iPhone", "maxsiphone", true},
+		{"announced is cut", nil, &answer{name: strings.Repeat("ü", maxNameRunes+1)},
+			strings.Repeat("ü", maxNameRunes), strings.Repeat("ü", maxNameRunes), true},
+		{"asleep, but the router knows it", &answer{name: "tv.lan"}, &answer{err: timeout}, "tv.lan", "tv", true},
+		{"asleep and unknown", &answer{}, &answer{err: timeout}, "", "", false},
+		{"asleep, no reverse lookup", nil, &answer{err: timeout}, "", "", false},
+		{"announced, the router is down", &answer{err: timeout}, &answer{name: "Den"}, "Den", "den", true},
+		{"no name anywhere", &answer{}, &answer{}, "", "", true},
+		{"a name without a key", &answer{}, &answer{name: "***"}, "***", "", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t)
+			f.macs[ip1], f.macs[ip2] = macA, macA
+			f.resolve(ip1, t0)
+			id := f.resolve(ip2, t0.Add(time.Second))
+			source := func(a *answer) func(context.Context, netip.Addr) (string, bool, error) {
+				if a == nil {
+					return nil
+				}
+				return func(context.Context, netip.Addr) (string, bool, error) { return a.name, a.name != "", a.err }
+			}
+			f.opt.PTR = source(tc.ptr)
+			var asked []netip.Addr
+			announced := source(tc.announced)
+			f.opt.Announced = func(ctx context.Context, ip netip.Addr) (string, bool, error) {
+				asked = append(asked, ip)
+				return announced(ctx, ip)
+			}
+			f.nameRound(t0.Add(time.Second))
+			if !slices.Equal(asked, []netip.Addr{ip2}) {
+				t.Errorf("the device was asked at %v, want the most recent address alone", asked)
+			}
+			if got := query[string](f, `SELECT name FROM device`); got != tc.wantName {
+				t.Errorf("name = %q, want %q", got, tc.wantName)
+			}
+			if got := f.claims(id); got != tc.wantClaims {
+				t.Errorf("keys = %q, want %q", got, tc.wantClaims)
+			}
+			if got := query[bool](f, `SELECT name_checked_at IS NOT NULL FROM device`); got != tc.wantChecked {
+				t.Errorf("checked = %v, want %v", got, tc.wantChecked)
+			}
+		})
+	}
+}
+
+func TestNameDue_roundIsBounded(t *testing.T) {
+	const more = 5
+	addr := func(n int) netip.Addr { return netip.AddrFrom4([4]byte{192, 0, 2, byte(n)}) }
+	f := newFixture(t)
+	for i := range nameRoundMax + more {
+		f.resolve(addr(i+1), t0)
+	}
+	asked := map[netip.Addr]int{}
+	f.opt.Announced = func(_ context.Context, ip netip.Addr) (string, bool, error) {
+		asked[ip]++
+		return "", false, errors.New("timeout")
+	}
+	f.nameRound(t0)
+	if len(asked) != nameRoundMax {
+		t.Fatalf("asked %d devices, want %d", len(asked), nameRoundMax)
+	}
+	// Nobody answered, so all are still due: those that did not get their turn come first.
+	f.nameRound(t0.Add(time.Second))
+	if len(asked) != nameRoundMax+more {
+		t.Errorf("asked %d devices after two rounds, want %d", len(asked), nameRoundMax+more)
+	}
+
+	// A device never checked comes before the ones checked long ago, and those in the order of their last check.
+	f.exec(`UPDATE device SET name_checked_at = 1000 + id`)
+	fresh := addr(100)
+	later := t0.Add(time.Minute)
+	f.resolve(fresh, later)
+	clear(f.naming.asked)
+	clear(asked)
+	f.nameRound(later)
+	if asked[fresh] != 1 || asked[addr(1)] != 1 || asked[addr(nameRoundMax-1)] != 1 || len(asked) != nameRoundMax {
+		t.Errorf("asked %v, want the new device and the longest unchecked", asked)
+	}
+}
+
+func TestNameDue_goesOnAfterAnError(t *testing.T) {
+	f := newFixture(t)
+	first := f.resolve(ip1, t0)
+	second := f.resolve(ip2, t0)
+	f.exec(`CREATE TRIGGER broken BEFORE INSERT ON device_claim WHEN NEW.device_id = ` + strconv.FormatInt(first, 10) +
+		` BEGIN SELECT raise(ABORT, 'broken'); END`)
+	f.opt.PTR = func(_ context.Context, ip netip.Addr) (string, bool, error) { return "h" + ip.String(), true, nil }
+	if err := f.nameDue(t.Context(), t0); err == nil {
+		t.Error("no error")
+	}
+	if got := f.claims(first); got != "" {
+		t.Errorf("keys of the first = %q", got)
+	}
+	if got := f.claims(second); got == "" {
+		t.Error("the second was not named")
+	}
+}
+
+func TestNameDue_newDeviceWakesRun(t *testing.T) {
+	f := newFixture(t)
+	asked := make(chan netip.Addr, 8)
+	f.opt.Announced = func(_ context.Context, ip netip.Addr) (string, bool, error) {
+		asked <- ip
+		return "", false, nil
+	}
+	f.resolve(ip1, time.Now()) // Run goes by the real clock
+	f.resolve(ip2, time.Now()) // nobody has taken the first wake yet: must not block
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan struct{})
+	go func() { defer close(done); f.Run(ctx) }()
+	waittest.Recv(t, "first device asked", asked)
+	waittest.Recv(t, "second device asked", asked)
+	waittest.For(t, "Run back at its wait", func() bool {
+		return len(f.naming.wake) == 0 && query[int](f, `SELECT count(*) FROM device WHERE name_checked_at IS NULL`) == 0
+	})
+	ip3 := netip.MustParseAddr("192.0.2.3")
+	f.resolve(ip3, time.Now())
+	if ip := waittest.Recv(t, "new device asked", asked); ip != ip3 {
+		t.Errorf("asked %s, want %s", ip, ip3)
+	}
+	cancel()
+	waittest.Done(t, "Run returned", done)
 }
 
 func TestNameDueCancelled(t *testing.T) {

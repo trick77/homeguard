@@ -39,6 +39,8 @@ type Options struct {
 	// PTR is the reverse lookup, nil for no names. ok false is an answer: the address has no name. After an err it is
 	// asked again soon.
 	PTR func(ctx context.Context, ip netip.Addr) (name string, ok bool, err error)
+	// Announced asks the device itself for its name, nil: never asked. ok and err mean the same as for PTR.
+	Announced func(ctx context.Context, ip netip.Addr) (name string, ok bool, err error)
 	// Merged is told that device from became part of device to and is gone, once that is committed; nil: nobody is.
 	// It must not call back into Devices: Resolve still holds the lock, so that from is not given to a new device
 	// before Merged returns.
@@ -57,11 +59,13 @@ type Devices struct {
 	cache map[netip.Addr]entry
 
 	policies *policies // changed with mu held, like the cache; read without it
+
+	naming naming
 }
 
 // New returns Devices on the database; Load fills in their policies.
 func New(o Options) *Devices {
-	return &Devices{opt: o, cache: make(map[netip.Addr]entry), policies: newPolicies()}
+	return &Devices{opt: o, cache: make(map[netip.Addr]entry), policies: newPolicies(), naming: newNaming()}
 }
 
 // Resolve returns the device of ip at time at, creating it on first sight, and stamps when device and address were
@@ -117,6 +121,9 @@ func (d *Devices) Resolve(ctx context.Context, ip netip.Addr, at time.Time) (int
 	if stale != 0 && stale != e.id && d.opt.Merged != nil {
 		d.opt.Merged(stale, e.id)
 	}
+	if stale == e.id {
+		d.naming.wakeUp() // it has just asked, so it is awake and can tell its name
+	}
 	return e.id, nil
 }
 
@@ -136,6 +143,13 @@ func (d *Devices) Merge(ctx context.Context, from, to int64, joined string) erro
 	if err != nil {
 		return fmt.Errorf("merge devices: %w", err)
 	}
+	d.afterMerge(from, to, k)
+	return nil
+}
+
+// afterMerge brings the memory in line with a committed merge, after which to is known by k, and tells of it. Called
+// with mu held since before the merge.
+func (d *Devices) afterMerge(from, to int64, k known) {
 	// Before from is forgotten: a query in between must not find its MACs in the default policy.
 	d.policies.set(to, k.policy, k.macs, k.ips...)
 	d.forget(from)
@@ -143,7 +157,6 @@ func (d *Devices) Merge(ctx context.Context, from, to int64, joined string) erro
 	if d.opt.Merged != nil {
 		d.opt.Merged(from, to)
 	}
-	return nil
 }
 
 // mergeStored merges in the database and returns what to is known by then.

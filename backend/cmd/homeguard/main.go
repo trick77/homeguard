@@ -35,6 +35,7 @@ import (
 	"github.com/trick77/homeguard/internal/incident"
 	"github.com/trick77/homeguard/internal/lists"
 	"github.com/trick77/homeguard/internal/llm"
+	"github.com/trick77/homeguard/internal/mdnsname"
 	"github.com/trick77/homeguard/internal/neigh"
 	"github.com/trick77/homeguard/internal/oui"
 	"github.com/trick77/homeguard/internal/querylog"
@@ -166,7 +167,7 @@ func wire(ctx context.Context, cfg config.Config, st *store.Store, log *slog.Log
 	client.Transport = t
 
 	devices = device.New(device.Options{
-		DB: st.DB, MAC: neigh.New().Lookup, PTR: proxy.LookupPTR, Log: log,
+		DB: st.DB, MAC: neigh.New().Lookup, PTR: proxy.LookupPTR, Announced: mdnsname.Lookup, Log: log,
 		Merged:  func(from, to int64) { engine.Forget(from, to) },
 		Removed: func(id int64) { engine.Forget(id) },
 	})
