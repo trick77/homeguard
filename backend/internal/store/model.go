@@ -27,6 +27,38 @@ const (
 	NoteRewritten = "rewritten"
 )
 
+// Kinds of stat_hour, the hourly counters, and what the key of each holds.
+const (
+	StatQtype           = "qtype"            // the type's number
+	StatRcode           = "rcode"            // the code's number
+	StatTimeCache       = "time_cache"       // the time class; answers from the cache
+	StatTimeUpstream    = "time_upstream"    // the time class; answers an upstream was asked for
+	StatBlockedAds      = "blocked_ads"      // the list's id, 0 for the owner's own rules
+	StatBlockedThreats  = "blocked_threats"  // the same
+	StatName            = "name"             // the name asked for
+	StatUpstreamQueries = "upstream_queries" // the upstream as it is shown
+	StatUpstreamFailed  = "upstream_failed"  // the same
+	StatUpstreamTime    = "upstream_time"    // the upstream as it is shown, a tab, the time class
+	StatLimited         = "limited"          // the client's address, "" for the rest
+)
+
+// TimeClasses are the upper bounds in ms of the classes response times are counted in. Stored rows hold them: a changed
+// bound no longer matches the old ones.
+var TimeClasses = [...]int64{1, 2, 5, 10, 20, 50, 100, 200, 500, 1000, 2000, 5000}
+
+// TimeOver is the class above the last of TimeClasses.
+const TimeOver = 5001
+
+// TimeClass returns the class of a duration of ms milliseconds: the lowest bound it does not exceed, else TimeOver.
+func TimeClass(ms int64) int64 {
+	for _, bound := range TimeClasses {
+		if ms <= bound {
+			return bound
+		}
+	}
+	return TimeOver
+}
+
 // States of an incident.
 const (
 	IncidentOpen     = "open"

@@ -394,6 +394,9 @@ func TestEnumerations(t *testing.T) {
 		{`INSERT INTO rule (domain, action) VALUES (?1, ?1)`, []string{ActionAllow, ActionBlock}},
 		{`INSERT INTO query_hour (hour, result, cached, count) VALUES (1, ?, 0, 1)`,
 			[]string{ResultAllowed, ResultAdBlocked, ResultThreatBlocked}},
+		{`INSERT INTO stat_hour (hour, kind, key, count) VALUES (1, ?, '', 1)`,
+			[]string{StatQtype, StatRcode, StatTimeCache, StatTimeUpstream, StatBlockedAds, StatBlockedThreats, StatName,
+				StatUpstreamQueries, StatUpstreamFailed, StatUpstreamTime, StatLimited}},
 		{`INSERT INTO query (ts, client_ip, name, qtype, result, cached, rcode, duration_ms, note)
 			VALUES (1, '192.0.2.1', 'a.example', 1, 'allowed', 0, 0, 1, ?)`, []string{"", NotePaused, NoteRewritten}},
 		{`INSERT INTO incident (device_id, indicator, kind, class, state, count, first_seen, last_seen)
@@ -433,6 +436,16 @@ func TestEnumerations(t *testing.T) {
 	}
 	st.refused(t, sqlite3.CONSTRAINT_CHECK, addDelivery, nil, "other", DeliveryPending)
 	st.refused(t, sqlite3.CONSTRAINT_CHECK, addDelivery, nil, DeliveryIncident, "other")
+}
+
+func TestTimeClass(t *testing.T) {
+	for _, tc := range []struct{ ms, want int64 }{
+		{-1, 1}, {0, 1}, {1, 1}, {2, 2}, {3, 5}, {5, 5}, {6, 10}, {5000, 5000}, {5001, TimeOver}, {1 << 40, TimeOver},
+	} {
+		if got := TimeClass(tc.ms); got != tc.want {
+			t.Errorf("TimeClass(%d) = %d, want %d", tc.ms, got, tc.want)
+		}
+	}
 }
 
 // A deleted device takes its addresses, incidents, their deliveries and all it learned along; its queries stay, without
