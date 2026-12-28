@@ -15,6 +15,8 @@ const device = (change: Partial<Device>): Device => ({
   name: "garden-camera",
   nameOwner: false,
   mac: "02:00:00:00:00:52",
+  macs: [],
+  sameAs: null,
   addresses: ["192.168.1.52"],
   firstSeen: new Date(2026, 11, 1, 9, 30).toISOString(),
   lastSeen: new Date(Date.now() - 4 * 60_000 - 10_000).toISOString(),
@@ -47,7 +49,7 @@ function stubBackend(devices: Device[], policies = [policy(1, "Default")]) {
     devices,
     muteFails: false,
     policyFails: false,
-    /** Why a rename or a removal is refused. */
+    /** Why a rename, a removal, a merge or a declined suggestion is refused. */
     refusal: "",
     /** The next answer to a change of the profile waits for it. */
     gate: undefined as Promise<void> | undefined,
@@ -80,6 +82,23 @@ function stubBackend(devices: Device[], policies = [policy(1, "Default")]) {
               : device,
           );
         }
+        return new Response(null, { status: 204 });
+      }
+      const same =
+        /^(?:POST devices\/(\d+)\/merge|DELETE devices\/(\d+)\/same-as)$/.exec(
+          call,
+        );
+      if (same) {
+        if (backend.refusal)
+          return Response.json({ error: backend.refusal }, { status: 404 });
+        const [, merged, declined] = same;
+        backend.devices = merged
+          ? backend.devices.filter(({ id }) => id !== Number(merged))
+          : backend.devices.map((device) =>
+              device.id === Number(declined)
+                ? { ...device, sameAs: null }
+                : device,
+            );
         return new Response(null, { status: 204 });
       }
       const of = /^PUT devices\/(\d+)\/policy$/.exec(call)?.[1];
@@ -138,7 +157,7 @@ test("lists what is known about each device", async () => {
   );
   const unnamed = within(screen.getByRole("row", { name: /^10\.0\.0\.1/ }));
   expect(unnamed.getAllByRole("cell")[0]).toHaveTextContent(
-    /^10\.0\.0\.1RenameRemove$/,
+    /^10\.0\.0\.1RenameRemoveSame device as…$/,
   );
   expect(unnamed.getAllByRole("cell")[0]).toHaveClass("text-muted");
   expect(unnamed.getByText("not visible")).toBeInTheDocument();
@@ -425,6 +444,222 @@ test("removes a device after asking, and says that its incidents and signals wen
   expect(incidents).toHaveBeenCalledOnce();
   expect(signals).toHaveBeenCalledOnce();
   expect(backend.calls).toEqual(["DELETE devices/1", "DELETE devices/1"]);
+});
+
+const daysAgo = (days: number) =>
+  new Date(Date.now() - days * 86_400_000 - 60_000).toISOString();
+
+const suggestion = (name = "old phone") =>
+  device({
+    id: 2,
+    name: "phone",
+    addresses: ["192.168.1.60"],
+    sameAs: { id: 3, name, lastSeen: daysAgo(3) },
+  });
+
+test("a device that looks like another one is merged into it", async () => {
+  const backend = stubBackend([suggestion(), device({})]);
+  const incidents = vi.fn();
+  const signals = vi.fn();
+  function Counts() {
+    useIncidentsChanged(incidents);
+    useSignalsChanged(signals);
+    return null;
+  }
+  render(
+    <>
+      <Counts />
+      <Devices />
+    </>,
+  );
+  const text = "Looks like old phone, last seen 3 days ago. Same device?";
+  expect(await screen.findByText(text)).toBeVisible();
+
+  backend.refusal = "no such device";
+  press("Merge phone into old phone");
+  expect(await screen.findByRole("alert")).toHaveTextContent("no such device");
+  expect(screen.getByText(text)).toBeVisible();
+  expect(incidents).not.toHaveBeenCalled();
+
+  backend.refusal = "";
+  press("Merge phone into old phone");
+  expect(
+    await screen.findByText("1 device asked in the last 7 days."),
+  ).toBeInTheDocument();
+  expect(screen.queryByText(text)).not.toBeInTheDocument();
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  expect(incidents).toHaveBeenCalledOnce();
+  expect(signals).toHaveBeenCalledOnce();
+  expect(backend.calls).toEqual([
+    'POST devices/2/merge {"into":3}',
+    'POST devices/2/merge {"into":3}',
+  ]);
+});
+
+test("a suggested device is declined", async () => {
+  const backend = stubBackend([suggestion()]);
+  render(<Devices />);
+  await screen.findByText(/^Looks like/);
+  press("Different device: phone is not old phone");
+  await waitFor(() =>
+    expect(screen.queryByText(/^Looks like/)).not.toBeInTheDocument(),
+  );
+  expect(screen.getByRole("button", { name: "Rename phone" })).toHaveFocus();
+  expect(backend.calls).toEqual(["DELETE devices/2/same-as"]);
+});
+
+test("a suggested device without a name goes by its address, if it is listed", async () => {
+  const backend = stubBackend([suggestion("")]);
+  const { unmount } = render(<Devices />);
+  expect(
+    await screen.findByText(/^Looks like Unnamed device,/),
+  ).toBeInTheDocument();
+  unmount();
+  backend.devices.push(device({ id: 3, name: "" }));
+  render(<Devices />);
+  expect(
+    await screen.findByText(/^Looks like 192\.168\.1\.52,/),
+  ).toBeInTheDocument();
+});
+
+test("merges two devices by hand, after asking", async () => {
+  const backend = stubBackend([
+    device({}),
+    device({ id: 2, name: "tablet", addresses: ["192.168.1.2"] }),
+    device({ id: 3, name: "tablet", addresses: ["192.168.1.3"] }),
+    device({ id: 4, name: "", addresses: ["192.168.1.4"] }),
+  ]);
+  render(<Devices />);
+  await screen.findByRole("table");
+  const open = "Same device as…: garden-camera";
+  const select = () =>
+    screen.getByLabelText("garden-camera is the same device as");
+  const choose = (value: string) =>
+    fireEvent.change(select(), { target: { value } });
+
+  press(open);
+  expect(select()).toHaveFocus();
+  expect(
+    within(select())
+      .getAllByRole("option")
+      .map((option) => option.textContent),
+  ).toEqual([
+    "Choose a device",
+    "tablet (192.168.1.2)",
+    "tablet (192.168.1.3)",
+    "192.168.1.4",
+  ]);
+  expect(screen.queryByText(/cannot be undone/)).not.toBeInTheDocument();
+  choose("3");
+  expect(screen.getByText(/cannot be undone/)).toHaveTextContent(
+    /^Merge garden-camera into tablet \(192\.168\.1\.3\)\? tablet \(192\.168\.1\.3\) keeps its name and profile\. This cannot be undone\.$/,
+  );
+  press("Cancel");
+  expect(screen.queryByText(/cannot be undone/)).not.toBeInTheDocument();
+  expect(screen.getByRole("button", { name: open })).toHaveFocus();
+  expect(backend.calls).toEqual([]);
+
+  press(open);
+  choose("4");
+  backend.refusal = "no such device";
+  press("Merge garden-camera into 192.168.1.4");
+  expect(await screen.findByRole("alert")).toHaveTextContent("no such device");
+  backend.refusal = "";
+  press("Merge garden-camera into 192.168.1.4");
+  expect(
+    await screen.findByText("3 devices asked in the last 7 days."),
+  ).toBeInTheDocument();
+  expect(screen.queryByText("garden-camera")).not.toBeInTheDocument();
+  expect(backend.calls).toEqual([
+    'POST devices/1/merge {"into":4}',
+    'POST devices/1/merge {"into":4}',
+  ]);
+});
+
+test("says so when the name given by the owner replaces one that was looked up", async () => {
+  stubBackend([
+    device({ nameOwner: true }),
+    device({ id: 2, name: "tablet" }),
+    device({ id: 3, name: "nas", nameOwner: true }),
+  ]);
+  render(<Devices />);
+  await screen.findByRole("table");
+  press("Same device as…: garden-camera");
+  const select = screen.getByRole("combobox");
+  fireEvent.change(select, { target: { value: "2" } });
+  expect(screen.getByText(/cannot be undone/)).toHaveTextContent(
+    "tablet keeps its profile and takes the name garden-camera.",
+  );
+  fireEvent.change(select, { target: { value: "3" } });
+  expect(screen.getByText(/cannot be undone/)).toHaveTextContent(
+    "nas keeps its name and profile.",
+  );
+});
+
+test("a single device has none to be merged with", async () => {
+  stubBackend([device({})]);
+  render(<Devices />);
+  await screen.findByRole("table");
+  expect(
+    screen.queryByRole("button", { name: /^Same device as/ }),
+  ).not.toBeInTheDocument();
+});
+
+test("unfolds the earlier MACs, and says which one was recognised by its name", async () => {
+  const never = "1970-01-01T00:00:00Z";
+  const year = new Date().getFullYear();
+  const seen = new Date(year, 1, 21, 12).toISOString();
+  const mac = (
+    end: string,
+    joined: Device["macs"][number]["joined"],
+    at = seen,
+  ) => ({
+    mac: `02:00:00:00:00:${end}`,
+    firstSeen: at,
+    lastSeen: at,
+    joined,
+  });
+  stubBackend([
+    device({ macs: [mac("52", "name"), mac("51", "seen")] }),
+    device({
+      id: 2,
+      name: "tablet",
+      macs: [mac("52", "seen"), mac("61", "name"), mac("62", "seen", never)],
+    }),
+    device({ id: 3, name: "plug", macs: [mac("52", "owner")] }),
+  ]);
+  render(<Devices />);
+  const cell = async (name: RegExp) =>
+    within(
+      within(await screen.findByRole("row", { name })).getAllByRole("cell")[2],
+    );
+  const camera = await cell(/^garden-camera/);
+  expect(camera.getByText("Recognised by its name on 21 Feb")).toBeVisible();
+  expect(camera.queryByText("02:00:00:00:00:51")).not.toBeInTheDocument();
+  const toggle = camera.getByRole("button", {
+    name: "+1 earlier: garden-camera",
+  });
+  expect(toggle).toHaveAttribute("aria-expanded", "false");
+  fireEvent.click(toggle);
+  expect(toggle).toHaveAttribute("aria-expanded", "true");
+  expect(camera.getByText("02:00:00:00:00:51")).toHaveClass("mono");
+  expect(camera.getByText("last seen 21 Feb")).toBeVisible();
+  fireEvent.click(toggle);
+  expect(camera.queryByText("02:00:00:00:00:51")).not.toBeInTheDocument();
+
+  const tablet = await cell(/^tablet/);
+  expect(tablet.queryByText(/^Recognised/)).not.toBeInTheDocument();
+  fireEvent.click(tablet.getByRole("button", { name: /^\+2 earlier/ }));
+  expect(
+    tablet.getAllByRole("listitem").map((item) => item.textContent),
+  ).toEqual([
+    "02:00:00:00:00:61last seen 21 Feb",
+    "02:00:00:00:00:62not seen yet",
+  ]);
+
+  const plug = await cell(/^plug/);
+  expect(plug.queryByText(/^Recognised/)).not.toBeInTheDocument();
+  expect(plug.queryByRole("button")).not.toBeInTheDocument();
 });
 
 test("no devices yet", async () => {
