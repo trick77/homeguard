@@ -79,6 +79,8 @@ export interface Overview {
   state: "calm" | "paused" | "degraded" | "notice" | "alarm";
   /** null: blocking is on. */
   pausedUntil: string | null;
+  /** Those with a running pause of their own; it does not show in state. */
+  pausedPolicies: { id: number; name: string; pausedUntil: string }[];
   checks: Check[];
   /** Why detection is limited, in the alarm state too. */
   reasons: string[];
@@ -353,6 +355,8 @@ export interface Device {
     learnedAt: string | null;
   };
   mutedUntil: string | null;
+  /** The id of its policy. */
+  policy: number;
 }
 
 export interface BlockList {
@@ -366,7 +370,10 @@ export interface BlockList {
   /** Its content was given, so it is never downloaded. */
   pasted: boolean;
   class: ListClass;
+  /** Of the class ads or allow: at least one policy uses it. */
   enabled: boolean;
+  /** The ids of those that use it; [] for a threat list, it counts for all. */
+  policies: number[];
   recommended: boolean;
   rules: number;
   /** The download. */
@@ -387,6 +394,14 @@ export interface Pause {
 }
 
 export type PauseMinutes = 5 | 30 | 60 | 1440;
+
+/** The pauses on offer, for everything and for one policy. */
+export const pauses: { minutes: PauseMinutes; label: string }[] = [
+  { minutes: 5, label: "5 minutes" },
+  { minutes: 30, label: "30 minutes" },
+  { minutes: 60, label: "1 hour" },
+  { minutes: 1440, label: "24 hours" },
+];
 
 export interface DnsSettings {
   /** Queries per second and client; 0: no limit. */
@@ -521,6 +536,23 @@ export interface Rewrite {
 export interface Rules {
   allow: string[];
   block: string[];
+}
+
+/**
+ * What is blocked for the devices in it, besides the threat lists. The owner
+ * reads "profile": in the code that is what was learned about a device.
+ */
+export interface Policy extends Rules {
+  id: number;
+  name: string;
+  /** Holds every device that was not given another one; never deleted. */
+  default: boolean;
+  /** The ids of its ads and allow lists. */
+  lists: number[];
+  /** null: no pause of its own. */
+  pausedUntil: string | null;
+  /** How many are in it. */
+  devices: number;
 }
 
 export interface Channel {
@@ -740,11 +772,54 @@ export const getDevices = (signal?: AbortSignal) =>
 export const muteDevice = (id: number, hours: number) =>
   request<void>(`devices/${id}/mute`, { method: "POST", body: { hours } });
 
+export const setDevicePolicy = (id: number, policy: number) =>
+  request<void>(`devices/${id}/policy`, { method: "PUT", body: { policy } });
+
+/** The default one first. */
+export const getPolicies = (signal?: AbortSignal) =>
+  request<{ policies: Policy[] }>("policies", { signal }).then(
+    (body) => body.policies,
+  );
+
+/** Starts as a copy of the default one. ApiError 409: the name is taken. */
+export const addPolicy = (name: string) =>
+  request<Policy>("policies", { method: "POST", body: { name } });
+
+/** ApiError 409: the name is taken. */
+export const renamePolicy = (id: number, name: string) =>
+  request<void>(`policies/${id}`, { method: "PUT", body: { name } });
+
+export const setPolicyRules = (id: number, { allow, block }: Rules) =>
+  request<void>(`policies/${id}`, { method: "PUT", body: { allow, block } });
+
+/** Its devices go to the default one, which itself stays (ApiError 409). */
+export const deletePolicy = (id: number) =>
+  request<void>(`policies/${id}`, { method: "DELETE" });
+
+/** Ads and allow lists only. */
+export const setPolicyList = (id: number, list: number, enabled: boolean) =>
+  request<void>(`policies/${id}/lists/${list}`, {
+    method: "PUT",
+    body: { enabled },
+  });
+
+export const pausePolicy = (id: number, minutes: PauseMinutes) =>
+  request<{ pausedUntil: string | null }>(`policies/${id}/pause`, {
+    method: "PUT",
+    body: { minutes },
+  });
+
+export const resumePolicy = (id: number) =>
+  request<{ pausedUntil: string | null }>(`policies/${id}/pause`, {
+    method: "DELETE",
+  });
+
 export const getLists = (signal?: AbortSignal) =>
   request<{ lists: BlockList[] }>("lists", { signal }).then(
     (body) => body.lists,
   );
 
+/** An ads or allow list: in the default policy only. */
 export const setListEnabled = (id: number, enabled: boolean) =>
   request<void>(`lists/${id}`, { method: "PUT", body: { enabled } });
 
@@ -860,5 +935,9 @@ export const deleteChannel = (id: number) =>
 export const testChannel = (id: number) =>
   request<ChannelTest>(`channels/${id}/test`, { method: "POST" });
 
-export const lookUpDomain = (domain: string, signal?: AbortSignal) =>
-  request<DomainLookup>(`lookup${query({ domain })}`, { signal });
+/** For the devices of a policy; without one, of the default one. */
+export const lookUpDomain = (
+  domain: string,
+  policy?: number,
+  signal?: AbortSignal,
+) => request<DomainLookup>(`lookup${query({ domain, policy })}`, { signal });

@@ -16,16 +16,19 @@ import {
   errorMessage,
   getListContent,
   getLists,
+  getPolicies,
   getRewrites,
   getRules,
   type ListClass,
   lookUpDomain,
+  type Policy,
   putRules,
   renameList,
   type Rewrite,
   type Rules,
   setListContent,
   setListEnabled,
+  setPolicyList,
 } from "./api";
 import {
   formatCompact,
@@ -34,6 +37,7 @@ import {
   formatRelative,
 } from "./format";
 import {
+  type Action,
   Button,
   Empty,
   ErrorBox,
@@ -76,11 +80,12 @@ const count = (n: number, noun: string, format = formatInteger) =>
 
 export function Lists() {
   const { data, error, reload } = usePoll(
-    (signal) => stamped(getLists(signal)),
+    // Together: without the profiles a list's switch would be the wrong one.
+    (signal) => stamped(Promise.all([getLists(signal), getPolicies(signal)])),
     pollEvery,
   );
   const enabling = useAction();
-  const lists = data?.value;
+  const [lists, policies = []] = data?.value ?? [];
   const on = lists?.filter((list) => list.enabled) ?? [];
   // A list of exceptions alone blocks nothing.
   const blocking = on.some((list) => list.class !== "allow");
@@ -108,6 +113,7 @@ export function Lists() {
               <ListRow
                 key={list.id}
                 list={list}
+                policies={policies}
                 at={data!.at}
                 reload={reload}
               />
@@ -177,7 +183,7 @@ export function Lists() {
         <AddList onDone={reload} />
       </Section>
       <Section title="Own domains" lead="Each entry covers its subdomains too.">
-        <OwnDomains />
+        <OwnDomains profiles={policies.length > 1} />
       </Section>
       <Section
         title="Rewrites"
@@ -186,18 +192,46 @@ export function Lists() {
         <Rewrites />
       </Section>
       <Section title="Check a name" lead="See what happens to a domain.">
-        <CheckName />
+        <CheckName policies={policies} />
       </Section>
     </>
   );
 }
 
+/** With its profile's name beside it, which switches it as well. */
+function ProfileSwitch({
+  list,
+  policy,
+  at,
+  action,
+  reload,
+}: {
+  list: BlockList;
+  policy: Policy;
+  at: number;
+  action: Action;
+  reload: () => void;
+}) {
+  const toggle = useSwitch(list.policies.includes(policy.id), at, action, {
+    send: (enabled) => setPolicyList(policy.id, list.id, enabled),
+    onDone: reload,
+  });
+  return (
+    <label className="inline-flex max-w-full min-w-0 items-center gap-2 text-[13px] text-ink-dim">
+      <Switch label={`Enable ${list.name} for ${policy.name}`} {...toggle} />
+      <span className="name min-w-0">{policy.name}</span>
+    </label>
+  );
+}
+
 function ListRow({
   list,
+  policies,
   at,
   reload,
 }: {
   list: BlockList;
+  policies: Policy[];
   at: number;
   reload: () => void;
 }) {
@@ -230,10 +264,12 @@ function ListRow({
     send: (enabled) => setListEnabled(list.id, enabled),
     onDone: reload,
   });
+  // A threat list counts for every profile.
+  const perProfile = list.class !== "threat" && policies.length > 1;
 
   return (
     <li className="items-start">
-      <Switch label={`Enable ${name}`} {...toggle} />
+      {!perProfile && <Switch label={`Enable ${name}`} {...toggle} />}
       <div className="min-w-0 flex-[1_1_220px]">
         <p className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
           <span
@@ -284,7 +320,9 @@ function ListRow({
         )}
       </div>
       {/* On a narrow page a line of its own, under the name. */}
-      <div className="flex flex-wrap items-start gap-x-4 gap-y-1 pl-[50px] text-[13px] text-muted max-sm:basis-full sm:pl-0">
+      <div
+        className={`flex flex-wrap items-start gap-x-4 gap-y-1 text-[13px] text-muted max-sm:basis-full ${perProfile ? "" : "max-sm:pl-[50px]"}`}
+      >
         <span className="tabular-nums sm:text-right">
           {count(list.rules, "rule")}
         </span>
@@ -307,6 +345,24 @@ function ListRow({
           )}
         </span>
       </div>
+      {perProfile && (
+        <div
+          role="group"
+          aria-label={`Profiles that use ${name}`}
+          className="flex basis-full flex-wrap gap-x-5 gap-y-2"
+        >
+          {policies.map((policy) => (
+            <ProfileSwitch
+              key={policy.id}
+              list={list}
+              policy={policy}
+              at={at}
+              action={action}
+              reload={reload}
+            />
+          ))}
+        </div>
+      )}
       {editing === "name" && <RenameList list={list} onDone={edited} />}
       {editing === "content" && <EditList list={list} onDone={edited} />}
       <Problem of={action} />
@@ -399,7 +455,7 @@ function EditList({ list, onDone }: EditProps) {
   );
 }
 
-function SaveOrCancel({
+export function SaveOrCancel({
   busy,
   onCancel,
 }: {
@@ -559,7 +615,12 @@ function AddList({ onDone }: { onDone: () => void }) {
   );
 }
 
-function OwnDomains() {
+function OwnDomains({
+  profiles,
+}: {
+  /** There are several, each with domains of its own. */
+  profiles: boolean;
+}) {
   const [rules, setRules] = useState<Rules>();
   const [attempt, setAttempt] = useState(0);
   const [loadError, setLoadError] = useState<string>();
@@ -600,6 +661,30 @@ function OwnDomains() {
       setRules(await getRules());
     });
 
+  return (
+    <>
+      <DomainPanels rules={rules} busy={action.busy} change={change} />
+      <Problem of={action} />
+      <p className="note">
+        Allowed domains win over every list.
+        {profiles &&
+          " Both count for every profile, but a profile's own domains win over them."}
+      </p>
+    </>
+  );
+}
+
+/** What is always allowed and what is always blocked, side by side. */
+export function DomainPanels({
+  rules,
+  busy,
+  change,
+}: {
+  rules: Rules;
+  busy: boolean;
+  /** Resolves to whether the changed rules were stored. */
+  change: (apply: (current: Rules) => Rules) => Promise<boolean>;
+}) {
   const panel = (
     title: string,
     verb: string,
@@ -610,7 +695,7 @@ function OwnDomains() {
       title={title}
       verb={verb}
       domains={rules[list]}
-      busy={action.busy}
+      busy={busy}
       onAdd={(domain) =>
         change((current) => ({
           ...current,
@@ -630,14 +715,10 @@ function OwnDomains() {
   );
 
   return (
-    <>
-      <div className="grid gap-4 lg:grid-cols-2">
-        {panel("Always allowed", "Allow domain", "allow", "block")}
-        {panel("Always blocked", "Block domain", "block", "allow")}
-      </div>
-      <Problem of={action} />
-      <p className="note">Allowed domains win over every list.</p>
-    </>
+    <div className="grid gap-4 lg:grid-cols-2">
+      {panel("Always allowed", "Allow domain", "allow", "block")}
+      {panel("Always blocked", "Block domain", "block", "allow")}
+    </div>
   );
 }
 
@@ -835,9 +916,15 @@ function AddRewrite({ onDone }: { onDone: () => void }) {
   );
 }
 
-function CheckName() {
+function CheckName({ policies }: { policies: Policy[] }) {
   const action = useAction();
   const [text, setText] = useState("");
+  const [chosen, setChosen] = useState<number>();
+  // The chosen one may be gone meanwhile; the first is the default one.
+  const policy =
+    policies.length > 1
+      ? (policies.find(({ id }) => id === chosen) ?? policies[0]!).id
+      : undefined;
   const [result, setResult] = useState<DomainLookup>();
 
   async function submit(event: FormEvent) {
@@ -845,7 +932,7 @@ function CheckName() {
     const domain = text.trim().toLowerCase();
     setResult(undefined);
     if (!domain) return action.fail("Enter a name to check.");
-    await action.run(async () => setResult(await lookUpDomain(domain)));
+    await action.run(async () => setResult(await lookUpDomain(domain, policy)));
   }
 
   return (
@@ -861,6 +948,27 @@ function CheckName() {
           onChange={setText}
           placeholder="shop.example"
         />
+        {policy !== undefined && (
+          <label className="field-label">
+            Profile
+            <select
+              className="field"
+              value={policy}
+              // An answer under way is about the one chosen now.
+              disabled={action.busy}
+              onChange={(event) => {
+                setChosen(Number(event.target.value));
+                setResult(undefined);
+              }}
+            >
+              {policies.map(({ id, name }) => (
+                <option key={id} value={id}>
+                  {name}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
         <Button type="submit" disabled={action.busy}>
           Check
         </Button>

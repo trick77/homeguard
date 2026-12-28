@@ -217,6 +217,7 @@ test("the menu changes the view and the path", async () => {
     "Queries",
     "Statistics",
     "Devices",
+    "Profiles",
     "Lists",
     "Settings",
   ]);
@@ -226,6 +227,7 @@ test("the menu changes the view and the path", async () => {
     "Queries",
     "Statistics",
     "Devices",
+    "Profiles",
     "Lists",
     "Settings",
   ]) {

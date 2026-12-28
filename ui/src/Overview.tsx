@@ -19,6 +19,7 @@ import {
   formatInteger,
   formatPercent,
   formatRelative,
+  formatUntil,
 } from "./format";
 import { Link } from "./router";
 import {
@@ -55,6 +56,15 @@ export function Overview() {
             {data.reasons.map(asSentence).join(" ")}
           </p>
         )}
+      {data.pausedPolicies.length > 0 && (
+        <div role="status" className="mt-2 text-ochre">
+          {data.pausedPolicies.map(({ id, name, pausedUntil }) => (
+            <p key={id} className="name">
+              Profile {name} is paused until {formatUntil(pausedUntil)}.
+            </p>
+          ))}
+        </div>
+      )}
       <Checks checks={data.checks} />
       <Section
         title="Open incidents"

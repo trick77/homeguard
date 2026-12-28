@@ -12,6 +12,7 @@ export const paths = [
   "/queries",
   "/statistics",
   "/devices",
+  "/profiles",
   "/lists",
   "/settings",
 ] as const;

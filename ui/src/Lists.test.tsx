@@ -7,7 +7,7 @@ import {
   within,
 } from "@testing-library/react";
 
-import type { BlockList, DomainLookup, Rewrite, Rules } from "./api";
+import type { BlockList, DomainLookup, Policy, Rewrite, Rules } from "./api";
 import { Lists } from "./Lists";
 
 const list = (id: number, more: Partial<BlockList> = {}): BlockList => ({
@@ -19,12 +19,24 @@ const list = (id: number, more: Partial<BlockList> = {}): BlockList => ({
   pasted: false,
   class: "threat",
   enabled: false,
+  policies: [],
   recommended: false,
   rules: 1000,
   updatedAt: new Date().toISOString(),
   publishedAt: null,
   error: "",
   ...more,
+});
+
+const policy = (id: number, name: string): Policy => ({
+  id,
+  name,
+  default: id === 1,
+  allow: [],
+  block: [],
+  lists: [],
+  pausedUntil: null,
+  devices: 0,
 });
 
 const lookups: Record<
@@ -111,6 +123,7 @@ function stubBackend(
 ) {
   const backend = {
     lists,
+    policies: [policy(1, "Default")],
     rules,
     rewrites: [] as Rewrite[],
     /** Of every pasted list. */
@@ -133,6 +146,17 @@ function stubBackend(
       await backend.gates.get(call);
       if (backend.failing.has(call))
         return Response.json({ error: `${call} failed` }, { status: 500 });
+      const use = /^PUT policies\/(\d+)\/lists\/(\d+)$/.exec(call);
+      if (use) {
+        const [of, id] = [Number(use[1]), Number(use[2])];
+        backend.lists = backend.lists.map((l) => {
+          if (l.id !== id) return l;
+          const policies = l.policies.filter((other) => other !== of);
+          if (body.enabled) policies.push(of);
+          return { ...l, policies, enabled: policies.length > 0 };
+        });
+        return none();
+      }
       const id = Number(/^\w+ lists\/(\d+)$/.exec(call)?.[1]);
       if (call.startsWith("PUT lists/")) {
         const { content, name, ...part } = body;
@@ -172,6 +196,8 @@ function stubBackend(
       switch (call) {
         case "GET lists":
           return Response.json({ lists: backend.lists });
+        case "GET policies":
+          return Response.json({ policies: backend.policies });
         case "POST lists": {
           const added = list(99, {
             catalogId: null,
@@ -772,6 +798,102 @@ test("a check without a name or an answer says so", async () => {
   press("Check");
   await waitFor(() =>
     expect(screen.getByRole("alert")).toHaveTextContent("lookup?domain=x"),
+  );
+});
+
+const ofEachClass = () => [
+  list(1, { name: "Botnets", enabled: true }),
+  list(2, { name: "Banners", class: "ads", enabled: true, policies: [1] }),
+  list(3, { name: "Known good", class: "allow", enabled: true, policies: [2] }),
+];
+
+test("with one profile every list has one switch and no profile shows", async () => {
+  const backend = stubBackend(ofEachClass());
+  render(<Lists />);
+  await screen.findByText(/^3 lists on/);
+  expect(
+    screen.getAllByRole("switch").map((s) => s.getAttribute("aria-label")),
+  ).toEqual(["Enable Botnets", "Enable Banners", "Enable Known good"]);
+  expect(screen.queryByText("Default")).not.toBeInTheDocument();
+  expect(screen.queryByLabelText("Profile")).not.toBeInTheDocument();
+  expect(screen.queryByText(/every profile/)).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole("switch", { name: "Enable Banners" }));
+  await screen.findByText(/^2 lists on/);
+  expect(backend.sent("PUT lists/2")).toEqual([{ enabled: false }]);
+});
+
+test("with two profiles ads and exceptions lists have a switch for each", async () => {
+  const backend = stubBackend(ofEachClass());
+  backend.policies = [policy(1, "Default"), policy(2, "Kids")];
+  render(<Lists />);
+  await screen.findByText(/^3 lists on/);
+  expect(
+    screen
+      .getAllByRole("switch")
+      .map((s) => [
+        s.getAttribute("aria-label"),
+        s.getAttribute("aria-checked"),
+      ]),
+  ).toEqual([
+    ["Enable Botnets", "true"],
+    ["Enable Banners for Default", "true"],
+    ["Enable Banners for Kids", "false"],
+    ["Enable Known good for Default", "false"],
+    ["Enable Known good for Kids", "true"],
+  ]);
+  expect(screen.getByText(/Both count for every profile/)).toBeInTheDocument();
+
+  const kids = screen.getByRole("switch", { name: "Enable Banners for Kids" });
+  // The name beside it switches as well.
+  fireEvent.click(within(kids.closest("label")!).getByText("Kids"));
+  expect(kids).toBeChecked();
+  await waitFor(() => expect(kids).toBeEnabled());
+  fireEvent.click(
+    screen.getByRole("switch", { name: "Enable Known good for Kids" }),
+  );
+  expect(await screen.findByText(/^2 lists on/)).toBeInTheDocument();
+  expect(kids).toBeChecked();
+  expect(backend.sent("PUT policies/2/lists/2")).toEqual([{ enabled: true }]);
+  expect(backend.sent("PUT policies/2/lists/3")).toEqual([{ enabled: false }]);
+
+  fireEvent.click(screen.getByRole("switch", { name: "Enable Botnets" }));
+  expect(await screen.findByText(/^1 list on/)).toBeInTheDocument();
+  expect(backend.sent("PUT lists/1")).toEqual([{ enabled: false }]);
+});
+
+test("a profile's switch goes back when the call fails", async () => {
+  const backend = stubBackend(ofEachClass());
+  backend.policies = [policy(1, "Default"), policy(2, "Kids")];
+  backend.failing.add("PUT policies/1/lists/2");
+  render(<Lists />);
+  const toggle = await screen.findByRole("switch", {
+    name: "Enable Banners for Default",
+  });
+  fireEvent.click(toggle);
+  expect(toggle).not.toBeChecked();
+  expect(await screen.findByRole("alert")).toHaveTextContent("lists/2 failed");
+  expect(toggle).toBeChecked();
+});
+
+test("checks a name for the chosen profile", async () => {
+  const backend = stubBackend(ofEachClass());
+  backend.policies = [policy(1, "Default"), policy(2, "Kids")];
+  render(<Lists />);
+  const choice = await screen.findByLabelText("Profile");
+  expect(choice).toHaveDisplayValue("Default");
+  type(nameToCheck(), "ads.example");
+  press("Check");
+  await screen.findByText(/^ads\.example is blocked/);
+  type(choice, "2");
+  // It was about the other one.
+  expect(screen.queryByText(/^ads\.example is/)).not.toBeInTheDocument();
+  press("Check");
+  await screen.findByText(/^ads\.example is blocked/);
+  expect(backend.sent("GET lookup?domain=ads.example&policy=1")).toHaveLength(
+    1,
+  );
+  expect(backend.sent("GET lookup?domain=ads.example&policy=2")).toHaveLength(
+    1,
   );
 });
 
