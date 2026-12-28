@@ -61,9 +61,9 @@ func (f *fixture) catalogue(entries ...catalog.Entry) {
 	f.entries = func() []catalog.Entry { return entries }
 }
 
-func (f *fixture) start(seed Seed) {
+func (f *fixture) start() {
 	f.t.Helper()
-	f.ok(f.Start(f.t.Context(), seed))
+	f.ok(f.Start(f.t.Context()))
 }
 
 func (f *fixture) ok(err error) {
@@ -105,7 +105,7 @@ func (f *fixture) want(want ...string) {
 
 func TestStart_syncsCatalogue(t *testing.T) {
 	f := newFixture(t, ads, threat)
-	f.start(Seed{})
+	f.start()
 	f.want("a|https://a.example/a.txt|ads|off", "t|https://t.example/t.txt|threat|off")
 	if n := len(f.opt.Filter.Lists()); n != 0 {
 		t.Errorf("the filter uses %d lists nobody switched on", n)
@@ -116,12 +116,12 @@ func TestStart_syncsCatalogue(t *testing.T) {
 	moved := threat
 	moved.URL, moved.Class = "https://t.example/new.txt", filter.Ads
 	f.catalogue(moved)
-	f.start(Seed{})
+	f.start()
 	f.want("t|https://t.example/new.txt|ads|on")
 
 	// Gone from the catalogue but in use: the user's own now.
 	f.catalogue(ads)
-	f.start(Seed{})
+	f.start()
 	f.want("|https://t.example/new.txt|ads|on", "a|https://a.example/a.txt|ads|off")
 	ls := f.lists()
 	if ls[0].Name != "Ads" || ls[1].CatalogID != "" || ls[1].Name != "t.example/new.txt" {
@@ -131,54 +131,40 @@ func TestStart_syncsCatalogue(t *testing.T) {
 
 func TestStart_urlsMoveBetweenLists(t *testing.T) {
 	f := newFixture(t, ads, threat)
-	f.start(Seed{Lists: []string{"https://own.example/x.txt", "https://own.example/y.txt"}})
+	f.start()
+	for _, u := range []string{"https://own.example/x.txt", "https://own.example/y.txt"} {
+		_, err := f.Add(t.Context(), NewList{URL: u, Class: filter.Ads})
+		f.ok(err)
+	}
 	a, b := ads, threat
 	a.URL, b.URL = threat.URL, ads.URL // swapped
 	c := catalog.Entry{ID: "c", Class: filter.Threat, URL: "https://own.example/x.txt"}
 	f.catalogue(a, b, c)
-	f.start(Seed{})
+	f.start()
 	f.want("a|https://t.example/t.txt|ads|off", "t|https://a.example/a.txt|threat|off",
 		"c|https://own.example/x.txt|threat|on", "|https://own.example/y.txt|ads|on")
 
 	a.URL = "https://own.example/y.txt"
 	f.catalogue(a, b, c)
-	f.start(Seed{})
+	f.start()
 	f.want("a|https://own.example/y.txt|ads|on", "t|https://a.example/a.txt|threat|off",
 		"c|https://own.example/x.txt|threat|on")
 }
 
-func TestStart_seedsOnce(t *testing.T) {
-	f := newFixture(t, ads, threat)
-	seed := Seed{
-		Lists: []string{"https://own.example/x.txt", threat.URL, "https://own.example/x.txt"},
-		Allow: []string{"both.example", "good.example"}, Block: []string{"bad.example", "both.example"},
-	}
-	f.start(seed)
-	f.want("a|https://a.example/a.txt|ads|off", "t|https://t.example/t.txt|threat|on",
-		"|https://own.example/x.txt|ads|on")
+func TestStart_loadsTheOwnRulesAgain(t *testing.T) {
+	f := newFixture(t, ads)
+	f.start()
+	f.ok(f.SetRules(t.Context(), []string{"both.example", "good.example"}, []string{"bad.example", "both.example"}))
+
+	f = newFixtureOn(t, f.st, ads)
+	f.start()
 	allow, block, err := f.Rules(t.Context())
 	f.ok(err)
 	if !slices.Equal(allow, []string{"both.example", "good.example"}) || !slices.Equal(block, []string{"bad.example"}) {
 		t.Errorf("rules = %q, %q", allow, block)
 	}
 	if !f.opt.Filter.Match("bad.example").Blocked || f.opt.Filter.Match("both.example").Blocked {
-		t.Error("the filter does not have the seeded rules")
-	}
-	if strings.Contains(f.log.String(), "ignored") {
-		t.Errorf("warned on the first start: %s", &f.log)
-	}
-
-	f.ok(f.SetRules(t.Context(), nil, nil))
-	f.start(Seed{})
-	if f.log.Len() > 0 {
-		t.Errorf("warned without a seed: %s", &f.log)
-	}
-	f.start(Seed{Lists: []string{"https://own.example/new.txt"}, Block: []string{"bad.example"}})
-	if len(f.lists()) != 3 || f.opt.Filter.Match("bad.example").Blocked {
-		t.Error("seeded a second time")
-	}
-	if n := strings.Count(f.log.String(), "ignored after the first start"); n != 1 {
-		t.Errorf("%d warnings, want 1: %s", n, &f.log)
+		t.Error("the filter does not have the rules")
 	}
 }
 
@@ -217,7 +203,7 @@ func (f *fixture) byID(id int64) List {
 func TestSwitching_reachesTheFilter(t *testing.T) {
 	srv := listServer(t)
 	f := newFixture(t, catalog.Entry{ID: "s", Name: "Served", Class: filter.Threat, URL: srv.URL + "/bad.example"})
-	f.start(Seed{})
+	f.start()
 	f.run()
 	id := f.lists()[0].ID
 	match := f.opt.Filter.Match
@@ -248,7 +234,7 @@ func TestSwitching_reachesTheFilter(t *testing.T) {
 func TestReload_storesTheStateOfANewerCopy(t *testing.T) {
 	srv := listServer(t)
 	f := newFixture(t, catalog.Entry{ID: "s", Class: filter.Threat, URL: srv.URL + "/bad.example"})
-	f.start(Seed{})
+	f.start()
 	f.run()
 	id := f.lists()[0].ID
 	f.ok(f.SetEnabled(t.Context(), id, true))
@@ -278,7 +264,7 @@ func TestReload_storesTheStateOfANewerCopy(t *testing.T) {
 func TestUpdated_persistsFailure(t *testing.T) {
 	srv := listServer(t)
 	f := newFixture(t)
-	f.start(Seed{})
+	f.start()
 	l, err := f.Add(t.Context(), NewList{URL: srv.URL + "/broken", Class: filter.Ads})
 	f.ok(err)
 	f.run()
@@ -314,7 +300,7 @@ func TestShortName(t *testing.T) {
 
 func TestAddRemove(t *testing.T) {
 	f := newFixture(t, ads)
-	f.start(Seed{})
+	f.start()
 	const secret = "https://me:pw@own.example/s3cret/x.txt?key=k3y"
 	l, err := f.Add(t.Context(), NewList{URL: " " + secret + " ", Class: filter.Threat})
 	f.ok(err)
@@ -366,7 +352,7 @@ func (f *fixture) addPasted(content string, class filter.Class) List {
 
 func TestAdd_validates(t *testing.T) {
 	f := newFixture(t)
-	f.start(Seed{})
+	f.start()
 	const u = "https://own.example/s3cret.txt"
 	for what, n := range map[string]NewList{
 		"both":            {URL: u, Content: "s3cret.example", Class: filter.Ads},
@@ -393,7 +379,7 @@ func TestAdd_validates(t *testing.T) {
 
 func TestPasted(t *testing.T) {
 	f := newFixture(t, ads)
-	f.start(Seed{})
+	f.start()
 	before := time.Now().Truncate(time.Millisecond) // stored in ms
 	one := f.addPasted(" ||one.example^\nother.example\n", filter.Ads)
 	two := f.addPasted("two.example", filter.Threat)
@@ -422,7 +408,7 @@ func TestPasted(t *testing.T) {
 
 	// A restart, with an entry new in the catalogue: a pasted row must not pass for an own list with its URL.
 	again := newFixtureOn(t, f.st, ads, threat, catalog.Entry{ID: "e", Class: filter.Ads})
-	again.start(Seed{})
+	again.start()
 	check(again)
 	if len(again.lists()) != 6 {
 		t.Errorf("lists = %+v", again.lists())
@@ -447,7 +433,7 @@ func TestPasted(t *testing.T) {
 
 func TestSetContent(t *testing.T) {
 	f := newFixture(t, ads)
-	f.start(Seed{})
+	f.start()
 	l := f.addPasted("old.example", filter.Ads)
 	// As if pasted long ago.
 	_, err := f.st.DB.ExecContext(t.Context(), `UPDATE list SET updated_at = 1 WHERE id = ?`, l.ID)
@@ -489,7 +475,7 @@ func TestSetContent(t *testing.T) {
 
 func TestRename(t *testing.T) {
 	f := newFixture(t, ads)
-	f.start(Seed{})
+	f.start()
 	named, err := f.Add(t.Context(), NewList{URL: "https://own.example/x.txt", Class: filter.Ads, Name: "Mine"})
 	f.ok(err)
 	paste := f.addPasted("x.example", filter.Ads)
@@ -524,7 +510,7 @@ func TestRename(t *testing.T) {
 func TestRemove_deletesTheStoredCopy(t *testing.T) {
 	srv := listServer(t)
 	f := newFixture(t)
-	f.start(Seed{})
+	f.start()
 	l, err := f.Add(t.Context(), NewList{URL: srv.URL + "/bad.example", Class: filter.Ads})
 	f.ok(err)
 	f.run()
@@ -544,7 +530,7 @@ func TestRemove_deletesTheStoredCopy(t *testing.T) {
 
 func TestSetRules(t *testing.T) {
 	f := newFixture(t)
-	f.start(Seed{})
+	f.start()
 	f.ok(f.SetRules(t.Context(), []string{" Good.Example. ", "both.example"},
 		[]string{"both.example", "bad.example", "bad.example"}))
 	match := f.opt.Filter.Match
@@ -572,7 +558,7 @@ func TestSetRules(t *testing.T) {
 // A request cut off in between must not leave the filter behind the database.
 func TestChange_survivesCancel(t *testing.T) {
 	f := newFixture(t)
-	f.start(Seed{})
+	f.start()
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	f.ok(f.SetRules(ctx, nil, []string{"bad.example"}))
@@ -584,7 +570,7 @@ func TestChange_survivesCancel(t *testing.T) {
 func TestBuiltInCatalogue(t *testing.T) {
 	f := newFixture(t)
 	f.entries = catalog.Entries
-	f.start(Seed{})
+	f.start()
 	ls := f.lists()
 	if len(ls) != len(catalog.Entries()) {
 		t.Fatalf("%d lists", len(ls))

@@ -3,7 +3,6 @@ package config
 
 import (
 	"net/netip"
-	"net/url"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -29,10 +28,6 @@ type Config struct {
 	Refresh   time.Duration
 	// Secret signs the sessions and encrypts the notification channels.
 	Secret string
-	// Lists, Allow and Block seed the first start only.
-	Lists []string
-	Allow []string
-	Block []string
 	// LLMModel rates signals, LLMTextModel writes. Their keys are llmwire's own variables.
 	LLMModel     string
 	LLMTextModel string
@@ -87,16 +82,6 @@ func Load(lookup func(string) string) (Config, error) {
 		}
 		c.Clients = append(c.Clients, p.Masked())
 	}
-	for i, s := range r.List("BACKEND_BLOCKLISTS", nil) {
-		if u, err := url.Parse(s); err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
-			// By number: the URL may hold a key, and this goes to the log.
-			r.Fail("BACKEND_BLOCKLISTS: entry %d is not an http(s) URL", i+1)
-			continue
-		}
-		c.Lists = append(c.Lists, s)
-	}
-	c.Allow = domains(r, "BACKEND_ALLOW")
-	c.Block = domains(r, "BACKEND_BLOCK")
 	if c.CacheSize < 0 {
 		r.Fail("BACKEND_CACHE_SIZE: must be at least 0")
 	}

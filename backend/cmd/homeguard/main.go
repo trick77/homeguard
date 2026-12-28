@@ -187,7 +187,7 @@ func wire(ctx context.Context, cfg config.Config, st *store.Store, log *slog.Log
 	engine = behaviour.New(opt)
 	recorder = event.Multi(queries, tracker, engine)
 
-	if err := manager.Start(ctx, lists.Seed{Lists: cfg.Lists, Allow: cfg.Allow, Block: cfg.Block}); err != nil {
+	if err := manager.Start(ctx); err != nil {
 		return nil, err
 	}
 	conf := newDNSConf(cfg, st, log, proxy, queries, engine)

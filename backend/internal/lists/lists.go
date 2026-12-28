@@ -25,7 +25,6 @@ import (
 )
 
 const (
-	keySeeded = "seeded"
 	// keyLastID holds the highest list id ever given: SQLite reuses a deleted one, and the query log and the
 	// incidents of the deleted list would turn into the next one's.
 	keyLastID = "last_list_id"
@@ -63,9 +62,6 @@ type Manager struct {
 	reload sync.Mutex
 }
 
-// Seed is what the environment configures. It counts on the very first start only.
-type Seed struct{ Lists, Allow, Block []string }
-
 // List is one list with its state.
 type List struct {
 	ID          int64
@@ -92,28 +88,11 @@ type NewList struct {
 // New returns a Manager; Start fills the filter.
 func New(o Options) *Manager { return &Manager{opt: o, entries: catalog.Entries} }
 
-// Start brings the catalogue into the database, imports seed on the very first start, and loads the filter.
-func (m *Manager) Start(ctx context.Context, seed Seed) error {
-	var seeded bool
-	err := m.tx(ctx, "start lists", func(tx *sql.Tx) error {
-		if err := syncCatalogue(ctx, tx, m.entries()); err != nil {
-			return err
-		}
-		if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM setting WHERE key = ?)`, keySeeded).
-			Scan(&seeded); err != nil || seeded {
-			return err
-		}
-		if err := plant(ctx, tx, seed); err != nil {
-			return err
-		}
-		return setSetting(ctx, tx, keySeeded, "1")
-	})
+// Start brings the catalogue into the database and loads the filter.
+func (m *Manager) Start(ctx context.Context) error {
+	err := m.tx(ctx, "start lists", func(tx *sql.Tx) error { return syncCatalogue(ctx, tx, m.entries()) })
 	if err != nil {
 		return err
-	}
-	if seeded && len(seed.Lists)+len(seed.Allow)+len(seed.Block) > 0 {
-		m.opt.Log.Warn("BACKEND_BLOCKLISTS, BACKEND_ALLOW and BACKEND_BLOCK are ignored after the first start: " +
-			"lists and rules are managed in the UI")
 	}
 	return m.Reload(ctx)
 }
@@ -258,25 +237,6 @@ func setSetting(ctx context.Context, tx *sql.Tx, key string, value any) error {
 	_, err := tx.ExecContext(ctx, `INSERT INTO setting (key, value) VALUES (?, CAST(? AS TEXT))
 		ON CONFLICT (key) DO UPDATE SET value = excluded.value`, key, value)
 	return err
-}
-
-func plant(ctx context.Context, tx *sql.Tx, seed Seed) error {
-	for _, u := range seed.Lists {
-		res, err := tx.ExecContext(ctx, `UPDATE list SET enabled = 1 WHERE url = ?`, u) // given twice, or in the catalogue
-		if err != nil {
-			return fmt.Errorf("seed lists: %w", err)
-		}
-		if n, err := res.RowsAffected(); err != nil || n > 0 {
-			if err != nil {
-				return fmt.Errorf("seed lists: %w", err)
-			}
-			continue
-		}
-		if _, err := insert(ctx, tx, row{url: u, class: filter.Ads, enabled: true}, ""); err != nil {
-			return fmt.Errorf("seed lists: %w", err)
-		}
-	}
-	return writeRules(ctx, tx, seed.Allow, seed.Block)
 }
 
 // Updated stores a list's state after a download, it is filter.Options.OnUpdate. A pasted list never gets here.
