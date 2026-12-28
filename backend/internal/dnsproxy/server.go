@@ -81,6 +81,7 @@ type Server struct {
 	limit       *limiter
 	background  *background
 	rewrites    atomic.Pointer[rewrites]
+	safeSearch  atomic.Pointer[safeTables]
 	pausedUntil atomic.Pointer[time.Time]
 
 	pauseMu      sync.RWMutex
@@ -110,6 +111,7 @@ func New(o Options) *Server {
 	}
 	s.SetUpstreams(o.Upstreams)
 	s.SetRewrites(nil)
+	s.SetSafeSearch(nil)
 	s.SetPause(time.Time{})
 	if o.Local.Upstream != nil {
 		s.local = &pool{ups: []Upstream{o.Local.Upstream}, log: o.Log}
@@ -292,7 +294,8 @@ func (s *Server) ServeDNS(w dns.ResponseWriter, req *dns.Msg) {
 	s.queries.Add(1)
 	ctx, cancel := context.WithTimeout(context.Background(), queryTimeout)
 	defer cancel()
-	m, d := s.resolve(ctx, req, s.opt.Matcher, s.opt.Policy(client))
+	policy := s.opt.Policy(client)
+	m, d := s.resolve(ctx, req, s.opt.Matcher, policy, s.safeSearch.Load().of(policy))
 	resp := finish(req, m)
 	// Before Truncate, which may drop the address the client then fetches over TCP.
 	ev := newEvent(req, resp, d)
@@ -315,13 +318,14 @@ func (s *Server) ServeDNS(w dns.ResponseWriter, req *dns.Msg) {
 
 // decision is what resolve decided besides the message.
 type decision struct {
-	result    event.Result
-	passed    event.Result // what blocking would have made of it, "" when it is not paused or had no objection
-	rewritten bool
-	cached    bool // the upstream's answer came from the cache, even if a block replaced it
-	upstream  bool // an upstream was asked, even if a block replaced its answer
-	listID    int64
-	rule      string
+	result     event.Result
+	passed     event.Result // what blocking would have made of it, "" when it is not paused or had no objection
+	rewritten  bool
+	safeSearch bool // Safe Search made the answer
+	cached     bool // the upstream's answer came from the cache, even if a block replaced it
+	upstream   bool // an upstream was asked, even if a block replaced its answer
+	listID     int64
+	rule       string
 }
 
 // blockedBy is the decision of a blocking verdict; cached and asked are what forward returned.
@@ -345,8 +349,8 @@ func pass(resp *dns.Msg, v filter.Verdict, cached, asked bool) (*dns.Msg, decisi
 // newEvent describes the answer resp to req; who asked and when is left to the caller.
 func newEvent(req, resp *dns.Msg, d decision) event.Event {
 	e := event.Event{
-		Result: d.result, Passed: d.passed, Rewritten: d.rewritten, Cached: d.cached, Upstream: d.upstream,
-		Rcode: resp.Rcode, ListID: d.listID, Rule: d.rule,
+		Result: d.result, Passed: d.passed, Rewritten: d.rewritten, SafeSearch: d.safeSearch,
+		Cached: d.cached, Upstream: d.upstream, Rcode: resp.Rcode, ListID: d.listID, Rule: d.rule,
 	}
 	if len(req.Question) > 0 {
 		e.Name, e.Qtype = filter.Normalize(req.Question[0].Name), req.Question[0].Qtype
@@ -395,7 +399,8 @@ func (s *Server) answerUnfiltered(ctx context.Context, c *dns.Conn) {
 			return
 		}
 		qctx, cancel := context.WithTimeout(ctx, queryTimeout)
-		m, _ := s.resolve(qctx, req, blockNothing{}, filter.DefaultPolicy) // not reported: no client asked
+		// Without Safe Search, whatever the default policy says. Not reported: no client asked.
+		m, _ := s.resolve(qctx, req, blockNothing{}, filter.DefaultPolicy, nil)
 		cancel()
 		if err := c.WriteMsg(finish(req, m)); err != nil {
 			return
@@ -428,7 +433,10 @@ func (s *Server) served(ip netip.Addr) bool {
 	return false
 }
 
-func (s *Server) resolve(ctx context.Context, req *dns.Msg, by Matcher, policy int64) (*dns.Msg, decision) {
+// resolve is the answer to req for a client of policy, with the Safe Search of safe, nil for none.
+func (s *Server) resolve(
+	ctx context.Context, req *dns.Msg, by Matcher, policy int64, safe *safeTable,
+) (*dns.Msg, decision) {
 	allowed := decision{result: event.Allowed}
 	if req.Opcode != dns.OpcodeQuery {
 		return status(req, dns.RcodeNotImplemented), allowed
@@ -457,12 +465,20 @@ func (s *Server) resolve(ctx context.Context, req *dns.Msg, by Matcher, policy i
 	if rw := s.rewrites.Load().match(name); rw != nil {
 		return s.rewritten(ctx, req, name, rw, by, policy)
 	}
-	return s.answer(ctx, req, name, by, policy)
+	return s.answerSafe(ctx, req, name, by, policy, safe)
 }
 
-// answer is the answer to req, a question for name, without the owner's rewrites.
+// answer is the answer to req, a question for name, without the owner's rewrites and without Safe Search: the target
+// of a rewrite is the owner's choice as a whole.
 func (s *Server) answer(
 	ctx context.Context, req *dns.Msg, name string, by Matcher, policy int64,
+) (*dns.Msg, decision) {
+	return s.answerSafe(ctx, req, name, by, policy, nil)
+}
+
+// answerSafe is answer with the Safe Search of safe, nil for none.
+func (s *Server) answerSafe(
+	ctx context.Context, req *dns.Msg, name string, by Matcher, policy int64, safe *safeTable,
 ) (*dns.Msg, decision) {
 	allowed := decision{result: event.Allowed}
 	if privateReverse(name) || s.isLocal(name) {
@@ -477,6 +493,18 @@ func (s *Server) answer(
 	v, paused := by.Match(policy, name), s.paused(policy)
 	if v.Blocked && !paused {
 		return s.block(req), blockedBy(v, false, false)
+	}
+	found := safe.find(name)
+	if found.Redirect != "" { // also while paused: a redirect is no block
+		return s.redirected(ctx, req, found.Redirect, v, by, policy, paused)
+	}
+	if found.Block != "" && !v.Blocked && !ownAllow(v) {
+		v = engineBlock(found.Block)
+		if !paused {
+			d := blockedBy(v, false, false)
+			d.safeSearch = true
+			return s.block(req), d
+		}
 	}
 	resp, cached, asked := s.forward(ctx, s.up.Load(), req, name)
 	if v.Blocked {
