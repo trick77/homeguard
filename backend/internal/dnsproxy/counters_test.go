@@ -1,0 +1,147 @@
+package dnsproxy
+
+import (
+	"context"
+	"maps"
+	"net/netip"
+	"reflect"
+	"sync"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/miekg/dns"
+)
+
+// timed is an upstream that takes a while, then answers or fails.
+type timed struct {
+	name string
+	took time.Duration
+	fn   func(*dns.Msg) (*dns.Msg, error)
+}
+
+func (u *timed) String() string { return u.name }
+
+func (u *timed) Exchange(_ context.Context, q *dns.Msg) (*dns.Msg, error) {
+	time.Sleep(u.took)
+	return u.fn(q)
+}
+
+func TestTakeCounters_upstreams(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		one := &timed{"one", 12*time.Millisecond + 900*time.Microsecond, reply(dns.RcodeSuccess)}
+		two := &timed{"two", 30 * time.Millisecond, reply(dns.RcodeSuccess)}
+		s := newTestServer(nil, nil, func(o *Options) {
+			o.Upstreams = []Upstream{one, two}
+			o.Local = Local{Domains: []string{"home.arpa"}, Upstream: &timed{"local", 0, reply(dns.RcodeSuccess)}}
+		})
+		check := func(what string, want ...UpstreamCounters) {
+			t.Helper()
+			if got := s.TakeCounters().Upstreams; !reflect.DeepEqual(got, want) {
+				t.Errorf("%s = %+v, want %+v", what, got, want)
+			}
+		}
+		check("at the start")
+		ask(s, query("nas.home.arpa."))
+		check("only the local one asked")
+
+		ask(s, query("a.example.")) // without a SOA not cached
+		ask(s, query("a.example."))
+		check("answered", UpstreamCounters{"one", 2, 0, map[int]uint64{12: 2}})
+		check("taken")
+
+		one.fn = broken
+		ask(s, query("a.example."))
+		check("the second stands in",
+			UpstreamCounters{"one", 1, 1, map[int]uint64{}}, UpstreamCounters{"two", 1, 0, map[int]uint64{30: 1}})
+
+		one.fn = func(q *dns.Msg) (*dns.Msg, error) { return new(dns.Msg).SetReply(query("other.example.")), nil }
+		ask(s, query("a.example."))
+		check("an answer to another question is a failure",
+			UpstreamCounters{"one", 1, 1, map[int]uint64{}}, UpstreamCounters{"two", 1, 0, map[int]uint64{30: 1}})
+	})
+}
+
+func TestAttempts_longOnesShareAPlace(t *testing.T) {
+	a := newAttempts([]Upstream{&fake{}})
+	for _, took := range []time.Duration{5 * time.Second, 5001 * time.Millisecond, time.Minute} {
+		a.add(0, took, nil)
+	}
+	if got := a.take()[0].Millis; !maps.Equal(got, map[int]uint64{5000: 1, 5001: 2}) {
+		t.Errorf("millis = %v", got)
+	}
+}
+
+func TestTakeCounters_limitedClients(t *testing.T) {
+	s, _ := limitedServer(t, 1)
+	answered(s, udp("192.168.1.20"), 5)
+	answered(s, udp("192.168.1.21"), 4)
+	answered(s, udp("192.168.1.22"), 3)
+	one, two := netip.MustParseAddr("192.168.1.20"), netip.MustParseAddr("192.168.1.21")
+	if got := s.TakeCounters().Limited; !maps.Equal(got, map[netip.Addr]uint64{one: 2, two: 1}) {
+		t.Errorf("limited = %v", got)
+	}
+	answered(s, udp("192.168.1.21"), 1)
+	if got := s.TakeCounters().Limited; !maps.Equal(got, map[netip.Addr]uint64{two: 1}) {
+		t.Errorf("limited since = %v", got)
+	}
+	if n := s.Stats().Limited; n != 4 {
+		t.Errorf("stats count %d, want all 4", n)
+	}
+}
+
+func TestTakeCounters_boundedClients(t *testing.T) {
+	s, _ := limitedServer(t, 1)
+	const more = 5
+	a := netip.MustParseAddr("10.0.0.1")
+	first := a
+	for range maxLimitedClients + more {
+		answered(s, udp(a.String()), 4)
+		a = a.Next()
+	}
+	answered(s, udp(first.String()), 1) // known: still counted by itself
+	got := s.TakeCounters().Limited
+	if len(got) != maxLimitedClients+1 || got[netip.Addr{}] != more || got[first] != 2 {
+		t.Errorf("%d clients, %d for the rest, %d for the first", len(got), got[netip.Addr{}], got[first])
+	}
+}
+
+// Whatever is counted while someone takes is in this take or the next.
+func TestTakeCounters_losesNothing(t *testing.T) {
+	clock := newClock()
+	s := newTestServer(serial(&fake{fn: reply(dns.RcodeSuccess)}), nil, func(o *Options) { o.Now = clock.now })
+	s.SetRateLimit(10, nil)
+	const askers, each = 4, 200
+	var asking, taking sync.WaitGroup
+	for range askers {
+		asking.Go(func() { answered(s, udp("192.168.1.20"), each) })
+	}
+	var queries, limited uint64
+	take := func() {
+		c := s.TakeCounters()
+		for _, u := range c.Upstreams {
+			queries += u.Queries
+		}
+		for _, n := range c.Limited {
+			limited += n
+		}
+	}
+	done := make(chan struct{})
+	taking.Go(func() {
+		for {
+			take()
+			select {
+			case <-done:
+				return
+			default:
+			}
+		}
+	})
+	asking.Wait()
+	close(done)
+	taking.Wait()
+	take()
+	if queries != 30 || limited != askers*each-30 {
+		t.Errorf("asked, limited = %d, %d, want 30, %d", queries, limited, askers*each-30)
+	}
+}

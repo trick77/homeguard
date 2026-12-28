@@ -1,8 +1,12 @@
 package dnsproxy
 
 import (
+	"cmp"
 	"container/list"
+	"maps"
 	"math"
+	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -52,6 +56,17 @@ type entry struct {
 	positive bool
 }
 
+// left is how long e is still fresh, 0 or less when it is stale. ok is false when it is not served any more.
+func (e *entry) left(opt CacheOptions, now time.Time) (left time.Duration, ok bool) {
+	life := e.ttl
+	if e.positive {
+		life = opt.clamp(life)
+	}
+	left = life - now.Sub(e.stored)
+	// A negative answer is never served stale: the name may exist by now.
+	return left, left > 0 || opt.Optimistic && e.positive && -left < maxStale
+}
+
 // cache is an LRU of upstream answers, each kept as long as its TTL and the options say.
 type cache struct {
 	now func() time.Time
@@ -63,6 +78,23 @@ type cache struct {
 	// generation changes when entries are thrown away: an answer asked for before that must not bring one back.
 	generation uint64
 	refreshing map[key]bool // one refresh per key at a time
+	counts     cacheCounts
+
+	comparing func() // for tests: called by search once it let go of mu
+}
+
+// cacheCounts is what happened since the start.
+type cacheCounts struct {
+	evicted     uint64 // pushed out for want of room, not expired or removed
+	servedStale uint64
+	refreshed   uint64 // answers a background refresh renewed
+}
+
+// stats returns how many entries there are, how many there may be, and what happened to them.
+func (c *cache) stats() (entries, size int, n cacheCounts) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.order.Len(), max(c.opt.Size, 0), c.counts
 }
 
 func newCache(size int, now func() time.Time) *cache {
@@ -95,6 +127,7 @@ func (c *cache) clear() {
 func (c *cache) shrink() {
 	for c.order.Len() > max(c.opt.Size, 0) {
 		c.remove(c.order.Back())
+		c.counts.evicted++
 	}
 }
 
@@ -117,16 +150,15 @@ func (c *cache) lookup(k key) found {
 	}
 	e := el.Value.(*entry)
 	age := now.Sub(e.stored)
-	life := e.ttl
-	if e.positive {
-		life = opt.clamp(life)
-	}
-	stale := age >= life
-	// A negative answer is never served stale: the name may exist by now.
-	if stale && (!opt.Optimistic || !e.positive || age >= life+maxStale) {
+	left, ok := e.left(opt, now)
+	if !ok {
 		c.remove(el)
 		c.mu.Unlock()
 		return f
+	}
+	stale := left <= 0
+	if stale {
+		c.counts.servedStale++
 	}
 	// Claimed under the same lock that found it stale: of many queries at once only one refreshes.
 	if stale && !c.refreshing[k] && len(c.refreshing) < maxRefreshes {
@@ -149,41 +181,198 @@ func (c *cache) lookup(k key) found {
 	return f
 }
 
-// refreshed ends the refresh a lookup asked for; after the put, or a query in between would start another one.
-func (c *cache) refreshed(k key) {
+// refreshed ends the refresh a lookup asked for; after the put, or a query in between would start another one. stored
+// is what the put returned.
+func (c *cache) refreshed(k key, stored bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	delete(c.refreshing, k)
+	if stored {
+		c.counts.refreshed++
+	}
 }
 
 // put keeps m, which a lookup of that generation missed or found stale, and puts the limits on its TTLs: the client
-// must not keep it longer than we do.
-func (c *cache) put(k key, m *dns.Msg, generation uint64) {
+// must not keep it longer than we do. It reports whether m is in the cache now.
+func (c *cache) put(k key, m *dns.Msg, generation uint64) bool {
 	ttl := ttlOf(m)
 	e := &entry{key: k, msg: m.Copy(), stored: c.now(), ttl: ttl, positive: !m.Truncated && positive(m)}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.opt.Size <= 0 {
-		return
+		return false
 	}
 	if e.positive {
 		eachTTL(m, c.opt.clamp)
 		ttl = c.opt.clamp(ttl)
 	}
 	if generation != c.generation {
-		return
+		return false
 	}
 	if ttl <= 0 && !conclusive(m) {
-		return // a failure is no news about the name, a stale answer stays
+		return false // a failure is no news about the name, a stale answer stays
 	}
 	if el, ok := c.byKey[k]; ok {
 		c.remove(el)
 	}
 	if ttl <= 0 {
-		return
+		return false
 	}
 	c.byKey[k] = c.order.PushFront(e)
 	c.shrink()
+	return true
+}
+
+// row is what the owner sees as one answer: the keys that differ only in the client's flags.
+type row struct {
+	name  string
+	qtype uint16
+}
+
+func (k key) row() row { return row{k.name, k.qtype} }
+
+// removeEntry forgets the answers for name and qtype, whatever the client's flags, and returns 1 if there were any.
+func (c *cache) removeEntry(name string, qtype uint16) int {
+	return c.removeIf(func(k key) bool { return k.name == name && k.qtype == qtype })
+}
+
+// removeMatching forgets the answers for all names that contain text and returns how many names and types that were.
+func (c *cache) removeMatching(text string) int {
+	return c.removeIf(func(k key) bool { return strings.Contains(k.name, text) })
+}
+
+func (c *cache) removeIf(match func(key) bool) int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	rows := map[row]bool{}
+	for k, el := range c.byKey {
+		if match(k) {
+			rows[k.row()] = true
+			c.remove(el)
+		}
+	}
+	if len(rows) > 0 {
+		c.generation++
+	}
+	return len(rows)
+}
+
+// The states of a CacheEntry.
+const (
+	CacheFresh  = "fresh"
+	CacheStale  = "stale"   // expired, served once more while it is refreshed
+	CacheNoName = "no_name" // the name does not exist
+	CacheNoData = "no_data" // the name exists, without a record of the type
+)
+
+// CacheEntry is one answer in the cache.
+type CacheEntry struct {
+	Name    string // normalized
+	Qtype   uint16
+	Answer  string // the first record of the type in short form, "" for a negative answer
+	More    int    // further records of the type
+	State   string
+	Seconds int // left, for a stale one since it expired
+}
+
+// maxAnswerText cuts the records without a short form of their own, a TXT may hold kilobytes.
+const maxAnswerText = 80
+
+// search returns how many answers a lookup would serve for names that contain text, and the first limit of them by name
+// and type. It leaves the cache as it is, and does not hold up lookups while it compares.
+func (c *cache) search(text string, limit int) (matches int, entries []CacheEntry) {
+	c.mu.Lock()
+	opt, all := c.opt, make([]*entry, 0, c.order.Len())
+	for el := c.order.Front(); el != nil; el = el.Next() {
+		all = append(all, el.Value.(*entry)) // never changed after put
+	}
+	c.mu.Unlock()
+	if c.comparing != nil {
+		c.comparing()
+	}
+
+	type served struct {
+		*entry
+		left time.Duration
+	}
+	now, best := c.now(), map[row]served{}
+	for _, e := range all {
+		if !strings.Contains(e.key.name, text) {
+			continue
+		}
+		left, ok := e.left(opt, now)
+		if !ok {
+			continue
+		}
+		// The most time left is also a fresh one before a stale one.
+		if b, known := best[e.key.row()]; !known || left > b.left {
+			best[e.key.row()] = served{e, left}
+		}
+	}
+	rows := slices.SortedFunc(maps.Keys(best), func(a, b row) int {
+		return cmp.Or(strings.Compare(a.name, b.name), cmp.Compare(a.qtype, b.qtype))
+	})
+	for _, r := range rows[:min(len(rows), max(limit, 0))] {
+		entries = append(entries, best[r].describe(best[r].left))
+	}
+	return len(rows), entries
+}
+
+// describe is e for the owner, left as entry.left returned it.
+func (e *entry) describe(left time.Duration) CacheEntry {
+	// Rounded as lookup does: the TTL a client gets.
+	d := CacheEntry{
+		Name: e.key.name, Qtype: e.key.qtype, State: CacheFresh, Seconds: int((left + time.Second - 1) / time.Second),
+	}
+	switch {
+	case !e.positive && e.msg.Rcode == dns.RcodeNameError:
+		d.State = CacheNoName
+	case !e.positive:
+		d.State = CacheNoData
+	case left <= 0:
+		d.State, d.Seconds = CacheStale, int(-left/time.Second)
+	}
+	if !e.positive {
+		return d
+	}
+	d.More = -1
+	for _, rr := range e.msg.Answer {
+		if rr.Header().Rrtype != e.key.qtype {
+			continue
+		}
+		if d.More++; d.More == 0 {
+			d.Answer = shortForm(rr)
+		}
+	}
+	return d
+}
+
+// shortForm is the name rr points to, else its data as text: for A and AAAA the address.
+func shortForm(rr dns.RR) string {
+	var target string
+	switch rr := rr.(type) {
+	case *dns.CNAME:
+		target = rr.Target
+	case *dns.DNAME:
+		target = rr.Target
+	case *dns.PTR:
+		target = rr.Ptr
+	case *dns.NS:
+		target = rr.Ns
+	case *dns.MX:
+		target = rr.Mx
+	case *dns.SRV:
+		target = rr.Target
+	default:
+		// After name, TTL, class and type, which every record's text starts with.
+		fields := strings.SplitN(rr.String(), "\t", 5)
+		text := []rune(fields[len(fields)-1])
+		return string(text[:min(len(text), maxAnswerText)])
+	}
+	if target == "." { // "no such service", for MX and SRV
+		return target
+	}
+	return strings.TrimSuffix(target, ".")
 }
 
 func (c *cache) remove(el *list.Element) {

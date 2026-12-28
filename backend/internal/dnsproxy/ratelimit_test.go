@@ -114,7 +114,7 @@ func TestRateLimit_countsLogsAndReportsNoEvent(t *testing.T) {
 	s := newTestServer(records(t), nil, report, func(o *Options) {
 		o.Now, o.Log = clock.now, slog.New(slog.NewTextHandler(&logged, nil))
 	})
-	if st := s.Stats(); st != (Stats{}) {
+	if st := s.Stats(); st != (Stats{CacheSize: 100}) {
 		t.Errorf("stats = %+v at the start", st)
 	}
 	s.SetRateLimit(1, nil)

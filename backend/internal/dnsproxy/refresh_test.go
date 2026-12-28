@@ -93,7 +93,7 @@ func TestOptimistic_oneRefreshForManyQueries(t *testing.T) {
 		close(up.gate)
 		synctest.Wait()
 		wantAnswer(t, "refreshed", ask(s, query("a.example.")), "192.0.2.2 60")
-		if st := s.Stats(); st.Cached != 21 || up.calls.Load() != 2 {
+		if st := s.Stats(); st.Cached != 21 || st.ServedStale != 20 || st.Refreshed != 1 || up.calls.Load() != 2 {
 			t.Errorf("stats = %+v after %d calls", st, up.calls.Load())
 		}
 	})
@@ -118,7 +118,8 @@ func TestOptimistic_failedRefreshKeepsTheAnswerForHours(t *testing.T) {
 		for i := range 2 { // the failure frees the way for another try
 			wantAnswer(t, "stale", ask(s, query("a.example.")), "192.0.2.1 10")
 			synctest.Wait()
-			if st := s.Stats(); st.Failed != uint64(i+1) { //nolint:gosec // 1 or 2
+			n := uint64(i + 1) //nolint:gosec // 1 or 2
+			if st := s.Stats(); st.Failed != n || st.ServedStale != n || st.Refreshed != 0 {
 				t.Errorf("stats = %+v, want %d failures", st, i+1)
 			}
 		}
@@ -163,6 +164,8 @@ func TestClearCache_answersOnTheirWayDoNotComeBack(t *testing.T) {
 		drop func(*Server)
 	}{
 		{"clear", (*Server).ClearCache},
+		{"remove one", func(s *Server) { s.RemoveCacheEntry("a.example", dns.TypeA) }},
+		{"remove matching", func(s *Server) { s.RemoveCacheMatching("example") }},
 		{"shrink", func(s *Server) {
 			s.SetCache(CacheOptions{Optimistic: true})
 			s.SetCache(CacheOptions{Size: 100, Optimistic: true})
@@ -186,6 +189,9 @@ func TestClearCache_answersOnTheirWayDoNotComeBack(t *testing.T) {
 			if n := s.cache.order.Len(); n != 0 {
 				t.Errorf("%s: %d answers came back", tc.name, n)
 			}
+			if n := s.Stats().Refreshed; n != 0 {
+				t.Errorf("%s: %d refreshes counted, none was kept", tc.name, n)
+			}
 			ask(s, query("a.example."))
 			if n := s.cache.order.Len(); n != 1 {
 				t.Errorf("%s: %d entries after a new query, want 1", tc.name, n)
@@ -207,7 +213,7 @@ func TestBlock_blockedMeanwhileNeverComesFromTheCache(t *testing.T) {
 				if m := s.cache.lookup(key{name: "a.example", qtype: dns.TypeA}); m.msg == nil {
 					t.Fatal("not in the cache")
 				}
-				s.cache.refreshed(key{name: "a.example", qtype: dns.TypeA})
+				s.cache.refreshed(key{name: "a.example", qtype: dns.TypeA}, false)
 				lists[blocked] = filter.Verdict{Blocked: true}
 				if m := ask(s, query("a.example.")); firstAddr(m).String() != "0.0.0.0" || len(m.Answer) != 1 {
 					t.Errorf("%s blocked, %v old: %v", blocked, age, m)
@@ -275,8 +281,12 @@ func TestSettings_changeWhileServing(t *testing.T) {
 			s.SetCache(CacheOptions{Size: i % 4, Optimistic: i%5 != 0})
 			s.SetRewrites([]Rewrite{{"b.example", "192.168.1.5"}, {"*.example", "c.example"}}[:i%3])
 			s.LookupRewrite("c.example")
+			s.SearchCache("example", 3)
+			s.RemoveCacheEntry("c.example", dns.TypeA)
+			s.RemoveCacheMatching("d.")
 			s.ClearCache()
 			s.Stats()
+			s.TakeCounters()
 		}
 	})
 	wg.Wait()

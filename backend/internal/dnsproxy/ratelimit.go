@@ -33,6 +33,7 @@ type limiter struct {
 	turned         time.Time // when buckets became a new map
 
 	dropped uint64
+	clients map[netip.Addr]uint64 // the part of dropped since the last takeClients
 	lately  recent
 	last    netip.Addr
 	lastAt  time.Time
@@ -40,7 +41,9 @@ type limiter struct {
 }
 
 func newLimiter(now func() time.Time, log *slog.Logger) *limiter {
-	return &limiter{now: now, log: log, lately: newRecent(limitedWindow, now())}
+	return &limiter{
+		now: now, log: log, clients: map[netip.Addr]uint64{}, lately: newRecent(limitedWindow, now()),
+	}
 }
 
 func (l *limiter) configure(perSecond int, exempt []netip.Prefix) {
@@ -91,6 +94,11 @@ func (l *limiter) take(client netip.Addr) (ok, log bool) {
 		return true, false
 	}
 	l.dropped++
+	countAs := client
+	if _, known := l.clients[client]; !known && len(l.clients) >= maxLimitedClients {
+		countAs = netip.Addr{}
+	}
+	l.clients[countAs]++
 	l.lately.add(now, 1)
 	l.last, l.lastAt = client, now
 	if !l.logged.IsZero() && now.Sub(l.logged) < limitedLogEvery {
@@ -98,6 +106,15 @@ func (l *limiter) take(client netip.Addr) (ok, log bool) {
 	}
 	l.logged = now
 	return false, true
+}
+
+// takeClients returns the drops by client since the last call and starts over.
+func (l *limiter) takeClients() map[netip.Addr]uint64 {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	taken := l.clients
+	l.clients = map[netip.Addr]uint64{}
+	return taken
 }
 
 // stats fills in the limiter's part of st.

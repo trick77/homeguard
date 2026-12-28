@@ -143,8 +143,9 @@ const maxFailures = 3
 // pool asks its upstreams in the configured order, the next one when one fails. One that keeps failing is asked last
 // for preferAgain: a dead one costs its timeout a few times, not on every query.
 type pool struct {
-	ups []Upstream
-	log *slog.Logger
+	ups   []Upstream
+	log   *slog.Logger
+	count *attempts // nil: not counted
 
 	mu       sync.Mutex
 	first    int
@@ -206,7 +207,7 @@ func (p *pool) Exchange(ctx context.Context, q *dns.Msg) (*dns.Msg, error) {
 	start, first := time.Now(), p.start()
 	for i := range p.ups {
 		n := (first + i) % len(p.ups)
-		r, err := p.attempt(ctx, p.ups[n], q)
+		r, err := p.attempt(ctx, n, q)
 		if err != nil {
 			err = fmt.Errorf("%s: %w", p.ups[n], err)
 			errs = append(errs, err)
@@ -238,10 +239,13 @@ func (p *pool) Exchange(ctx context.Context, q *dns.Msg) (*dns.Msg, error) {
 	return nil, errors.Join(errs...)
 }
 
-func (p *pool) attempt(ctx context.Context, u Upstream, q *dns.Msg) (*dns.Msg, error) {
+// attempt asks the nth upstream.
+func (p *pool) attempt(ctx context.Context, n int, q *dns.Msg) (r *dns.Msg, err error) {
 	ctx, cancel := context.WithTimeout(ctx, attemptTimeout)
 	defer cancel()
-	r, err := u.Exchange(ctx, q)
+	start := time.Now()
+	defer func() { p.count.add(n, time.Since(start), err) }()
+	r, err = p.ups[n].Exchange(ctx, q)
 	if err != nil {
 		return nil, err
 	}
