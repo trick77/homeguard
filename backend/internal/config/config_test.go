@@ -57,8 +57,13 @@ func TestLoad_defaults(t *testing.T) {
 
 func TestLoad_addrInfoURL(t *testing.T) {
 	for v, ok := range map[string]bool{
-		"http://127.0.0.1:9000": true, "https://gateway.example/lens": true,
+		"https://gateway.example/lens": true, "https://192.0.2.1": true,
 		"gateway.example": false, "ftp://gateway.example": false, "https://": false,
+		// The key must not cross a network in the clear.
+		"http://127.0.0.1:9000": true, "http://127.1.2.3": true, "http://[::1]:9000": true,
+		"http://localhost:9000": true, "http://LOCALHOST": true,
+		"http://gateway.example": false, "http://192.168.1.2:9000": false, "http://[2001:db8::1]": false,
+		"http://localhost.example": false, "http://127.0.0.1.example": false, "http://localhost@gateway.example": false,
 	} {
 		c, err := load(map[string]string{"BACKEND_UPSTREAMS": "192.0.2.1", "BACKEND_ADDRINFO_URL": v})
 		if ok && (err != nil || c.AddrInfoURL != v) {

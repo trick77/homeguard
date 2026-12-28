@@ -502,6 +502,10 @@ test("saves the key for address details, never shows it, removes it", async () =
     section.queryByRole("button", { name: "Remove key" }),
   ).not.toBeInTheDocument();
   expect(section.getByLabelText("API key")).toHaveAttribute("type", "password");
+  expect(section.getByLabelText("API key")).toHaveAttribute(
+    "autocomplete",
+    "new-password",
+  );
 
   click("Save");
   expect(section.getByRole("alert")).toHaveTextContent("Enter a key.");
@@ -547,6 +551,12 @@ test.each<[Partial<AddrInfoState>, string, string, string]>([
     "Key refused",
     "warn",
     "The gateway refused the key. Nothing is looked up until it is changed.",
+  ],
+  [
+    { status: "key_refused", lastError: "the stored key cannot be decrypted" },
+    "Key refused",
+    "warn",
+    "the stored key cannot be decrypted",
   ],
   [
     {

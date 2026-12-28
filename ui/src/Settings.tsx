@@ -1180,7 +1180,8 @@ const addrInfoStatus: Record<
   key_refused: {
     variant: "warn",
     label: "Key refused",
-    text: () =>
+    text: ({ lastError }) =>
+      lastError ||
       "The gateway refused the key. Nothing is looked up until it is changed.",
   },
   quota: {
@@ -1255,7 +1256,8 @@ function AddressDetails() {
             >
               <PasswordField
                 label={data.keySet ? "New API key" : "API key"}
-                autoComplete="off"
+                // Browsers ignore "off" and fill in the sign-in password.
+                autoComplete="new-password"
                 value={key}
                 onChange={(typed) => {
                   setDone("");
@@ -1357,7 +1359,7 @@ function PasswordField({
   onChange,
 }: {
   label: string;
-  autoComplete: "current-password" | "new-password" | "off";
+  autoComplete: "current-password" | "new-password";
   value: string;
   onChange: (value: string) => void;
 }) {

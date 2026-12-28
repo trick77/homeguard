@@ -308,6 +308,11 @@ const answered = (change: Partial<Query> = {}) => ({
 const found = (details: AddressInfo[], status: AddrInfoStatus = "ready") =>
   Response.json({ details, status });
 const address = () => screen.findByRole("button", { name: "8.8.8.8" });
+/** What is unfolded, each label with its value. */
+const fields = () =>
+  screen
+    .getAllByRole("term")
+    .map((term) => [term.textContent, term.nextElementSibling!.textContent]);
 
 test("a click looks an address up, once, and a refresh keeps the result", async () => {
   let answer = (_: Response) => {};
@@ -352,10 +357,7 @@ test("a known address unfolds the fields that are set", async () => {
   expect(button).toHaveAttribute("aria-expanded", "false");
   fireEvent.click(button);
   expect(button).toHaveAttribute("aria-expanded", "true");
-  const fields = screen
-    .getAllByRole("term")
-    .map((term) => [term.textContent, term.nextElementSibling!.textContent]);
-  expect(fields).toEqual([
+  expect(fields()).toEqual([
     ["Hostname", "dns.google"],
     ["AS", "AS15169"],
     ["Organization", "<b>Google</b>"],
@@ -373,6 +375,59 @@ test("a known address unfolds the fields that are set", async () => {
   fireEvent.click(button);
   expect(screen.queryByText("dns.google")).not.toBeInTheDocument();
   expect(lookup).not.toHaveBeenCalled();
+});
+
+test.each<[string, Partial<AddressInfo>, string[][]]>([
+  [
+    "a clean address",
+    { feedCount: 0 },
+    [
+      ["Hostname", "dns.google"],
+      ["AS", "AS15169"],
+      ["Organization", "Google LLC"],
+      ["Country", "US"],
+      ["Prefix", "8.8.8.0/24"],
+      ["Threat", "clean"],
+      ["Network reputation", "good"],
+      ["Flagged in network", "0%"],
+    ],
+  ],
+  [
+    "a network without a number and a reputation",
+    { asn: 0, reputation: "" },
+    [
+      ["Hostname", "dns.google"],
+      ["Organization", "Google LLC"],
+      ["Country", "US"],
+      ["Prefix", "8.8.8.0/24"],
+      ["Threat", "clean"],
+    ],
+  ],
+  [
+    "no network",
+    { routed: false, asn: 0, threat: "unknown" },
+    [["Threat", "unknown"]],
+  ],
+  [
+    "no network, but a threat",
+    { routed: false, asn: 0, threat: "malicious", feedCount: 3 },
+    [
+      ["Threat", "malicious"],
+      ["Threat feeds", "3"],
+    ],
+  ],
+])("%s shows no stray zero", async (_, change, expected) => {
+  stubBackend(() => answered({ answerInfo: info(change) }), { keySet: true });
+  render(<Queries />);
+  fireEvent.click(await address());
+  expect(fields()).toEqual(expected);
+  // Nothing stands between the pairs.
+  expect(screen.getAllByRole("term")[0]!.closest("dl")).toHaveTextContent(
+    expected.flat().join(""),
+    { normalizeWhitespace: false },
+  );
+  expect(screen.queryByText("0")).not.toBeInTheDocument();
+  expect(screen.getByText("checked 2 days ago")).toBeInTheDocument();
 });
 
 test("an address without a network says so", async () => {

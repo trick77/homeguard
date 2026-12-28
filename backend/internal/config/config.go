@@ -63,6 +63,8 @@ func Load(lookup func(string) string) (Config, error) {
 	}
 	if !httpURL(c.AddrInfoURL) {
 		r.Fail("BACKEND_ADDRINFO_URL is not an http(s) URL")
+	} else if !keepsKey(c.AddrInfoURL) {
+		r.Fail("BACKEND_ADDRINFO_URL must be https, its key would travel in the clear; http is for loopback only")
 	}
 	c.LLMTextModel = r.String("BACKEND_LLM_TEXT_MODEL", c.LLMModel)
 	if utf8.RuneCountInString(c.Secret) < minSecretChars {
@@ -138,6 +140,19 @@ func dnsAddrs(r *env.Reader) []string {
 func httpURL(s string) bool {
 	u, err := url.Parse(s)
 	return err == nil && (u.Scheme == "https" || u.Scheme == "http") && u.Host != ""
+}
+
+// keepsKey reports whether a key sent to the URL s stays private: over https, or on this machine.
+func keepsKey(s string) bool {
+	u, err := url.Parse(s)
+	if err != nil {
+		return false
+	}
+	if u.Scheme == "https" || strings.EqualFold(u.Hostname(), "localhost") {
+		return true
+	}
+	a, err := netip.ParseAddr(u.Hostname())
+	return err == nil && a.IsLoopback()
 }
 
 func loadLocal(r *env.Reader) dnsproxy.Local {
