@@ -2,7 +2,7 @@
 
 # Database schema
 
-18 tables; the diagram is at the end. Go types are the `model.go` structs whose rows they hold.
+19 tables; the diagram is at the end. Go types are the `model.go` structs whose rows they hold.
 
 ## channel
 
@@ -405,6 +405,19 @@ Checks:
 - `CHECK (verdict IN ('likely_harmless', 'unclear', 'likely_malicious'))`
 - `CHECK (damped IN (0, 1))`
 
+## stat_hour
+
+| Column | Type | Null | Default | PK |
+| --- | --- | --- | --- | --- |
+| `hour` | INTEGER | no |  | 1 |
+| `kind` | TEXT | no |  | 2 |
+| `key` | TEXT | no |  | 3 |
+| `count` | INTEGER | no |  |  |
+
+Checks:
+
+- `CHECK (kind IN ('qtype', 'rcode', 'time_cache', 'time_upstream', 'blocked_ads', 'blocked_threats', 'name', 'upstream_queries', 'upstream_failed', 'upstream_time', 'limited'))`
+
 ## summary
 
 Go types:
@@ -633,6 +646,12 @@ erDiagram
         INTEGER verdict_at
         INTEGER counted_at
         INTEGER damped
+    }
+    stat_hour {
+        INTEGER hour PK
+        TEXT kind PK
+        TEXT key PK
+        INTEGER count
     }
     summary {
         INTEGER week PK
