@@ -270,7 +270,9 @@ test("removes a profile after asking, never the default one", async () => {
   press("Remove Kids");
   expect(
     screen.getByText(/Its devices go back to the default profile/),
-  ).toBeInTheDocument();
+  ).toHaveTextContent(
+    "Its own allowed and blocked domains are deleted. A list that only this profile used is switched off.",
+  );
   press("No");
   expect(backend.sent("DELETE policies/2")).toEqual([]);
   press("Remove Kids");

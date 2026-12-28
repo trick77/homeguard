@@ -1118,8 +1118,8 @@ function Restored({
       )}
       {skippedDevices.length > 0 && (
         <p className="text-muted">
-          Left out, because each is the same device here as an earlier one in
-          the file: {skippedDevices.join(", ")}.
+          These may not have their name and profile, because another device here
+          has their address: {skippedDevices.join(", ")}.
         </p>
       )}
     </div>

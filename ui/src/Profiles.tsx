@@ -143,7 +143,7 @@ function Profile({ policy, reload }: { policy: Policy; reload: () => void }) {
           {!policy.default && (
             <Remove
               name={name}
-              question="Remove this profile? Its devices go back to the default profile."
+              question="Remove this profile? Its devices go back to the default profile. Its own allowed and blocked domains are deleted. A list that only this profile used is switched off."
               busy={action.busy}
               onRemove={() => run(() => deletePolicy(id))}
             />

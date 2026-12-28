@@ -157,7 +157,7 @@ func (a api) overview(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	b.Checks = []checkBody{
-		blockingCheck(b.PausedUntil != nil), namesCheck(names, nameDevices), listsCheck(b.Lists),
+		blockingCheck(b.PausedUntil != nil, b.PausedPolicies), namesCheck(names, nameDevices), listsCheck(b.Lists),
 		upstreamCheck(stats.FailedLately), limited, behaviourCheck(b, unusual),
 	}
 	if b.Summary, err = a.latestSummary(ctx, now); err != nil {
@@ -345,9 +345,16 @@ func blindSpots(
 	return reasons
 }
 
-func blockingCheck(paused bool) checkBody {
-	if paused {
+// blockingCheck tells of the pause of all blocking, else of the policies that are paused.
+func blockingCheck(paused bool, policies []pausedPolicy) checkBody {
+	switch {
+	case paused:
 		return checkBody{ID: "blocking", State: "warn", Text: "Blocking: paused"}
+	case len(policies) == 1:
+		return checkBody{ID: "blocking", State: "warn", Text: "Blocking is paused for profile " + policies[0].Name + "."}
+	case len(policies) > 1:
+		return checkBody{ID: "blocking", State: "warn", Text: "Blocking is paused for " +
+			counted(len(policies), "profile") + "."}
 	}
 	return checkBody{ID: "blocking", State: "ok", Text: "Blocking: on"}
 }

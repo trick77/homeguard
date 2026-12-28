@@ -283,9 +283,7 @@ test("with one profile there is none to choose", async () => {
   render(<Devices />);
   await screen.findByRole("table");
   expect(screen.queryByRole("combobox")).not.toBeInTheDocument();
-  expect(
-    screen.queryByRole("columnheader", { name: "Profile" }),
-  ).not.toBeInTheDocument();
+  expect(screen.queryByText("Profile")).not.toBeInTheDocument();
 });
 
 test("a device's profile is chosen in its row and saved at once", async () => {
@@ -300,10 +298,15 @@ test("a device's profile is chosen in its row and saved at once", async () => {
   const tablet = screen.getByLabelText("Profile of tablet");
   expect(camera).toHaveDisplayValue("Default");
   expect(tablet).toHaveDisplayValue("Kids");
-  expect(camera.closest("td")).toHaveAttribute("data-label", "Profile");
-  expect(
-    screen.getByRole("columnheader", { name: "Profile" }),
-  ).toBeInTheDocument();
+  // Under the name, in the first column: a column of its own would be cut off
+  // at 1280 px.
+  expect(camera.closest("td")).toBe(
+    within(screen.getByRole("row", { name: /^garden-camera/ })).getAllByRole(
+      "cell",
+    )[0],
+  );
+  expect(screen.getByRole("table")).toHaveClass("min-[820px]:min-w-[1240px]");
+  expect(screen.getAllByRole("columnheader")).toHaveLength(10);
 
   fireEvent.change(camera, { target: { value: "2" } });
   // The server has not answered yet.

@@ -1,7 +1,6 @@
 package httpapi
 
 import (
-	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -41,13 +40,13 @@ func TestUpstreams(t *testing.T) {
 	f.call("POST", "upstreams", `{"address":"https://dns.example/s3cret"}`, 400)
 	f.call("PUT", "upstreams/order", `{"ids":[2,3]}`, 400)
 	f.call("PUT", "upstreams/order", `{}`, 400)
-	f.probeErr = errors.New("the certificate does not name the address")
+	f.probeErr = dnsproxy.CheckError("The upstream's certificate does not name the address.")
 	if b := f.call("POST", "upstreams", `{"address":"tls://192.0.2.4/"}`, 400).Body.String(); strings.Contains(b, "certificate") {
 		t.Errorf("asked an address it cannot read: %s", b)
 	}
-	if b := f.call("POST", "upstreams", `{"address":"tls://192.0.2.4"}`, 400).Body.String(); !strings.Contains(b,
-		"the certificate does not name the address") || strings.Contains(b, "192.0.2.4") {
-		t.Errorf("no answer = %s", b)
+	refusal := parse[struct{ Error string }](t, f.call("POST", "upstreams", `{"address":"tls://192.0.2.4"}`, 400))
+	if refusal.Error != "The upstream's certificate does not name the address." {
+		t.Errorf("no answer = %q", refusal.Error)
 	}
 
 	f.call("DELETE", "upstreams/1", "", 204)

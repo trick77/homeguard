@@ -155,7 +155,7 @@ func TestDoT_theCertificateNamesTheAddress(t *testing.T) {
 		if m, err := u.Exchange(t.Context(), query("a.example.")); err == nil {
 			t.Errorf("answer = %v from a certificate for %v", m, ips)
 		}
-		if err := Check(t.Context(), u); err == nil || err.Error() != "the certificate does not name the address" {
+		if err := Check(t.Context(), u); err == nil || err.Error() != "The upstream's certificate does not name the address." {
 			t.Errorf("check = %v", err)
 		}
 		if n := s.handshakes.Load(); n != 0 {
@@ -214,10 +214,10 @@ func TestIdleConns(t *testing.T) {
 func TestCheck(t *testing.T) {
 	const key = "SECRET"
 	for want, fn := range map[string]func(*dns.Msg) (*dns.Msg, error){
-		"":                     reply(dns.RcodeNameError), // it does answer
-		"no answer":            broken,
-		"it answered REFUSED":  reply(dns.RcodeRefused),
-		"it answered HTTP 403": func(*dns.Msg) (*dns.Msg, error) { return nil, httpStatus(403) },
+		"":                                reply(dns.RcodeNameError), // it does answer
+		"The upstream did not answer.":    broken,
+		"The upstream answered REFUSED.":  reply(dns.RcodeRefused),
+		"The upstream answered HTTP 403.": func(*dns.Msg) (*dns.Msg, error) { return nil, httpStatus(403) },
 	} {
 		err := Check(t.Context(), &fake{fn: fn})
 		if (want == "") != (err == nil) || err != nil && err.Error() != want {
@@ -230,18 +230,18 @@ func TestCheck(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := Check(t.Context(), u); err == nil || err.Error() != "the certificate is not trusted" {
+	if err := Check(t.Context(), u); err == nil || err.Error() != "The upstream's certificate is not trusted." {
 		t.Errorf("untrusted: %v", err)
 	}
 	srv.Close()
-	if err := Check(t.Context(), u); err == nil || err.Error() != "it refused the connection" {
+	if err := Check(t.Context(), u); err == nil || err.Error() != "The upstream refused the connection." {
 		t.Errorf("nobody there: %v", err)
 	}
 
 	web := httptest.NewServer(http.NotFoundHandler())
 	defer web.Close()
 	d := newDoT(netip.MustParseAddrPort(web.Listener.Addr().String()))
-	if err := Check(t.Context(), d); err == nil || err.Error() != "it does not speak TLS" {
+	if err := Check(t.Context(), d); err == nil || err.Error() != "The upstream does not speak TLS." {
 		t.Errorf("no TLS: %v", err)
 	}
 }

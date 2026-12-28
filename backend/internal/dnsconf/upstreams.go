@@ -66,8 +66,8 @@ func (c *Conf) seedUpstreams(ctx context.Context) error {
 	}, func() {})
 }
 
-// AddUpstream stores an upstream, asked last. ErrInvalid when the address cannot be read, the upstream does not answer
-// or there are too many, ErrExists when it is there already. No error quotes the address.
+// AddUpstream stores an upstream, asked last. ErrInvalid when the address cannot be read or there are too many,
+// ErrExists when it is there already, Probe's error when it does not answer. No error quotes the address.
 func (c *Conf) AddUpstream(ctx context.Context, address string) (Upstream, error) {
 	p, err := dnsproxy.ParseUpstream(strings.TrimSpace(address))
 	if err != nil {
@@ -83,7 +83,7 @@ func (c *Conf) AddUpstream(ctx context.Context, address string) (Upstream, error
 	}
 	// Outside the lock and the transaction: it takes seconds when there is no answer.
 	if err := c.opt.Probe(ctx, u); err != nil {
-		return Upstream{}, fmt.Errorf("%w: %w", ErrInvalid, err)
+		return Upstream{}, err
 	}
 	err = c.changeUpstreams(ctx, "add upstream", func(ctx context.Context, tx *sql.Tx, have []Upstream) error {
 		if err := fitsUpstream(u, have); err != nil {

@@ -144,3 +144,26 @@ func TestPolicyPause(t *testing.T) {
 	}
 	want()
 }
+
+// A pause is no blind spot: the overview stays calm, its check does not.
+func TestOverview_pausedPolicies(t *testing.T) {
+	f := signedIn(t)
+	f.serveList(filter.Threat, "bad.example")
+	blocking := func(state, checkState, text string) {
+		t.Helper()
+		want := checkBody{"blocking", checkState, text}
+		if got := f.wantOverview(state).check("blocking"); got != want {
+			t.Errorf("check = %+v, want %+v", got, want)
+		}
+	}
+	f.call("POST", "policies", `{"name":"Kids"}`, 201)
+	blocking("calm", "ok", "Blocking: on")
+	f.call("PUT", "policies/2/pause", `{"minutes":30}`, 200)
+	blocking("calm", "warn", "Blocking is paused for profile Kids.")
+	f.call("PUT", "policies/1/pause", `{"minutes":30}`, 200)
+	blocking("calm", "warn", "Blocking is paused for 2 profiles.")
+	f.call("PUT", "pause", `{"minutes":5}`, 200)
+	blocking("paused", "warn", "Blocking: paused")
+	f.now = t0.Add(30 * time.Minute)
+	blocking("calm", "ok", "Blocking: on")
+}

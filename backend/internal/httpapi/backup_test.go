@@ -1,9 +1,11 @@
 package httpapi
 
 import (
+	"net/netip"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/trick77/homeguard/internal/backup"
 )
@@ -17,6 +19,34 @@ const backupJSON = `{"version":1,
 		"rewrites":[],"upstreams":["192.0.2.9"]},
 	"behaviour":{"sensitivity":"normal","digestHour":8,"rdap":true,"weeklySummary":true},
 	"devices":[],"channels":[]}`
+
+// A restored device shows once it asks, not before.
+func TestBackup_devicesHaveNotAsked(t *testing.T) {
+	f := signedIn(t)
+	file := strings.Replace(backupJSON, `"lists":[]}]`, `"lists":[]},{"name":"Kids","allow":[],"block":[],"lists":[]}]`, 1)
+	f.call("POST", "backup", strings.Replace(file, `"devices":[]`, `"devices":[
+		{"mac":"02:00:00:00:00:0a","addresses":["192.168.1.20"],"name":"Tablet","nameOwner":true,"policy":"Kids"},
+		{"mac":"","addresses":["192.168.1.21"],"name":"TV","nameOwner":true,"policy":"Home"}]`, 1), 200)
+	if ds := get[devicesBody](f, "devices").Devices; len(ds) != 0 {
+		t.Errorf("devices = %+v before one asked", ds)
+	}
+	if o := get[overviewBody](f, "overview"); o.LearningDevices+o.WatchedDevices != 0 {
+		t.Errorf("overview counts %d devices", o.LearningDevices+o.WatchedDevices)
+	}
+
+	f.now = t0.Add(time.Minute)
+	_, err := f.devices.Resolve(t.Context(), netip.MustParseAddr("192.168.1.20"), f.now)
+	f.ok(err)
+	ds := get[devicesBody](f, "devices").Devices
+	if len(ds) != 1 {
+		t.Fatalf("devices = %+v, want the one that asked", ds)
+	}
+	kids := f.policies()[1]
+	if d := ds[0]; d.Name != "Tablet" || d.Policy != kids.ID || kids.Name != "Kids" || !d.FirstSeen.Equal(f.now) ||
+		!d.LastSeen.Equal(f.now) {
+		t.Errorf("device = %+v, want the tablet of %+v, first seen now", d, kids)
+	}
+}
 
 func TestBackup(t *testing.T) {
 	f := signedIn(t)

@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+
+	"github.com/trick77/homeguard/internal/dnsproxy"
 )
 
 const (
@@ -119,8 +121,11 @@ func TestAddUpstream_refused(t *testing.T) {
 	refused("192.0.2.1", ErrExists) // the same with its port
 	same(t, len(f.probed), 0)
 
-	f.probeErr = errors.New("no answer")
-	refused(keyed, ErrInvalid)
+	const silent = dnsproxy.CheckError("The upstream did not answer.")
+	f.probeErr = silent
+	if _, err := f.AddUpstream(t.Context(), keyed); err != silent { //nolint:errorlint // as it is: the address was valid
+		t.Errorf("no answer = %v", err)
+	}
 	same(t, f.probed, []string{keyed})
 	f.both(plain)
 

@@ -11,7 +11,6 @@ import (
 	"net/netip"
 	"slices"
 	"strings"
-	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -150,11 +149,12 @@ func (b Backup) checked() (Backup, error) {
 }
 
 // RestoreTx gives the devices of bs, which CheckBackup returned, their name and policy, and puts all others into the
-// default policy. One is found by its MAC, or without one by an address. One that is not there is created, seen at at:
-// it has its policy when it asks for the first time. policies are the ids by name. skipped names those that turned out
-// to be a device an earlier one of the file is already. Nothing in memory follows before AfterRestore.
+// default policy. One is found by its MAC, else by an address. One that is not there is created, as never seen: it has
+// its policy when it asks for the first time. policies are the ids by name. skipped names those that turned out to be a
+// device an earlier one of the file is already, and those nothing here will be recognised as: another device has their
+// addresses, and no MAC is visible. Nothing in memory follows before AfterRestore.
 func (d *Devices) RestoreTx(
-	ctx context.Context, tx *sql.Tx, bs []Backup, policies map[string]int64, at time.Time,
+	ctx context.Context, tx *sql.Tx, bs []Backup, policies map[string]int64,
 ) (skipped []string, err error) {
 	if _, err := tx.ExecContext(ctx, `UPDATE device SET policy_id = NULL WHERE policy_id IS NOT NULL`); err != nil {
 		return nil, fmt.Errorf("restore devices: %w", err)
@@ -162,14 +162,17 @@ func (d *Devices) RestoreTx(
 	taken := make(map[int64]bool, len(bs))
 	for _, b := range bs {
 		id, err := find(ctx, tx, b)
+		reachable := true
 		if err == nil && id == 0 {
-			id, err = create(ctx, tx, b, at)
+			id, reachable, err = d.create(ctx, tx, b)
 		}
 		if err != nil {
 			return nil, fmt.Errorf("restore devices: %w", err)
 		}
+		if taken[id] || !reachable {
+			skipped = append(skipped, cmp.Or(b.Name, b.Addresses[0])) // one found by its MAC is neither
+		}
 		if taken[id] {
-			skipped = append(skipped, cmp.Or(b.Name, b.Addresses[0])) // one with a MAC is never taken
 			continue
 		}
 		taken[id] = true
@@ -185,34 +188,59 @@ func (d *Devices) RestoreTx(
 
 // find returns the device b is, 0 for none.
 func find(ctx context.Context, tx *sql.Tx, b Backup) (id int64, err error) {
-	query, keys := `SELECT id FROM device WHERE mac = ?`, []string{b.MAC}
-	if b.MAC == "" {
-		query, keys = `SELECT device_id FROM device_addr WHERE ip = ?`, b.Addresses
-	}
-	for _, key := range keys {
-		err := tx.QueryRowContext(ctx, query, key).Scan(&id)
+	if b.MAC != "" {
+		err := tx.QueryRowContext(ctx, `SELECT id FROM device WHERE mac = ?`, b.MAC).Scan(&id)
 		if !errors.Is(err, sql.ErrNoRows) {
 			return id, err
 		}
 	}
-	return 0, nil
-}
-
-// create adds b as lookup does, under an id Remove never deleted. An address another device has by now stays with it.
-func create(ctx context.Context, tx *sql.Tx, b Backup, at time.Time) (id int64, err error) {
-	if err := tx.QueryRowContext(ctx, `INSERT INTO device (id, mac, first_seen, last_seen) VALUES (1 + max(
-		coalesce((SELECT max(id) FROM device), 0),
-		coalesce((SELECT CAST(value AS INTEGER) FROM setting WHERE key = ?), 0)), nullif(?, ''), ?, ?)
-		RETURNING id`, keyLastID, b.MAC, at.UnixMilli(), at.UnixMilli()).Scan(&id); err != nil {
+	addresses, err := json.Marshal(b.Addresses)
+	if err != nil {
 		return 0, err
 	}
-	for _, ip := range b.Addresses {
-		if _, err := tx.ExecContext(ctx, `INSERT INTO device_addr (ip, device_id, last_seen) VALUES (?, ?, ?)
-			ON CONFLICT (ip) DO NOTHING`, ip, id, at.UnixMilli()); err != nil {
-			return 0, err
-		}
+	// Where MACs are not visible it is known by its address alone. A device with another MAC is another device.
+	err = tx.QueryRowContext(ctx, `SELECT a.device_id FROM device_addr a JOIN device d ON d.id = a.device_id
+		WHERE a.ip IN (SELECT value FROM json_each(?1)) AND (?2 = '' OR d.mac IS NULL)
+		ORDER BY a.last_seen DESC, a.ip LIMIT 1`, string(addresses), b.MAC).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, nil
 	}
-	return id, nil
+	return id, err
+}
+
+// create adds b as lookup does, under an id Remove never deleted, with 0 for never seen. An address another device has
+// by now stays with it. reachable is false when that is so for all of them and the neighbour table holds none.
+func (d *Devices) create(ctx context.Context, tx *sql.Tx, b Backup) (id int64, reachable bool, err error) {
+	if err := tx.QueryRowContext(ctx, `INSERT INTO device (id, mac, first_seen, last_seen) VALUES (1 + max(
+		coalesce((SELECT max(id) FROM device), 0),
+		coalesce((SELECT CAST(value AS INTEGER) FROM setting WHERE key = ?), 0)), nullif(?, ''), 0, 0)
+		RETURNING id`, keyLastID, b.MAC).Scan(&id); err != nil {
+		return 0, false, err
+	}
+	reachable = len(b.Addresses) == 0
+	for _, ip := range b.Addresses {
+		res, err := tx.ExecContext(ctx, `INSERT INTO device_addr (ip, device_id, last_seen) VALUES (?, ?, 0)
+			ON CONFLICT (ip) DO NOTHING`, ip, id)
+		if err != nil {
+			return 0, false, err
+		}
+		stored, err := res.RowsAffected()
+		if err != nil {
+			return 0, false, err
+		}
+		reachable = reachable || stored > 0 || d.seesMAC(ip)
+	}
+	return id, reachable, nil
+}
+
+// seesMAC reports whether the neighbour table holds ip: then whoever asks is known by the MAC.
+func (d *Devices) seesMAC(ip string) bool {
+	addr, err := netip.ParseAddr(ip)
+	if err != nil || d.opt.MAC == nil {
+		return false
+	}
+	_, ok := d.opt.MAC(addr)
+	return ok
 }
 
 // AfterRestore brings the memory in step once the transaction of RestoreTx is committed. Unlike Load it never leaves a

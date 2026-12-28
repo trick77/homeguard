@@ -157,7 +157,7 @@ func (a api) setDevicePolicy(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	if b.Policy == nil || *b.Policy < 1 {
-		return badRequest("policy is missing")
+		return badRequest("profile is missing")
 	}
 	return done(w, a.Devices.SetPolicy(r.Context(), id, *b.Policy))
 }
@@ -168,7 +168,7 @@ func (a api) queryPolicy(r *http.Request) (int64, error) {
 	if s == "" {
 		return filter.DefaultPolicy, nil
 	}
-	const unknown = badRequest("unknown policy")
+	const unknown = badRequest("unknown profile")
 	id, err := strconv.ParseInt(s, 10, 64)
 	if err != nil {
 		return 0, unknown
