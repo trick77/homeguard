@@ -599,6 +599,18 @@ export interface DomainLookup {
   > | null;
 }
 
+/** What the owner has to know after a restore; all empty when it took everything. */
+export interface RestoreReport {
+  /** Names: another secret key encrypted their address. */
+  skippedChannels: string[];
+  /** Ids of catalogue lists this version does not know. */
+  skippedLists: string[];
+  /** Names or addresses: here they are one with an earlier device of the file. */
+  skippedDevices: string[];
+  /** Stored, but the server runs on the old configuration until a restart. */
+  notReloaded: ("lists" | "devices" | "dns")[];
+}
+
 /** An answer other than 2xx, with the server's message. */
 export class ApiError extends Error {
   readonly status: number;
@@ -627,20 +639,27 @@ export function setOnUnauthorized(callback: (() => void) | undefined): void {
 interface Options {
   method?: "GET" | "POST" | "PUT" | "DELETE";
   body?: unknown;
+  /** A body that is JSON already, sent as it is. */
+  json?: string;
   signal?: AbortSignal;
 }
 
 async function request<T>(
   path: string,
-  { method = "GET", body, signal }: Options = {},
+  {
+    method = "GET",
+    body,
+    json = body === undefined ? undefined : JSON.stringify(body),
+    signal,
+  }: Options = {},
 ): Promise<T> {
   const response = await fetch(`/api/v1/${path}`, {
     method,
     credentials: "same-origin",
     signal,
-    ...(body !== undefined && {
+    ...(json !== undefined && {
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body),
+      body: json,
     }),
   });
   if (!response.ok) {
@@ -981,6 +1000,13 @@ export const deleteChannel = (id: number) =>
 
 export const testChannel = (id: number) =>
   request<ChannelTest>(`channels/${id}/test`, { method: "POST" });
+
+/** For a link: the server names the file. */
+export const backupUrl = "/api/v1/backup";
+
+/** Takes what a backup file holds. After an ApiError 400 nothing has changed. */
+export const restoreBackup = (contents: string) =>
+  request<RestoreReport>("backup", { method: "POST", json: contents });
 
 /** For the devices of a policy; without one, of the default one. */
 export const lookUpDomain = (

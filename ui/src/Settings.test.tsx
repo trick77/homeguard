@@ -17,6 +17,7 @@ import type {
   DnsSettings,
   DnsUpstream,
   ModelState,
+  RestoreReport,
 } from "./api";
 import { Settings } from "./Settings";
 
@@ -43,12 +44,22 @@ const upstream = (
   ...more,
 });
 
+const report = (more: Partial<RestoreReport> = {}): RestoreReport => ({
+  skippedChannels: [],
+  skippedLists: [],
+  skippedDevices: [],
+  notReloaded: [],
+  ...more,
+});
+
 function stubBackend(channels: Channel[]) {
   const backend = {
     channels,
     upstreams: [upstream(1)],
     /** Why an upstream is not added. */
     refusal: undefined as { status: number; error: string } | undefined,
+    /** Answers a restore. */
+    restore: (): Response | Promise<Response> => Response.json(report()),
     test: { ok: true, error: "" } as ChannelTest,
     password: "correct horse",
     behaviour: {
@@ -215,6 +226,8 @@ function stubBackend(channels: Channel[]) {
             status: "off",
           };
           return none();
+        case "POST backup":
+          return backend.restore();
         case "GET model":
           return Response.json(backend.model);
         case "POST auth/password":
@@ -807,11 +820,12 @@ test("the open tab is in the address, back and forward switch it", async () => {
   expect(window.location.pathname + window.location.search).toBe(
     "/settings?tab=system",
   );
-  expect(sections()).toEqual(["Password", "Retention"]);
+  const system = ["Password", "Retention", "Backup"];
+  expect(sections()).toEqual(system);
   press("Detection");
   expect(sections()).toEqual(["Behaviour", "Model", "Address details"]);
   act(() => window.history.back());
-  await waitFor(() => expect(sections()).toEqual(["Password", "Retention"]));
+  await waitFor(() => expect(sections()).toEqual(system));
   act(() => window.history.forward());
   await waitFor(() =>
     expect(sections()).toEqual(["Behaviour", "Model", "Address details"]),
@@ -1231,6 +1245,149 @@ test("changes the password", async () => {
   });
   for (const label of ["Current password", /^New/, "Repeat new password"])
     expect(screen.getByLabelText(label)).toHaveValue("");
+});
+
+const backupSection = () =>
+  within(screen.getByRole("region", { name: "Backup" }));
+const choose = (contents: string, name = "backup-2026-01-02.json") =>
+  fireEvent.change(screen.getByLabelText("Restore from a backup"), {
+    target: { files: [new File([contents], name)] },
+  });
+const question = /^Replace the current configuration with/;
+
+test("links to the backup and says what the file holds", () => {
+  stubBackend([]);
+  renderTab("system");
+  const link = backupSection().getByRole("link", { name: "Download backup" });
+  expect(link).toHaveAttribute("href", "/api/v1/backup");
+  expect(link).toHaveAttribute("download");
+  expect(
+    backupSection().getByText(/^Keep the file private/),
+  ).toBeInTheDocument();
+});
+
+test("a restore asks first, and nothing is sent when it is cancelled", async () => {
+  const backend = stubBackend([]);
+  renderTab("system");
+  choose("{}", "mine.json");
+  expect(await screen.findByText(question)).toHaveTextContent("mine.json");
+  expect(screen.getByRole("button", { name: "Cancel" })).toHaveFocus();
+  press("Cancel");
+  expect(screen.queryByText(question)).not.toBeInTheDocument();
+  expect(screen.getByLabelText("Restore from a backup")).toHaveFocus();
+  expect(backend.sent("POST backup")).toEqual([]);
+});
+
+test("restores what the file holds, and every tab shows it", async () => {
+  const backend = stubBackend([channel(1)]);
+  let answer!: (response: Response) => void;
+  const answered = new Promise<Response>((resolve) => (answer = resolve));
+  backend.restore = () => answered;
+  renderTab("notifications");
+  await row("Channel 1");
+  press("Detection");
+  await digestHour();
+  press("DNS");
+  await upstreamRows();
+  await screen.findByLabelText("Cache size");
+  // Not saved: the restore replaces it.
+  type("Cache size", "5");
+  press("System");
+  type("Keep queries for", "7");
+
+  // Parsed and written again it would be another text.
+  const contents = '{ "version": 1,\n  "big": 12345678901234567890 }\n';
+  choose(contents);
+  await screen.findByText(question);
+  press("Restore");
+  expect(screen.getByRole("button", { name: "Restoring …" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Cancel" })).toBeDisabled();
+
+  backend.channels = [channel(2)];
+  backend.upstreams = [upstream(7)];
+  backend.dns = { ...backend.dns, cacheSize: 777, keepQueriesDays: 77 };
+  backend.behaviour = { ...backend.behaviour, digestHour: 21 };
+  answer(Response.json(report()));
+  const done = await screen.findByText("Configuration restored.");
+  expect(done.parentElement!.children).toHaveLength(1);
+  const posts = vi
+    .mocked(fetch)
+    .mock.calls.filter(
+      ([path, init]) => path === "/api/v1/backup" && init?.method === "POST",
+    );
+  expect(posts.map(([, init]) => init?.body)).toEqual([contents]);
+
+  expect(await screen.findByText("Channel 2")).toBeInTheDocument();
+  expect(screen.queryByText("Channel 1")).not.toBeInTheDocument();
+  expect(await screen.findByText("tls://192.0.2.7")).toBeInTheDocument();
+  await waitFor(() =>
+    expect(screen.getByLabelText("Cache size")).toHaveValue("777"),
+  );
+  expect(screen.getByLabelText("Keep queries for")).toHaveValue("77");
+  await waitFor(() =>
+    expect(screen.getByLabelText("Daily summary")).toHaveDisplayValue("21:00"),
+  );
+  expect(screen.getByText("Configuration restored.")).toBeVisible();
+});
+
+test.each<[Partial<RestoreReport>, RegExp, string]>([
+  [
+    { skippedChannels: ["phone", "mail"] },
+    /^These channels could not be read/,
+    "another secret key: phone, mail. Add them again.",
+  ],
+  [
+    { skippedLists: ["old-list"] },
+    /^Left out, because this version does not know/,
+    "old-list",
+  ],
+  [
+    { skippedDevices: ["Telly"] },
+    /^Left out, because each is the same device/,
+    "Telly",
+  ],
+  [
+    { notReloaded: ["lists", "devices", "dns"] },
+    /^Restart Homeguard/,
+    "for lists, domains and profiles; the profiles of devices; DNS settings, upstreams and rewrites.",
+  ],
+])("says what a restore left open: %j", async (more, sentence, names) => {
+  const backend = stubBackend([]);
+  backend.restore = () => Response.json(report(more));
+  renderTab("system");
+  choose("{}");
+  await screen.findByText(question);
+  press("Restore");
+  const line = await screen.findByText(sentence);
+  expect(line).toHaveTextContent(names);
+  // It and "Configuration restored.", nothing for the empty ones.
+  expect(line.parentElement!.children).toHaveLength(2);
+});
+
+test("shows why a backup was refused, until another file is chosen", async () => {
+  const backend = stubBackend([]);
+  const error = "invalid backup: version 2 is unknown";
+  backend.restore = () => Response.json({ error }, { status: 400 });
+  renderTab("system");
+  choose("{}");
+  await screen.findByText(question);
+  press("Restore");
+  expect(await screen.findByRole("alert")).toHaveTextContent(error);
+  expect(screen.queryByText("Configuration restored.")).not.toBeInTheDocument();
+  choose("{}");
+  await screen.findByText(question);
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+});
+
+test("refuses a file that is no JSON without sending it", async () => {
+  const backend = stubBackend([]);
+  renderTab("system");
+  choose("not a backup", "notes.txt");
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "notes.txt is not a backup: it holds no JSON.",
+  );
+  expect(screen.queryByText(question)).not.toBeInTheDocument();
+  expect(backend.sent("POST backup")).toEqual([]);
 });
 
 test("keeps the last channels while the backend is away", async () => {
