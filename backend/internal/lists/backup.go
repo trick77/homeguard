@@ -208,7 +208,7 @@ func (c CheckedBackup) HasPolicy(name string) bool {
 // and the name it has in the file, and never quotes a URL or a content.
 func CheckBackup(b Backup) (CheckedBackup, error) {
 	if b.Catalogue == nil || b.Own == nil || b.Allow == nil || b.Block == nil || b.Policies == nil {
-		return CheckedBackup{}, fmt.Errorf("lists: %w: catalogue, own, allow, block and policies are all needed", ErrInvalid)
+		return CheckedBackup{}, fmt.Errorf("lists: %w: catalogue, own, allow, block and profiles are all needed", ErrInvalid)
 	}
 	c := CheckedBackup{catalogue: make(map[string]bool, len(b.Catalogue))}
 	known := make(map[ListRef]filter.Class) // "" for the catalogue's: its class is not in the file
@@ -243,7 +243,7 @@ func CheckBackup(b Backup) (CheckedBackup, error) {
 		return c, fmt.Errorf("blocked domains: %w", err)
 	}
 	if len(b.Policies) > maxPolicies {
-		return c, fmt.Errorf("policies: %w: there can be no more than %d profiles", ErrInvalid, maxPolicies)
+		return c, fmt.Errorf("profiles: %w: there can be no more than %d profiles", ErrInvalid, maxPolicies)
 	}
 	defaults := 0
 	for i, p := range b.Policies {
@@ -252,7 +252,7 @@ func CheckBackup(b Backup) (CheckedBackup, error) {
 			err = fmt.Errorf("%w: its name is there twice", ErrInvalid)
 		}
 		if err != nil {
-			return c, fmt.Errorf("policy %d %.80q: %w", i+1, p.Name, err)
+			return c, fmt.Errorf("profile %d %.80q: %w", i+1, p.Name, err)
 		}
 		if q.Default {
 			defaults++
@@ -260,7 +260,7 @@ func CheckBackup(b Backup) (CheckedBackup, error) {
 		c.policies = append(c.policies, q)
 	}
 	if defaults != 1 {
-		return c, fmt.Errorf("policies: %w: exactly one is the default", ErrInvalid)
+		return c, fmt.Errorf("profiles: %w: exactly one is the default", ErrInvalid)
 	}
 	return c, nil
 }

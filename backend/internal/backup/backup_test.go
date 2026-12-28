@@ -114,7 +114,7 @@ func newInstance(t *testing.T, key []byte) *instance {
 	i.ok(i.conf.Start(t.Context()))
 	i.s = New(Options{
 		DB: st.DB, Log: log, Lists: i.lists, DNSConf: i.conf, Devices: i.devices, Behaviour: i.engine,
-		Incidents: i.tracker, Now: clock,
+		Incidents: i.tracker,
 	})
 	return i
 }
@@ -306,6 +306,29 @@ func TestRoundTrip_emptyInstance(t *testing.T) {
 	to.same(d)
 }
 
+// Where the backup comes from the tablet was known by its MAC, here only by its address.
+func TestRestore_whereNoMACIsVisible(t *testing.T) {
+	from := newInstance(t, key)
+	from.macs[tv] = "aa:00:00:00:00:01"
+	id := from.resolve(tv)
+	from.ok(from.devices.Rename(t.Context(), id, "Tablet"))
+	from.ok(from.devices.SetPolicy(t.Context(), id, from.policy("Kids")))
+
+	to := newInstance(t, key)
+	here := to.resolve(tv)
+	if r := to.restore(carried(t, from.export())); len(r.SkippedDevices) != 0 {
+		t.Errorf("report = %+v", r)
+	}
+	kids := to.number(`SELECT id FROM policy WHERE name = 'Kids'`)
+	if got := to.devices.Policy(tv); got != kids {
+		t.Errorf("policy = %d, want %d", got, kids)
+	}
+	if to.number(`SELECT count(*) FROM device`) != 1 ||
+		to.number(`SELECT count(*) FROM device WHERE id = ? AND name = 'Tablet' AND mac IS NULL`, here) != 1 {
+		t.Errorf("devices = %+v", to.export().Devices)
+	}
+}
+
 func TestRestore_otherKey(t *testing.T) {
 	from := newInstance(t, key)
 	from.furnish()
@@ -416,9 +439,11 @@ func TestRestore_invalid(t *testing.T) {
 		{func(d *Document) { d.Lists.Own[1].Content = "" }, `own list 2 "Mine"`},
 		{func(d *Document) { d.Lists.Allow[0] = "no domain" }, "no domain"},
 		{func(d *Document) { d.Lists.Block = nil }, "block"},
-		{func(d *Document) { d.Lists.Policies[1].Name = "Family" }, `policy 2 "Family"`},
+		{func(d *Document) { d.Lists.Policies[1].Name = "Family" }, `profile 2 "Family"`},
+		{func(d *Document) { d.Lists.Policies[0].Default = false }, "profiles: "},
+		{func(d *Document) { d.Lists.Policies = nil }, "profiles"},
 		{func(d *Document) { d.Lists.Policies[1].Default = true }, "default"},
-		{func(d *Document) { d.Lists.Policies[1].Lists[0].CatalogID = "nope" }, `policy 2 "Kids": invalid input: its list 1`},
+		{func(d *Document) { d.Lists.Policies[1].Lists[0].CatalogID = "nope" }, `profile 2 "Kids": invalid input: its list 1`},
 		{func(d *Document) { d.DNS.Rewrites[0].Answer = "192.168.1.400" }, `rewrite 1 "nas.example"`},
 		{func(d *Document) { d.DNS.Rewrites = append(d.DNS.Rewrites, d.DNS.Rewrites[0]) }, "rewrite 2"},
 		{func(d *Document) { *d.DNS.Settings.CacheMaxTTL = 1 << 62 }, "maximum TTL"},

@@ -1108,7 +1108,7 @@ test("adds an upstream, or shows why not", async () => {
 
   type("Address", " tls://192.0.2.9 ");
   for (const refusal of [
-    { status: 400, error: "invalid input: no answer within 2 s" },
+    { status: 400, error: "The upstream did not answer." },
     { status: 409, error: "this entry exists already" },
   ]) {
     backend.refusal = refusal;
@@ -1343,7 +1343,7 @@ test.each<[Partial<RestoreReport>, RegExp, string]>([
   ],
   [
     { skippedDevices: ["Telly"] },
-    /^Left out, because each is the same device/,
+    /^These may not have their name and profile/,
     "Telly",
   ],
   [

@@ -36,8 +36,7 @@ type Options struct {
 	CacheSize int              // the default while none is stored (from the environment)
 	// Upstreams seed the first start only (from the environment); empty then, Start fails.
 	Upstreams []dnsproxy.Upstream
-	// Probe asks a new upstream before it is stored. Its error is shown, so it must not quote the address. nil for
-	// dnsproxy.Check.
+	// Probe asks a new upstream before it is stored. A dnsproxy.CheckError is shown. nil for dnsproxy.Check.
 	Probe func(ctx context.Context, u dnsproxy.Upstream) error
 
 	// Called after every change and once by Start, one at a time; nil: not called. They must not change the Conf.

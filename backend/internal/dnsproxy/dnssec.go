@@ -24,30 +24,35 @@ const brokenZone = "rhybar.cz."
 // Validates asks u itself, past the filter and the cache, for two signs that it validates: the signed root zone comes
 // back marked as authentic, or the broken zone is refused, but not when checking is disabled. One of them is enough. That
 // it does not takes both: the broken zone may be repaired one day, and must not make an upstream look bad then.
-func Validates(ctx context.Context, u Upstream) DNSSEC {
+// answered is false for a DNSSECUnknown that only says that u did not answer, or not even the root zone.
+func Validates(ctx context.Context, u Upstream) (state DNSSEC, answered bool) {
 	root, err := attempt(ctx, u, rootQuestion())
 	rooted := err == nil && root.Rcode == dns.RcodeSuccess && len(root.Answer) > 0
 	if rooted && root.AuthenticatedData {
-		return DNSSECValidates
+		return DNSSECValidates, true
 	}
 	q := new(dns.Msg).SetQuestion(brokenZone, dns.TypeA)
 	q.SetEdns0(ednsSize, false)
 	checked, err := attempt(ctx, u, q)
 	switch {
 	case err != nil:
-		return DNSSECUnknown
+		return DNSSECUnknown, false
 	case checked.Rcode == dns.RcodeSuccess && len(checked.Answer) > 0:
 		if rooted {
-			return DNSSECDoesNot
+			return DNSSECDoesNot, true
 		}
 	case checked.Rcode == dns.RcodeServerFailure:
 		q = q.Copy()
 		q.Id, q.CheckingDisabled = dns.Id(), true
-		if r, err := attempt(ctx, u, q); err == nil && r.Rcode == dns.RcodeSuccess && len(r.Answer) > 0 {
-			return DNSSECValidates
+		r, err := attempt(ctx, u, q)
+		if err != nil {
+			return DNSSECUnknown, false
+		}
+		if r.Rcode == dns.RcodeSuccess && len(r.Answer) > 0 {
+			return DNSSECValidates, true
 		}
 	}
-	return DNSSECUnknown
+	return DNSSECUnknown, rooted
 }
 
 // rootQuestion is one every resolver can answer, with the signatures.
@@ -57,8 +62,13 @@ func rootQuestion() *dns.Msg {
 	return q
 }
 
-// probeEvery is how often an upstream is probed again: its operator may switch validation on or off.
-const probeEvery = 6 * time.Hour
+const (
+	// probeEvery is how often an upstream is probed again: its operator may switch validation on or off.
+	probeEvery = 6 * time.Hour
+	// retryFirst is the wait before those still unknown are probed again. It doubles up to retryMax.
+	retryFirst = time.Minute
+	retryMax   = 30 * time.Minute
+)
 
 // Prober keeps in memory which upstreams validate.
 type Prober struct {
@@ -100,8 +110,8 @@ func (p *Prober) SetUpstreams(ups []Upstream) {
 	}
 }
 
-// State returns what the last probe of the upstream with this address found and when, DNSSECUnknown and the zero time
-// before the first one.
+// State returns what the last probe the upstream with this address answered found and when. Without an answer so far it
+// is DNSSECUnknown at the last probe, and at the zero time before the first one.
 func (p *Prober) State(address string) (DNSSEC, time.Time) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -112,43 +122,79 @@ func (p *Prober) State(address string) (DNSSEC, time.Time) {
 	return s.state, s.at
 }
 
-// Run probes after every SetUpstreams, also one before Run, and every probeEvery until ctx ends.
+// Run probes after every SetUpstreams, also one before Run, and every probeEvery until ctx ends; those still unknown
+// sooner.
 func (p *Prober) Run(ctx context.Context) {
 	t := time.NewTicker(probeEvery)
 	defer t.Stop()
+	wait := retryFirst
+	retry := time.NewTimer(wait)
+	defer retry.Stop()
 	for {
+		ups := p.upstreams
 		select {
 		case <-ctx.Done():
 			return
 		case <-p.wake:
+			wait = retryFirst
 		case <-t.C:
+		case <-retry.C:
+			ups = p.unknown
+			wait = min(2*wait, retryMax)
 		}
-		p.probe(ctx)
+		p.probe(ctx, ups())
+		if len(p.unknown()) > 0 {
+			retry.Reset(wait)
+		} else {
+			retry.Stop()
+			wait = retryFirst
+		}
 	}
 }
 
-// probe asks all of them at once: a dead one takes seconds.
-func (p *Prober) probe(ctx context.Context) {
+func (p *Prober) upstreams() []Upstream {
 	p.mu.Lock()
-	ups := p.ups
-	p.mu.Unlock()
+	defer p.mu.Unlock()
+	return p.ups
+}
+
+// unknown are the upstreams nothing is known about.
+func (p *Prober) unknown() []Upstream {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	var out []Upstream
+	for _, u := range p.ups {
+		if !p.states[u.Address()].known() {
+			out = append(out, u)
+		}
+	}
+	return out
+}
+
+func (s probed) known() bool { return s.state == DNSSECValidates || s.state == DNSSECDoesNot }
+
+// probe asks all of ups at once: a dead one takes seconds.
+func (p *Prober) probe(ctx context.Context, ups []Upstream) {
 	var wg sync.WaitGroup
 	for _, u := range ups {
 		wg.Go(func() {
-			state := Validates(ctx, u)
+			state, answered := Validates(ctx, u)
 			if ctx.Err() != nil {
 				return // cut off by the shutdown
 			}
-			p.store(u.Address(), probed{state, p.now()})
+			p.store(u.Address(), probed{state, p.now()}, answered)
 		})
 	}
 	wg.Wait()
 }
 
-// store keeps s, unless the upstream was removed meanwhile.
-func (p *Prober) store(address string, s probed) {
+// store keeps s, unless the upstream was removed meanwhile, or did not answer and is known.
+func (p *Prober) store(address string, s probed, answered bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	if !answered && p.states[address].known() {
+		return
+	}
 	for _, u := range p.ups {
 		if u.Address() == address {
 			p.states[address] = s

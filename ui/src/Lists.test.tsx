@@ -986,6 +986,14 @@ test("checks a name for the chosen profile", async () => {
   expect(backend.sent("GET lookup?domain=ads.example&policy=2")).toHaveLength(
     1,
   );
+  // It may be on one that only the other profile uses.
+  type(nameToCheck(), "new.example");
+  press("Check");
+  expect(
+    await screen.findByText(
+      "new.example is not on any list this profile uses.",
+    ),
+  ).toBeInTheDocument();
 });
 
 test("keeps the last lists while the backend is away", async () => {

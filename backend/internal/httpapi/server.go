@@ -192,6 +192,10 @@ func (h handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, http.StatusBadRequest, e.Error())
 		return
 	}
+	if e, ok := errors.AsType[dnsproxy.CheckError](err); ok {
+		httpx.WriteError(w, http.StatusBadRequest, e.Error())
+		return
+	}
 	switch {
 	case errors.Is(err, lists.ErrInvalid), errors.Is(err, incident.ErrInvalidChannel),
 		errors.Is(err, behaviour.ErrInvalid), errors.Is(err, dnsconf.ErrInvalid), errors.Is(err, device.ErrUnknownPolicy),

@@ -1037,7 +1037,9 @@ function CheckName({ policies }: { policies: Policy[] }) {
       <div role="status">
         {result && (
           <p className="mt-4 flex flex-wrap items-center gap-x-3 gap-y-1">
-            <span className="name min-w-0">{verdict(result)}</span>
+            <span className="name min-w-0">
+              {verdict(result, policy !== undefined)}
+            </span>
             {!result.rewrite.length && result.blocked && result.class && (
               <Pill variant={result.class === "threat" ? "bad" : "muted"}>
                 {classNames[result.class]}
@@ -1051,14 +1053,11 @@ function CheckName({ policies }: { policies: Policy[] }) {
   );
 }
 
-function verdict({
-  domain,
-  blocked,
-  rule,
-  source,
-  rewrite,
-  rewriteTarget,
-}: DomainLookup): string {
+/** With several profiles, a list that another one uses may have the name. */
+function verdict(
+  { domain, blocked, rule, source, rewrite, rewriteTarget }: DomainLookup,
+  ofProfile: boolean,
+): string {
   // The backend calls the owner's own rules "block".
   const by = (from: string) => (from === "block" ? "your own domains" : from);
   if (rewrite.length) {
@@ -1069,7 +1068,8 @@ function verdict({
       : `${rewritten}, which is not blocked.`;
   }
   if (blocked) return `${domain} is blocked by ${by(source)} (rule ${rule})`;
-  if (!rule) return `${domain} is not on any list.`;
+  if (!rule)
+    return `${domain} is not on any list${ofProfile ? " this profile uses" : ""}.`;
   // An exception of a list; "allow" are the owner's own.
   return source === "allow"
     ? `${domain} is always allowed.`

@@ -334,7 +334,7 @@ func merge(ctx context.Context, tx *sql.Tx, from, to int64) (merged bool, err er
 			AND f.kind = normal.kind AND f.subject = normal.subject`,
 		`UPDATE OR IGNORE normal SET device_id = ?2 WHERE device_id = ?1`,
 		`UPDATE device SET queries = device.queries + f.queries, blocked = device.blocked + f.blocked,
-			first_seen = min(device.first_seen, f.first_seen), last_seen = max(device.last_seen, f.last_seen),
+			first_seen = min(device.first_seen, coalesce(nullif(f.first_seen, 0), device.first_seen)), last_seen = max(device.last_seen, f.last_seen),
 			muted_until = nullif(max(coalesce(device.muted_until, 0), coalesce(f.muted_until, 0)), 0),
 			learned_at = coalesce(min(device.learned_at, f.learned_at), device.learned_at, f.learned_at),
 			active_days = max(device.active_days, f.active_days),
@@ -353,8 +353,9 @@ func merge(ctx context.Context, tx *sql.Tx, from, to int64) (merged bool, err er
 	return err == nil, err
 }
 
-// seen never moves last_seen back: events do not arrive in order.
+// seen never moves last_seen back: events do not arrive in order. A restored device has 0 for both until it asks.
 func seen(ctx context.Context, tx *sql.Tx, id int64, at time.Time) error {
-	_, err := tx.ExecContext(ctx, `UPDATE device SET last_seen = max(last_seen, ?) WHERE id = ?`, at.UnixMilli(), id)
+	_, err := tx.ExecContext(ctx, `UPDATE device SET first_seen = iif(first_seen = 0, ?1, first_seen),
+		last_seen = max(last_seen, ?1) WHERE id = ?2`, at.UnixMilli(), id)
 	return err
 }

@@ -78,8 +78,13 @@ func parseAddr(s string, port uint16) (netip.AddrPort, bool) {
 	return ap, err == nil
 }
 
-// Check asks u once, before it is taken into use, and returns why it is of no use, in words that are safe to show: they
-// never quote its address. It leaves no connection behind.
+// CheckError is why an upstream is of no use, a sentence that is safe to show: it never quotes the address.
+type CheckError string
+
+func (e CheckError) Error() string { return string(e) }
+
+// Check asks u once, before it is taken into use, and returns a CheckError when it is of no use. It leaves no
+// connection behind.
 func Check(ctx context.Context, u Upstream) error {
 	defer closeIdle(u)
 	r, err := attempt(ctx, u, rootQuestion())
@@ -91,19 +96,19 @@ func Check(ctx context.Context, u Upstream) error {
 	)
 	switch {
 	case errors.As(err, &wrongName):
-		return errors.New("the certificate does not name the address")
+		return CheckError("The upstream's certificate does not name the address.")
 	case errors.As(err, &badCert):
-		return errors.New("the certificate is not trusted")
+		return CheckError("The upstream's certificate is not trusted.")
 	case errors.As(err, &noTLS):
-		return errors.New("it does not speak TLS")
+		return CheckError("The upstream does not speak TLS.")
 	case errors.As(err, &status):
-		return errors.New("it answered " + status.Error())
+		return CheckError("The upstream answered " + status.Error() + ".")
 	case errors.Is(err, syscall.ECONNREFUSED):
-		return errors.New("it refused the connection")
+		return CheckError("The upstream refused the connection.")
 	case err != nil:
-		return errors.New("no answer")
+		return CheckError("The upstream did not answer.")
 	case noAnswer(r.Rcode):
-		return errors.New("it answered " + dns.RcodeToString[r.Rcode])
+		return CheckError("The upstream answered " + dns.RcodeToString[r.Rcode] + ".")
 	}
 	return nil
 }

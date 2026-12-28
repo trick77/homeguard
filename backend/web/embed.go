@@ -5,6 +5,7 @@ import (
 	"embed"
 	"io/fs"
 	"net/http"
+	"slices"
 
 	"github.com/trick77/ship/kit/spa"
 )
@@ -39,12 +40,10 @@ func Handler(d fs.FS) http.Handler {
 	})
 }
 
-// shellRoute is the app's route allowlist: a new client route is added here too. Anything else is a real 404, so a
-// typo does not look like an empty page.
-func shellRoute(path string) bool {
-	switch path {
-	case "/", "/incidents", "/signals", "/queries", "/statistics", "/devices", "/lists", "/settings":
-		return true
-	}
-	return false
+// routes are the paths of ui/src/router.ts; a test compares the two.
+var routes = []string{
+	"/", "/incidents", "/signals", "/queries", "/statistics", "/devices", "/profiles", "/lists", "/settings",
 }
+
+// shellRoute is the app's route allowlist. Anything else is a real 404, so a typo does not look like an empty page.
+func shellRoute(path string) bool { return slices.Contains(routes, path) }

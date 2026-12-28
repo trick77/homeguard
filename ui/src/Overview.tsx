@@ -466,7 +466,7 @@ function Status({ data }: { data: OverviewData }) {
               <li key={upstream.address}>
                 <span className="mono name min-w-0">{upstream.address}</span>
                 <Pill variant={upstream.encrypted ? "plain" : "muted"}>
-                  {upstream.encrypted ? "encrypted" : "unencrypted"}
+                  {upstream.encrypted ? "encrypted" : "not encrypted"}
                 </Pill>
               </li>
             ))}

@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"time"
 
 	"github.com/trick77/ship/kit/logging"
 
@@ -41,13 +40,13 @@ type Document struct {
 type Report struct {
 	SkippedChannels []string `json:"skippedChannels"` // names: another key encrypted their URL
 	SkippedLists    []string `json:"skippedLists"`    // ids of catalogue lists this version does not know
-	SkippedDevices  []string `json:"skippedDevices"`  // names or addresses: here they are one with another of the file
+	SkippedDevices  []string `json:"skippedDevices"`  // names or addresses: another device has their address here
 	// NotReloaded says which parts of the server still run on the old configuration, "lists", "devices" or "dns". The
 	// new one is stored, a restart brings it in.
 	NotReloaded []string `json:"notReloaded"`
 }
 
-// Options is whose configuration it is. All are needed but Now.
+// Options is whose configuration it is. All are needed.
 type Options struct {
 	DB        *sql.DB
 	Log       *slog.Logger
@@ -56,19 +55,13 @@ type Options struct {
 	Devices   *device.Devices
 	Behaviour *behaviour.Engine
 	Incidents *incident.Tracker
-	Now       func() time.Time // nil for time.Now
 }
 
 // Service exports and restores. Safe for concurrent use.
 type Service struct{ opt Options }
 
 // New returns a Service.
-func New(o Options) *Service {
-	if o.Now == nil {
-		o.Now = time.Now
-	}
-	return &Service{opt: o}
-}
+func New(o Options) *Service { return &Service{opt: o} }
 
 // Export returns the configuration.
 func (s *Service) Export(ctx context.Context) (Document, error) {
@@ -190,7 +183,7 @@ func (s *Service) store(ctx context.Context, c checked, r *Report) (lists.Restor
 	if err != nil {
 		return restored, err
 	}
-	devices, err := s.opt.Devices.RestoreTx(ctx, tx, c.devices, restored.Policies, s.opt.Now())
+	devices, err := s.opt.Devices.RestoreTx(ctx, tx, c.devices, restored.Policies)
 	if err != nil {
 		return restored, err
 	}

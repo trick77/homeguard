@@ -25,7 +25,7 @@ var pauses = []int{5, 30, 60, 1440}
 
 var (
 	// ErrPolicyNotFound is a policy that does not exist.
-	ErrPolicyNotFound = errors.New("policy not found")
+	ErrPolicyNotFound = errors.New("profile not found")
 	// ErrPolicyExists is a name that another policy has.
 	ErrPolicyExists = errors.New("a profile with this name exists")
 	// ErrDefaultPolicy is the removal of the default policy.

@@ -3,6 +3,9 @@ package web
 import (
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"regexp"
+	"slices"
 	"testing"
 	"testing/fstest"
 
@@ -28,6 +31,7 @@ func TestHandler(t *testing.T) {
 		{"/statistics", http.StatusOK, "INDEX"},
 		{"/devices", http.StatusOK, "INDEX"},
 		{"/signals", http.StatusOK, "INDEX"},
+		{"/profiles", http.StatusOK, "INDEX"},
 		{"/lists", http.StatusOK, "INDEX"},
 		{"/settings", http.StatusOK, "INDEX"},
 		{"/lists/1", http.StatusNotFound, ""},
@@ -38,6 +42,25 @@ func TestHandler(t *testing.T) {
 		if rec.Code != tc.code || (tc.body != "" && rec.Body.String() != tc.body) {
 			t.Errorf("%s = %d %q, want %d %q", tc.path, rec.Code, rec.Body.String(), tc.code, tc.body)
 		}
+	}
+}
+
+// A path only the UI knows works until the page is reloaded.
+func TestRoutes_areThoseOfTheUI(t *testing.T) {
+	source, err := os.ReadFile("../../ui/src/router.ts")
+	if err != nil {
+		t.Fatal(err)
+	}
+	list := regexp.MustCompile(`(?s)export const paths = \[(.*?)\]`).FindSubmatch(source)
+	if list == nil {
+		t.Fatal("router.ts has no list of paths")
+	}
+	var paths []string
+	for _, m := range regexp.MustCompile(`"([^"]*)"`).FindAllSubmatch(list[1], -1) {
+		paths = append(paths, string(m[1]))
+	}
+	if !slices.Equal(routes, paths) {
+		t.Errorf("routes = %q, the UI has %q", routes, paths)
 	}
 }
 

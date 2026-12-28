@@ -166,7 +166,7 @@ func newFixture(t *testing.T) *fixture {
 		DNSConf: conf, Proxy: f.proxy,
 		Backup: backup.New(backup.Options{
 			DB: st.DB, Log: log, Lists: f.lists, DNSConf: conf, Devices: f.devices, Behaviour: f.engine,
-			Incidents: tracker, Now: now,
+			Incidents: tracker,
 		}),
 		DNSSEC: func(address string) (dnsproxy.DNSSEC, time.Time) {
 			if s, ok := f.dnssec[address]; ok {

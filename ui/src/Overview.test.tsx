@@ -470,7 +470,7 @@ test("lists devices, names and upstreams", async () => {
     "encrypted",
   );
   expect(screen.getByText("198.51.100.53:53").parentElement).toHaveTextContent(
-    "unencrypted",
+    "not encrypted",
   );
 });
 

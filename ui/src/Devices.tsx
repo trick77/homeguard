@@ -89,9 +89,7 @@ export function Devices() {
               </Empty>
             ) : (
               <div className="table-scroll">
-                <table
-                  className={`t cards devices ${choice ? "min-[820px]:min-w-[1390px]" : "min-[820px]:min-w-[1240px]"}`}
-                >
+                <table className="t cards devices min-[820px]:min-w-[1240px]">
                   <thead>
                     <tr>
                       <th>Device</th>
@@ -104,7 +102,6 @@ export function Devices() {
                       <th>Behaviour</th>
                       <th>Open incidents</th>
                       <th>Notifications</th>
-                      {choice && <th>Profile</th>}
                     </tr>
                   </thead>
                   <tbody>
@@ -178,7 +175,7 @@ function Behaviour({
   return <span className="text-muted">watching</span>;
 }
 
-/** The cell that shows a device's profile and changes it at once. */
+/** Shows a device's profile and changes it at once. */
 function ProfileChoice({
   device,
   policies,
@@ -210,10 +207,10 @@ function ProfileChoice({
   }
 
   return (
-    // A card has no area for it: a line of its own, after the others.
-    <td className="[grid-column:1/-1]" data-label="Profile">
+    <label className="mt-2 flex items-center gap-2 text-[13px] text-muted">
+      Profile
       <select
-        className="field min-[820px]:w-[160px]"
+        className="field w-[112px]"
         aria-label={`Profile of ${deviceLabel(device.name, device.addresses[0])}`}
         disabled={busy}
         value={sent && at < sent.doneAt ? sent.policy : device.policy}
@@ -225,7 +222,7 @@ function ProfileChoice({
           </option>
         ))}
       </select>
-    </td>
+    </label>
   );
 }
 
@@ -285,7 +282,7 @@ function DeviceRow({
   onRenamed: () => void;
   /** Resolves to whether it is gone. */
   onRemove: () => Promise<boolean>;
-  /** More cells at the end. */
+  /** Below the buttons under the name. */
   children?: ReactNode;
 }) {
   const [renaming, setRenaming] = useState(false);
@@ -339,6 +336,7 @@ function DeviceRow({
               }}
             />
           )}
+          {children}
         </div>
       </td>
       <td className="[grid-area:addresses]" data-label="Addresses">
@@ -408,7 +406,6 @@ function DeviceRow({
           </small>
         )}
       </td>
-      {children}
     </tr>
   );
 }
