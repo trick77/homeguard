@@ -2,7 +2,39 @@
 
 # Database schema
 
-19 tables; the diagram is at the end. Go types are the `model.go` structs whose rows they hold.
+20 tables; the diagram is at the end. Go types are the `model.go` structs whose rows they hold.
+
+## addr_info
+
+Go types:
+
+- `addrinfo.Info` (internal/addrinfo): Info is what the gateway said about an address. Texts are "" and numbers 0 for unknown; organization and hostname are a stranger's text.
+- `addrinfo.Row` (internal/addrinfo): Row reads Columns.
+
+| Column | Type | Null | Default | PK |
+| --- | --- | --- | --- | --- |
+| `addr` | TEXT | no |  | 1 |
+| `checked_at` | INTEGER | no |  |  |
+| `routed` | INTEGER | no |  |  |
+| `asn` | INTEGER | no | `0` |  |
+| `organization` | TEXT | no | `''` |  |
+| `as_country` | TEXT | no | `''` |  |
+| `category` | TEXT | no | `''` |  |
+| `network_role` | TEXT | no | `''` |  |
+| `prefix` | TEXT | no | `''` |  |
+| `prefix_country` | TEXT | no | `''` |  |
+| `ip_class` | TEXT | no | `''` |  |
+| `hostname` | TEXT | no | `''` |  |
+| `threat` | TEXT | no |  |  |
+| `feed_count` | INTEGER | no | `0` |  |
+| `reputation` | TEXT | no | `''` |  |
+| `flagged_percent` | REAL | no | `0` |  |
+
+Checks:
+
+- `CHECK (routed IN (0, 1))`
+- `CHECK (threat IN ('clean', 'suspicious', 'malicious', 'unknown'))`
+- `CHECK (reputation IN ('', 'pristine', 'good', 'fair', 'shady', 'poor', 'dirty', 'evil'))`
 
 ## channel
 
@@ -496,6 +528,24 @@ In `internal/httpapi`. topDevice is one of the devices that ask most, counted fr
 
 ```mermaid
 erDiagram
+    addr_info {
+        TEXT addr PK
+        INTEGER checked_at
+        INTEGER routed
+        INTEGER asn
+        TEXT organization
+        TEXT as_country
+        TEXT category
+        TEXT network_role
+        TEXT prefix
+        TEXT prefix_country
+        TEXT ip_class
+        TEXT hostname
+        TEXT threat
+        INTEGER feed_count
+        TEXT reputation
+        REAL flagged_percent
+    }
     channel {
         INTEGER id PK
         TEXT name
