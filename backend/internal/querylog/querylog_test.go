@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"errors"
 	"log/slog"
+	"maps"
 	"net/netip"
 	"path/filepath"
 	"strings"
@@ -182,6 +183,83 @@ func TestFullBuffer(t *testing.T) {
 	close(release)
 	stop()
 	want(t, db, 3, `SELECT count(*) FROM query`)
+	want(t, db, 3, `SELECT count FROM stat_hour WHERE kind = 'name'`)
+}
+
+// stats returns every row of stat_hour with its count.
+func stats(t *testing.T, db *sql.DB) map[statKey]int {
+	t.Helper()
+	rows, err := db.QueryContext(t.Context(), `SELECT hour, kind, key, count FROM stat_hour`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = rows.Close() }()
+	got := make(map[statKey]int)
+	for rows.Next() {
+		var k statKey
+		var n int
+		if err := rows.Scan(&k.hour, &k.kind, &k.key, &n); err != nil {
+			t.Fatal(err)
+		}
+		got[k] = n
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return got
+}
+
+func TestStats(t *testing.T) {
+	db := openDB(t)
+	l := newLog(db, nil)
+	hit := ev(t0, event.Allowed, true)
+	miss := ev(t0.Add(time.Minute), event.Allowed, false)
+	miss.Upstream, miss.Qtype, miss.Duration = true, 28, 12*time.Millisecond
+	failed := ev(t0, event.Allowed, false)
+	failed.Name, failed.Upstream, failed.Rcode, failed.Duration = "gone.example", true, 3, 6*time.Second
+	rewritten := ev(t0, event.Allowed, true) // its target was looked up
+	rewritten.Name, rewritten.Rewritten, rewritten.Upstream = "rewritten.example", true, true
+	ad := ev(t0, event.AdBlocked, false)
+	ad.Name, ad.ListID = "ad.example", 7
+	threat := ev(t0, event.ThreatBlocked, false)
+	threat.Name = "threat.example"
+	root := ev(t0.Add(time.Hour), event.Allowed, true)
+	root.Name, root.Upstream = "", true // cache wins
+	batch := []event.Event{hit, miss, failed, rewritten, ad, threat, root}
+
+	h, next := t0.UnixMilli(), t0.Add(time.Hour).UnixMilli()
+	wanted := map[statKey]int{
+		{h, store.StatQtype, "1"}:                5,
+		{h, store.StatQtype, "28"}:               1,
+		{h, store.StatRcode, "0"}:                5,
+		{h, store.StatRcode, "3"}:                1,
+		{h, store.StatTimeCache, "1"}:            1,
+		{h, store.StatTimeUpstream, "20"}:        1,
+		{h, store.StatTimeUpstream, "5001"}:      1,
+		{h, store.StatBlockedAds, "7"}:           1,
+		{h, store.StatBlockedThreats, "0"}:       1,
+		{h, store.StatName, "a.example"}:         2,
+		{h, store.StatName, "gone.example"}:      1,
+		{h, store.StatName, "rewritten.example"}: 1,
+		{h, store.StatName, "ad.example"}:        1,
+		{h, store.StatName, "threat.example"}:    1,
+		{next, store.StatQtype, "1"}:             1,
+		{next, store.StatRcode, "0"}:             1,
+		{next, store.StatTimeCache, "1"}:         1,
+	}
+	l.flush(t.Context(), batch)
+	if got := stats(t, db); !maps.Equal(got, wanted) {
+		t.Errorf("stat_hour = %v, want %v", got, wanted)
+	}
+
+	// A second batch adds to the same rows.
+	l.flush(t.Context(), batch)
+	for k := range wanted {
+		wanted[k] *= 2
+	}
+	if got := stats(t, db); !maps.Equal(got, wanted) {
+		t.Errorf("stat_hour after two batches = %v, want %v", got, wanted)
+	}
 }
 
 func TestDropped_countsTheLastHour(t *testing.T) {
@@ -368,12 +446,31 @@ func TestPrune_default(t *testing.T) {
 	want(t, db, 2, `SELECT count(*) FROM query_hour`)
 }
 
+func TestPrune_stats(t *testing.T) {
+	db := openDB(t)
+	l := newLog(db, nil)
+	l.chunk = 2 // more than one chunk
+	addOld(t, l, t0, day, 30*day, 31*day, 32*day, 90*day, 91*day, 92*day, 93*day)
+	left := func(names, types int) {
+		t.Helper()
+		l.prune(t.Context(), t0)
+		want(t, db, names, `SELECT count(*) FROM stat_hour WHERE kind = 'name'`)
+		want(t, db, types, `SELECT count(*) FROM stat_hour WHERE kind = 'qtype'`)
+	}
+	left(2, 5)
+	want(t, db, 2, `SELECT count(*) FROM stat_hour WHERE kind = 'name' AND hour >= ?`, t0.Add(-30*day).UnixMilli())
+	l.SetKeep(0, 31*day)
+	left(2, 3)
+	l.SetKeep(0, 10*day) // shorter than what names get at most
+	left(1, 1)
+}
+
 func TestSetKeep_prunesAtOnce(t *testing.T) {
 	db := openDB(t)
 	l := newLog(db, nil)
 	addOld(t, l, time.Now(), day, 20*day, 100*day)
 	stop := start(t, l)
-	// The counters go last: once the oldest is gone, the prune at start is over.
+	// The counters go after the queries: once the oldest is gone, both are pruned.
 	waittest.For(t, "pruned at start", func() bool { return count(t, db, `SELECT count(*) FROM query_hour`) <= 2 })
 	want(t, db, 2, `SELECT count(*) FROM query`)
 	want(t, db, 2, `SELECT count(*) FROM query_hour`)

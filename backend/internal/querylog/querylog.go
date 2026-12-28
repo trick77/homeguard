@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/netip"
+	"strconv"
 	"sync"
 	"time"
 
@@ -28,6 +29,8 @@ const (
 	defaultBuffer    = 8192
 	defaultKeep      = 30 * 24 * time.Hour
 	defaultKeepHours = 90 * 24 * time.Hour
+	// maxKeepNames is the longest the counters per name are kept: they are by far the most rows of stat_hour.
+	maxKeepNames = 30 * 24 * time.Hour
 )
 
 // Options configures a Log.
@@ -37,7 +40,7 @@ type Options struct {
 	Log       *slog.Logger
 	Buffer    int           // events waiting for the writer, default 8192
 	Keep      time.Duration // of query rows, default 30 days; SetKeep changes it
-	KeepHours time.Duration // of query_hour rows, default 90 days; SetKeep changes it
+	KeepHours time.Duration // of query_hour and stat_hour rows, default 90 days; SetKeep changes it
 }
 
 // Log is the query log, an event.Recorder.
@@ -74,8 +77,8 @@ func New(o Options) *Log {
 	}
 }
 
-// SetKeep changes how long query rows and query_hour rows are kept; a value <= 0 leaves that period as it is. A running
-// Log deletes what is now too old at once.
+// SetKeep changes how long query rows and the hourly counters are kept; a value <= 0 leaves that period as it is. A
+// running Log deletes what is now too old at once.
 func (l *Log) SetKeep(keep, keepHours time.Duration) {
 	l.mu.Lock()
 	if keep > 0 {
@@ -212,6 +215,7 @@ func (l *Log) write(ctx context.Context, batch []event.Event, devices map[netip.
 	type counts struct{ queries, blocked int }
 	hours := make(map[hourKey]int)
 	perDevice := make(map[int64]counts)
+	stats := make(map[statKey]int)
 
 	tx, err := l.opt.DB.BeginTx(ctx, nil)
 	if err != nil {
@@ -239,7 +243,9 @@ func (l *Log) write(ctx context.Context, batch []event.Event, devices map[netip.
 			e.Duration.Milliseconds(), note(e)); err != nil {
 			return fmt.Errorf("insert query: %w", err)
 		}
-		hours[hourKey{ts - ts%time.Hour.Milliseconds(), e.Result, e.Cached}]++
+		hour := ts - ts%time.Hour.Milliseconds()
+		hours[hourKey{hour, e.Result, e.Cached}]++
+		countStats(stats, hour, e)
 		if known {
 			c := perDevice[id]
 			c.queries++
@@ -256,6 +262,9 @@ func (l *Log) write(ctx context.Context, batch []event.Event, devices map[netip.
 			return fmt.Errorf("count hour: %w", err)
 		}
 	}
+	if err := writeStats(ctx, tx, stats); err != nil {
+		return fmt.Errorf("count statistics: %w", err)
+	}
 	for id, c := range perDevice {
 		if _, err := tx.ExecContext(ctx, `UPDATE device SET queries = queries + ?, blocked = blocked + ? WHERE id = ?`,
 			c.queries, c.blocked, id); err != nil {
@@ -263,6 +272,53 @@ func (l *Log) write(ctx context.Context, batch []event.Event, devices map[netip.
 		}
 	}
 	return tx.Commit()
+}
+
+// statKey is the primary key of stat_hour.
+type statKey struct {
+	hour      int64
+	kind, key string
+}
+
+// countStats adds e to the counters of its hour.
+func countStats(stats map[statKey]int, hour int64, e event.Event) {
+	add := func(kind, key string) { stats[statKey{hour, kind, key}]++ }
+	add(store.StatQtype, strconv.Itoa(int(e.Qtype)))
+	add(store.StatRcode, strconv.Itoa(e.Rcode))
+	if e.Name != "" {
+		add(store.StatName, e.Name)
+	}
+	class := strconv.FormatInt(store.TimeClass(e.Duration.Milliseconds()), 10)
+	switch {
+	case e.Rewritten: // answered here, its time says nothing about the cache or an upstream
+	case e.Cached:
+		add(store.StatTimeCache, class)
+	case e.Upstream:
+		add(store.StatTimeUpstream, class)
+	}
+	list := strconv.FormatInt(e.ListID, 10)
+	switch e.Result {
+	case event.AdBlocked:
+		add(store.StatBlockedAds, list)
+	case event.ThreatBlocked:
+		add(store.StatBlockedThreats, list)
+	case event.Allowed:
+	}
+}
+
+func writeStats(ctx context.Context, tx *sql.Tx, stats map[statKey]int) error {
+	ups, err := tx.PrepareContext(ctx, `INSERT INTO stat_hour (hour, kind, key, count) VALUES (?, ?, ?, ?)
+		ON CONFLICT (hour, kind, key) DO UPDATE SET count = count + excluded.count`)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = ups.Close() }()
+	for k, n := range stats {
+		if _, err := ups.ExecContext(ctx, k.hour, k.kind, k.key, n); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // note is why e was let through or answered locally. The pause goes first: it hid a block.
@@ -289,6 +345,16 @@ var pruned = [...]struct {
 		`DELETE FROM query_hour WHERE (hour, result, cached) IN
 			(SELECT hour, result, cached FROM query_hour WHERE hour < ? LIMIT ?)`,
 		func(l *Log) time.Duration { return l.keepHours },
+	},
+	{
+		`DELETE FROM stat_hour WHERE (hour, kind, key) IN
+			(SELECT hour, kind, key FROM stat_hour WHERE hour < ? LIMIT ?)`,
+		func(l *Log) time.Duration { return l.keepHours },
+	},
+	{
+		`DELETE FROM stat_hour WHERE (hour, kind, key) IN
+			(SELECT hour, kind, key FROM stat_hour WHERE hour < ? AND kind = '` + store.StatName + `' LIMIT ?)`,
+		func(l *Log) time.Duration { return min(l.keepHours, maxKeepNames) },
 	},
 }
 

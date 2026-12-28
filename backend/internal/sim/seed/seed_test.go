@@ -143,6 +143,7 @@ func TestWrite(t *testing.T) {
 			`SELECT * FROM device_addr ORDER BY ip`,
 			`SELECT * FROM query ORDER BY id`,
 			`SELECT * FROM query_hour ORDER BY hour, result, cached`,
+			`SELECT * FROM stat_hour ORDER BY hour, kind, key`,
 		} {
 			got := dump(t, db, query)
 			if len(got) == 0 || !slices.Equal(got, dump(t, again, query)) {
@@ -153,6 +154,24 @@ func TestWrite(t *testing.T) {
 		queries := count(t, db, `SELECT count(*) FROM query`)
 		if n := count(t, db, `SELECT sum(count) FROM query_hour`); n != queries {
 			t.Errorf("query_hour counts %d queries, want %d", n, queries)
+		}
+		const perKind = `SELECT coalesce(sum(count), 0) FROM stat_hour WHERE kind = ?`
+		cached := count(t, db, `SELECT count(*) FROM query WHERE cached = 1`)
+		for kind, want := range map[string]int64{
+			store.StatQtype: queries, store.StatRcode: queries, store.StatName: queries,
+			store.StatTimeCache: cached, store.StatTimeUpstream: queries - cached,
+		} {
+			if n := count(t, db, perKind, kind); n != want {
+				t.Errorf("stat_hour counts %d queries as %s, want %d", n, kind, want)
+			}
+		}
+		for kind, column := range map[string]string{store.StatQtype: "qtype", store.StatName: "name"} {
+			got := dump(t, db, `SELECT hour, key, count FROM stat_hour WHERE kind = '`+kind+`' ORDER BY 1, 2`)
+			want := dump(t, db, `SELECT ts - ts % 3600000, CAST(`+column+` AS TEXT), count(*) FROM query
+				GROUP BY 1, 2 ORDER BY 1, 2`)
+			if !slices.Equal(got, want) {
+				t.Errorf("stat_hour does not match the queries by hour and %s", column)
+			}
 		}
 		if n := count(t, db, `SELECT max(ts) FROM query`); n > now.UnixMilli() {
 			t.Errorf("last query at %d, after now %d", n, now.UnixMilli())

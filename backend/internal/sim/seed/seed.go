@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"math/rand/v2"
 	"slices"
+	"strconv"
 	"time"
 
 	"github.com/miekg/dns"
@@ -96,6 +97,9 @@ func write(ctx context.Context, db *sql.DB, devices []*world.Device, now time.Ti
 		time.Hour.Milliseconds()); err != nil {
 		return fmt.Errorf("count hours: %w", err)
 	}
+	if err := insertStats(ctx, tx, all); err != nil {
+		return fmt.Errorf("count statistics: %w", err)
+	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("commit: %w", err)
 	}
@@ -135,6 +139,38 @@ func insertQueries(ctx context.Context, tx *sql.Tx, devices []*world.Device, que
 		if _, err := ins.ExecContext(ctx, q.ts, deviceID(q.device), devices[q.device].Addr.String(), q.name,
 			int64(q.qtype), store.ResultAllowed, q.cached, dns.RcodeSuccess, answer.String(), q.durationMS); err != nil {
 			return fmt.Errorf("insert query: %w", err)
+		}
+	}
+	return nil
+}
+
+// insertStats writes the counters the query log keeps in stat_hour. Every seeded query is allowed and none is
+// rewritten: there are no blocks, and what the cache did not answer an upstream did.
+func insertStats(ctx context.Context, tx *sql.Tx, queries []query) error {
+	type statKey struct {
+		hour      int64
+		kind, key string
+	}
+	stats := make(map[statKey]int)
+	for _, q := range queries {
+		hour := q.ts - q.ts%time.Hour.Milliseconds()
+		timed := store.StatTimeUpstream
+		if q.cached {
+			timed = store.StatTimeCache
+		}
+		stats[statKey{hour, store.StatQtype, strconv.Itoa(int(q.qtype))}]++
+		stats[statKey{hour, store.StatRcode, strconv.Itoa(dns.RcodeSuccess)}]++
+		stats[statKey{hour, timed, strconv.FormatInt(store.TimeClass(int64(q.durationMS)), 10)}]++
+		stats[statKey{hour, store.StatName, q.name}]++
+	}
+	ins, err := tx.PrepareContext(ctx, `INSERT INTO stat_hour (hour, kind, key, count) VALUES (?, ?, ?, ?)`)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = ins.Close() }()
+	for k, n := range stats {
+		if _, err := ins.ExecContext(ctx, k.hour, k.kind, k.key, n); err != nil {
+			return err
 		}
 	}
 	return nil
