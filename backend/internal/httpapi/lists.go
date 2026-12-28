@@ -130,6 +130,15 @@ func (a api) listContent(w http.ResponseWriter, r *http.Request) error {
 	return ok(w, listContentBody{Content: content})
 }
 
+// refreshList does not wait for the download: its result shows in updatedAt and error of GET /lists.
+func (a api) refreshList(w http.ResponseWriter, r *http.Request) error {
+	id, err := pathID(r)
+	if err != nil {
+		return err
+	}
+	return done(w, a.Lists.Refresh(r.Context(), id))
+}
+
 func (a api) removeList(w http.ResponseWriter, r *http.Request) error {
 	id, err := pathID(r)
 	if err != nil {

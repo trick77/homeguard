@@ -44,7 +44,8 @@ func (a api) devices(w http.ResponseWriter, r *http.Request) error {
 			learned     sql.NullInt64
 		)
 		if err := rows.Scan(&d.ID, &d.Name, &d.MAC, &d.Kind, &first, &last, &d.Queries, &d.Blocked, &muted,
-			&learned, &d.Learning.ActiveDays, &d.OpenIncidents, &d.OpenSignals, &addresses, &d.Policy); err != nil {
+			&learned, &d.Learning.ActiveDays, &d.OpenIncidents, &d.OpenSignals, &addresses, &d.Policy,
+			&d.NameOwner); err != nil {
 			return d, err
 		}
 		d.FirstSeen, d.LastSeen = fromMillis(first), fromMillis(last)
@@ -65,7 +66,7 @@ func (a api) devices(w http.ResponseWriter, r *http.Request) error {
 			(SELECT count(*) FROM signal s WHERE s.device_id = d.id AND s.state = ?5 AND `+signalCounts+`) AS open_signals,
 			(SELECT json_group_array(ip) FROM
 				(SELECT ip FROM device_addr WHERE device_id = d.id ORDER BY last_seen DESC, ip LIMIT ?2)),
-			coalesce(d.policy_id, ?6)
+			coalesce(d.policy_id, ?6), d.name_owner
 		FROM device d WHERE d.last_seen >= ?3 OR open_incidents > 0 OR open_signals > 0
 		ORDER BY d.last_seen DESC, d.id DESC LIMIT ?4`,
 		store.IncidentOpen, maxAddresses, now.Add(-deviceAge).UnixMilli(), maxDevices, store.SignalOpen,
@@ -93,4 +94,31 @@ func (a api) muteDevice(w http.ResponseWriter, r *http.Request) error {
 		return badRequest(fmt.Sprintf("hours must be between 0 and %d", maxMuteHours))
 	}
 	return done(w, a.Incidents.Mute(r.Context(), id, time.Duration(*b.Hours)*time.Hour))
+}
+
+type deviceNameBody struct {
+	Name *string `json:"name"` // "" gives it back to the reverse lookup, a missing one must not
+}
+
+func (a api) renameDevice(w http.ResponseWriter, r *http.Request) error {
+	id, err := pathID(r)
+	if err != nil {
+		return err
+	}
+	b, err := decode[deviceNameBody](w, r)
+	if err != nil {
+		return err
+	}
+	if b.Name == nil {
+		return badRequest("name is missing")
+	}
+	return done(w, a.Devices.Rename(r.Context(), id, *b.Name))
+}
+
+func (a api) removeDevice(w http.ResponseWriter, r *http.Request) error {
+	id, err := pathID(r)
+	if err != nil {
+		return err
+	}
+	return done(w, a.Devices.Remove(r.Context(), id))
 }

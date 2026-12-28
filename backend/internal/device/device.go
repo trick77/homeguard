@@ -20,6 +20,9 @@ const (
 	stampEvery = time.Minute
 	// maxCached bounds the cache: a device with privacy extensions takes new IPv6 addresses for ever.
 	maxCached = 4096
+	// keyLastID holds the highest device id Remove ever deleted: SQLite would give it to the next device, and whoever
+	// still holds it, an event on its way or an open page, would mean that one.
+	keyLastID = "last_device_id"
 )
 
 // Options configures Devices.
@@ -33,7 +36,9 @@ type Options struct {
 	// It must not call back into Devices: Resolve still holds the lock, so that from is not given to a new device
 	// before Merged returns.
 	Merged func(from, to int64)
-	Log    *slog.Logger
+	// Removed is told that Remove deleted a device, under the same rules as Merged.
+	Removed func(id int64)
+	Log     *slog.Logger
 }
 
 // Devices maps addresses to devices. Safe for concurrent use.
@@ -108,8 +113,51 @@ func (d *Devices) Resolve(ctx context.Context, ip netip.Addr, at time.Time) (int
 	return e.id, nil
 }
 
-// Forget drops what is cached of a device, its policy too. Whoever deletes one, or finds it gone by a foreign-key
-// failure, calls it; Resolve alone notices only at the next stamp.
+// Remove deletes a device with all that is known of it; its queries stay in the log without a device. When it asks
+// again it is a new one.
+func (d *Devices) Remove(ctx context.Context, id int64) error {
+	d.mu.Lock() // a Resolve in between would keep the id in the cache
+	defer d.mu.Unlock()
+	err := d.remove(ctx, id)
+	if errors.Is(err, ErrNotFound) {
+		return err
+	}
+	if err != nil {
+		return fmt.Errorf("remove device: %w", err)
+	}
+	d.forget(id)
+	if d.opt.Removed != nil {
+		d.opt.Removed(id)
+	}
+	return nil
+}
+
+func (d *Devices) remove(ctx context.Context, id int64) error {
+	tx, err := d.opt.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	// The foreign keys take the rest along.
+	res, err := tx.ExecContext(ctx, `DELETE FROM device WHERE id = ?`, id)
+	if err != nil {
+		return err
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return err
+	} else if n == 0 {
+		return ErrNotFound
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO setting (key, value) VALUES (?, CAST(? AS TEXT)) ON CONFLICT (key)
+		DO UPDATE SET value = CAST(max(CAST(value AS INTEGER), CAST(excluded.value AS INTEGER)) AS TEXT)`,
+		keyLastID, id); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// Forget drops what is cached of a device, its policy too. Whoever deletes one other than by Remove, or finds it gone
+// by a foreign-key failure, calls it; Resolve alone notices only at the next stamp.
 func (d *Devices) Forget(id int64) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -186,12 +234,14 @@ func (d *Devices) lookup(ctx context.Context, ip netip.Addr, mac string, at time
 			}
 		}
 		if create {
-			err := tx.QueryRowContext(ctx, `INSERT INTO device (mac, first_seen, last_seen) VALUES (nullif(?, ''), ?, ?)
-				RETURNING id`, mac, at.UnixMilli(), at.UnixMilli()).Scan(&e.id)
+			err := tx.QueryRowContext(ctx, `INSERT INTO device (id, mac, first_seen, last_seen) VALUES (1 + max(
+				coalesce((SELECT max(id) FROM device), 0),
+				coalesce((SELECT CAST(value AS INTEGER) FROM setting WHERE key = ?), 0)), nullif(?, ''), ?, ?)
+				RETURNING id`, keyLastID, mac, at.UnixMilli(), at.UnixMilli()).Scan(&e.id)
 			if err != nil {
 				return entry{}, 0, err
 			}
-			// SQLite reuses the id of a deleted device: its addresses must not turn into the new one's.
+			// The id of a merged device may be given again: its addresses must not turn into the new one's.
 			stale = e.id
 		}
 		e.mac = mac
@@ -223,7 +273,7 @@ func (d *Devices) lookup(ctx context.Context, ip netip.Addr, mac string, at time
 
 // merge moves all that is known of device from to device to and deletes it, unless it still has an address. The two
 // are one: a known device was taken for a new one while the neighbour table did not hold its new address yet. to keeps
-// its policy, whatever that of from was.
+// its policy, whatever that of from was, and its name unless only that of from is the owner's.
 func merge(ctx context.Context, tx *sql.Tx, from, to int64) (merged bool, err error) {
 	var left bool
 	if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM device_addr WHERE device_id = ?)`, from).
@@ -290,7 +340,9 @@ func merge(ctx context.Context, tx *sql.Tx, from, to int64) (merged bool, err er
 			active_days = max(device.active_days, f.active_days),
 			last_active_day = nullif(max(coalesce(device.last_active_day, 0), coalesce(f.last_active_day, 0)), 0),
 			kind = iif(device.kind = '', f.kind, device.kind),
-			kind_at = iif(device.kind = '', f.kind_at, device.kind_at)
+			kind_at = iif(device.kind = '', f.kind_at, device.kind_at),
+			name = iif(device.name_owner = 0 AND f.name_owner = 1, f.name, device.name),
+			name_owner = max(device.name_owner, f.name_owner)
 			FROM device f WHERE device.id = ?2 AND f.id = ?1`,
 	} {
 		if _, err := tx.ExecContext(ctx, q, from, to); err != nil {

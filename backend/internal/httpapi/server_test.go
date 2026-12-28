@@ -309,6 +309,7 @@ var dataRoutes = []struct {
 	{"PUT", "lists/1", `{"enabled":true}`, 204},
 	{"DELETE", "lists/9", "", 204},
 	{"GET", "lists/1/content", "", 400}, // of the catalogue, not pasted
+	{"POST", "lists/1/refresh", "", 204},
 	{"GET", "rules", "", 200},
 	{"PUT", "rules", `{"allow":[],"block":[]}`, 204},
 	{"GET", "channels", "", 200},
@@ -341,6 +342,8 @@ var dataRoutes = []struct {
 	{"DELETE", "policies/2/pause", "", 200},
 	{"PUT", "devices/1/policy", `{"policy":2}`, 204},
 	{"DELETE", "policies/2", "", 204},
+	{"PUT", "devices/1/name", `{"name":"Laptop"}`, 204},
+	{"DELETE", "devices/1", "", 204},
 	{"GET", "upstreams", "", 200},
 	{"POST", "upstreams", `{"address":"tls://192.0.2.3"}`, 201},
 	{"PUT", "upstreams/order", `{"ids":[3,1,2]}`, 204},
