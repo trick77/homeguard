@@ -101,7 +101,9 @@ Checks:
 Go types:
 
 - `behaviour.learningRow` (internal/behaviour): learningRow is how far a device's profile is, as stored.
+- `device.claimant` (internal/device): claimant is a device that reported a certain name.
 - `device.entry` (internal/device): entry is what the database is known to hold for an address.
+- `device.unchecked` (internal/device): unchecked is a device to ask about.
 - `httpapi.deviceBody` (internal/httpapi): deviceBody is a device as the API lists it.
 - `httpapi.learningBody` (internal/httpapi): learningBody is how far a device's profile is.
 - `httpapi.sameAsBody` (internal/httpapi): sameAsBody is the device another one may well be. It carries what the UI shows: the list leaves out one not seen for long.

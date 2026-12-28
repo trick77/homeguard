@@ -51,12 +51,13 @@ func (d *Devices) Backup(ctx context.Context, tx *sql.Tx) ([]Backup, error) {
 	out := []Backup{}
 	for rows.Next() {
 		var (
-			b               Backup
-			macs, addresses string
+			name, policy, macs, addresses string
+			owner                         bool
 		)
-		if err := rows.Scan(&b.Name, &b.NameOwner, &b.Policy, &macs, &addresses); err != nil {
+		if err := rows.Scan(&name, &owner, &policy, &macs, &addresses); err != nil {
 			return nil, fmt.Errorf("read devices: %w", err)
 		}
+		b := Backup{Name: name, NameOwner: owner, Policy: policy}
 		if err := errors.Join(json.Unmarshal([]byte(macs), &b.MACs),
 			json.Unmarshal([]byte(addresses), &b.Addresses)); err != nil {
 			return nil, fmt.Errorf("read devices: %w", err)

@@ -126,13 +126,6 @@ func (d *Devices) nameDue(ctx context.Context, now time.Time) error {
 	return errors.Join(errs...)
 }
 
-// unchecked is a device to ask about.
-type unchecked struct {
-	id      int64
-	checked int64    // when it last had an outcome or was asked, 0 for never
-	ips     []string // the most recent first, never empty
-}
-
 // due returns the devices to ask about in this round, in order. One whose addresses all moved on is left out.
 func (d *Devices) due(ctx context.Context, now time.Time) ([]unchecked, error) {
 	rows, err := d.opt.DB.QueryContext(ctx, `SELECT id, checked, ip FROM (
