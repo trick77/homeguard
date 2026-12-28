@@ -31,6 +31,9 @@ Filtering DNS proxy for a home network. Go backend (`backend/`), React UI (`ui/`
 - Verdicts through chat with a schema, not llmwire's `Decide` (owner's decision).
 - Channel URLs hold credentials: AES-GCM in the database, key from `BACKEND_SECRET_KEY`, never in an API answer or log line.
 - Device = its MAC where the neighbour table is visible (native Linux, host network), else its IP. In the default compose the container sees only the bridge.
+- Threat lists are never per policy: detection stays the same for every device, "Detection is limited." stays a statement about the whole network.
+- A policy ("profile" in the UI) hangs on the device's MAC, else its IP: a new random MAC, or a new IP where the neighbour table is not visible, is a new device in the default policy. So the default is the strict one.
+- `device.policy_id` NULL = default policy, never 1 written: a deleted policy's devices fall back to it by themselves.
 - Stored names (database file, cookie, setting keys) never carry the product's name: a rename would lose data and sessions.
 - List ids are never given twice: query log and incidents keep a deleted list's id, the next list would inherit its history.
 - Container listens on 5353, published as 53 (`DNS_PORT`): no capability needed.

@@ -11,6 +11,8 @@ import (
 	"net/netip"
 	"sync"
 	"time"
+
+	"github.com/trick77/homeguard/internal/filter"
 )
 
 const (
@@ -41,11 +43,13 @@ type Devices struct {
 	// Held over the database work too, so the cache never disagrees with the order of the writes.
 	mu    sync.Mutex
 	cache map[netip.Addr]entry
+
+	policies *policies // changed with mu held, like the cache; read without it
 }
 
-// New returns Devices on the database.
+// New returns Devices on the database; Load fills in their policies.
 func New(o Options) *Devices {
-	return &Devices{opt: o, cache: make(map[netip.Addr]entry)}
+	return &Devices{opt: o, cache: make(map[netip.Addr]entry), policies: newPolicies()}
 }
 
 // Resolve returns the device of ip at time at, creating it on first sight, and stamps when device and address were
@@ -89,6 +93,7 @@ func (d *Devices) Resolve(ctx context.Context, ip netip.Addr, at time.Time) (int
 	if stale != 0 {
 		d.forget(stale)
 	}
+	d.policies.set(e.id, e.policy, e.mac, ip)
 	if _, ok := d.cache[ip]; !ok && len(d.cache) >= maxCached {
 		for k := range d.cache { // any one: a miss costs one transaction
 			delete(d.cache, k)
@@ -103,8 +108,8 @@ func (d *Devices) Resolve(ctx context.Context, ip netip.Addr, at time.Time) (int
 	return e.id, nil
 }
 
-// Forget drops what is cached of a device. Whoever deletes one, or finds it gone by a foreign-key failure, calls it;
-// Resolve alone notices only at the next stamp.
+// Forget drops what is cached of a device, its policy too. Whoever deletes one, or finds it gone by a foreign-key
+// failure, calls it; Resolve alone notices only at the next stamp.
 func (d *Devices) Forget(id int64) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -117,6 +122,7 @@ func (d *Devices) forget(id int64) {
 			delete(d.cache, ip)
 		}
 	}
+	d.policies.drop(func(a assigned) bool { return a.device == id })
 }
 
 // stamp notes that a cached address was seen; live is false when the database no longer maps it to the device.
@@ -208,11 +214,16 @@ func (d *Devices) lookup(ctx context.Context, ip netip.Addr, mac string, at time
 			stale = ghost
 		}
 	}
+	if err := tx.QueryRowContext(ctx, `SELECT coalesce(policy_id, ?) FROM device WHERE id = ?`, filter.DefaultPolicy, e.id).
+		Scan(&e.policy); err != nil {
+		return entry{}, 0, err
+	}
 	return e, stale, tx.Commit()
 }
 
 // merge moves all that is known of device from to device to and deletes it, unless it still has an address. The two
-// are one: a known device was taken for a new one while the neighbour table did not hold its new address yet.
+// are one: a known device was taken for a new one while the neighbour table did not hold its new address yet. to keeps
+// its policy, whatever that of from was.
 func merge(ctx context.Context, tx *sql.Tx, from, to int64) (merged bool, err error) {
 	var left bool
 	if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM device_addr WHERE device_id = ?)`, from).

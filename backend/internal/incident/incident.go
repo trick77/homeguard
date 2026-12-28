@@ -17,6 +17,7 @@ import (
 	"github.com/trick77/toolkit/notify"
 
 	"github.com/trick77/homeguard/internal/event"
+	"github.com/trick77/homeguard/internal/filter"
 	"github.com/trick77/homeguard/internal/sealbox"
 	"github.com/trick77/homeguard/internal/store"
 )
@@ -244,9 +245,10 @@ func (t *Tracker) handle(ctx context.Context, e event.Event, now time.Time) erro
 	var queued int64
 	err = t.tx(ctx, "track incident", func(tx *sql.Tx) error {
 		var allowed bool
-		// Queued before Allow, handled after it: it must not open the incident again.
-		if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM rule WHERE domain = ? AND action = ?)`,
-			indicator, store.ActionAllow).Scan(&allowed); err != nil || allowed {
+		// Queued before Allow, handled after it: it must not open the incident again. Nor one the device's own policy allows.
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM rule WHERE domain = ? AND action = ?
+			AND (policy_id IS NULL OR policy_id = coalesce((SELECT policy_id FROM device WHERE id = ?), ?)))`,
+			indicator, store.ActionAllow, deviceID, filter.DefaultPolicy).Scan(&allowed); err != nil || allowed {
 			return err
 		}
 		_, queued, err = trackHit(ctx, tx, hit{
@@ -428,8 +430,8 @@ func dropDeliveries(ctx context.Context, tx *sql.Tx, why string, id, indicator, 
 	return err
 }
 
-// Allow writes an allow rule for an incident's indicator and closes the open incidents about it on every device. A
-// behaviour incident is ErrNoIndicator.
+// Allow writes an allow rule for an incident's indicator, one that counts for every policy, and closes the open
+// incidents about it on every device. A behaviour incident is ErrNoIndicator.
 func (t *Tracker) Allow(ctx context.Context, id int64) error {
 	err := t.tx(ctx, "allow incident", func(tx *sql.Tx) error {
 		var kind, indicator string
@@ -444,7 +446,8 @@ func (t *Tracker) Allow(ctx context.Context, id int64) error {
 			return ErrNoIndicator
 		}
 		if _, err := tx.ExecContext(ctx, `INSERT INTO rule (domain, action) VALUES (?, ?)
-			ON CONFLICT (domain) DO UPDATE SET action = excluded.action`, indicator, store.ActionAllow); err != nil {
+			ON CONFLICT (coalesce(policy_id, 0), domain) DO UPDATE SET action = excluded.action`,
+			indicator, store.ActionAllow); err != nil {
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, `UPDATE incident SET state = ?, resolved_at = ? WHERE indicator = ? AND state = ?`,

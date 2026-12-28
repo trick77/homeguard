@@ -51,9 +51,13 @@ type Options struct {
 	DB     *sql.DB
 	Filter *filter.Filter
 	Log    *slog.Logger
+	Now    func() time.Time // for the policies' pauses; nil for time.Now
+	// OnPolicyPause is told when the pause of each policy ends, the zero time for none: by Start, after every change, and
+	// when a policy is gone. It must not change the Manager. nil: not called.
+	OnPolicyPause func(policy int64, until time.Time)
 }
 
-// Manager changes lists and rules. Safe for concurrent use.
+// Manager changes lists, rules and policies. Safe for concurrent use.
 type Manager struct {
 	opt     Options
 	entries func() []catalog.Entry
@@ -71,7 +75,8 @@ type List struct {
 	URL         string // shortened, see display; "" for a pasted one
 	Pasted      bool   // its content is in the database, it is never downloaded
 	Class       filter.Class
-	Enabled     bool
+	Enabled     bool    // a threat list for every policy, another one in at least one
+	Policies    []int64 // those that use it, never nil; none for a threat list
 	Recommended bool
 	Rules       int
 	UpdatedAt   time.Time // zero: never loaded; of the last change for a pasted one
@@ -86,7 +91,15 @@ type NewList struct {
 }
 
 // New returns a Manager; Start fills the filter.
-func New(o Options) *Manager { return &Manager{opt: o, entries: catalog.Entries} }
+func New(o Options) *Manager {
+	if o.Now == nil {
+		o.Now = time.Now
+	}
+	if o.OnPolicyPause == nil {
+		o.OnPolicyPause = func(int64, time.Time) {}
+	}
+	return &Manager{opt: o, entries: catalog.Entries}
+}
 
 // Start brings the catalogue into the database and loads the filter.
 func (m *Manager) Start(ctx context.Context) error {
@@ -149,6 +162,12 @@ func readContents(ctx context.Context, db querier) (map[int64]string, error) {
 // syncCatalogue makes the catalogue's rows match entries. None is switched on by it, and none in use disappears: one
 // that left the catalogue becomes the user's own.
 func syncCatalogue(ctx context.Context, tx *sql.Tx, entries []catalog.Entry) error {
+	// A threat list in use counts for every policy. Spelled out in policy_list until all is in step, it still does when it
+	// becomes an ads list or gives way to one.
+	if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO policy_list (policy_id, list_id)
+		SELECT policy.id, list.id FROM policy, list WHERE list.enabled = 1 AND list.class = ?`, filter.Threat); err != nil {
+		return fmt.Errorf("sync catalogue: %w", err)
+	}
 	rows, err := readRows(ctx, tx)
 	if err != nil {
 		return err
@@ -186,6 +205,10 @@ func syncCatalogue(ctx context.Context, tx *sql.Tx, entries []catalog.Entry) err
 			return fmt.Errorf("sync catalogue entry %s: %w", e.ID, err)
 		}
 	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM policy_list WHERE list_id IN (SELECT id FROM list WHERE class = ?)`,
+		filter.Threat); err != nil {
+		return fmt.Errorf("sync catalogue: %w", err)
+	}
 	return nil
 }
 
@@ -198,6 +221,10 @@ func syncEntry(ctx context.Context, tx *sql.Tx, e catalog.Entry, known, own map[
 		return err
 	case isKnown:
 		if isOwn {
+			if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO policy_list (policy_id, list_id)
+				SELECT policy_id, ? FROM policy_list WHERE list_id = ?`, r.id, mine.id); err != nil {
+				return err
+			}
 			if _, err := tx.ExecContext(ctx, `DELETE FROM list WHERE id = ?`, mine.id); err != nil {
 				return err
 			}
@@ -214,7 +241,8 @@ func syncEntry(ctx context.Context, tx *sql.Tx, e catalog.Entry, known, own map[
 	return err
 }
 
-// insert adds r under an id no list had before, whatever r.id says. content counts for a pasted one only.
+// insert adds r under an id no list had before, whatever r.id says. One that is on is so in the default policy, a
+// threat list in all. content counts for a pasted one only.
 func insert(ctx context.Context, tx *sql.Tx, r row, content string) (int64, error) {
 	var id int64
 	if err := tx.QueryRowContext(ctx, `SELECT 1 + max(
@@ -229,6 +257,11 @@ func insert(ctx context.Context, tx *sql.Tx, r row, content string) (int64, erro
 		sql.NullString{String: content, Valid: r.pasted}, r.class, r.enabled, r.rules, r.updated); err != nil {
 		return 0, err
 	}
+	if r.enabled && r.class != filter.Threat {
+		if err := useList(ctx, tx, filter.DefaultPolicy, id, true); err != nil {
+			return 0, err
+		}
+	}
 	return id, setSetting(ctx, tx, keyLastID, id)
 }
 
@@ -236,6 +269,19 @@ func insert(ctx context.Context, tx *sql.Tx, r row, content string) (int64, erro
 func setSetting(ctx context.Context, tx *sql.Tx, key string, value any) error {
 	_, err := tx.ExecContext(ctx, `INSERT INTO setting (key, value) VALUES (?, CAST(? AS TEXT))
 		ON CONFLICT (key) DO UPDATE SET value = excluded.value`, key, value)
+	return err
+}
+
+// switchList switches a threat list for every policy, another one in the default policy.
+func switchList(ctx context.Context, tx *sql.Tx, id int64, on bool) error {
+	class, err := listClass(ctx, tx, id)
+	if err != nil {
+		return err
+	}
+	if class != filter.Threat {
+		return useList(ctx, tx, filter.DefaultPolicy, id, on)
+	}
+	_, err = tx.ExecContext(ctx, `UPDATE list SET enabled = ? WHERE id = ?`, on, id)
 	return err
 }
 
@@ -274,6 +320,14 @@ func (m *Manager) Lists(ctx context.Context) ([]List, error) {
 	if err != nil {
 		return nil, err
 	}
+	uses, err := readUses(ctx, m.opt.DB)
+	if err != nil {
+		return nil, err
+	}
+	usedBy := make(map[int64][]int64) // policies by list
+	for _, u := range uses {
+		usedBy[u.list] = append(usedBy[u.list], u.policy)
+	}
 	live := make(map[int64]filter.ListState)
 	for _, s := range m.opt.Filter.Lists() {
 		live[s.ID] = s
@@ -283,7 +337,7 @@ func (m *Manager) Lists(ctx context.Context) ([]List, error) {
 	order := make(map[int64]int, len(rows))
 	for _, r := range rows {
 		l := List{ID: r.id, Name: ownName(r), Pasted: r.pasted, Class: r.class, Enabled: r.enabled, Rules: r.rules,
-			Error: r.err}
+			Error: r.err, Policies: append([]int64{}, usedBy[r.id]...)}
 		if !r.pasted {
 			l.URL = display(r.url)
 		}
@@ -345,17 +399,11 @@ func shortName(rawURL string) string {
 	return u.Host
 }
 
-// SetEnabled switches a list.
+// SetEnabled switches a threat list for every policy, another one in the default policy: switched off there it is
+// still Enabled while another policy uses it.
 func (m *Manager) SetEnabled(ctx context.Context, id int64, on bool) error {
 	return m.change(ctx, "switch list", func(ctx context.Context, tx *sql.Tx) error {
-		res, err := tx.ExecContext(ctx, `UPDATE list SET enabled = ? WHERE id = ?`, on, id)
-		if err != nil {
-			return err
-		}
-		if n, err := res.RowsAffected(); err != nil || n > 0 {
-			return err
-		}
-		return ErrNotFound
+		return switchList(ctx, tx, id, on)
 	})
 }
 
@@ -511,7 +559,7 @@ func (m *Manager) SetContent(ctx context.Context, id int64, content string) erro
 	})
 }
 
-// Remove deletes one of the user's own lists and its stored copy.
+// Remove deletes one of the user's own lists, from every policy too, and its stored copy.
 func (m *Manager) Remove(ctx context.Context, id int64) error {
 	var rawURL string
 	err := m.change(ctx, "remove list", func(ctx context.Context, tx *sql.Tx) error {
@@ -531,32 +579,17 @@ func (m *Manager) Remove(ctx context.Context, id int64) error {
 	return nil
 }
 
-// Rules returns the user's own domains, sorted.
+// Rules returns the user's own domains that count for every policy, sorted.
 func (m *Manager) Rules(ctx context.Context) (allow, block []string, err error) {
-	rows, err := m.opt.DB.QueryContext(ctx, `SELECT domain, action FROM rule ORDER BY domain`)
+	rules, err := readRules(ctx, m.opt.DB)
 	if err != nil {
-		return nil, nil, fmt.Errorf("read rules: %w", err)
+		return nil, nil, err
 	}
-	defer func() { _ = rows.Close() }()
-	allow, block = []string{}, []string{}
-	for rows.Next() {
-		var domain, action string
-		if err := rows.Scan(&domain, &action); err != nil {
-			return nil, nil, fmt.Errorf("read rules: %w", err)
-		}
-		if action == store.ActionAllow {
-			allow = append(allow, domain)
-		} else {
-			block = append(block, domain)
-		}
-	}
-	if err := rows.Err(); err != nil {
-		return nil, nil, fmt.Errorf("read rules: %w", err)
-	}
+	allow, block = rules[everyPolicy].both()
 	return allow, block, nil
 }
 
-// SetRules replaces the user's own domains; one in both is allowed.
+// SetRules replaces the user's own domains that count for every policy; one in both is allowed.
 func (m *Manager) SetRules(ctx context.Context, allow, block []string) error {
 	allow, err := normalize(allow)
 	if err != nil {
@@ -567,10 +600,7 @@ func (m *Manager) SetRules(ctx context.Context, allow, block []string) error {
 		return err
 	}
 	return m.change(ctx, "set rules", func(ctx context.Context, tx *sql.Tx) error {
-		if _, err := tx.ExecContext(ctx, `DELETE FROM rule`); err != nil {
-			return err
-		}
-		return writeRules(ctx, tx, allow, block)
+		return writeRules(ctx, tx, everyPolicy, allow, block)
 	})
 }
 
@@ -586,15 +616,19 @@ func normalize(domains []string) ([]string, error) {
 	return out, nil
 }
 
-// writeRules writes allow last: it wins.
-func writeRules(ctx context.Context, tx *sql.Tx, allow, block []string) error {
+// writeRules replaces the own domains of a policy, or those of everyPolicy. It writes allow last: it wins.
+func writeRules(ctx context.Context, tx *sql.Tx, policy int64, allow, block []string) error {
+	if _, err := tx.ExecContext(ctx, `DELETE FROM rule WHERE coalesce(policy_id, 0) = ?`, policy); err != nil {
+		return fmt.Errorf("write rules: %w", err)
+	}
 	for _, set := range []struct {
 		action  string
 		domains []string
 	}{{store.ActionBlock, block}, {store.ActionAllow, allow}} {
 		for _, d := range set.domains {
-			if _, err := tx.ExecContext(ctx, `INSERT INTO rule (domain, action) VALUES (?, ?)
-				ON CONFLICT (domain) DO UPDATE SET action = excluded.action`, d, set.action); err != nil {
+			if _, err := tx.ExecContext(ctx, `INSERT INTO rule (policy_id, domain, action) VALUES (nullif(?, 0), ?, ?)
+				ON CONFLICT (coalesce(policy_id, 0), domain) DO UPDATE SET action = excluded.action`,
+				policy, d, set.action); err != nil {
 				return fmt.Errorf("write rules: %w", err)
 			}
 		}
@@ -602,7 +636,8 @@ func writeRules(ctx context.Context, tx *sql.Tx, allow, block []string) error {
 	return nil
 }
 
-// Reload hands the lists in use and the rules to the filter, after every change of them in the database.
+// Reload hands the lists in use, the rules and the policies to the filter, and the policies' pauses on, after every
+// change of them in the database.
 func (m *Manager) Reload(ctx context.Context) error {
 	m.reload.Lock()
 	defer m.reload.Unlock()
@@ -618,8 +653,15 @@ func (m *Manager) Reload(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	ps, err := m.Policies(ctx)
+	if err != nil {
+		return err
+	}
+	policies := make([]filter.PolicySpec, 0, len(ps))
+	for _, p := range ps {
+		policies = append(policies, filter.PolicySpec{ID: p.ID, Allow: p.Allow, Block: p.Block, Lists: p.Lists})
+	}
 	var specs []filter.ListSpec
-	policy := filter.PolicySpec{ID: filter.DefaultPolicy}
 	for _, r := range rows {
 		content, inUse := contents[r.id]
 		// A pasted list without one was removed or switched off between the two reads; that change reloads too.
@@ -627,13 +669,13 @@ func (m *Manager) Reload(ctx context.Context) error {
 			specs = append(specs, filter.ListSpec{
 				ID: r.id, URL: r.url, Content: content, Pasted: r.pasted, Class: r.class,
 			})
-			if r.class != filter.Threat {
-				policy.Lists = append(policy.Lists, r.id)
-			}
 		}
 	}
-	m.opt.Filter.SetPolicies(allow, block, []filter.PolicySpec{policy})
+	m.opt.Filter.SetPolicies(allow, block, policies)
 	m.opt.Filter.SetLists(specs)
+	for _, p := range ps {
+		m.opt.OnPolicyPause(p.ID, p.PausedUntil)
+	}
 	m.adopt(ctx)
 	return nil
 }

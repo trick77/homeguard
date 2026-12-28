@@ -337,6 +337,93 @@ func TestDNSMigration(t *testing.T) {
 	st.refused(t, sqlite3.CONSTRAINT_UNIQUE, addRewrite, "nas.example", "192.0.2.1")
 }
 
+// 0007 rebuilds rule and extends device: every device is in the default policy, which uses the lists that were on, and
+// the own domains count for every policy.
+func TestPolicyMigration(t *testing.T) {
+	path := filepath.Join(t.TempDir(), FileName)
+	old := openAt(t, path, "0001_init.sql", "0002_behaviour.sql", "0003_model.sql", "0004_dns.sql", "0005_stats.sql",
+		"0006_addr_info.sql")
+	old.exec(t, `INSERT INTO list (id, url, class, enabled) VALUES
+		(1, 'https://lists.example/1', 'ads', 1), (2, 'https://lists.example/2', 'ads', 0),
+		(3, 'https://lists.example/3', 'allow', 1), (4, 'https://lists.example/4', 'allow', 0),
+		(5, 'https://lists.example/5', 'threat', 1), (6, 'https://lists.example/6', 'threat', 0)`)
+	old.exec(t, `INSERT INTO rule (domain, action) VALUES ('bad.example', 'block'), ('good.example', 'allow')`)
+	old.exec(t, addDevice, 1)
+	old.exec(t, addDevice, 2)
+	old.exec(t, `INSERT INTO device_addr (ip, device_id, last_seen) VALUES ('192.0.2.1', 1, 1)`)
+	queries := []string{
+		`SELECT id, url, class, enabled FROM list ORDER BY id`, `SELECT domain, action FROM rule ORDER BY domain`,
+		`SELECT id, first_seen, last_seen FROM device ORDER BY id`, `SELECT * FROM device_addr`,
+	}
+	var before [][]string
+	for _, q := range queries {
+		before = append(before, old.rows(t, q))
+	}
+	if err := old.DB.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	st := open(t, path)
+	for i, q := range queries {
+		if got := st.rows(t, q); len(got) == 0 || !slices.Equal(got, before[i]) {
+			t.Errorf("%s\n got %v\nwant %v", q, got, before[i])
+		}
+	}
+	for query, want := range map[string][]string{
+		`SELECT id, name, paused_until FROM policy`:                          {"[1 Default <nil>]"},
+		`SELECT policy_id, list_id FROM policy_list ORDER BY list_id`:        {"[1 1]", "[1 3]"},
+		`SELECT policy_id FROM rule`:                                         {"[<nil>]", "[<nil>]"},
+		`SELECT policy_id, coalesce(policy_id, 1) FROM device ORDER BY id`:   {"[<nil> 1]", "[<nil> 1]"},
+		`SELECT count(*) FROM device WHERE coalesce(policy_id, 1) = 1`:       {"[2]"},
+		`SELECT count(*) FROM rule WHERE policy_id IS NULL AND domain <> ''`: {"[2]"},
+	} {
+		if got := st.rows(t, query); !slices.Equal(got, want) {
+			t.Errorf("%s = %v, want %v", query, got, want)
+		}
+	}
+}
+
+// A deleted policy takes its domains and the use of its lists along and leaves its devices to the default one.
+func TestDeletePolicy(t *testing.T) {
+	st := fresh(t)
+	const (
+		addRule = `INSERT INTO rule (policy_id, domain, action) VALUES (?, ?, 'block')`
+		addUse  = `INSERT INTO policy_list (policy_id, list_id) VALUES (?, ?)`
+	)
+	st.exec(t, `INSERT INTO policy (id, name) VALUES (2, 'Kids')`)
+	st.refused(t, sqlite3.CONSTRAINT_UNIQUE, `INSERT INTO policy (name) VALUES ('Kids')`)
+	st.exec(t, `INSERT INTO list (id, url, class) VALUES (1, 'https://lists.example/1', 'ads')`)
+	for _, policy := range []any{nil, 1, 2} { // one domain, once in each of them and once for all
+		st.exec(t, addRule, policy, "a.example")
+		st.refused(t, sqlite3.CONSTRAINT_UNIQUE, addRule, policy, "a.example")
+	}
+	st.refused(t, sqlite3.CONSTRAINT_FOREIGNKEY, addRule, 9, "a.example")
+	st.exec(t, addUse, 1, 1)
+	st.exec(t, addUse, 2, 1)
+	st.refused(t, sqlite3.CONSTRAINT_FOREIGNKEY, addUse, 9, 1)
+	st.refused(t, sqlite3.CONSTRAINT_FOREIGNKEY, addUse, 1, 9)
+	st.exec(t, addDevice, 1)
+	st.exec(t, `UPDATE device SET policy_id = 2`)
+	st.refused(t, sqlite3.CONSTRAINT_FOREIGNKEY, `UPDATE device SET policy_id = 9`)
+
+	st.exec(t, `DELETE FROM policy WHERE id = 2`)
+	st.exec(t, `INSERT INTO policy (name) VALUES ('Next')`)
+	for query, want := range map[string][]string{
+		`SELECT policy_id FROM rule ORDER BY policy_id`: {"[<nil>]", "[1]"},
+		`SELECT policy_id, list_id FROM policy_list`:    {"[1 1]"},
+		`SELECT policy_id FROM device`:                  {"[<nil>]"},
+		`SELECT id FROM policy WHERE name = 'Next'`:     {"[3]"}, // never the deleted one's id
+	} {
+		if got := st.rows(t, query); !slices.Equal(got, want) {
+			t.Errorf("%s = %v, want %v", query, got, want)
+		}
+	}
+	st.exec(t, `DELETE FROM list`)
+	if got := st.rows(t, `SELECT * FROM policy_list`); len(got) != 0 {
+		t.Errorf("a deleted list is still in use: %v", got)
+	}
+}
+
 func TestOneOpenSignal(t *testing.T) {
 	st := fresh(t)
 	st.exec(t, addDevice, 1)

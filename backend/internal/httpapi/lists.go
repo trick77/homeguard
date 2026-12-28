@@ -20,7 +20,8 @@ type listBody struct {
 	URL         string       `json:"url"`    // "" for a pasted list
 	Pasted      bool         `json:"pasted"` // its content is at /content
 	Class       filter.Class `json:"class"`
-	Enabled     bool         `json:"enabled"`
+	Enabled     bool         `json:"enabled"`  // an ads or allow list: in at least one policy
+	Policies    []int64      `json:"policies"` // ids of those that use it; [] for a threat list, which counts for all
 	Recommended bool         `json:"recommended"`
 	Rules       int          `json:"rules"`
 	UpdatedAt   *time.Time   `json:"updatedAt"`   // null: never loaded
@@ -31,8 +32,8 @@ type listBody struct {
 func newListBody(l lists.List) listBody {
 	b := listBody{
 		ID: l.ID, Name: l.Name, Description: l.Description, URL: l.URL, Pasted: l.Pasted, Class: l.Class,
-		Enabled: l.Enabled, Recommended: l.Recommended, Rules: l.Rules, UpdatedAt: optional(l.UpdatedAt),
-		PublishedAt: optional(l.PublishedAt), Error: l.Error,
+		Enabled: l.Enabled, Policies: l.Policies, Recommended: l.Recommended, Rules: l.Rules,
+		UpdatedAt: optional(l.UpdatedAt), PublishedAt: optional(l.PublishedAt), Error: l.Error,
 	}
 	if l.CatalogID != "" {
 		b.CatalogID = &l.CatalogID
@@ -186,7 +187,11 @@ func (a api) lookup(w http.ResponseWriter, r *http.Request) error {
 	if !filter.ValidName(d) {
 		return badRequest("not a domain")
 	}
-	v, err := a.verdict(r.Context(), d)
+	policy, err := a.queryPolicy(r)
+	if err != nil {
+		return err
+	}
+	v, err := a.verdict(r.Context(), policy, d)
 	if err != nil {
 		return err
 	}
@@ -198,7 +203,7 @@ func (a api) lookup(w http.ResponseWriter, r *http.Request) error {
 		if _, err := netip.ParseAddr(rw.Answer); err == nil {
 			continue
 		}
-		t, err := a.verdict(r.Context(), rw.Answer)
+		t, err := a.verdict(r.Context(), policy, rw.Answer)
 		if err != nil {
 			return err
 		}
@@ -207,9 +212,9 @@ func (a api) lookup(w http.ResponseWriter, r *http.Request) error {
 	return ok(w, b)
 }
 
-// verdict is what the filter says about a normalized name.
-func (a api) verdict(ctx context.Context, name string) (targetBody, error) {
-	v := a.Filter.Match(filter.DefaultPolicy, name)
+// verdict is what the filter says about a normalized name for the devices of a policy.
+func (a api) verdict(ctx context.Context, policy int64, name string) (targetBody, error) {
+	v := a.Filter.Match(policy, name)
 	b := targetBody{Blocked: v.Blocked, Rule: v.Rule, Source: v.Source}
 	if v.Blocked {
 		b.Class = v.Class

@@ -2,7 +2,7 @@
 
 # Database schema
 
-20 tables; the diagram is at the end. Go types are the `model.go` structs whose rows they hold.
+22 tables; the diagram is at the end. Go types are the `model.go` structs whose rows they hold.
 
 ## addr_info
 
@@ -121,6 +121,11 @@ Go types:
 | `last_active_day` | INTEGER | yes |  |  |
 | `kind` | TEXT | no | `''` |  |
 | `kind_at` | INTEGER | yes |  |  |
+| `policy_id` | INTEGER | yes |  |  |
+
+Foreign keys:
+
+- `policy_id` → `policy` (`id`), on delete SET NULL
 
 Indexes:
 
@@ -299,6 +304,39 @@ Checks:
 - `CHECK (kind IN ('new_destination', 'beacon', 'nx_burst', 'lookup_data', 'young_destination'))`
 - `CHECK (source IN ('learned', 'owner'))`
 
+## policy
+
+Go types:
+
+- `httpapi.pausedPolicy` (internal/httpapi): pausedPolicy is a policy whose own pause is running.
+- `httpapi.policyBody` (internal/httpapi): policyBody is a policy as the API lists it.
+
+| Column | Type | Null | Default | PK |
+| --- | --- | --- | --- | --- |
+| `id` | INTEGER | no |  | 1 |
+| `name` | TEXT | no |  |  |
+| `paused_until` | INTEGER | yes |  |  |
+
+Indexes:
+
+- `sqlite_autoindex_policy_1` (`name`) unique
+
+## policy_list
+
+| Column | Type | Null | Default | PK |
+| --- | --- | --- | --- | --- |
+| `policy_id` | INTEGER | no |  | 1 |
+| `list_id` | INTEGER | no |  | 2 |
+
+Foreign keys:
+
+- `list_id` → `list` (`id`), on delete CASCADE
+- `policy_id` → `policy` (`id`), on delete CASCADE
+
+Indexes:
+
+- `policy_list_list` (`list_id`)
+
 ## query
 
 Go types:
@@ -373,8 +411,17 @@ Indexes:
 
 | Column | Type | Null | Default | PK |
 | --- | --- | --- | --- | --- |
-| `domain` | TEXT | no |  | 1 |
+| `policy_id` | INTEGER | yes |  |  |
+| `domain` | TEXT | no |  |  |
 | `action` | TEXT | no |  |  |
+
+Foreign keys:
+
+- `policy_id` → `policy` (`id`), on delete CASCADE
+
+Indexes:
+
+- `rule_domain` (`coalesce(policy_id, 0)`, `domain`) unique
 
 Checks:
 
@@ -584,6 +631,7 @@ erDiagram
         INTEGER last_active_day
         TEXT kind
         INTEGER kind_at
+        INTEGER policy_id FK
     }
     device_addr {
         TEXT ip PK
@@ -648,6 +696,15 @@ erDiagram
         INTEGER created_at
         INTEGER last_seen
     }
+    policy {
+        INTEGER id PK
+        TEXT name
+        INTEGER paused_until
+    }
+    policy_list {
+        INTEGER policy_id PK, FK
+        INTEGER list_id PK, FK
+    }
     query {
         INTEGER id PK
         INTEGER ts
@@ -676,7 +733,8 @@ erDiagram
         TEXT answer
     }
     rule {
-        TEXT domain PK
+        INTEGER policy_id FK
+        TEXT domain
         TEXT action
     }
     setting {
@@ -722,11 +780,15 @@ erDiagram
     }
     delivery }o--|| channel : "channel_id"
     delivery }o--o| incident : "incident_id"
+    device }o--o| policy : "policy_id"
     device_addr }o--|| device : "device_id"
     device_domain }o--|| device : "device_id"
     incident }o--|| device : "device_id"
     normal }o--|| device : "device_id"
+    policy_list }o--|| list : "list_id"
+    policy_list }o--|| policy : "policy_id"
     query }o--o| device : "device_id"
+    rule }o--o| policy : "policy_id"
     signal }o--o| incident : "incident_id"
     signal }o--|| device : "device_id"
 ```

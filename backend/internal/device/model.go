@@ -8,4 +8,5 @@ type entry struct {
 	id      int64
 	mac     string // "" for a device without one
 	stamped time.Time
+	policy  int64 // as looked up; Devices.policies is what counts later
 }

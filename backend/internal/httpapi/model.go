@@ -25,6 +25,28 @@ type deviceBody struct {
 	OpenSignals   int          `json:"openSignals"` // those that count
 	Learning      learningBody `json:"learning"`
 	MutedUntil    *time.Time   `json:"mutedUntil"` // null unless in the future
+	Policy        int64        `json:"policy"`     // its id
+}
+
+// policyBody is a policy as the API lists it.
+// Table: policy
+type policyBody struct {
+	ID          int64      `json:"id"`
+	Name        string     `json:"name"`
+	Default     bool       `json:"default"` // the one of new devices, it cannot be removed
+	Allow       []string   `json:"allow"`   // its own domains, on top of those of /rules
+	Block       []string   `json:"block"`
+	Lists       []int64    `json:"lists"`       // ids of the ads and allow lists it uses; threat lists count for all
+	PausedUntil *time.Time `json:"pausedUntil"` // null: not paused
+	Devices     int        `json:"devices"`
+}
+
+// pausedPolicy is a policy whose own pause is running.
+// Table: policy
+type pausedPolicy struct {
+	ID          int64     `json:"id"`
+	Name        string    `json:"name"`
+	PausedUntil time.Time `json:"pausedUntil"`
 }
 
 // learningBody is how far a device's profile is.
