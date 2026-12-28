@@ -407,6 +407,10 @@ Checks:
 
 ## stat_hour
 
+Go types:
+
+- `stats.NameCount` (internal/stats): NameCount is how often a name was asked for, the rows of kind name added up.
+
 | Column | Type | Null | Default | PK |
 | --- | --- | --- | --- | --- |
 | `hour` | INTEGER | no |  | 1 |
