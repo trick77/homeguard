@@ -29,6 +29,8 @@ type Policy struct {
 	Allow, Block []string  // its own domains, sorted, never nil
 	Lists        []int64   // the ads and allow lists it uses, never nil
 	PausedUntil  time.Time // zero: not paused, also when it has passed
+	SafeSearch   bool
+	YouTube      string // a level of package safesearch, "" for off
 	Devices      int
 }
 

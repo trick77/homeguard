@@ -19,6 +19,7 @@ import (
 
 	"github.com/trick77/homeguard/internal/catalog"
 	"github.com/trick77/homeguard/internal/filter"
+	"github.com/trick77/homeguard/internal/safesearch"
 	"github.com/trick77/homeguard/internal/store"
 )
 
@@ -36,6 +37,7 @@ type fixture struct {
 
 	now    time.Time           // of the pauses
 	pauses map[int64]time.Time // as handed on
+	safe   map[int64]safesearch.Choice
 }
 
 func (f *fixture) match(name string) filter.Verdict {
@@ -60,6 +62,7 @@ func newFixtureOn(t *testing.T, st *store.Store, entries ...catalog.Entry) *fixt
 	f.Manager = New(Options{
 		DB: st.DB, Log: log, Now: func() time.Time { return f.now },
 		OnPolicyPause: func(policy int64, until time.Time) { f.pauses[policy] = until },
+		OnSafeSearch:  func(by map[int64]safesearch.Choice) { f.safe = by },
 		Filter: filter.New(filter.Options{
 			Dir: f.dir, Refresh: time.Hour, Client: http.DefaultClient, Log: slog.New(slog.DiscardHandler),
 			OnUpdate: func(s filter.ListState) { f.Updated(s) },

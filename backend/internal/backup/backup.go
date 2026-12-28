@@ -19,7 +19,7 @@ import (
 )
 
 // Version is that of the documents this server writes, and the only one it reads.
-const Version = 1
+const Version = 2
 
 // ErrInvalid wraps what is wrong with a document as a whole; a fault in a section is its package's ErrInvalid. The text
 // is safe to show.

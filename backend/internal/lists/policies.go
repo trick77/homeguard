@@ -11,6 +11,7 @@ import (
 	"github.com/ncruces/go-sqlite3"
 
 	"github.com/trick77/homeguard/internal/filter"
+	"github.com/trick77/homeguard/internal/safesearch"
 	"github.com/trick77/homeguard/internal/store"
 )
 
@@ -60,7 +61,7 @@ func (m *Manager) Policies(ctx context.Context) ([]Policy, error) {
 
 // readPolicies reads the policies alone, without their domains and lists.
 func (m *Manager) readPolicies(ctx context.Context) ([]Policy, error) {
-	rows, err := m.opt.DB.QueryContext(ctx, `SELECT id, name, coalesce(paused_until, 0),
+	rows, err := m.opt.DB.QueryContext(ctx, `SELECT id, name, coalesce(paused_until, 0), safe_search, youtube,
 			(SELECT count(*) FROM device d WHERE coalesce(d.policy_id, ?1) = policy.id)
 		FROM policy ORDER BY id <> ?1, name COLLATE NOCASE, id`, filter.DefaultPolicy)
 	if err != nil {
@@ -72,7 +73,7 @@ func (m *Manager) readPolicies(ctx context.Context) ([]Policy, error) {
 	for rows.Next() {
 		p := Policy{Lists: []int64{}}
 		var until int64
-		if err := rows.Scan(&p.ID, &p.Name, &until, &p.Devices); err != nil {
+		if err := rows.Scan(&p.ID, &p.Name, &until, &p.SafeSearch, &p.YouTube, &p.Devices); err != nil {
 			return nil, err
 		}
 		if t := time.UnixMilli(until); t.After(now) {
@@ -172,7 +173,8 @@ func policyChanged(res sql.Result, err error) error {
 	return err
 }
 
-// AddPolicy adds a policy that starts as a copy of the default one: its lists and its own domains, not its pause.
+// AddPolicy adds a policy that starts as a copy of the default one: its lists, its own domains and its safe search, not
+// its pause.
 func (m *Manager) AddPolicy(ctx context.Context, name string) (Policy, error) {
 	name, err := checkPolicyName(name)
 	if err != nil {
@@ -187,7 +189,8 @@ func (m *Manager) AddPolicy(ctx context.Context, name string) (Policy, error) {
 		if n >= maxPolicies {
 			return fmt.Errorf("%w: there can be no more than %d profiles", ErrInvalid, maxPolicies)
 		}
-		err := tx.QueryRowContext(ctx, `INSERT INTO policy (name) VALUES (?) RETURNING id`, name).Scan(&id)
+		err := tx.QueryRowContext(ctx, `INSERT INTO policy (name, safe_search, youtube)
+			SELECT ?, safe_search, youtube FROM policy WHERE id = ? RETURNING id`, name, filter.DefaultPolicy).Scan(&id)
 		if errors.Is(err, sqlite3.CONSTRAINT_UNIQUE) {
 			return ErrPolicyExists
 		}
@@ -245,6 +248,27 @@ func (m *Manager) SetPolicyRules(ctx context.Context, id int64, allow, block []s
 		}
 		return writeRules(ctx, tx, id, allow, block)
 	})
+}
+
+// SetPolicySafeSearch switches a policy's safe search and sets its YouTube level; a nil one stays as it is.
+// ErrInvalid for an unknown level.
+func (m *Manager) SetPolicySafeSearch(ctx context.Context, id int64, search *bool, youtube *string) error {
+	if youtube != nil {
+		if err := checkYouTube(*youtube); err != nil {
+			return err
+		}
+	}
+	return m.change(ctx, "set safe search", func(ctx context.Context, tx *sql.Tx) error {
+		return policyChanged(tx.ExecContext(ctx, `UPDATE policy SET safe_search = coalesce(?, safe_search),
+			youtube = coalesce(?, youtube) WHERE id = ?`, search, youtube, id))
+	})
+}
+
+func checkYouTube(level string) error {
+	if !safesearch.ValidYouTube(level) {
+		return fmt.Errorf("%w: the YouTube level is moderate, strict or empty for off", ErrInvalid)
+	}
+	return nil
 }
 
 // RemovePolicy deletes a policy with its own domains. Its devices fall back to the default policy in the database;

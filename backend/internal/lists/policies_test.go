@@ -3,6 +3,7 @@ package lists
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"reflect"
 	"slices"
 	"strings"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/trick77/homeguard/internal/catalog"
 	"github.com/trick77/homeguard/internal/filter"
+	"github.com/trick77/homeguard/internal/safesearch"
 )
 
 var t0 = time.UnixMilli(1_800_000_000_000)
@@ -150,12 +152,15 @@ func TestPolicies_refuse(t *testing.T) {
 		"pause not on offer":    {pause(kids, 6), ErrInvalid},
 		"pause of unknown":      {pause(99, 5), ErrPolicyNotFound},
 		"resumption of unknown": {f.ResumePolicy(t.Context(), 99), ErrPolicyNotFound},
+		"unknown level":         {f.SetPolicySafeSearch(t.Context(), kids, new(true), new("Strict")), ErrInvalid},
+		"search of unknown":     {f.SetPolicySafeSearch(t.Context(), 99, new(true), nil), ErrPolicyNotFound},
 	} {
 		if !errors.Is(c.got, c.want) {
 			t.Errorf("%s: %v, want %v", what, c.got, c.want)
 		}
 	}
 	f.wantUsed(bad, false)
+	f.wantSafe(map[int64]safesearch.Choice{1: {}, kids: {}})
 
 	for i := len(f.policies()); i < maxPolicies; i++ {
 		f.addPolicy(fmt.Sprint("policy ", i))
@@ -165,6 +170,56 @@ func TestPolicies_refuse(t *testing.T) {
 	}
 	f.ok(f.RemovePolicy(t.Context(), kids))
 	f.addPolicy("one more")
+}
+
+// wantSafe wants exactly these choices, handed on and in Policies.
+func (f *fixture) wantSafe(want map[int64]safesearch.Choice) {
+	f.t.Helper()
+	if !maps.Equal(f.safe, want) {
+		f.t.Errorf("handed on %+v, want %+v", f.safe, want)
+	}
+	got := make(map[int64]safesearch.Choice)
+	for _, p := range f.policies() {
+		got[p.ID] = safesearch.Choice{Search: p.SafeSearch, YouTube: p.YouTube}
+	}
+	if !maps.Equal(got, want) {
+		f.t.Errorf("policies have %+v, want %+v", got, want)
+	}
+}
+
+func TestSetPolicySafeSearch(t *testing.T) {
+	type choices = map[int64]safesearch.Choice
+	f := newFixture(t)
+	f.start()
+	f.wantSafe(choices{1: {}})
+	set := func(id int64, search *bool, youtube *string) {
+		t.Helper()
+		f.ok(f.SetPolicySafeSearch(t.Context(), id, search, youtube))
+	}
+	set(1, new(true), nil)
+	f.wantSafe(choices{1: {Search: true}})
+	set(1, nil, new(safesearch.YouTubeModerate))
+	f.wantSafe(choices{1: {Search: true, YouTube: safesearch.YouTubeModerate}})
+
+	// A new one starts as the default one, then they go their own ways.
+	kids := f.addPolicy("kids")
+	if !kids.SafeSearch || kids.YouTube != safesearch.YouTubeModerate {
+		t.Errorf("a new policy = %+v, want the default one's safe search", kids)
+	}
+	set(kids.ID, new(false), new(safesearch.YouTubeStrict))
+	want := choices{1: {Search: true, YouTube: safesearch.YouTubeModerate}, kids.ID: {YouTube: safesearch.YouTubeStrict}}
+	f.wantSafe(want)
+	set(kids.ID, nil, nil)
+	f.wantSafe(want)
+
+	again := newFixtureOn(t, f.st)
+	again.start()
+	again.wantSafe(want)
+
+	f.ok(f.RemovePolicy(t.Context(), kids.ID))
+	f.wantSafe(choices{1: {Search: true, YouTube: safesearch.YouTubeModerate}})
+	set(1, nil, new(safesearch.YouTubeOff))
+	f.wantSafe(choices{1: {Search: true}})
 }
 
 func TestRemovePolicy(t *testing.T) {
