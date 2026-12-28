@@ -96,11 +96,13 @@ function headline(
   filter: SignalFilter,
   { signals, total, reasons }: SignalPage,
   ofDevice: boolean,
-): { title: string; sub: string; state?: "warn" } {
+): { title: string; lead?: string; sub: string; state?: "warn" } {
+  const title = "Signals";
   if (filter !== "open") {
     const noun = filter === "closed" ? "closed signal" : "signal";
     return {
-      title: total === 0 ? "Signals" : `${counted(total, noun)}.`,
+      title,
+      lead: total === 0 ? undefined : `${counted(total, noun)}.`,
       sub: explained,
     };
   }
@@ -110,7 +112,8 @@ function headline(
   if (unusual > 0) {
     const things = counted(unusual, "thing looks", "things look");
     return {
-      title: `${cutOff ? "At least " : ""}${things} unusual.`,
+      title,
+      lead: `${cutOff ? "At least " : ""}${things} unusual.`,
       sub: explained,
     };
   }
@@ -120,9 +123,10 @@ function headline(
       sub: reasons.map(asSentence).join(" "),
       state: "warn",
     };
-  if (cutOff) return { title: "Signals", sub: explained };
+  if (cutOff) return { title, sub: explained };
   return {
-    title: ofDevice
+    title,
+    lead: ofDevice
       ? "Nothing looks unusual on this device."
       : "Nothing looks unusual.",
     sub: explained,

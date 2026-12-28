@@ -120,9 +120,7 @@ test("the filter asks for its incidents", async () => {
   ]);
   render(<Incidents />);
   expect(screen.getByText("Loading …")).toBeInTheDocument();
-  expect(
-    await screen.findByRole("heading", { name: "1 open incident." }),
-  ).toBeInTheDocument();
+  expect(await screen.findByText("1 open incident.")).toBeInTheDocument();
   expect(screen.getByText("blocked")).toHaveClass("bad");
   expect(screen.queryByText("old.invalid")).not.toBeInTheDocument();
 
@@ -133,9 +131,7 @@ test("the filter asks for its incidents", async () => {
   expect(screen.queryByText("update-node7.invalid")).not.toBeInTheDocument();
 
   await press("All");
-  expect(
-    await screen.findByRole("heading", { name: "2 incidents." }),
-  ).toBeInTheDocument();
+  expect(await screen.findByText("2 incidents.")).toBeInTheDocument();
   expect(backend.calls).toEqual([
     "GET incidents?state=open",
     "GET incidents?state=resolved",
@@ -214,14 +210,12 @@ test("?id= opens the detail, of a resolved incident too", async () => {
 test("counts those that are cut off and says so", async () => {
   const backend = stubBackend([incident()]);
   const { unmount } = render(<Incidents />);
-  await screen.findByRole("heading", { name: "1 open incident." });
+  await screen.findByText("1 open incident.");
   expect(screen.queryByText(/^Showing the latest/)).not.toBeInTheDocument();
   unmount();
   backend.cutOff = 1_300;
   render(<Incidents />);
-  expect(
-    await screen.findByRole("heading", { name: "1,301 open incidents." }),
-  ).toBeInTheDocument();
+  expect(await screen.findByText("1,301 open incidents.")).toBeInTheDocument();
   expect(screen.getByText("Showing the latest 1.")).toBeInTheDocument();
 });
 

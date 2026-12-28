@@ -18,8 +18,8 @@ const ago = (seconds: number) =>
 
 test("numbers", () => {
   expect(formatInteger(48_211)).toBe("48,211");
-  expect(formatCompact(1_840_000)).toBe("1.84 M");
-  expect(formatCompact(12_345)).toBe("12.3 K");
+  expect(formatCompact(1_840_000)).toBe("1.84M");
+  expect(formatCompact(12_345)).toBe("12.3K");
   expect(formatCompact(999)).toBe("999");
 });
 

@@ -127,7 +127,8 @@ export function Lists() {
         <PageHead title="Lists" sub={error ? undefined : "Loading …"} />
       ) : blocking ? (
         <PageHead
-          title={`${count(on.length, "list")} on, ${count(
+          title="Lists"
+          lead={`${count(on.length, "list")} on, ${count(
             on.reduce((sum, list) => sum + list.rules, 0),
             "rule",
             formatCompact,
