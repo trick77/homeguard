@@ -23,6 +23,7 @@ import {
   lookUpDomain,
   type Policy,
   putRules,
+  refreshList,
   renameList,
   type Rewrite,
   type Rules,
@@ -224,6 +225,57 @@ function ProfileSwitch({
   );
 }
 
+/** Most downloads are through by then. */
+const firstLook = 2_000;
+/** A download that fails as the last one did changes nothing to wait for. */
+const giveUpAfter = 30_000;
+
+/** "Update now", pending until the answers of reload show the download. */
+function UpdateNow({
+  list,
+  action,
+  reload,
+}: {
+  list: BlockList;
+  action: Action;
+  reload: () => void;
+}) {
+  /** As the list was before the download. */
+  const [before, setBefore] =
+    useState<Pick<BlockList, "updatedAt" | "error">>();
+  if (
+    before &&
+    (before.updatedAt !== list.updatedAt || before.error !== list.error)
+  )
+    setBefore(undefined);
+
+  useEffect(() => {
+    if (!before) return;
+    // After the first look the page's own polling goes on.
+    const look = window.setTimeout(reload, firstLook);
+    const giveUp = window.setTimeout(() => setBefore(undefined), giveUpAfter);
+    return () => {
+      window.clearTimeout(look);
+      window.clearTimeout(giveUp);
+    };
+  }, [before, reload]);
+
+  return (
+    <Button
+      variant="plain"
+      aria-label={`${before ? "Updating" : "Update now"}: ${list.name}`}
+      disabled={action.busy || before !== undefined}
+      onClick={async () => {
+        setBefore({ updatedAt: list.updatedAt, error: list.error });
+        if (!(await action.run(() => refreshList(list.id))))
+          setBefore(undefined);
+      }}
+    >
+      {before ? "Updating …" : "Update now"}
+    </Button>
+  );
+}
+
 function ListRow({
   list,
   policies,
@@ -264,6 +316,8 @@ function ListRow({
     send: (enabled) => setListEnabled(list.id, enabled),
     onDone: reload,
   });
+  // The server refuses it for a list that is off, so both have to say on.
+  const updatable = !list.pasted && list.enabled && toggle.checked;
   // A threat list counts for every profile.
   const perProfile = list.class !== "threat" && policies.length > 1;
 
@@ -302,20 +356,27 @@ function ListRow({
             )}
           </p>
         )}
-        {own && (
+        {(own || updatable) && (
           <div className="mt-1.5 flex flex-wrap items-center gap-2">
-            {editButton("name", "Rename")}
-            {list.pasted && editButton("content", "Edit")}
-            <Remove
-              name={name}
-              question="Remove this list?"
-              busy={action.busy}
-              onRemove={async () => {
-                const done = await action.run(() => deleteList(list.id));
-                if (done) reload();
-                return done;
-              }}
-            />
+            {updatable && (
+              <UpdateNow list={list} action={action} reload={reload} />
+            )}
+            {own && (
+              <>
+                {editButton("name", "Rename")}
+                {list.pasted && editButton("content", "Edit")}
+                <Remove
+                  name={name}
+                  question="Remove this list?"
+                  busy={action.busy}
+                  onRemove={async () => {
+                    const done = await action.run(() => deleteList(list.id));
+                    if (done) reload();
+                    return done;
+                  }}
+                />
+              </>
+            )}
           </div>
         )}
       </div>

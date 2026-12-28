@@ -1,12 +1,14 @@
-import { type ReactNode, useState } from "react";
+import { type FormEvent, type ReactNode, useRef, useState } from "react";
 
 import {
+  deleteDevice,
   type Device,
   errorMessage,
   getDevices,
   getPolicies,
   muteDevice,
   type Policy,
+  renameDevice,
   setDevicePolicy,
 } from "./api";
 import {
@@ -17,8 +19,11 @@ import {
   formatPercent,
   formatRelative,
 } from "./format";
+import { SaveOrCancel } from "./Lists";
 import { Link } from "./router";
 import {
+  announceIncidentsChanged,
+  announceSignalsChanged,
   Button,
   deviceKindLabel,
   Empty,
@@ -26,7 +31,11 @@ import {
   PageHead,
   Panel,
   Pill,
+  Problem,
+  Remove,
   stamped,
+  TextField,
+  useAction,
   usePoll,
 } from "./ui";
 
@@ -106,6 +115,15 @@ export function Devices() {
                         busy={busy}
                         onMute={(hours) =>
                           void change(() => muteDevice(device.id, hours))
+                        }
+                        onRenamed={reload}
+                        onRemove={() =>
+                          change(async () => {
+                            await deleteDevice(device.id);
+                            // Its own are gone with it.
+                            announceIncidentsChanged();
+                            announceSignalsChanged();
+                          })
                         }
                       >
                         {choice && (
@@ -211,18 +229,67 @@ function ProfileChoice({
   );
 }
 
+function RenameDevice({
+  device,
+  onDone,
+}: {
+  device: Device;
+  onDone: (changed: boolean) => void;
+}) {
+  const action = useAction();
+  const [name, setName] = useState(device.name);
+
+  async function submit(event: FormEvent) {
+    event.preventDefault();
+    const next = name.trim();
+    // A name that was looked up must not become a fixed one unasked.
+    if (next === device.name) return onDone(false);
+    if (await action.run(() => renameDevice(device.id, next))) onDone(true);
+  }
+
+  return (
+    <form
+      noValidate
+      className="form mt-2"
+      onSubmit={(event) => void submit(event)}
+    >
+      <TextField
+        label="New name, empty for the automatic one"
+        autoFocus
+        value={name}
+        onChange={setName}
+      />
+      <SaveOrCancel busy={action.busy} onCancel={() => onDone(false)} />
+      {device.nameOwner && (
+        <small className="basis-full">
+          Homeguard looks the automatic name up within about 2 minutes, if the
+          network knows one.
+        </small>
+      )}
+      <Problem of={action} />
+    </form>
+  );
+}
+
 function DeviceRow({
   device,
   busy,
   onMute,
+  onRenamed,
+  onRemove,
   children,
 }: {
   device: Device;
   busy: boolean;
   onMute: (hours: number) => void;
+  onRenamed: () => void;
+  /** Resolves to whether it is gone. */
+  onRemove: () => Promise<boolean>;
   /** More cells at the end. */
   children?: ReactNode;
 }) {
+  const [renaming, setRenaming] = useState(false);
+  const renameButton = useRef<HTMLButtonElement>(null);
   const name = deviceLabel(device.name, device.addresses[0]);
   const more = device.addresses.slice(maxAddresses);
   const maker = [
@@ -241,6 +308,38 @@ function DeviceRow({
         className={`wrap-break-word [grid-area:device] ${device.name ? "" : "text-muted"}`}
       >
         {name}
+        {/* The question and the form must not take the width from the other
+            columns. */}
+        <div className="mt-1 min-[820px]:max-w-[164px]">
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              ref={renameButton}
+              variant="plain"
+              aria-label={`Rename ${name}`}
+              aria-expanded={renaming}
+              onClick={() => setRenaming(!renaming)}
+            >
+              Rename
+            </Button>
+            <Remove
+              name={name}
+              question="Remove this device? Its incidents, signals, profile and what was learned about it go, the query log stays. If it asks again, it is a new device in the default profile."
+              busy={busy}
+              onRemove={onRemove}
+            />
+          </div>
+          {renaming && (
+            <RenameDevice
+              device={device}
+              onDone={(changed) => {
+                setRenaming(false);
+                // The field that had the focus is gone.
+                renameButton.current?.focus();
+                if (changed) onRenamed();
+              }}
+            />
+          )}
+        </div>
       </td>
       <td className="[grid-area:addresses]" data-label="Addresses">
         {device.addresses.slice(0, maxAddresses).map((address) => (
