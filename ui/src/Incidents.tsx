@@ -73,8 +73,9 @@ export function Incidents() {
     <>
       {error && <ErrorBox>{errorMessage(error)}</ErrorBox>}
       <PageHead
-        title={
-          data?.total ? `${counted(data.total, nouns[filter])}.` : "Incidents"
+        title="Incidents"
+        lead={
+          data?.total ? `${counted(data.total, nouns[filter])}.` : undefined
         }
         sub={
           incidents || error

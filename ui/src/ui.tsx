@@ -16,22 +16,33 @@ export type State = "ok" | "warn" | "bad";
 const classes = (...names: (string | false | undefined)[]) =>
   names.filter(Boolean).join(" ");
 
+/**
+ * With a state the title is a message and shows. Without one it is the page's
+ * name, which the menu shows already: for screen readers only.
+ */
 export function PageHead({
   title,
+  lead,
   sub,
   state,
 }: {
   title: ReactNode;
+  /** What the page counts, ahead of sub. */
+  lead?: ReactNode;
   sub?: ReactNode;
   state?: State;
 }) {
   return (
     <header className="page-head">
-      <h1>
+      <h1 className={state ? undefined : "sr-only"}>
         {state && <span className={`dot ${state}`} aria-hidden="true" />}
         {title}
       </h1>
-      {sub && <p>{sub}</p>}
+      {(lead || sub) && (
+        <p>
+          {lead && <strong>{lead}</strong>} {sub}
+        </p>
+      )}
     </header>
   );
 }

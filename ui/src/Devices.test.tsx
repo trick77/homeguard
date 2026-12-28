@@ -63,9 +63,7 @@ test("lists what is known about each device", async () => {
   render(<Devices />);
   expect(screen.getByText("Loading …")).toBeInTheDocument();
   expect(
-    await screen.findByRole("heading", {
-      name: "2 devices asked in the last 7 days.",
-    }),
+    await screen.findByText("2 devices asked in the last 7 days."),
   ).toBeInTheDocument();
   const camera = within(screen.getByRole("row", { name: /^garden-camera/ }));
   expect(camera.getByText("02:00:00:00:00:52")).toBeInTheDocument();
@@ -220,9 +218,7 @@ test("no devices yet", async () => {
   stubBackend([]);
   render(<Devices />);
   expect(
-    await screen.findByRole("heading", {
-      name: "No devices asked in the last 7 days.",
-    }),
+    await screen.findByText("No devices asked in the last 7 days."),
   ).toBeInTheDocument();
   expect(screen.queryByRole("table")).not.toBeInTheDocument();
 });

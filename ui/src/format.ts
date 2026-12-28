@@ -45,12 +45,9 @@ export function counted(n: number, one: string, many = `${one}s`): string {
   return `${formatInteger(n)} ${n === 1 ? one : many}`;
 }
 
-/** 1840000 → "1.84 M"; below a thousand the number itself */
+/** 1840000 → "1.84M"; below a thousand the number itself */
 export function formatCompact(n: number): string {
-  return compact
-    .formatToParts(n)
-    .map((part) => (part.type === "compact" ? ` ${part.value}` : part.value))
-    .join("");
+  return compact.format(n);
 }
 
 /** The share of part in whole: (1, 3) → "33.3%"; of nothing "0%" */

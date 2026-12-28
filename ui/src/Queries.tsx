@@ -114,10 +114,7 @@ export function Queries() {
   return (
     <>
       {problem && <ErrorBox>{problem}</ErrorBox>}
-      <PageHead
-        title={queries ? "The latest queries." : "Queries"}
-        sub={!loaded && "Loading …"}
-      />
+      <PageHead title="Queries" sub={!loaded && "Loading …"} />
       <div className="filters">
         <input
           type="search"

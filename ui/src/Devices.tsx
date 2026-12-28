@@ -46,10 +46,10 @@ export function Devices() {
     <>
       {shown && <ErrorBox>{shown}</ErrorBox>}
       <PageHead
-        title={
-          devices
-            ? `${devices.length === 0 ? "No devices" : counted(devices.length, "device")} asked in the last 7 days.`
-            : "Devices"
+        title="Devices"
+        lead={
+          devices &&
+          `${devices.length === 0 ? "No devices" : counted(devices.length, "device")} asked in the last 7 days.`
         }
         sub={!devices && !error && "Loading …"}
       />
