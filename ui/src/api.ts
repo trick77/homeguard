@@ -365,6 +365,106 @@ export interface DnsSettings {
 export interface Dns extends DnsSettings {
   /** About how many the query log holds. */
   queryRows: number;
+  /** Answers in the cache now. */
+  cacheEntries: number;
+}
+
+export type CacheEntryState = "fresh" | "stale" | "no_name" | "no_data";
+
+export interface CacheEntry {
+  name: string;
+  /** "A", "AAAA", "HTTPS", … */
+  type: string;
+  /** The first record in short; "" for a negative answer. */
+  answer: string;
+  /** Further records. */
+  more: number;
+  state: CacheEntryState;
+  /** Left; for a stale one since it expired. */
+  seconds: number;
+}
+
+export interface CacheSearch {
+  /** All that match, entries holds at most 50. */
+  matches: number;
+  entries: CacheEntry[];
+}
+
+export type StatisticsRange = "24h" | "7d" | "30d";
+
+/**
+ * A response time as the upper bound of its class in ms: 1 is "≤ 1 ms", 5001 is
+ * "> 5 s"; null: not measured.
+ */
+export type TimeClassMs = number | null;
+
+export interface StatisticsBucket {
+  /** The hour's start. */
+  start: string;
+  fromCache: number;
+  fromUpstream: number;
+  /** The median class of the answers an upstream was asked for. */
+  upstreamClassMs: TimeClassMs;
+  /** Queries the rate limit dropped. */
+  limited: number;
+}
+
+export interface StatisticsCache {
+  entries: number;
+  size: number;
+  evicted: number;
+  servedStale: number;
+  refreshed: number;
+  fromCache: number;
+  fromUpstream: number;
+}
+
+export interface StatisticsTimes {
+  medianMs: TimeClassMs;
+  p95Ms: TimeClassMs;
+}
+
+export interface StatisticsList {
+  /** 0: the owner's own rules. */
+  id: number;
+  /** "": a list removed since. */
+  name: string;
+  class: "ads" | "threat";
+  count: number;
+}
+
+export interface StatisticsUpstream extends Upstream {
+  queries: number;
+  failed: number;
+  medianMs: TimeClassMs;
+}
+
+export interface Statistics {
+  /** How the UI bundles the hourly buckets. */
+  step: "hour" | "day";
+  /** Of the server: the cache's evicted, servedStale and refreshed count from then. */
+  startedAt: string;
+  /** The oldest hour with data within the range, per source; null: none. */
+  since: {
+    answers: string | null;
+    names: string | null;
+    upstreams: string | null;
+  };
+  cache: StatisticsCache;
+  /** Always hours, oldest first, every hour of the range present. */
+  buckets: StatisticsBucket[];
+  responseTime: { cache: StatisticsTimes; upstream: StatisticsTimes };
+  /** Most frequent first; the server sends at most six and the rest as "other". */
+  types: { type: string; count: number }[];
+  codes: { code: string; count: number }[];
+  topNames: { name: string; count: number }[];
+  lists: StatisticsList[];
+  upstreams: StatisticsUpstream[];
+  rateLimit: {
+    dropped: number;
+    /** The address dropped most; null: none. */
+    top: { address: string; count: number } | null;
+  };
 }
 
 export interface Rewrite {
@@ -661,6 +761,23 @@ export const setDns = ({
 
 export const clearCache = () =>
   request<void>("dns/cache/clear", { method: "POST" });
+
+export const searchCache = (search: string, signal?: AbortSignal) =>
+  request<CacheSearch>(`dns/cache${query({ search })}`, { signal });
+
+export const removeCacheEntry = (name: string, type: string) =>
+  request<{ removed: number }>(`dns/cache/entries${query({ name, type })}`, {
+    method: "DELETE",
+  });
+
+/** Removes all that match, those the search cut off included. */
+export const removeCacheMatches = (search: string) =>
+  request<{ removed: number }>(`dns/cache/entries${query({ search })}`, {
+    method: "DELETE",
+  });
+
+export const getStatistics = (range: StatisticsRange, signal?: AbortSignal) =>
+  request<Statistics>(`statistics${query({ range })}`, { signal });
 
 export const getChannels = (signal?: AbortSignal) =>
   request<{ channels: Channel[] }>("channels", { signal }).then(
