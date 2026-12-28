@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"net/http"
 	"strconv"
-	"strings"
 	"sync"
 	"time"
 
@@ -104,9 +103,12 @@ type overviewBody struct {
 func (a api) overview(w http.ResponseWriter, r *http.Request) error {
 	ctx, now := r.Context(), a.Now()
 	b := overviewBody{Upstreams: []upstreamBody{}, Version: a.Version, StartedAt: a.StartedAt.UTC()}
-	for _, u := range a.Upstreams {
-		s := u.String()
-		b.Upstreams = append(b.Upstreams, upstreamBody{Address: s, Encrypted: strings.HasPrefix(s, "https://")})
+	ups, err := a.DNSConf.Upstreams(ctx)
+	if err != nil {
+		return err
+	}
+	for _, u := range ups {
+		b.Upstreams = append(b.Upstreams, upstreamBody{Address: u.String(), Encrypted: u.Encrypted()})
 	}
 
 	ls, err := a.Lists.Lists(ctx)

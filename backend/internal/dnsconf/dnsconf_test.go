@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/trick77/homeguard/internal/dnsproxy"
 	"github.com/trick77/homeguard/internal/store"
 )
 
@@ -30,6 +31,10 @@ type fixture struct {
 	settings []Settings
 	pauses   []time.Time
 	rewrites [][]Rewrite
+	ups      []string // the addresses last handed on
+
+	probed   []string // the addresses asked
+	probeErr error
 }
 
 func newFixture(t *testing.T) *fixture {
@@ -42,8 +47,12 @@ func newFixture(t *testing.T) *fixture {
 	return on(t, st.DB)
 }
 
-// on returns a second Conf on a database, as after a restart.
-func on(t *testing.T, db *sql.DB) *fixture {
+// on returns a second Conf on a database, as after a restart. env is BACKEND_UPSTREAMS, one address when left out.
+func on(t *testing.T, db *sql.DB, env ...string) *fixture {
+	t.Helper()
+	if env == nil {
+		env = []string{"192.0.2.1"}
+	}
 	f := &fixture{t: t, db: db, now: time.Date(2026, 3, 1, 12, 0, 0, 123_456_789, time.UTC)}
 	f.Conf = New(Options{
 		DB: db, Log: slog.New(slog.NewTextHandler(&f.log, nil)), CacheSize: 4096,
@@ -51,8 +60,32 @@ func on(t *testing.T, db *sql.DB) *fixture {
 		OnSettings: func(s Settings) { f.settings = append(f.settings, s) },
 		OnPause:    func(until time.Time) { f.pauses = append(f.pauses, until) },
 		OnRewrites: func(rs []Rewrite) { f.rewrites = append(f.rewrites, rs) },
+		Upstreams:  parseAll(t, env...),
+		Probe: func(_ context.Context, u dnsproxy.Upstream) error {
+			f.probed = append(f.probed, u.Address())
+			return f.probeErr
+		},
+		OnUpstreams: func(us []dnsproxy.Upstream) {
+			f.ups = nil
+			for _, u := range us {
+				f.ups = append(f.ups, u.Address())
+			}
+		},
 	})
 	return f
+}
+
+func parseAll(t *testing.T, addresses ...string) []dnsproxy.Upstream {
+	t.Helper()
+	var out []dnsproxy.Upstream
+	for _, a := range addresses {
+		u, err := dnsproxy.ParseUpstream(a)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, u)
+	}
+	return out
 }
 
 func (f *fixture) ok(err error) {
@@ -131,7 +164,7 @@ func TestStart_emptyDatabase(t *testing.T) {
 
 func TestNoCallbacks(t *testing.T) {
 	f := newFixture(t)
-	c := New(Options{DB: f.db, Log: slog.New(slog.DiscardHandler)})
+	c := New(Options{DB: f.db, Log: slog.New(slog.DiscardHandler), Upstreams: parseAll(t, "192.0.2.1", "192.0.2.2")})
 	f.ok(c.Start(t.Context()))
 	f.ok(c.SetSettings(t.Context(), defaults()))
 	until, err := c.SetPause(t.Context(), 60)
@@ -142,6 +175,7 @@ func TestNoCallbacks(t *testing.T) {
 	f.ok(c.Resume(t.Context()))
 	_, err = c.AddRewrite(t.Context(), "a.example", "192.0.2.1")
 	f.ok(err)
+	f.ok(c.RemoveUpstream(t.Context(), 1))
 }
 
 func TestSetSettings_roundTrip(t *testing.T) {

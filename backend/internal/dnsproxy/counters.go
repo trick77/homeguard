@@ -2,6 +2,7 @@ package dnsproxy
 
 import (
 	"net/netip"
+	"slices"
 	"sync"
 	"time"
 )
@@ -15,7 +16,7 @@ const (
 
 // Counters is what happened since the last TakeCounters.
 type Counters struct {
-	Upstreams []UpstreamCounters    // in the configured order, only those with anything counted
+	Upstreams []UpstreamCounters    // in the order they were first counted
 	Limited   map[netip.Addr]uint64 // queries the rate limit dropped, by client; the zero Addr has those beyond the bound
 }
 
@@ -31,38 +32,29 @@ type UpstreamCounters struct {
 // TakeCounters returns what was counted since the last call and starts over. The home network's own resolver does not
 // count.
 func (s *Server) TakeCounters() Counters {
-	return Counters{Upstreams: s.up.count.take(), Limited: s.limit.takeClients()}
+	return Counters{Upstreams: s.asked.take(), Limited: s.limit.takeClients()}
 }
 
-// attempts counts what a pool asks its upstreams.
+// attempts counts what the pools of a Server ask their upstreams. It outlives a pool: SetUpstreams must not lose what
+// was not taken yet, nor the queries still under way on the old one.
 type attempts struct {
-	ups []Upstream
-
 	mu sync.Mutex
-	by []UpstreamCounters // one per upstream
+	by []UpstreamCounters // one per name
 }
 
-func newAttempts(ups []Upstream) *attempts {
-	a := &attempts{ups: ups}
-	a.by = a.none()
-	return a
-}
-
-func (a *attempts) none() []UpstreamCounters {
-	by := make([]UpstreamCounters, len(a.ups))
-	for i, u := range a.ups {
-		by[i] = UpstreamCounters{Upstream: u.String(), Millis: map[int]uint64{}}
-	}
-	return by
-}
-
-// add counts an attempt at the nth upstream. A nil a counts nothing.
-func (a *attempts) add(n int, took time.Duration, answered bool) {
+// add counts an attempt at u. A nil a counts nothing.
+func (a *attempts) add(u Upstream, took time.Duration, answered bool) {
 	if a == nil {
 		return
 	}
+	name := u.String()
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	n := slices.IndexFunc(a.by, func(c UpstreamCounters) bool { return c.Upstream == name })
+	if n < 0 {
+		n = len(a.by)
+		a.by = append(a.by, UpstreamCounters{Upstream: name, Millis: map[int]uint64{}})
+	}
 	c := &a.by[n]
 	c.Queries++
 	if !answered {
@@ -73,16 +65,9 @@ func (a *attempts) add(n int, took time.Duration, answered bool) {
 }
 
 func (a *attempts) take() []UpstreamCounters {
-	fresh := a.none()
 	a.mu.Lock()
+	defer a.mu.Unlock()
 	by := a.by
-	a.by = fresh
-	a.mu.Unlock()
-	var counted []UpstreamCounters
-	for _, c := range by {
-		if c.Queries > 0 {
-			counted = append(counted, c)
-		}
-	}
-	return counted
+	a.by = nil
+	return by
 }

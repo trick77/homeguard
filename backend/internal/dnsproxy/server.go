@@ -39,7 +39,7 @@ type Local struct {
 
 // Options configures a Server.
 type Options struct {
-	Upstreams []Upstream
+	Upstreams []Upstream // until SetUpstreams
 	Local     Local
 	Clients   []netip.Prefix
 	CacheSize int
@@ -73,7 +73,8 @@ type Stats struct {
 // Server answers DNS queries.
 type Server struct {
 	opt   Options
-	up    *pool
+	up    atomic.Pointer[pool]
+	asked *attempts // of every pool that was up
 	local *pool
 	cache *cache
 
@@ -102,17 +103,30 @@ func New(o Options) *Server {
 		o.Policy = func(netip.Addr) int64 { return filter.DefaultPolicy }
 	}
 	s := &Server{
-		opt: o, up: &pool{ups: o.Upstreams, log: o.Log, count: newAttempts(o.Upstreams)},
-		cache: newCache(o.CacheSize, o.Now), limit: newLimiter(o.Now, o.Log), background: newBackground(),
+		opt: o, asked: &attempts{}, cache: newCache(o.CacheSize, o.Now),
+		limit: newLimiter(o.Now, o.Log), background: newBackground(),
 		failedLately: newRecent(failedWindow, time.Now()),
 		policyPauses: map[int64]time.Time{},
 	}
+	s.SetUpstreams(o.Upstreams)
 	s.SetRewrites(nil)
 	s.SetPause(time.Time{})
 	if o.Local.Upstream != nil {
 		s.local = &pool{ups: []Upstream{o.Local.Upstream}, log: o.Log}
 	}
 	return s
+}
+
+// SetUpstreams asks ups from the next query on, in this order; none of them has failed yet. Queries under way finish on
+// the old ones, whose idle connections are closed: ups must be new values.
+func (s *Server) SetUpstreams(ups []Upstream) {
+	old := s.up.Swap(&pool{ups: ups, log: s.opt.Log, count: s.asked})
+	if old == nil {
+		return
+	}
+	for _, u := range old.ups {
+		closeIdle(u)
+	}
 }
 
 // SetPause lets everything through until that time, in every policy; the zero time ends a pause.
@@ -185,7 +199,7 @@ func (s *Server) Stats() Stats {
 
 // noteFailure notes that none of to answered.
 func (s *Server) noteFailure(to *pool, err error) {
-	if to == s.up {
+	if to != s.local { // not == s.up: that may have been replaced meanwhile
 		s.countFailure()
 	}
 	s.opt.Log.Warn("no upstream answered", logging.Err(err))
@@ -464,7 +478,7 @@ func (s *Server) answer(
 	if v.Blocked && !paused {
 		return s.block(req), blockedBy(v, false, false)
 	}
-	resp, cached, asked := s.forward(ctx, s.up, req, name)
+	resp, cached, asked := s.forward(ctx, s.up.Load(), req, name)
 	if v.Blocked {
 		// A block would have ended here, but now the client gets the whole chain: an ad's name must not hide a threat.
 		if v.Class != filter.Threat {

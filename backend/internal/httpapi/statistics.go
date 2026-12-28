@@ -3,10 +3,9 @@ package httpapi
 import (
 	"fmt"
 	"net/http"
-	"strings"
 	"time"
 
-	"github.com/trick77/homeguard/internal/dnsproxy"
+	"github.com/trick77/homeguard/internal/dnsconf"
 	"github.com/trick77/homeguard/internal/filter"
 	"github.com/trick77/homeguard/internal/stats"
 )
@@ -125,6 +124,10 @@ func (a api) statistics(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
+	ups, err := a.DNSConf.Upstreams(r.Context())
+	if err != nil {
+		return err
+	}
 	now := a.DNS()
 	b := statisticsBody{
 		Step: step, StartedAt: a.StartedAt.UTC(),
@@ -141,7 +144,7 @@ func (a api) statistics(w http.ResponseWriter, r *http.Request) error {
 		Codes:        []codeCount{},
 		TopNames:     make([]nameCount, 0, len(rep.Names)),
 		Lists:        make([]listCount, 0, len(rep.Lists)),
-		Upstreams:    upstreamStats(a.Upstreams, rep.Upstreams),
+		Upstreams:    upstreamStats(ups, rep.Upstreams),
 		RateLimit:    rateLimitBody{Dropped: rep.Limited},
 	}
 	for _, h := range rep.Hours {
@@ -190,7 +193,7 @@ func topCounts(cs []stats.Count, name func(int) string) []nameCount {
 }
 
 // upstreamStats has a row per configured upstream. Those that are shown alike are counted as one, so they share a row.
-func upstreamStats(configured []dnsproxy.Upstream, counts []stats.UpstreamCount) []upstreamStatsBody {
+func upstreamStats(configured []dnsconf.Upstream, counts []stats.UpstreamCount) []upstreamStatsBody {
 	byAddress := make(map[string]stats.UpstreamCount, len(counts))
 	for _, c := range counts {
 		byAddress[c.Address] = c
@@ -205,7 +208,7 @@ func upstreamStats(configured []dnsproxy.Upstream, counts []stats.UpstreamCount)
 		seen[s] = true
 		c := byAddress[s]
 		out = append(out, upstreamStatsBody{
-			upstreamBody: upstreamBody{Address: s, Encrypted: strings.HasPrefix(s, "https://")},
+			upstreamBody: upstreamBody{Address: s, Encrypted: u.Encrypted()},
 			Queries:      c.Queries, Failed: c.Failed, MedianMs: timeClass(c.Median),
 		})
 	}

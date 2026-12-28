@@ -1,5 +1,15 @@
-// Package dnsconf holds the DNS settings the owner changes at runtime and the rewrites, and hands every change on.
+// Package dnsconf holds the DNS settings the owner changes at runtime, the rewrites and the upstreams, and hands every
+// change on.
 package dnsconf
+
+import "github.com/trick77/homeguard/internal/dnsproxy"
+
+// Upstream is one resolver queries are forwarded to. Its address may hold an account's key: show and log String.
+// Table: upstream
+type Upstream struct {
+	ID int64
+	dnsproxy.Upstream
+}
 
 // Rewrite is one answer of the owner's own for a name.
 // Table: rewrite

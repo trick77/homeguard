@@ -19,10 +19,10 @@ const DefaultAddr = ":3080"
 
 // Config is the server's configuration.
 type Config struct {
-	Addr      string   // API and UI
-	DNSAddrs  []string // DNS, UDP and TCP on each
-	DataDir   string   // the database and the last good copy of every blocklist
-	Upstreams []dnsproxy.Upstream
+	Addr      string              // API and UI
+	DNSAddrs  []string            // DNS, UDP and TCP on each
+	DataDir   string              // the database and the last good copy of every blocklist
+	Upstreams []dnsproxy.Upstream // seed the first start only, which fails without any
 	Local     dnsproxy.Local
 	Clients   []netip.Prefix // served besides loopback and private ranges
 	CacheSize int
@@ -70,11 +70,7 @@ func Load(lookup func(string) string) (Config, error) {
 	if utf8.RuneCountInString(c.Secret) < minSecretChars {
 		r.Fail("BACKEND_SECRET_KEY is required, at least %d characters", minSecretChars)
 	}
-	upstreams := r.List("BACKEND_UPSTREAMS", nil)
-	if len(upstreams) == 0 {
-		r.Fail("BACKEND_UPSTREAMS is required")
-	}
-	for i, s := range upstreams {
+	for i, s := range r.List("BACKEND_UPSTREAMS", nil) {
 		u, err := dnsproxy.ParseUpstream(s)
 		if err != nil {
 			r.Fail("BACKEND_UPSTREAMS: entry %d: %w", i+1, err)

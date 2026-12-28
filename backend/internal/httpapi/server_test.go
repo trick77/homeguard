@@ -56,6 +56,9 @@ type fixture struct {
 	sendErr error
 	gateway fakeGateway
 	bodies  bytes.Buffer // every answer so far
+
+	probeErr error                      // of a new upstream
+	dnssec   map[string]dnsproxy.DNSSEC // by full address, probed at t0
 }
 
 // countingProxy is the DNS server without its listeners, and with cache in place of its own.
@@ -135,9 +138,10 @@ func newFixture(t *testing.T) *fixture {
 		f.ok(err)
 		ups = append(ups, u)
 	}
-	f.proxy = &countingProxy{Server: dnsproxy.New(dnsproxy.Options{Upstreams: ups, Matcher: f.filter, Log: log, Now: now})}
+	f.proxy = &countingProxy{Server: dnsproxy.New(dnsproxy.Options{Matcher: f.filter, Log: log, Now: now})}
 	conf := dnsconf.New(dnsconf.Options{
-		DB: st.DB, Log: log, Now: now, CacheSize: 10_000,
+		DB: st.DB, Log: log, Now: now, CacheSize: 10_000, Upstreams: ups, OnUpstreams: f.proxy.SetUpstreams,
+		Probe:      func(context.Context, dnsproxy.Upstream) error { return f.probeErr },
 		OnSettings: func(s dnsconf.Settings) { f.conf = append(f.conf, s) },
 		OnPause:    f.proxy.SetPause,
 		OnRewrites: func(rs []dnsconf.Rewrite) {
@@ -148,6 +152,8 @@ func newFixture(t *testing.T) *fixture {
 			f.proxy.SetRewrites(out)
 		},
 	})
+	f.ok(conf.Start(t.Context()))
+	f.conf = nil // only what the test changes
 	addresses, err := addrinfo.New(addrinfo.Options{
 		DB: st.DB, Log: log, Now: now, Key: bytes.Repeat([]byte{8}, 32), URL: "https://gateway.example",
 		HTTP: &http.Client{Transport: &f.gateway},
@@ -155,8 +161,14 @@ func newFixture(t *testing.T) *fixture {
 	f.ok(err)
 	f.h = New(Options{
 		Log: log, Dist: fstest.MapFS{"index.html": {Data: []byte("INDEX")}}, DB: st.DB, Auth: auth,
-		Filter: f.filter, Lists: f.lists, Devices: f.devices, Incidents: tracker, Behaviour: f.engine, Upstreams: ups,
+		Filter: f.filter, Lists: f.lists, Devices: f.devices, Incidents: tracker, Behaviour: f.engine,
 		DNSConf: conf, Proxy: f.proxy,
+		DNSSEC: func(address string) (dnsproxy.DNSSEC, time.Time) {
+			if s, ok := f.dnssec[address]; ok {
+				return s, t0
+			}
+			return dnsproxy.DNSSECUnknown, time.Time{}
+		},
 		DNS:     func() dnsproxy.Stats { return f.dns },
 		Dropped: func() (uint64, time.Time) { return f.dropped, t0 },
 		Model:   func(context.Context) (llm.State, error) { return f.model, nil }, AddrInfo: addresses,
@@ -329,6 +341,10 @@ var dataRoutes = []struct {
 	{"DELETE", "policies/2/pause", "", 200},
 	{"PUT", "devices/1/policy", `{"policy":2}`, 204},
 	{"DELETE", "policies/2", "", 204},
+	{"GET", "upstreams", "", 200},
+	{"POST", "upstreams", `{"address":"tls://192.0.2.3"}`, 201},
+	{"PUT", "upstreams/order", `{"ids":[3,1,2]}`, 204},
+	{"DELETE", "upstreams/1", "", 204},
 }
 
 func TestDataRoutes_needASession(t *testing.T) {

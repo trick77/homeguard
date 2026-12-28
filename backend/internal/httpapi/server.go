@@ -52,8 +52,9 @@ type Options struct {
 	Behaviour *behaviour.Engine
 	DNSConf   *dnsconf.Conf
 	Proxy     Proxy
-	Upstreams []dnsproxy.Upstream
 	DNS       func() dnsproxy.Stats
+	// DNSSEC is dnsproxy.Prober's State: whether the upstream with this full address validates, and since when we know.
+	DNSSEC func(address string) (dnsproxy.DNSSEC, time.Time)
 	// Dropped is querylog.Log's: how many log entries were lost, and when the last one was.
 	Dropped func() (total uint64, last time.Time)
 	// Model is llm.Service's State; nil: no model is set up.
@@ -152,6 +153,10 @@ func (a api) patterns() map[string]handler {
 		"PUT /api/v1/addrinfo":                a.setAddrInfoKey,
 		"DELETE /api/v1/addrinfo":             a.removeAddrInfoKey,
 		"POST /api/v1/addrinfo/lookup":        a.lookupAddresses,
+		"GET /api/v1/upstreams":               a.upstreams,
+		"POST /api/v1/upstreams":              a.addUpstream,
+		"PUT /api/v1/upstreams/order":         a.orderUpstreams,
+		"DELETE /api/v1/upstreams/{id}":       a.removeUpstream,
 
 		"PUT /api/v1/policies/{id}/lists/{list}": a.switchPolicyList,
 	}

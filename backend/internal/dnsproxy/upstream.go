@@ -3,6 +3,8 @@ package dnsproxy
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"io"
@@ -10,8 +12,10 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/miekg/dns"
@@ -26,16 +30,28 @@ const (
 	ednsSize = 1232
 )
 
-// Upstream is a resolver queries are forwarded to.
+// Upstream is a resolver queries are forwarded to. One that keeps connections is an io.Closer as well: Close drops the
+// idle ones, and it can still be asked afterwards.
 type Upstream interface {
 	Exchange(ctx context.Context, q *dns.Msg) (*dns.Msg, error)
+	// String is safe to show and to log.
 	String() string
+	// Address is the full spelling ParseUpstream takes, for the database only: it may hold an account's key.
+	Address() string
+	Encrypted() bool
 }
 
-// ParseUpstream reads "192.0.2.1", "192.0.2.1:5353" (plain DNS) or "https://192.0.2.1/dns-query" (DNS over HTTPS).
-// Only IP addresses: resolving an upstream's name would need the DNS it is meant to provide. An error does not quote s,
-// which may hold an account's key.
+// ParseUpstream reads "192.0.2.1", "192.0.2.1:5353" (plain DNS), "tls://192.0.2.1", "tls://192.0.2.1:853" (DNS over TLS)
+// or "https://192.0.2.1/dns-query" (DNS over HTTPS). Only IP addresses: resolving an upstream's name would need the DNS
+// it is meant to provide. An error does not quote s, which may hold an account's key.
 func ParseUpstream(s string) (Upstream, error) {
+	if host, ok := strings.CutPrefix(s, "tls://"); ok {
+		ap, ok := parseAddr(host, 853)
+		if !ok {
+			return nil, errors.New("tls:// needs an IP address")
+		}
+		return newDoT(ap), nil
+	}
 	if strings.HasPrefix(s, "https://") {
 		u, err := url.Parse(s)
 		if err != nil {
@@ -46,19 +62,64 @@ func ParseUpstream(s string) (Upstream, error) {
 		}
 		return newHTTPS(u.String(), nil), nil
 	}
-	if ip, err := netip.ParseAddr(strings.Trim(s, "[]")); err == nil {
-		return plain{netip.AddrPortFrom(ip, 53).String()}, nil
-	}
-	ap, err := netip.ParseAddrPort(s)
-	if err != nil {
-		return nil, errors.New("neither an IP address nor an https:// URL")
+	ap, ok := parseAddr(s, 53)
+	if !ok {
+		return nil, errors.New("neither an IP address nor a tls:// or https:// URL")
 	}
 	return plain{ap.String()}, nil
 }
 
+// parseAddr reads an IP address, with port when s names none.
+func parseAddr(s string, port uint16) (netip.AddrPort, bool) {
+	if ip, err := netip.ParseAddr(strings.Trim(s, "[]")); err == nil {
+		return netip.AddrPortFrom(ip, port), true
+	}
+	ap, err := netip.ParseAddrPort(s)
+	return ap, err == nil
+}
+
+// Check asks u once, before it is taken into use, and returns why it is of no use, in words that are safe to show: they
+// never quote its address. It leaves no connection behind.
+func Check(ctx context.Context, u Upstream) error {
+	defer closeIdle(u)
+	r, err := attempt(ctx, u, rootQuestion())
+	var (
+		wrongName x509.HostnameError
+		badCert   *tls.CertificateVerificationError
+		noTLS     tls.RecordHeaderError
+		status    httpStatus
+	)
+	switch {
+	case errors.As(err, &wrongName):
+		return errors.New("the certificate does not name the address")
+	case errors.As(err, &badCert):
+		return errors.New("the certificate is not trusted")
+	case errors.As(err, &noTLS):
+		return errors.New("it does not speak TLS")
+	case errors.As(err, &status):
+		return errors.New("it answered " + status.Error())
+	case errors.Is(err, syscall.ECONNREFUSED):
+		return errors.New("it refused the connection")
+	case err != nil:
+		return errors.New("no answer")
+	case noAnswer(r.Rcode):
+		return errors.New("it answered " + dns.RcodeToString[r.Rcode])
+	}
+	return nil
+}
+
+// closeIdle drops the idle connections of u, if it keeps any.
+func closeIdle(u Upstream) {
+	if c, ok := u.(io.Closer); ok {
+		_ = c.Close()
+	}
+}
+
 type plain struct{ addr string }
 
-func (p plain) String() string { return p.addr }
+func (p plain) String() string  { return p.addr }
+func (p plain) Address() string { return p.addr }
+func (plain) Encrypted() bool   { return false }
 
 func (p plain) Exchange(ctx context.Context, q *dns.Msg) (*dns.Msg, error) {
 	udp := &dns.Client{Net: "udp", Timeout: attemptTimeout, UDPSize: ednsSize}
@@ -99,6 +160,19 @@ func (h https) String() string {
 	return "https://" + u.Host
 }
 
+func (h https) Address() string { return h.url }
+func (https) Encrypted() bool   { return true }
+
+func (h https) Close() error {
+	h.client.CloseIdleConnections()
+	return nil
+}
+
+// httpStatus is an answer other than 200.
+type httpStatus int
+
+func (s httpStatus) Error() string { return fmt.Sprintf("HTTP %d", int(s)) }
+
 func (h https) Exchange(ctx context.Context, q *dns.Msg) (*dns.Msg, error) {
 	wire, err := q.Pack()
 	if err != nil {
@@ -120,7 +194,7 @@ func (h https) Exchange(ctx context.Context, q *dns.Msg) (*dns.Msg, error) {
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("HTTP %d", resp.StatusCode)
+		return nil, httpStatus(resp.StatusCode)
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, dns.MaxMsgSize))
 	if err != nil {
@@ -131,6 +205,132 @@ func (h https) Exchange(ctx context.Context, q *dns.Msg) (*dns.Msg, error) {
 		return nil, err
 	}
 	return r, nil
+}
+
+// dot is DNS over TLS. A connection carries one query at a time, so there are no answers to match.
+type dot struct {
+	addr   string
+	client *dns.Client
+	idle   idleConns
+}
+
+func newDoT(ap netip.AddrPort) *dot {
+	return &dot{addr: ap.String(), client: &dns.Client{
+		Net: "tcp-tls", Timeout: attemptTimeout,
+		TLSConfig: &tls.Config{ServerName: ap.Addr().WithZone("").String(), MinVersion: tls.VersionTLS12},
+	}}
+}
+
+func (d *dot) String() string  { return "tls://" + d.addr }
+func (d *dot) Address() string { return d.String() }
+func (*dot) Encrypted() bool   { return true }
+func (d *dot) Close() error    { d.idle.close(); return nil }
+
+func (d *dot) Exchange(ctx context.Context, q *dns.Msg) (*dns.Msg, error) {
+	ctx, cancel := context.WithTimeout(ctx, d.client.Timeout)
+	defer cancel()
+	if c := d.idle.take(); c != nil {
+		if r, err := d.reuse(ctx, q, c); err == nil {
+			return r, nil
+		}
+	}
+	c, err := d.client.DialContext(ctx, d.addr)
+	if err != nil {
+		return nil, err
+	}
+	return d.ask(ctx, q, c)
+}
+
+// reuse asks on a connection that was idle. It gets half of the time left: one the network dropped silently never
+// answers, and the fresh one after it needs some too.
+func (d *dot) reuse(ctx context.Context, q *dns.Msg, c *dns.Conn) (*dns.Msg, error) {
+	if deadline, ok := ctx.Deadline(); ok {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, time.Until(deadline)/2)
+		defer cancel()
+	}
+	return d.ask(ctx, q, c)
+}
+
+// ask keeps c for the next query, unless it failed: a late answer on it would pass for the next one's.
+func (d *dot) ask(ctx context.Context, q *dns.Msg, c *dns.Conn) (*dns.Msg, error) {
+	r, _, err := d.client.ExchangeWithConnContext(ctx, q, c)
+	if err != nil {
+		_ = c.Close()
+		return nil, err
+	}
+	d.idle.put(c)
+	return r, nil
+}
+
+const (
+	maxIdleConns = 4
+	idleTimeout  = 30 * time.Second
+)
+
+// idleConns are the connections waiting for the next query, the one used last at the end.
+type idleConns struct {
+	mu     sync.Mutex
+	conns  []idleConn
+	closed bool
+}
+
+type idleConn struct {
+	conn   *dns.Conn
+	expire *time.Timer
+}
+
+// take returns the connection used last, nil for none.
+func (i *idleConns) take() *dns.Conn {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	n := len(i.conns)
+	if n == 0 {
+		return nil
+	}
+	c := i.conns[n-1]
+	i.conns = i.conns[:n-1]
+	c.expire.Stop()
+	return c.conn
+}
+
+// put keeps c for idleTimeout. Beyond maxIdleConns the oldest goes, after close c itself.
+func (i *idleConns) put(c *dns.Conn) {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	if i.closed {
+		_ = c.Close()
+		return
+	}
+	if len(i.conns) == maxIdleConns {
+		i.drop(0)
+	}
+	i.conns = append(i.conns, idleConn{conn: c, expire: time.AfterFunc(idleTimeout, func() { i.expired(c) })})
+}
+
+func (i *idleConns) expired(c *dns.Conn) {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	// Missing when a query took it just now.
+	if n := slices.IndexFunc(i.conns, func(ic idleConn) bool { return ic.conn == c }); n >= 0 {
+		i.drop(n)
+	}
+}
+
+func (i *idleConns) close() {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	i.closed = true
+	for len(i.conns) > 0 {
+		i.drop(0)
+	}
+}
+
+// drop closes the nth connection; mu is held.
+func (i *idleConns) drop(n int) {
+	i.conns[n].expire.Stop()
+	_ = i.conns[n].conn.Close()
+	i.conns = slices.Delete(i.conns, n, n+1)
 }
 
 // preferAgain is how long a stand-in is asked first before the configured order counts again.
@@ -211,7 +411,7 @@ func (p *pool) Exchange(ctx context.Context, q *dns.Msg) (*dns.Msg, error) {
 			break
 		}
 		n := (first + i) % len(p.ups)
-		r, err := p.attempt(ctx, n, q)
+		r, err := p.attempt(ctx, p.ups[n], q)
 		if err != nil {
 			err = fmt.Errorf("%s: %w", p.ups[n], err)
 			errs = append(errs, err)
@@ -255,19 +455,22 @@ func ended(ctx context.Context) error {
 	return nil
 }
 
-// attempt asks the nth upstream.
-func (p *pool) attempt(query context.Context, n int, q *dns.Msg) (r *dns.Msg, err error) {
-	ctx, cancel := context.WithTimeout(query, attemptTimeout)
-	defer cancel()
+// attempt asks u as attempt does, and counts it.
+func (p *pool) attempt(ctx context.Context, u Upstream, q *dns.Msg) (*dns.Msg, error) {
 	start := time.Now()
-	defer func() {
-		// Cut off by the shutdown or the query's own timeout: that says nothing about the upstream.
-		if err != nil && ended(query) != nil {
-			return
-		}
-		p.count.add(n, time.Since(start), err == nil && !noAnswer(r.Rcode))
-	}()
-	r, err = p.ups[n].Exchange(ctx, q)
+	r, err := attempt(ctx, u, q)
+	// Cut off by the shutdown or the query's own timeout: that says nothing about the upstream.
+	if err == nil || ended(ctx) == nil {
+		p.count.add(u, time.Since(start), err == nil && !noAnswer(r.Rcode))
+	}
+	return r, err
+}
+
+// attempt asks u once and takes only an answer to q.
+func attempt(ctx context.Context, u Upstream, q *dns.Msg) (*dns.Msg, error) {
+	ctx, cancel := context.WithTimeout(ctx, attemptTimeout)
+	defer cancel()
+	r, err := u.Exchange(ctx, q)
 	if err != nil {
 		return nil, err
 	}

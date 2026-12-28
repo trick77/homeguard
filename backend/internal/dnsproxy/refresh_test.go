@@ -28,7 +28,9 @@ type numbered struct {
 	asked chan struct{} // gets one per call that waits
 }
 
-func (*numbered) String() string { return "numbered" }
+func (*numbered) String() string  { return "numbered" }
+func (*numbered) Address() string { return "numbered" }
+func (*numbered) Encrypted() bool { return false }
 
 func (u *numbered) Exchange(ctx context.Context, q *dns.Msg) (*dns.Msg, error) {
 	n := u.calls.Add(1)

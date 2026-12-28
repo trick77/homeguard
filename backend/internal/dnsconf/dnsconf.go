@@ -10,15 +10,17 @@ import (
 	"strconv"
 	"sync"
 	"time"
+
+	"github.com/trick77/homeguard/internal/dnsproxy"
 )
 
 var (
 	// ErrInvalid wraps what is wrong with a new value. The text is safe to show.
 	ErrInvalid = errors.New("invalid input")
-	// ErrNotFound is a rewrite that does not exist.
-	ErrNotFound = errors.New("rewrite not found")
-	// ErrExists is a new rewrite that is there already.
-	ErrExists = errors.New("this rewrite exists")
+	// ErrNotFound is a rewrite or an upstream that does not exist.
+	ErrNotFound = errors.New("entry not found")
+	// ErrExists is a new rewrite or upstream that is there already.
+	ErrExists = errors.New("this entry exists already")
 )
 
 const keyPauseUntil = "pause_until" // of the table setting, unix ms
@@ -32,14 +34,20 @@ type Options struct {
 	Log       *slog.Logger
 	Now       func() time.Time // nil for time.Now
 	CacheSize int              // the default while none is stored (from the environment)
+	// Upstreams seed the first start only (from the environment); empty then, Start fails.
+	Upstreams []dnsproxy.Upstream
+	// Probe asks a new upstream before it is stored. Its error is shown, so it must not quote the address. nil for
+	// dnsproxy.Check.
+	Probe func(ctx context.Context, u dnsproxy.Upstream) error
 
 	// Called after every change and once by Start, one at a time; nil: not called. They must not change the Conf.
-	OnSettings func(Settings)
-	OnPause    func(until time.Time) // zero: not paused
-	OnRewrites func([]Rewrite)
+	OnSettings  func(Settings)
+	OnPause     func(until time.Time) // zero: not paused
+	OnRewrites  func([]Rewrite)
+	OnUpstreams func([]dnsproxy.Upstream) // in their order, new values every time
 }
 
-// Conf reads and changes the DNS settings and the rewrites. Safe for concurrent use.
+// Conf reads and changes the DNS settings, the rewrites and the upstreams. Safe for concurrent use.
 type Conf struct {
 	opt Options
 
@@ -61,11 +69,20 @@ func New(o Options) *Conf {
 	if o.OnRewrites == nil {
 		o.OnRewrites = func([]Rewrite) {}
 	}
+	if o.OnUpstreams == nil {
+		o.OnUpstreams = func([]dnsproxy.Upstream) {}
+	}
+	if o.Probe == nil {
+		o.Probe = dnsproxy.Check
+	}
 	return &Conf{opt: o}
 }
 
-// Start hands the stored state to the callbacks.
+// Start seeds the upstreams and hands the stored state to the callbacks.
 func (c *Conf) Start(ctx context.Context) error {
+	if err := c.seedUpstreams(ctx); err != nil {
+		return err
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	s, err := c.Settings(ctx)
@@ -80,9 +97,14 @@ func (c *Conf) Start(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	upstreams, err := c.Upstreams(ctx)
+	if err != nil {
+		return err
+	}
 	c.opt.OnSettings(s)
 	c.opt.OnPause(until)
 	c.opt.OnRewrites(rewrites)
+	c.opt.OnUpstreams(resolvers(upstreams))
 	return nil
 }
 
