@@ -15,6 +15,9 @@ The path of a query is fixed:
      resolver is homeguard: forwarding to it is a loop.
    - System > Settings > General: leave one external DNS server in the list for now. Until homeguard runs, the router
      resolves the download's name through it.
+
+   Does Unbound already run on another port, behind another DNS service on port 53? Then see
+   [Replacing another DNS service](#replacing-another-dns-service) first.
 2. Install the package:
 
    ```sh
@@ -26,6 +29,13 @@ The path of a query is fixed:
 3. Fill in `/usr/local/etc/homeguard/homeguard.env`, every line is explained there. `BACKEND_UPSTREAMS` is required.
    `BACKEND_LOCAL_UPSTREAM` is set to Unbound on port 53530, `BACKEND_LOCAL_DOMAINS` is the router's own domain. The
    secret key is generated, leave it alone.
+
+   `BACKEND_DNS_ADDR=:53` is enough for a router with one address per interface that redirects nothing. Name the
+   addresses one by one when an interface has several (IPv6 usually does, a CARP or alias address counts) or when a port
+   forward sends port 53 to 127.0.0.1, for example
+   `BACKEND_DNS_ADDR=192.168.1.1:53,127.0.0.1:53,[fd00:1::1]:53,[::1]:53`. 127.0.0.1 must be among them: the router
+   itself asks there. Only addresses that stay: one that is missing at a start keeps homeguard from starting, and the
+   whole home is without DNS. Not one from a prefix the provider changes, an IPv6 client can ask a local one (fd00::/8).
 
    A home with public IPv6 must put its prefix into `BACKEND_CLIENTS`, for example `2001:db8:1::/56`: once homeguard is
    enabled, OPNsense announces the router as IPv6 resolver, and homeguard answers REFUSED to sources outside the
@@ -44,6 +54,22 @@ The path of a query is fixed:
    127.0.0.1 alone. A server left there is asked past homeguard.
 
 While homeguard is down the router itself has no DNS.
+
+## Replacing another DNS service
+
+For a router where another service holds port 53 and Unbound, on a port of its own, resolves for it. Unbound stays as it
+is, so its overrides and forwardings keep working.
+
+1. Install the package (step 2 above). It does not start yet.
+2. Fill in `homeguard.env` as in step 3 above, `BACKEND_LOCAL_DOMAINS` and `BACKEND_CLIENTS` too, but point both
+   `BACKEND_UPSTREAMS` and `BACKEND_LOCAL_UPSTREAM` at Unbound, for example `127.0.0.1:5335`. Take the addresses the old
+   service listens on into `BACKEND_DNS_ADDR`: `sockstat -46l -p 53`.
+3. Stop and disable the old service in the GUI, which writes its start file: a change by hand would not last. Then
+   enable and start homeguard (step 4 above) and set the password (step 5).
+4. Skip step 6 while Unbound forwards to the system's nameservers: without them it has nobody to ask, and with 127.0.0.1
+   as the only one it asks homeguard, a loop.
+
+Back: `service homeguard stop && sysrc -f /etc/rc.conf.d/homeguard homeguard_enable=NO`, then enable the old service.
 
 ## Update
 
@@ -65,12 +91,13 @@ Then move Unbound back to port 53, or the network has no DNS.
 
 ## Notes
 
-- Ports 53 and 8080 listen on every interface. Towards the outside OPNsense's default, block inbound on WAN, protects
-  them. Whoever opens WAN rules must keep both ports out.
-- Known limit, test it on the box: DNS listens on one wildcard socket. On FreeBSD a UDP answer may leave with the
-  address of the outgoing interface instead of the one that was asked, the source cannot be pinned there as on Linux.
-  Clients must ask the router's address in their own network. Asking another interface's address, a CARP or alias
-  address, or a port forward of 53 to 127.0.0.1 can time out over UDP.
+- As delivered, ports 53 and 8080 listen on every interface. Towards the outside OPNsense's default, block inbound on
+  WAN, protects them. Whoever opens WAN rules must keep both ports out.
+- Behind a reverse proxy on the router: `BACKEND_ADDR=127.0.0.1:8080`. Every sign-in then comes from 127.0.0.1: the
+  brake on wrong passwords counts all devices as one, and one that keeps guessing locks the others out meanwhile.
+- Known limit of `BACKEND_DNS_ADDR=:53`: it is one socket for all addresses. On FreeBSD a UDP answer may leave with
+  another address than the one that was asked, the source cannot be pinned there as on Linux, and the client times out.
+  Addresses named one by one each have their own socket and answer from it.
 - It runs as root: FreeBSD lets only root bind port 53.
 - System > Diagnostics > Services lists it: start, stop, restart. Start works once it is enabled (step 4).
 - Logs go to syslog, tag `homeguard`: System > Log Files > General. A wrong value in the env file shows there, the
