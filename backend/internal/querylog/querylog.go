@@ -322,13 +322,16 @@ func writeStats(ctx context.Context, tx *sql.Tx, stats map[statKey]int) error {
 	return nil
 }
 
-// note is why e was let through or answered locally. The pause goes first: it hid a block.
+// note is why e was let through, answered locally or changed by Safe Search. The pause goes first: it hid a block. Then
+// the owner's own answer, before that of Safe Search.
 func note(e event.Event) string {
 	switch {
 	case e.Passed != "":
 		return store.NotePaused
 	case e.Rewritten:
 		return store.NoteRewritten
+	case e.SafeSearch:
+		return store.NoteSafeSearch
 	}
 	return ""
 }

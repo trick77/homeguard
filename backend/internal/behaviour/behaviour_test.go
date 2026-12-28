@@ -393,14 +393,16 @@ func TestNewDestination_onlyForQuietDevices(t *testing.T) {
 	})
 }
 
-func TestPausedAndRewrittenAreIgnored(t *testing.T) {
+func TestPausedRewrittenAndSafeSearchAreIgnored(t *testing.T) {
 	inBubble(t, func(_ *testing.T, r *rig) {
 		r.start()
 		now := time.Now()
 		ad, threat, rewritten := query(1, "ads.com", now), query(1, "bad.com", now), query(1, "nas.com", now)
 		ad.Passed, threat.Passed, rewritten.Rewritten = event.AdBlocked, event.ThreatBlocked, true
+		safe := query(1, "search.com", now)
+		safe.SafeSearch = true
 		// The last one is queued behind them: once it is through, they would be too.
-		r.record(ad, threat, rewritten, query(1, "new.com", now))
+		r.record(ad, threat, rewritten, safe, query(1, "new.com", now))
 		r.wantSignals(1, "new_destination new.com open 1")
 		time.Sleep(flushEvery)
 		synctest.Wait()
@@ -620,7 +622,8 @@ func TestBackfill_skipsNotedQueries(t *testing.T) {
 		r.exec(`DELETE FROM setting`)
 		r.exec(`INSERT INTO query (ts, device_id, client_ip, name, qtype, result, cached, rcode, duration_ms, note) VALUES
 			(?1, 1, '', 'a.com', 1, 'allowed', 0, 0, 1, ''), (?1, 1, '', 'ads.com', 1, 'allowed', 0, 0, 1, 'paused'),
-			(?1, 1, '', 'nas.com', 1, 'allowed', 0, 0, 1, 'rewritten')`, time.Now().UnixMilli())
+			(?1, 1, '', 'nas.com', 1, 'allowed', 0, 0, 1, 'rewritten'),
+			(?1, 1, '', 'search.com', 1, 'allowed', 0, 0, 1, 'safesearch')`, time.Now().UnixMilli())
 		r.start()
 		r.want(1, `SELECT count(*) FROM device_domain`)
 		r.want(1, `SELECT count(*) FROM device_domain WHERE domain = 'a.com'`)

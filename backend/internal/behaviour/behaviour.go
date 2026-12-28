@@ -165,8 +165,8 @@ func (e *Engine) wake() {
 // queries are none of the engine's business.
 func (e *Engine) Record(ev event.Event) {
 	// Passed: a name a list would have blocked must neither become normal for the device nor count as a new destination.
-	// Rewritten: the owner's own answer.
-	if ev.Result != event.Allowed || ev.Passed != "" || ev.Rewritten {
+	// Rewritten: the owner's own answer. SafeSearch: homeguard's.
+	if ev.Result != event.Allowed || ev.Passed != "" || ev.Rewritten || ev.SafeSearch {
 		return
 	}
 	select {
