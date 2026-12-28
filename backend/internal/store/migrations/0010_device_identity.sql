@@ -15,12 +15,14 @@ INSERT INTO device_mac (mac, device_id, first_seen, last_seen, joined)
 SELECT mac, id, first_seen, last_seen, 'seen' FROM device WHERE mac IS NOT NULL;
 
 -- The names a device reports about itself, as keys to compare by. A set, not one name: a device can report several. Two
--- devices may claim the same, that is what a merge is decided on.
+-- devices may claim the same, that is what a merge is decided on. source says who told it, the reverse lookup or the
+-- device itself: an answer replaces what the same source said before, and leaves the other's alone.
 CREATE TABLE device_claim (
     device_id INTEGER NOT NULL REFERENCES device (id) ON DELETE CASCADE,
+    source    TEXT    NOT NULL CHECK (source IN ('ptr', 'announced')),
     claim     TEXT    NOT NULL,
     seen_at   INTEGER NOT NULL,
-    PRIMARY KEY (device_id, claim)
+    PRIMARY KEY (device_id, source, claim)
 ) STRICT, WITHOUT ROWID;
 CREATE INDEX device_claim_claim ON device_claim (claim);
 

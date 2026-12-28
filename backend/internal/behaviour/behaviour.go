@@ -194,15 +194,53 @@ func (e *Engine) drop(n int) {
 	e.dropped.add(e.lastDropped, uint64(n))
 }
 
-// Forget drops what is in memory of devices that were deleted or merged; the next access reads the database. What waits
-// for the model needs no care: the queues hold ids alone, and an id whose row is gone or of no use any more is skipped
-// when its turn comes. A merged signal keeps its place, its time to count is read from the database.
+// Forget drops what is in memory of devices whose rows are gone or changed behind the engine's back; the next access
+// reads the database. What waits for the model needs no care: the queues hold ids alone, and an id whose row is gone or
+// of no use any more is skipped when its turn comes. A merged signal keeps its place, its time to count is read from the
+// database.
 func (e *Engine) Forget(deviceIDs ...int64) {
 	defer nudge(e.recount)
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	for _, id := range deviceIDs {
 		delete(e.devices, id)
+	}
+}
+
+// Merged is Forget for two devices that were merged in the database, from into to. What was not written of either yet
+// is written to device to first, it exists nowhere else; after a failure it counts as lost. Written after the merge and
+// not before: nothing can come in between. The caller must not hold a transaction.
+func (e *Engine) Merged(from, to int64) {
+	defer nudge(e.recount)
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	var (
+		dirty  []*profile
+		events int
+	)
+	for _, id := range []int64{from, to} {
+		if p := e.devices[id]; p != nil && p.dirty() {
+			p.id = to
+			dirty = append(dirty, p)
+			events += p.pending
+		}
+		delete(e.devices, id)
+	}
+	if len(dirty) == 0 {
+		return
+	}
+	// No caller's context: the merge is done, what it leaves behind must follow.
+	ctx := context.Background()
+	if err := e.tx(ctx, "write merged profiles", func(tx *sql.Tx) error {
+		for _, p := range dirty {
+			if _, err := p.write(ctx, tx); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		e.drop(events)
+		e.opt.Log.Warn("writing the profiles of merged devices failed", logging.Err(err)) // warn is the worker's own
 	}
 }
 

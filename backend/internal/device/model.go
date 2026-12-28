@@ -33,7 +33,6 @@ type undecided struct {
 // Table: device
 type unchecked struct {
 	id      int64
-	keyed   bool     // it can be recognised by a name it reported
-	checked int64    // when it last had an outcome or was asked, 0 for never
+	checked int64    // when its names were last settled or it was asked, 0 for never
 	ips     []string // the most recent first, never empty
 }

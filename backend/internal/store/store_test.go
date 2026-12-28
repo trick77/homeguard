@@ -424,6 +424,12 @@ func TestMigrateDeviceIdentity(t *testing.T) {
 			t.Errorf("%s = %v, want %v", query, got, want)
 		}
 	}
+	// Both sources may tell the same name, each once.
+	const addClaim = `INSERT INTO device_claim (device_id, source, claim, seen_at) VALUES (1, ?, 'tv', 1)`
+	st.exec(t, addClaim, "ptr")
+	st.exec(t, addClaim, "announced")
+	st.refused(t, sqlite3.CONSTRAINT_PRIMARYKEY, addClaim, "ptr")
+	st.refused(t, sqlite3.CONSTRAINT_CHECK, addClaim, "other")
 }
 
 // A deleted policy takes its domains and the use of its lists along and leaves its devices to the default one.
@@ -605,7 +611,7 @@ func TestDeleteDevice(t *testing.T) {
 	st.exec(t, `UPDATE device SET same_as = 1 WHERE id = 2`)
 	st.exec(t, `INSERT INTO device_mac (mac, device_id, first_seen, last_seen, joined)
 		VALUES ('02:00:00:00:00:01', 1, 1, 1, 'seen')`)
-	st.exec(t, `INSERT INTO device_claim (device_id, claim, seen_at) VALUES (1, 'tv', 1)`)
+	st.exec(t, `INSERT INTO device_claim (device_id, source, claim, seen_at) VALUES (1, 'ptr', 'tv', 1), (1, 'announced', 'tv', 1)`)
 	st.exec(t, `INSERT INTO device_addr (ip, device_id, last_seen) VALUES ('192.0.2.1', 1, 1)`)
 	st.exec(t, `INSERT INTO channel (id, name, url_enc) VALUES (1, 'c', x'00')`)
 	st.exec(t, addIncident, 1, "bad.example", ClassThreat, IncidentOpen)

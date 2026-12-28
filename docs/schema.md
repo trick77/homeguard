@@ -170,7 +170,8 @@ Go types:
 | Column | Type | Null | Default | PK |
 | --- | --- | --- | --- | --- |
 | `device_id` | INTEGER | no |  | 1 |
-| `claim` | TEXT | no |  | 2 |
+| `source` | TEXT | no |  | 2 |
+| `claim` | TEXT | no |  | 3 |
 | `seen_at` | INTEGER | no |  |  |
 
 Foreign keys:
@@ -180,6 +181,10 @@ Foreign keys:
 Indexes:
 
 - `device_claim_claim` (`claim`)
+
+Checks:
+
+- `CHECK (source IN ('ptr', 'announced'))`
 
 ## device_domain
 
@@ -720,6 +725,7 @@ erDiagram
     }
     device_claim {
         INTEGER device_id PK, FK
+        TEXT source PK
         TEXT claim PK
         INTEGER seen_at
     }

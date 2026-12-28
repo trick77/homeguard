@@ -1605,6 +1605,55 @@ func TestForget(t *testing.T) {
 	})
 }
 
+// What the engine had not written of two devices when they were merged goes to the one that is left.
+func TestMerged_keepsWhatWasNotWritten(t *testing.T) {
+	merge := func(r *rig) {
+		r.exec(`UPDATE device_domain SET device_id = 2 WHERE device_id = 3`)
+		r.exec(`DELETE FROM device WHERE id = 3`)
+		r.e.Merged(3, 2)
+	}
+	inBubble(t, func(t *testing.T, r *rig) {
+		r.opt.Registered = nil
+		r.start()
+		now := time.Now()
+		r.record(query(3, "a.com", now), query(3, "both.com", now), query(2, "both.com", now.Add(time.Second)))
+		if held, has := r.inMemory(3, "a.com"); !held || !has {
+			t.Fatal("nothing in memory")
+		}
+		r.want(0, `SELECT count(*) FROM device_domain`) // so nothing is written yet
+		merge(r)
+		for id := range int64(4) {
+			if held, _ := r.inMemory(id, ""); held {
+				t.Errorf("device %d is still in memory", id)
+			}
+		}
+		r.want(2, `SELECT count(*) FROM device_domain WHERE device_id = 2`)
+		r.want(1, `SELECT queries FROM device_domain WHERE domain = 'a.com'`)
+		r.want(2, `SELECT queries FROM device_domain WHERE domain = 'both.com'`)
+		r.want(now.UnixMilli(), `SELECT first_seen FROM device_domain WHERE domain = 'both.com'`)
+		r.want(20000101, `SELECT last_active_day FROM device WHERE id = 2`)
+		// Written once.
+		time.Sleep(flushEvery)
+		synctest.Wait()
+		r.want(2, `SELECT queries FROM device_domain WHERE domain = 'both.com'`)
+		if n, _ := r.e.Dropped(); n != 0 {
+			t.Errorf("dropped = %d", n)
+		}
+	})
+	t.Run("a failure is counted", func(t *testing.T) {
+		inBubble(t, func(t *testing.T, r *rig) {
+			r.opt.Registered = nil
+			r.start()
+			r.record(query(3, "a.com", time.Now()), query(3, "b.com", time.Now()))
+			r.exec(`CREATE TRIGGER broken BEFORE INSERT ON device_domain BEGIN SELECT raise(ABORT, 'broken'); END`)
+			merge(r)
+			if n, _ := r.e.Dropped(); n != 2 {
+				t.Errorf("dropped = %d, want 2", n)
+			}
+		})
+	})
+}
+
 // says is a model with one answer to everything.
 func says(verdict string) func(context.Context, VerdictInput) (string, error) {
 	return func(context.Context, VerdictInput) (string, error) { return verdict, nil }

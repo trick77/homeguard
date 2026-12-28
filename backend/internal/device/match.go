@@ -3,8 +3,8 @@ package device
 import (
 	"context"
 	"database/sql"
+	"encoding/binary"
 	"encoding/hex"
-	"encoding/json"
 	"fmt"
 	"net/netip"
 	"slices"
@@ -87,46 +87,97 @@ func firstLabel(name string) string {
 func reverseKey(name, ip string) string {
 	key := claimKey(name)
 	addr, err := netip.ParseAddr(ip)
-	if err != nil || !strings.ContainsFunc(key, func(r rune) bool { return !unicode.IsDigit(r) }) ||
-		slices.ContainsFunc(spelled(addr), func(s string) bool { return strings.Contains(key, s) }) {
+	if err != nil || !strings.ContainsFunc(key, func(r rune) bool { return !unicode.IsDigit(r) }) {
+		return ""
+	}
+	addr = addr.Unmap()
+	if slices.ContainsFunc(spelled(addr), func(s string) bool { return strings.Contains(key, s) }) ||
+		spelledInParts(firstLabel(name), addr) {
 		return ""
 	}
 	return key
 }
 
-// spelled returns how an address reads in a key, which has no separators.
+// spelled returns how an unmapped address reads in a key, which has no separators.
 func spelled(ip netip.Addr) []string {
-	if ip = ip.Unmap(); ip.Is4() {
+	if ip.Is4() {
 		b := ip.As4()
 		return []string{
 			fmt.Sprintf("%d%d%d%d", b[0], b[1], b[2], b[3]),
 			fmt.Sprintf("%03d%03d%03d%03d", b[0], b[1], b[2], b[3]),
+			hex.EncodeToString(b[:]),
 		}
 	}
 	b := ip.As16()
 	return []string{hex.EncodeToString(b[:]), hex.EncodeToString(b[8:])}
 }
 
-// claim notes that a device reported a name with this key. fresh is false when it had before, and that still counts.
-func claim(ctx context.Context, tx *sql.Tx, id int64, key string, now time.Time) (fresh bool, err error) {
+// spelledInParts reports whether a label has parts of an unmapped address in it, in any order: two of its octets or
+// groups, or the last octet alone, as in "dhcp-105". One other number is no sign, "pixel-8" has it from its maker.
+func spelledInParts(label string, ip netip.Addr) bool {
+	if ip.Is4() {
+		b := ip.As4()
+		runs := numbers(strings.FieldsFunc(label, func(r rune) bool { return r < '0' || r > '9' }), 10)
+		return slices.Contains(runs, uint64(b[3])) ||
+			inCommon(runs, []uint64{uint64(b[0]), uint64(b[1]), uint64(b[2]), uint64(b[3])}) >= 2
+	}
+	b := ip.As16()
+	var groups []uint64
+	for group := range slices.Chunk(b[:], 2) {
+		if g := binary.BigEndian.Uint16(group); g != 0 {
+			groups = append(groups, uint64(g))
+		}
+	}
+	tokens := strings.FieldsFunc(label, func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) })
+	return inCommon(numbers(tokens, 16), groups) >= 2
+}
+
+// numbers returns those of parts that are a number of 16 bits, leading zeros or not.
+func numbers(parts []string, base int) []uint64 {
+	var out []uint64
+	for _, s := range parts {
+		if n, err := strconv.ParseUint(s, base, 16); err == nil {
+			out = append(out, n)
+		}
+	}
+	return out
+}
+
+// inCommon counts the numbers a and b share, each occurrence once: a single 10 is not two octets of 10.10.1.5.
+func inCommon(a, b []uint64) (n int) {
+	left := slices.Clone(b)
+	for _, v := range a {
+		if i := slices.Index(left, v); i >= 0 {
+			left = slices.Delete(left, i, i+1)
+			n++
+		}
+	}
+	return n
+}
+
+// Who told a name, as device_claim has it.
+const (
+	sourcePTR       = "ptr"
+	sourceAnnounced = "announced"
+)
+
+// claim notes that source told a name of a device with this key. fresh is false when either source had before, and that
+// still counts.
+func claim(ctx context.Context, tx *sql.Tx, id int64, source, key string, now time.Time) (fresh bool, err error) {
 	if err := tx.QueryRowContext(ctx, `SELECT NOT EXISTS (SELECT 1 FROM device_claim
 		WHERE device_id = ? AND claim = ? AND seen_at >= ?)`, id, key, now.Add(-claimAge).UnixMilli()).
 		Scan(&fresh); err != nil {
 		return false, err
 	}
-	_, err = tx.ExecContext(ctx, `INSERT INTO device_claim (device_id, claim, seen_at) VALUES (?, ?, ?)
-		ON CONFLICT DO UPDATE SET seen_at = max(seen_at, excluded.seen_at)`, id, key, now.UnixMilli())
+	_, err = tx.ExecContext(ctx, `INSERT INTO device_claim (device_id, source, claim, seen_at) VALUES (?, ?, ?, ?)
+		ON CONFLICT DO UPDATE SET seen_at = max(seen_at, excluded.seen_at)`, id, source, key, now.UnixMilli())
 	return fresh, err
 }
 
-// unclaim deletes the keys of a device that are not among keys, those it still reports.
-func unclaim(ctx context.Context, tx *sql.Tx, id int64, keys []string) error {
-	list, err := json.Marshal(keys)
-	if err != nil {
-		return err
-	}
-	_, err = tx.ExecContext(ctx, `DELETE FROM device_claim WHERE device_id = ?
-		AND claim NOT IN (SELECT value FROM json_each(?))`, id, string(list))
+// unclaim deletes the keys of a device from source other than key, the one it tells now, "" for none.
+func unclaim(ctx context.Context, tx *sql.Tx, id int64, source, key string) error {
+	_, err := tx.ExecContext(ctx, `DELETE FROM device_claim WHERE device_id = ? AND source = ? AND claim <> ?`,
+		id, source, key)
 	return err
 }
 
@@ -139,10 +190,12 @@ type merged struct {
 // undecided returns the new devices that reported a name an older one did before, and that nothing was decided about
 // although the time to wait for the older one is over.
 func (d *Devices) undecided(ctx context.Context, now time.Time) ([]undecided, error) {
-	rows, err := d.opt.DB.QueryContext(ctx, `SELECT d.id, c.claim FROM device d JOIN device_claim c ON c.device_id = d.id
+	rows, err := d.opt.DB.QueryContext(ctx, `SELECT DISTINCT d.id, c.claim
+		FROM device d JOIN device_claim c ON c.device_id = d.id
 		WHERE d.first_seen > ?1 AND d.first_seen <= ?2 AND d.same_as IS NULL AND d.same_as_off = 0 AND c.seen_at >= ?3
 			AND EXISTS (SELECT 1 FROM device_claim oc JOIN device o ON o.id = oc.device_id
-				WHERE oc.claim = c.claim AND oc.seen_at >= ?3 AND (o.first_seen, o.id) < (d.first_seen, d.id))
+				WHERE oc.claim = c.claim AND oc.seen_at >= ?3 AND o.same_as_off = 0
+					AND (o.first_seen, o.id) < (d.first_seen, d.id))
 		ORDER BY d.id, c.claim`,
 		now.Add(-newFor).UnixMilli(), now.Add(-quietFor).UnixMilli(), now.Add(-claimAge).UnixMilli())
 	if err != nil {
@@ -206,10 +259,16 @@ func (d *Devices) matchAll(
 	return merges, nil
 }
 
-// afterMerges is afterMerge for each of merges. It returns the devices merged away.
+// afterMerges is afterMerge for each of merges, which one transaction made. It returns the devices merged away.
 func (d *Devices) afterMerges(merges []merged) (gone []int64) {
-	for _, m := range merges {
-		d.afterMerge(m.from, m.to, m.known)
+	for i, m := range merges {
+		to := m.to
+		for _, later := range merges[i+1:] {
+			if later.from == to { // gone as well by now: nobody could do anything with it
+				to = later.to
+			}
+		}
+		d.afterMerge(m, to)
 		gone = append(gone, m.from)
 	}
 	return gone
@@ -225,10 +284,12 @@ func (d *Devices) match(ctx context.Context, tx *sql.Tx, id int64, key string, n
 		return merged{}, false, err
 	}
 	older, newer := pair[0], pair[1]
-	if newer.sameAsOff || now.UnixMilli()-newer.firstSeen < quietFor.Milliseconds() {
+	if older.sameAsOff || newer.sameAsOff || now.UnixMilli()-newer.firstSeen < quietFor.Milliseconds() {
 		return merged{}, false, nil
 	}
-	if factoryName(key) || !newer.isNew(now) || !newer.gainless || !older.gainless || older.lastSeen >= newer.firstSeen ||
+	// last_seen lags by up to stampEvery. After a restart it is all there is: accepted.
+	lastSeen := max(older.lastSeen, d.asked[older.id].UnixMilli())
+	if factoryName(key) || !newer.isNew(now) || !newer.gainless || !older.gainless || lastSeen >= newer.firstSeen ||
 		!older.randomMACs || !newer.randomMACs {
 		_, err := tx.ExecContext(ctx, `UPDATE device SET same_as = ? WHERE id = ?`, older.id, newer.id)
 		return merged{}, false, err
@@ -270,8 +331,8 @@ func claimants(ctx context.Context, tx *sql.Tx, key string, now time.Time) ([]cl
 			coalesce(d.policy_id, ?1) = ?1 AND coalesce(d.muted_until, 0) <= ?2
 				AND NOT EXISTS (SELECT 1 FROM normal n WHERE n.device_id = d.id AND n.source = 'owner'),
 			coalesce((SELECT group_concat(m.mac, ' ') FROM device_mac m WHERE m.device_id = d.id), ''), d.same_as_off
-		FROM device_claim c JOIN device d ON d.id = c.device_id
-		WHERE c.claim = ?3 AND c.seen_at >= ?4 ORDER BY d.first_seen, d.id LIMIT 3`,
+		FROM device d WHERE d.id IN (SELECT c.device_id FROM device_claim c WHERE c.claim = ?3 AND c.seen_at >= ?4)
+		ORDER BY d.first_seen, d.id LIMIT 3`,
 		filter.DefaultPolicy, now.UnixMilli(), key, now.Add(-claimAge).UnixMilli())
 	if err != nil {
 		return nil, err
