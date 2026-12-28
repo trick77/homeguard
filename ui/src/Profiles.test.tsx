@@ -241,7 +241,7 @@ test("pauses one profile and resumes it", async () => {
     "status",
   );
   expect(screen.getByText(/^Paused until/)).toHaveTextContent(
-    "Nothing is blocked for its devices, threats are still reported. Safe Search stays on.",
+    /Nothing is blocked for its devices, threats are still reported\.$/,
   );
   expect(choice[1]).not.toBeInTheDocument();
   expect(backend.sent("PUT policies/2/pause")).toEqual([{ minutes: 30 }]);
@@ -258,6 +258,46 @@ test("pauses one profile and resumes it", async () => {
     await screen.findByRole("button", { name: "Pause Kids" }),
   ).toBeInTheDocument();
   expect(screen.queryByText(/^Paused until/)).not.toBeInTheDocument();
+});
+
+const blockedWhileOn =
+  "Other search engines are blocked while it is on (2 domains).";
+const passWhilePaused =
+  "Other search engines pass while the profile is paused (2 domains).";
+
+test.each<[string, Partial<Policy>, string, string]>([
+  ["nothing", {}, "", blockedWhileOn],
+  [
+    "Safe Search",
+    { safeSearch: true },
+    " Safe Search stays on.",
+    passWhilePaused,
+  ],
+  [
+    "YouTube",
+    { youtube: "moderate" },
+    " The YouTube setting stays on.",
+    blockedWhileOn,
+  ],
+  [
+    "both",
+    { safeSearch: true, youtube: "strict" },
+    " Safe Search and the YouTube setting stay on.",
+    passWhilePaused,
+  ],
+])("a pause says what stays on: %s", async (_, set, staysOn, engines) => {
+  const pausedUntil = new Date(Date.now() + 3_600_000).toISOString();
+  stubBackend([policy(1, { ...set, pausedUntil })]);
+  render(<Profiles />);
+  const first = await profile("Default");
+  expect(first.getByRole("status").textContent).toMatch(
+    new RegExp(`threats are still reported\\.${staysOn}$`),
+  );
+  expect(
+    await first.findByText(
+      `Finder, Seeker answer with their safe mode. ${engines}`,
+    ),
+  ).toBeInTheDocument();
 });
 
 test("switches Safe Search for one profile and names what it covers", async () => {

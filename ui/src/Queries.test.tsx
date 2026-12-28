@@ -216,9 +216,10 @@ test("says what Safe Search answered and what it blocked", async () => {
   const blocked = await row(/unsafe\.example/);
   expect(
     within(blocked.getByTitle("Blocked by Safe Search")).getByText(
-      "ad blocked",
+      "safe search blocked",
     ),
   ).toBeInTheDocument();
+  expect(blocked.queryByText("ad blocked")).not.toBeInTheDocument();
   const ad = await row(/ads\.example/);
   expect(ad.getByText("ad blocked")).toBeInTheDocument();
   expect(ad.queryByTitle("Blocked by Safe Search")).not.toBeInTheDocument();

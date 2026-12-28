@@ -10,6 +10,7 @@ import (
 	"net/netip"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -225,14 +226,19 @@ func TestStats(t *testing.T) {
 	threat := ev(t0, event.ThreatBlocked, false)
 	threat.Name = "threat.example"
 	root := ev(t0.Add(time.Hour), event.Allowed, true)
-	root.Name, root.Upstream = "", true // cache wins
-	batch := []event.Event{hit, miss, failed, rewritten, ad, threat, root}
+	root.Name, root.Upstream = "", true      // cache wins
+	engine := ev(t0, event.AdBlocked, false) // no list and no rule of the owner's
+	engine.Name, engine.SafeSearch = "engine.example", true
+	batch := []event.Event{hit, miss, failed, rewritten, ad, threat, root, engine}
 
 	h, next := t0.UnixMilli(), t0.Add(time.Hour).UnixMilli()
+	safeSearch := strconv.FormatInt(store.StatSafeSearchID, 10)
 	wanted := map[statKey]int{
-		{h, store.StatQtype, "1"}:                5,
+		{h, store.StatBlockedAds, safeSearch}:    1,
+		{h, store.StatName, "engine.example"}:    1,
+		{h, store.StatQtype, "1"}:                6,
 		{h, store.StatQtype, "28"}:               1,
-		{h, store.StatRcode, "0"}:                5,
+		{h, store.StatRcode, "0"}:                6,
 		{h, store.StatRcode, "3"}:                1,
 		{h, store.StatTimeCache, "1"}:            1,
 		{h, store.StatTimeUpstream, "20"}:        1,

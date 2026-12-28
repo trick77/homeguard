@@ -8,6 +8,7 @@ import (
 	"github.com/trick77/homeguard/internal/dnsconf"
 	"github.com/trick77/homeguard/internal/filter"
 	"github.com/trick77/homeguard/internal/stats"
+	"github.com/trick77/homeguard/internal/store"
 )
 
 // statisticsTop is how many query types and response codes are named, the rest is summed up as "other".
@@ -63,11 +64,14 @@ type nameCount struct {
 }
 
 type listCount struct {
-	ID    int64        `json:"id"`   // 0: the owner's own rules
+	ID    int64        `json:"id"`   // 0: the owner's own rules, safeSearchList: Safe Search
 	Name  string       `json:"name"` // "" for those and for a removed list
 	Class filter.Class `json:"class"`
 	Count int64        `json:"count"`
 }
+
+// safeSearchList is store.StatSafeSearchID in the API: that one is too large for a number in JavaScript.
+const safeSearchList = -1
 
 type upstreamStatsBody struct {
 	upstreamBody
@@ -167,7 +171,11 @@ func (a api) statistics(w http.ResponseWriter, r *http.Request) error {
 		if l.Threat {
 			class = filter.Threat
 		}
-		b.Lists = append(b.Lists, listCount{ID: l.ListID, Name: names[l.ListID], Class: class, Count: l.Count})
+		id := l.ListID
+		if id == store.StatSafeSearchID {
+			id = safeSearchList
+		}
+		b.Lists = append(b.Lists, listCount{ID: id, Name: names[id], Class: class, Count: l.Count})
 	}
 	if t := rep.TopLimited; t != nil {
 		b.RateLimit.Top = &clientCount{Address: t.Address, Count: t.Count}

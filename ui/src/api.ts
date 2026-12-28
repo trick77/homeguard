@@ -512,7 +512,7 @@ export interface StatisticsTimes {
 }
 
 export interface StatisticsList {
-  /** 0: the owner's own rules. */
+  /** 0: the owner's own rules, -1: Safe Search. */
   id: number;
   /** "": a list removed since. */
   name: string;
