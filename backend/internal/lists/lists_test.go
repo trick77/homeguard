@@ -34,6 +34,10 @@ type fixture struct {
 	log bytes.Buffer
 }
 
+func (f *fixture) match(name string) filter.Verdict {
+	return f.opt.Filter.Match(filter.DefaultPolicy, name)
+}
+
 func newFixture(t *testing.T, entries ...catalog.Entry) *fixture {
 	t.Helper()
 	st, err := store.Open(t.Context(), filepath.Join(t.TempDir(), store.FileName))
@@ -163,7 +167,7 @@ func TestStart_loadsTheOwnRulesAgain(t *testing.T) {
 	if !slices.Equal(allow, []string{"both.example", "good.example"}) || !slices.Equal(block, []string{"bad.example"}) {
 		t.Errorf("rules = %q, %q", allow, block)
 	}
-	if !f.opt.Filter.Match("bad.example").Blocked || f.opt.Filter.Match("both.example").Blocked {
+	if !f.match("bad.example").Blocked || f.match("both.example").Blocked {
 		t.Error("the filter does not have the rules")
 	}
 }
@@ -206,7 +210,7 @@ func TestSwitching_reachesTheFilter(t *testing.T) {
 	f.start()
 	f.run()
 	id := f.lists()[0].ID
-	match := f.opt.Filter.Match
+	match := f.match
 
 	f.ok(f.SetEnabled(t.Context(), id, true))
 	waittest.For(t, "the list to block", func() bool { return match("bad.example").Blocked })
@@ -390,7 +394,7 @@ func TestPasted(t *testing.T) {
 	}
 	check := func(f *fixture) {
 		t.Helper()
-		match := f.opt.Filter.Match
+		match := f.match
 		if v := match("one.example"); !v.Blocked || v.ListID != one.ID {
 			t.Errorf("one.example = %+v", v)
 		}
@@ -416,14 +420,14 @@ func TestPasted(t *testing.T) {
 
 	f = again
 	f.ok(f.SetEnabled(t.Context(), one.ID, false))
-	if f.opt.Filter.Match("one.example").Blocked {
+	if f.match("one.example").Blocked {
 		t.Error("a list switched off still blocks")
 	}
 	if got := f.byID(one.ID); got.Rules != 2 || !got.UpdatedAt.Equal(one.UpdatedAt) {
 		t.Errorf("a list switched off lost its state: %+v", got)
 	}
 	f.ok(f.Remove(t.Context(), two.ID))
-	if f.opt.Filter.Match("two.example").Blocked {
+	if f.match("two.example").Blocked {
 		t.Error("a removed list still blocks")
 	}
 	if l := f.addPasted("three.example", filter.Ads); l.ID <= exc.ID {
@@ -439,7 +443,7 @@ func TestSetContent(t *testing.T) {
 	_, err := f.st.DB.ExecContext(t.Context(), `UPDATE list SET updated_at = 1 WHERE id = ?`, l.ID)
 	f.ok(err)
 	f.ok(f.SetContent(t.Context(), l.ID, "new.example\n||more.example^\n"))
-	match := f.opt.Filter.Match
+	match := f.match
 	if match("old.example").Blocked || !match("new.example").Blocked || !match("more.example").Blocked {
 		t.Error("the filter does not have the new content")
 	}
@@ -514,7 +518,7 @@ func TestRemove_deletesTheStoredCopy(t *testing.T) {
 	l, err := f.Add(t.Context(), NewList{URL: srv.URL + "/bad.example", Class: filter.Ads})
 	f.ok(err)
 	f.run()
-	waittest.For(t, "the list to block", func() bool { return f.opt.Filter.Match("bad.example").Blocked })
+	waittest.For(t, "the list to block", func() bool { return f.match("bad.example").Blocked })
 	copies := func(want int) {
 		t.Helper()
 		got, err := filepath.Glob(filepath.Join(f.dir, "list-*.txt"))
@@ -533,7 +537,7 @@ func TestSetRules(t *testing.T) {
 	f.start()
 	f.ok(f.SetRules(t.Context(), []string{" Good.Example. ", "both.example"},
 		[]string{"both.example", "bad.example", "bad.example"}))
-	match := f.opt.Filter.Match
+	match := f.match
 	if v := match("www.both.example"); v.Blocked || !v.Allowed {
 		t.Errorf("both.example = %+v", v)
 	}
@@ -562,7 +566,7 @@ func TestChange_survivesCancel(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	f.ok(f.SetRules(ctx, nil, []string{"bad.example"}))
-	if !f.opt.Filter.Match("bad.example").Blocked {
+	if !f.match("bad.example").Blocked {
 		t.Error("the filter missed the change")
 	}
 }

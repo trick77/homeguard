@@ -26,9 +26,9 @@ const (
 	blockedTTL = 10
 )
 
-// Matcher decides about a normalized name.
+// Matcher decides about a normalized name for the clients of a policy.
 type Matcher interface {
-	Match(name string) filter.Verdict
+	Match(policy int64, name string) filter.Verdict
 }
 
 // Local sends the home network's own names to the resolver that knows them, usually the router.
@@ -44,9 +44,11 @@ type Options struct {
 	Clients   []netip.Prefix
 	CacheSize int
 	Matcher   Matcher
-	Recorder  event.Recorder // gets every query of a served client; nil: nothing is reported
-	Log       *slog.Logger
-	Now       func() time.Time // for the pause, the rate limit and the cache; nil: time.Now
+	// Policy is the policy of a client, from memory only: called on every query. nil: always filter.DefaultPolicy.
+	Policy   func(client netip.Addr) int64
+	Recorder event.Recorder // gets every query of a served client; nil: nothing is reported
+	Log      *slog.Logger
+	Now      func() time.Time // for the pause, the rate limit and the cache; nil: time.Now
 }
 
 // failedWindow is what Stats.FailedLately covers: long enough to be seen, and a single failure is over soon.
@@ -80,6 +82,9 @@ type Server struct {
 	rewrites    atomic.Pointer[rewrites]
 	pausedUntil atomic.Pointer[time.Time]
 
+	pauseMu      sync.RWMutex
+	policyPauses map[int64]time.Time // the end of each policy's own pause
+
 	queries, blocked, cached atomic.Uint64
 
 	failMu       sync.Mutex // guards what follows
@@ -93,10 +98,14 @@ func New(o Options) *Server {
 	if o.Now == nil {
 		o.Now = time.Now
 	}
+	if o.Policy == nil {
+		o.Policy = func(netip.Addr) int64 { return filter.DefaultPolicy }
+	}
 	s := &Server{
 		opt: o, up: &pool{ups: o.Upstreams, log: o.Log, count: newAttempts(o.Upstreams)},
 		cache: newCache(o.CacheSize, o.Now), limit: newLimiter(o.Now, o.Log), background: newBackground(),
 		failedLately: newRecent(failedWindow, time.Now()),
+		policyPauses: map[int64]time.Time{},
 	}
 	s.SetRewrites(nil)
 	s.SetPause(time.Time{})
@@ -106,10 +115,30 @@ func New(o Options) *Server {
 	return s
 }
 
-// SetPause lets everything through until that time; the zero time ends a pause.
+// SetPause lets everything through until that time, in every policy; the zero time ends a pause.
 func (s *Server) SetPause(until time.Time) { s.pausedUntil.Store(&until) }
 
-func (s *Server) paused() bool { return s.opt.Now().Before(*s.pausedUntil.Load()) }
+// SetPolicyPause does the same for the clients of one policy. The two pauses do not touch each other.
+func (s *Server) SetPolicyPause(policy int64, until time.Time) {
+	s.pauseMu.Lock()
+	defer s.pauseMu.Unlock()
+	if until.IsZero() {
+		delete(s.policyPauses, policy)
+		return
+	}
+	s.policyPauses[policy] = until
+}
+
+// paused reports whether blocking pauses for the clients of policy.
+func (s *Server) paused(policy int64) bool {
+	now := s.opt.Now()
+	if now.Before(*s.pausedUntil.Load()) {
+		return true
+	}
+	s.pauseMu.RLock()
+	defer s.pauseMu.RUnlock()
+	return now.Before(s.policyPauses[policy])
+}
 
 // SetRateLimit lets each client address ask perSecond queries, 0 for no limit, and three times that at once. Clients
 // within exempt are never limited.
@@ -249,7 +278,7 @@ func (s *Server) ServeDNS(w dns.ResponseWriter, req *dns.Msg) {
 	s.queries.Add(1)
 	ctx, cancel := context.WithTimeout(context.Background(), queryTimeout)
 	defer cancel()
-	m, d := s.resolve(ctx, req, s.opt.Matcher)
+	m, d := s.resolve(ctx, req, s.opt.Matcher, s.opt.Policy(client))
 	resp := finish(req, m)
 	// Before Truncate, which may drop the address the client then fetches over TCP.
 	ev := newEvent(req, resp, d)
@@ -352,7 +381,7 @@ func (s *Server) answerUnfiltered(ctx context.Context, c *dns.Conn) {
 			return
 		}
 		qctx, cancel := context.WithTimeout(ctx, queryTimeout)
-		m, _ := s.resolve(qctx, req, blockNothing{}) // not reported: no client asked
+		m, _ := s.resolve(qctx, req, blockNothing{}, filter.DefaultPolicy) // not reported: no client asked
 		cancel()
 		if err := c.WriteMsg(finish(req, m)); err != nil {
 			return
@@ -362,7 +391,7 @@ func (s *Server) answerUnfiltered(ctx context.Context, c *dns.Conn) {
 
 type blockNothing struct{}
 
-func (blockNothing) Match(string) filter.Verdict { return filter.Verdict{Allowed: true} }
+func (blockNothing) Match(int64, string) filter.Verdict { return filter.Verdict{Allowed: true} }
 
 // clientAddr is the address in a, unmapped and without a zone.
 func clientAddr(a net.Addr) (netip.Addr, bool) {
@@ -385,7 +414,7 @@ func (s *Server) served(ip netip.Addr) bool {
 	return false
 }
 
-func (s *Server) resolve(ctx context.Context, req *dns.Msg, by Matcher) (*dns.Msg, decision) {
+func (s *Server) resolve(ctx context.Context, req *dns.Msg, by Matcher, policy int64) (*dns.Msg, decision) {
 	allowed := decision{result: event.Allowed}
 	if req.Opcode != dns.OpcodeQuery {
 		return status(req, dns.RcodeNotImplemented), allowed
@@ -412,13 +441,15 @@ func (s *Server) resolve(ctx context.Context, req *dns.Msg, by Matcher) (*dns.Ms
 	}
 	// Before all else: the owner's own answer wins over every list and over the router's.
 	if rw := s.rewrites.Load().match(name); rw != nil {
-		return s.rewritten(ctx, req, name, rw, by)
+		return s.rewritten(ctx, req, name, rw, by, policy)
 	}
-	return s.answer(ctx, req, name, by)
+	return s.answer(ctx, req, name, by, policy)
 }
 
 // answer is the answer to req, a question for name, without the owner's rewrites.
-func (s *Server) answer(ctx context.Context, req *dns.Msg, name string, by Matcher) (*dns.Msg, decision) {
+func (s *Server) answer(
+	ctx context.Context, req *dns.Msg, name string, by Matcher, policy int64,
+) (*dns.Msg, decision) {
 	allowed := decision{result: event.Allowed}
 	if privateReverse(name) || s.isLocal(name) {
 		if s.local == nil {
@@ -429,7 +460,7 @@ func (s *Server) answer(ctx context.Context, req *dns.Msg, name string, by Match
 		return resp, allowed
 	}
 	// The filter comes before the cache: a name blocked meanwhile never comes out of it.
-	v, paused := by.Match(name), s.paused()
+	v, paused := by.Match(policy, name), s.paused(policy)
 	if v.Blocked && !paused {
 		return s.block(req), blockedBy(v, false, false)
 	}
@@ -437,7 +468,7 @@ func (s *Server) answer(ctx context.Context, req *dns.Msg, name string, by Match
 	if v.Blocked {
 		// A block would have ended here, but now the client gets the whole chain: an ad's name must not hide a threat.
 		if v.Class != filter.Threat {
-			if alias := s.blockedAlias(resp); alias.Class == filter.Threat {
+			if alias := blockedAlias(resp, by, policy); alias.Class == filter.Threat {
 				v = alias
 			}
 		}
@@ -446,7 +477,7 @@ func (s *Server) answer(ctx context.Context, req *dns.Msg, name string, by Match
 	// The owner and a threat list vouch for all behind the name, the exception of an ads or allow list only says that
 	// it is no ad.
 	if !v.Allowed || v.Class == filter.Ads || v.Class == filter.Allow {
-		if alias := s.blockedAlias(resp); alias.Blocked && (!v.Allowed || alias.Class == filter.Threat) {
+		if alias := blockedAlias(resp, by, policy); alias.Blocked && (!v.Allowed || alias.Class == filter.Threat) {
 			if paused {
 				return pass(resp, alias, cached, asked)
 			}
@@ -460,14 +491,14 @@ func (s *Server) answer(ctx context.Context, req *dns.Msg, name string, by Match
 // blockedAlias returns the verdict on the CNAMEs to blocked names, the zero Verdict for none: trackers hide behind a
 // subdomain of the site itself. The first threat wins over the first ad: only a threat raises an alarm, so an ad
 // before it in the chain must not hide it.
-func (s *Server) blockedAlias(m *dns.Msg) filter.Verdict {
+func blockedAlias(m *dns.Msg, by Matcher, policy int64) filter.Verdict {
 	var first filter.Verdict
 	for _, rr := range m.Answer {
 		c, ok := rr.(*dns.CNAME)
 		if !ok {
 			continue
 		}
-		v := s.opt.Matcher.Match(filter.Normalize(c.Target))
+		v := by.Match(policy, filter.Normalize(c.Target))
 		if v.Blocked && v.Class == filter.Threat {
 			return v
 		}

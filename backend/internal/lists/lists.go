@@ -619,6 +619,7 @@ func (m *Manager) Reload(ctx context.Context) error {
 		return err
 	}
 	var specs []filter.ListSpec
+	policy := filter.PolicySpec{ID: filter.DefaultPolicy}
 	for _, r := range rows {
 		content, inUse := contents[r.id]
 		// A pasted list without one was removed or switched off between the two reads; that change reloads too.
@@ -626,9 +627,12 @@ func (m *Manager) Reload(ctx context.Context) error {
 			specs = append(specs, filter.ListSpec{
 				ID: r.id, URL: r.url, Content: content, Pasted: r.pasted, Class: r.class,
 			})
+			if r.class != filter.Threat {
+				policy.Lists = append(policy.Lists, r.id)
+			}
 		}
 	}
-	m.opt.Filter.SetRules(allow, block)
+	m.opt.Filter.SetPolicies(allow, block, []filter.PolicySpec{policy})
 	m.opt.Filter.SetLists(specs)
 	m.adopt(ctx)
 	return nil

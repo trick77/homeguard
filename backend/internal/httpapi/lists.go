@@ -209,7 +209,7 @@ func (a api) lookup(w http.ResponseWriter, r *http.Request) error {
 
 // verdict is what the filter says about a normalized name.
 func (a api) verdict(ctx context.Context, name string) (targetBody, error) {
-	v := a.Filter.Match(name)
+	v := a.Filter.Match(filter.DefaultPolicy, name)
 	b := targetBody{Blocked: v.Blocked, Rule: v.Rule, Source: v.Source}
 	if v.Blocked {
 		b.Class = v.Class

@@ -29,7 +29,7 @@ func (f *fixture) serveList(class filter.Class, rule string) int64 {
 	ctx, cancel := context.WithCancel(f.t.Context())
 	done := make(chan struct{})
 	go func() { defer close(done); f.filter.Run(ctx) }()
-	waittest.For(f.t, "the list to load", func() bool { return f.filter.Match(rule).Blocked })
+	waittest.For(f.t, "the list to load", func() bool { return f.filter.Match(filter.DefaultPolicy,rule).Blocked })
 	cancel()
 	<-done
 	return l.ID

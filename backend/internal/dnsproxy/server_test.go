@@ -23,7 +23,12 @@ import (
 
 type matcher map[string]filter.Verdict
 
-func (m matcher) Match(name string) filter.Verdict { return m[name] }
+func (m matcher) Match(_ int64, name string) filter.Verdict { return m[name] }
+
+// policies is a matcher per policy.
+type policies map[int64]matcher
+
+func (p policies) Match(policy int64, name string) filter.Verdict { return p[policy][name] }
 
 // recorder is a ResponseWriter for a client at addr.
 type recorder struct {
@@ -198,6 +203,90 @@ func TestBlock_aliasOfAnAllowedName(t *testing.T) {
 		if got := nextEvent(t, events); got.Result != tc.want {
 			t.Errorf("%s = %+v, want %s", tc.name, got, tc.want)
 		}
+	}
+}
+
+// Two clients in two policies, and only the first one's blocks. The upstream's answers are shared through the cache.
+func TestPolicies(t *testing.T) {
+	const a, b = "192.168.1.20", "192.168.1.21"
+	clock := newClock()
+	events, report := reportTo()
+	tracker := filter.Verdict{Blocked: true, Class: filter.Ads, ListID: 3, Rule: "tracker.example"}
+	up := &fake{fn: func(q *dns.Msg) (*dns.Msg, error) {
+		m := new(dns.Msg).SetReply(q)
+		if q.Question[0].Name == "a.shop.example." {
+			m.Answer = append(m.Answer, rr(t, "a.shop.example. 60 IN CNAME tracker.example."))
+		}
+		m.Answer = append(m.Answer, rr(t, "tracker.example. 60 IN A 192.0.2.1"))
+		return m, nil
+	}}
+	s := newTestServer(up, nil, report, func(o *Options) {
+		o.Now = clock.now
+		o.Matcher = policies{7: {"tracker.example": tracker}}
+		o.Policy = func(client netip.Addr) int64 {
+			return map[string]int64{a: 7, b: 8}[client.String()]
+		}
+	})
+	s.SetRewrites([]Rewrite{{"mine.example", "tracker.example"}})
+	check := func(when, client string, result, passed event.Result) {
+		t.Helper()
+		for _, name := range []string{"tracker.example.", "a.shop.example.", "mine.example."} {
+			r := &recorder{addr: udp(client)}
+			s.ServeDNS(r, query(name))
+			got := nextEvent(t, events)
+			if got.Client.String() != client || got.Result != result || got.Passed != passed {
+				t.Errorf("%s: %s for %s = %+v, want %q, passed %q", when, name, client, got, result, passed)
+			}
+			last := r.msg.Answer[len(r.msg.Answer)-1]
+			if blocked := last.(*dns.A).A.Equal(net.IPv4zero); blocked != (result != event.Allowed) {
+				t.Errorf("%s: %s for %s answered %v", when, name, client, r.msg)
+			}
+			if passed != "" && last.Header().Ttl > blockedTTL {
+				t.Errorf("%s: %s for %s: TTL %d outlives the pause", when, name, client, last.Header().Ttl)
+			}
+		}
+	}
+	check("no pause", b, event.Allowed, "")
+	check("no pause", a, event.AdBlocked, "")
+
+	s.SetPolicyPause(8, clock.now().Add(time.Hour))
+	check("the other policy's pause", a, event.AdBlocked, "")
+	s.SetPolicyPause(7, clock.now().Add(time.Minute))
+	check("own pause", a, event.Allowed, event.AdBlocked)
+	check("own pause", b, event.Allowed, "")
+	clock.add(time.Minute)
+	check("own pause over", a, event.AdBlocked, "")
+
+	s.SetPolicyPause(7, clock.now().Add(time.Minute))
+	s.SetPause(time.Time{})
+	check("the end of the global pause", a, event.Allowed, event.AdBlocked)
+	s.SetPolicyPause(7, time.Time{})
+	check("own pause ended", a, event.AdBlocked, "")
+	s.SetPause(clock.now().Add(time.Minute))
+	check("global pause", a, event.Allowed, event.AdBlocked)
+}
+
+// Only the policy that is paused lets its client through.
+func TestSetPolicyPause_onlyItsOwn(t *testing.T) {
+	clock := newClock()
+	events, report := reportTo()
+	s := newTestServer(anyName(t), matcher{"ads.example": {Blocked: true, Class: filter.Ads}}, report,
+		func(o *Options) {
+			o.Now = clock.now
+			o.Policy = func(client netip.Addr) int64 { return int64(client.As4()[3]) }
+		})
+	s.SetPolicyPause(20, clock.now().Add(time.Minute))
+	for client, want := range map[string][2]event.Result{
+		"192.168.1.20": {event.Allowed, event.AdBlocked}, "192.168.1.21": {event.AdBlocked, ""},
+	} {
+		s.ServeDNS(&recorder{addr: udp(client)}, query("ads.example."))
+		if got := nextEvent(t, events); got.Result != want[0] || got.Passed != want[1] {
+			t.Errorf("%s = %+v, want %q", client, got, want)
+		}
+	}
+	s.SetPolicyPause(20, time.Time{})
+	if len(s.policyPauses) != 0 {
+		t.Errorf("pauses kept: %v", s.policyPauses)
 	}
 }
 

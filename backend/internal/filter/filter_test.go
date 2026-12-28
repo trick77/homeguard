@@ -151,8 +151,14 @@ func ads(urls ...string) []ListSpec {
 	return out
 }
 
+// onePolicy sets the domains of every policy and leaves only DefaultPolicy, with every list a test here has.
+func onePolicy(f *Filter, allow, block []string) {
+	f.SetPolicies(allow, block, []PolicySpec{{ID: DefaultPolicy, Lists: []int64{1, 2, 3, 4, 5, 6, 7, 8, 9}}})
+}
+
 func newFilter(o Options, urls ...string) *Filter {
 	f := New(o)
+	onePolicy(f, nil, nil)
 	f.SetLists(ads(urls...))
 	return f
 }
@@ -172,10 +178,10 @@ func TestMatch_importantRules(t *testing.T) {
 	if !updateAll(t, f) {
 		t.Fatal("update failed")
 	}
-	if !f.Match("tracker.example").Blocked {
+	if !f.Match(DefaultPolicy, "tracker.example").Blocked {
 		t.Error("a plain exception beat an important rule")
 	}
-	if !f.Match("ok.ads.example").Allowed || !f.Match("ads.example").Blocked {
+	if !f.Match(DefaultPolicy, "ok.ads.example").Allowed || !f.Match(DefaultPolicy, "ads.example").Blocked {
 		t.Error("an important exception must beat an important rule")
 	}
 }
@@ -239,7 +245,7 @@ func TestSecretsInAURLStayInside(t *testing.T) {
 		t.Fatal("update of a closed server succeeded")
 	}
 	st := f.Lists()[0]
-	if st.URL != s.URL+"/…/pro.txt" || f.Match("ads.example").Source != st.URL {
+	if st.URL != s.URL+"/…/pro.txt" || f.Match(DefaultPolicy, "ads.example").Source != st.URL {
 		t.Errorf("URL = %s", st.URL)
 	}
 	if strings.Contains(st.Error+logged.String(), "SECRET") || st.Error == "" {
@@ -251,7 +257,7 @@ func TestMatch_precedence(t *testing.T) {
 	a := newServer(t, "||ads.example^\n||both.example^\n||forced.example^")
 	b := newServer(t, "@@||both.example^\n@@||forced.example^")
 	f := newFilter(options(t), a.URL, b.URL)
-	f.SetRules([]string{"ok.ads.example"}, []string{"forced.example"})
+	onePolicy(f, []string{"ok.ads.example"}, []string{"forced.example"})
 	if !updateAll(t, f) {
 		t.Fatal("update failed")
 	}
@@ -262,7 +268,7 @@ func TestMatch_precedence(t *testing.T) {
 		"forced.example":   {Blocked: true, Rule: "forced.example", Source: "block"},
 		"free.example":     {},
 	} {
-		if got := f.Match(name); got != want {
+		if got := f.Match(DefaultPolicy, name); got != want {
 			t.Errorf("%s = %+v, want %+v", name, got, want)
 		}
 	}
@@ -284,7 +290,7 @@ func TestUpdate_failureKeepsTheLastGoodRules(t *testing.T) {
 		if updateAll(t, f) {
 			t.Errorf("%+v counted as a success", tc)
 		}
-		if !f.Match("ads.example").Blocked {
+		if !f.Match(DefaultPolicy, "ads.example").Blocked {
 			t.Errorf("%+v dropped the rules", tc)
 		}
 		if st := f.Lists()[0]; st.Error == "" || st.UpdatedAt != good.UpdatedAt || st.Rules != 1 {
@@ -307,7 +313,7 @@ func TestSetLists_startsWithTheStoredCopy(t *testing.T) {
 	if at := f.Lists()[0].PublishedAt; at.IsZero() || !at.Equal(before.Lists()[0].PublishedAt) {
 		t.Errorf("published %v, before the restart %v", at, before.Lists()[0].PublishedAt)
 	}
-	if !f.Match("ads.example").Blocked || f.Lists()[0].UpdatedAt.IsZero() {
+	if !f.Match(DefaultPolicy, "ads.example").Blocked || f.Lists()[0].UpdatedAt.IsZero() {
 		t.Errorf("stored list not in use: %+v", f.Lists())
 	}
 }
@@ -434,7 +440,7 @@ func TestRun_noticesAClockSetRight(t *testing.T) {
 func running(t *testing.T, o Options) (*Filter, <-chan ListState) {
 	updates := make(chan ListState, 100)
 	o.OnUpdate = func(st ListState) { updates <- st }
-	f := New(o)
+	f := newFilter(o)
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan struct{})
 	go func() {
@@ -452,7 +458,7 @@ func TestRun_listsChangeWhileItRuns(t *testing.T) {
 	a, b := newServer(t, "||a.example^"), newServer(t, "||b.example^")
 	f, updates := running(t, options(t))
 	f.SetLists(ads(a.URL))
-	if st := waittest.Recv(t, "the first list", updates); st.ID != 1 || st.Rules != 1 || !f.Match("a.example").Blocked {
+	if st := waittest.Recv(t, "the first list", updates); st.ID != 1 || st.Rules != 1 || !f.Match(DefaultPolicy, "a.example").Blocked {
 		t.Errorf("first list = %+v", st)
 	}
 	// Refresh is an hour: only the wake-up can bring the second one within the guard.
@@ -464,7 +470,7 @@ func TestRun_listsChangeWhileItRuns(t *testing.T) {
 		t.Errorf("lists = %+v, want the order of SetLists", st)
 	}
 	f.SetLists([]ListSpec{{ID: 7, URL: b.URL, Class: Threat}})
-	if f.Match("a.example").Blocked || !f.Match("b.example").Blocked || len(f.Lists()) != 1 {
+	if f.Match(DefaultPolicy, "a.example").Blocked || !f.Match(DefaultPolicy, "b.example").Blocked || len(f.Lists()) != 1 {
 		t.Errorf("after the removal: %+v", f.Lists())
 	}
 }
@@ -490,7 +496,7 @@ func TestRun_aListRemovedDuringItsDownload(t *testing.T) {
 	if st := waittest.Recv(t, "the next list", updates); st.URL != "http://lists.example/next" {
 		t.Errorf("update of %s, want only the next list's", st.URL)
 	}
-	if f.Match("slow.example").Blocked || !f.Match("next.example").Blocked || len(f.Lists()) != 1 {
+	if f.Match(DefaultPolicy, "slow.example").Blocked || !f.Match(DefaultPolicy, "next.example").Blocked || len(f.Lists()) != 1 {
 		t.Errorf("lists = %+v", f.Lists())
 	}
 }
@@ -512,7 +518,7 @@ func TestSetLists_aKnownURLKeepsItsState(t *testing.T) {
 	if got := f.Lists(); len(got) != 1 || got[0] != want {
 		t.Errorf("lists = %+v, want only %+v", got, want)
 	}
-	if v := f.Match("ads.example"); v.Class != Threat || v.ListID != 9 {
+	if v := f.Match(DefaultPolicy, "ads.example"); v.Class != Threat || v.ListID != 9 {
 		t.Errorf("verdict = %+v", v)
 	}
 	f.SetLists(nil)
@@ -527,7 +533,7 @@ func TestMatch_threatBeatsAds(t *testing.T) {
 	b := newServer(t, "||both.example^\n||fine.example^\n||mine.example^\n||x.forced.example^")
 	f := New(options(t))
 	f.SetLists([]ListSpec{{ID: 1, URL: a.URL, Class: Ads}, {ID: 2, URL: b.URL, Class: Threat}})
-	f.SetRules([]string{"fine.example"}, []string{"mine.example", "own.example"})
+	onePolicy(f, []string{"fine.example"}, []string{"mine.example", "own.example"})
 	if !updateAll(t, f) {
 		t.Fatal("update failed")
 	}
@@ -541,11 +547,11 @@ func TestMatch_threatBeatsAds(t *testing.T) {
 		"own.example":      {Blocked: true, Rule: "own.example", Source: "block"},
 		"ads.example":      {Blocked: true, Rule: "ads.example", Source: a.URL, Class: Ads, ListID: 1},
 	} {
-		if got := f.Match(name); got != want {
+		if got := f.Match(DefaultPolicy, name); got != want {
 			t.Errorf("%s = %+v, want %+v", name, got, want)
 		}
 	}
-	if got := f.Match("fine.example"); !got.Allowed || got.Blocked {
+	if got := f.Match(DefaultPolicy, "fine.example"); !got.Allowed || got.Blocked {
 		t.Errorf("an allow rule lost to a threat list: %+v", got)
 	}
 }
@@ -570,7 +576,7 @@ func TestMatch_exceptionsAcrossClasses(t *testing.T) {
 @@||hard.example^`)
 	f := New(options(t))
 	f.SetLists([]ListSpec{{ID: 1, URL: a.URL, Class: Ads}, {ID: 2, URL: b.URL, Class: Threat}})
-	f.SetRules([]string{"own.example"}, nil)
+	onePolicy(f, []string{"own.example"}, nil)
 	if !updateAll(t, f) {
 		t.Fatal("update failed")
 	}
@@ -588,7 +594,7 @@ func TestMatch_exceptionsAcrossClasses(t *testing.T) {
 		"free.example":   {Allowed: true, Rule: "free.example", Source: a.URL, Class: Ads, ListID: 1},
 		"own.example":    {Allowed: true, Rule: "own.example", Source: "allow"},
 	} {
-		if got := f.Match(name); got != want {
+		if got := f.Match(DefaultPolicy, name); got != want {
 			t.Errorf("%s = %+v, want %+v", name, got, want)
 		}
 	}
@@ -626,7 +632,7 @@ plain.example
 ||vouched.example^
 `),
 	})
-	f.SetRules(nil, []string{"own.example"})
+	onePolicy(f, nil, []string{"own.example"})
 	allowed := func(rule string) Verdict { return Verdict{Allowed: true, Rule: rule, Class: Allow, ListID: 3} }
 	for name, want := range map[string]Verdict{
 		"x.tree.example":   allowed("tree.example"),
@@ -642,7 +648,7 @@ plain.example
 		"own.example":     {Blocked: true, Rule: "own.example", Source: "block"},
 		"vouched.example": {Allowed: true, Rule: "vouched.example", Class: Threat, ListID: 2},
 	} {
-		if got := f.Match(name); got != want {
+		if got := f.Match(DefaultPolicy, name); got != want {
 			t.Errorf("%s = %+v, want %+v", name, got, want)
 		}
 	}
@@ -662,7 +668,7 @@ func TestSetLists_theClassOfAListInUseChanges(t *testing.T) {
 		want := Verdict{
 			Blocked: class != Allow, Allowed: class == Allow, Rule: "ads.example", Source: s.URL, Class: class, ListID: 1,
 		}
-		if got := f.Match("ads.example"); got != want {
+		if got := f.Match(DefaultPolicy, "ads.example"); got != want {
 			t.Errorf("as %s = %+v, want %+v", class, got, want)
 		}
 		if st := f.Lists()[0]; st.Rules != 1 || st.UpdatedAt.IsZero() {
@@ -672,7 +678,7 @@ func TestSetLists_theClassOfAListInUseChanges(t *testing.T) {
 }
 
 func TestSetLists_pasted(t *testing.T) {
-	f := New(options(t))
+	f := newFilter(options(t))
 	f.SetLists([]ListSpec{pasted(1, Ads, "||one.example^\nno rule"), pasted(2, Threat, "two.example"), pasted(3, Ads, "")})
 	want := []ListState{
 		{ID: 1, Class: Ads, Rules: 1, Skipped: 1}, {ID: 2, Class: Threat, Rules: 1},
@@ -681,16 +687,16 @@ func TestSetLists_pasted(t *testing.T) {
 	if got := f.Lists(); !slices.Equal(got, want) {
 		t.Errorf("lists = %+v, want %+v", got, want)
 	}
-	if !f.Match("one.example").Blocked || f.Match("two.example").ListID != 2 {
+	if !f.Match(DefaultPolicy, "one.example").Blocked || f.Match(DefaultPolicy, "two.example").ListID != 2 {
 		t.Error("a pasted list does not block")
 	}
 
 	kept := f.lists[1]
 	f.SetLists([]ListSpec{pasted(1, Ads, "new.example"), pasted(2, Ads, "two.example")})
-	if f.Match("one.example").Blocked || !f.Match("new.example").Blocked {
+	if f.Match(DefaultPolicy, "one.example").Blocked || !f.Match(DefaultPolicy, "new.example").Blocked {
 		t.Error("the old content is still in use")
 	}
-	if f.lists[1] != kept || f.Match("two.example").Class != Ads {
+	if f.lists[1] != kept || f.Match(DefaultPolicy, "two.example").Class != Ads {
 		t.Error("the same content was parsed again, or kept its old class")
 	}
 	if files, err := os.ReadDir(f.opt.Dir); err != nil || len(files) > 0 {
@@ -728,11 +734,99 @@ func TestRun_neverDownloadsAPastedList(t *testing.T) {
 	})
 }
 
-func TestSetRules_replaces(t *testing.T) {
+func TestMatch_policies(t *testing.T) {
+	const a, b, unknown = DefaultPolicy, 2, 99
+	lists := []ListSpec{
+		pasted(1, Ads, "||ads.example^\n||excepted.example^\n||vouched.example^"),
+		pasted(2, Threat, "||evil.example^\n||worse.example^\n||bad.example^\n@@||vouched.example^"),
+		pasted(3, Allow, "||excepted.example^"),
+		pasted(4, Ads, "||excepted.example^\n||social.example^"),
+	}
+	set := func(f *Filter) {
+		f.SetPolicies(
+			[]string{"worse.example", "free.example", "ads.example"}, []string{"never.example", "own.example"},
+			[]PolicySpec{
+				{ID: a, Allow: []string{"evil.example", "never.example"}, Lists: []int64{4, 3, 1}},
+				{ID: b, Block: []string{"free.example", "x.own.example", "worse.example"}, Lists: []int64{4, 77}},
+			})
+	}
+	before, after, late := New(options(t)), New(options(t)), New(options(t))
+	set(before)
+	before.SetLists(lists)
+	after.SetLists(lists)
+	set(after)
+	late.SetLists(lists[:1])
+	set(late)
+	late.SetLists(lists)
+
+	allow := func(rule string) Verdict { return Verdict{Allowed: true, Rule: rule, Source: "allow"} }
+	block := func(rule string) Verdict { return Verdict{Blocked: true, Rule: rule, Source: "block"} }
+	listed := func(id int64, class Class, rule string) Verdict {
+		return Verdict{Blocked: true, Rule: rule, Class: class, ListID: id}
+	}
+	for _, tc := range []struct {
+		why    string
+		policy int64
+		name   string
+		want   Verdict
+	}{
+		{"own allow beats a threat list", a, "evil.example", allow("evil.example")},
+		{"and only in its policy", b, "evil.example", listed(2, Threat, "evil.example")},
+		{"own allow beats the block of all", a, "never.example", allow("never.example")},
+		{"the block of all", b, "never.example", block("never.example")},
+		{"the allow of all", a, "free.example", allow("free.example")},
+		{"own block beats the allow of all", b, "free.example", block("free.example")},
+		{"the allow of all beats a threat list", a, "worse.example", allow("worse.example")},
+		{"not where the policy blocks: the threat list's", b, "worse.example", listed(2, Threat, "worse.example")},
+		{"the allow of all beats an ads list", a, "ads.example", allow("ads.example")},
+		{"own block names its rule", b, "x.own.example", block("x.own.example")},
+		{"threat list in every policy", a, "bad.example", listed(2, Threat, "bad.example")},
+		{"threat list in every policy", b, "bad.example", listed(2, Threat, "bad.example")},
+		{"the allow list of the policy", a, "excepted.example", Verdict{
+			Allowed: true, Rule: "excepted.example", Class: Allow, ListID: 3,
+		}},
+		{"no allow list, the policy's first list", b, "excepted.example", listed(4, Ads, "excepted.example")},
+		{"a threat list's exception", b, "vouched.example", Verdict{
+			Allowed: true, Rule: "vouched.example", Class: Threat, ListID: 2,
+		}},
+		{"unknown is the default", unknown, "evil.example", allow("evil.example")},
+		{"unknown is the default", unknown, "excepted.example", Verdict{
+			Allowed: true, Rule: "excepted.example", Class: Allow, ListID: 3,
+		}},
+		{"no rule", b, "nothing.example", Verdict{}},
+	} {
+		for order, f := range map[string]*Filter{"policies first": before, "lists first": after, "a list later": late} {
+			if got := f.Match(tc.policy, tc.name); got != tc.want {
+				t.Errorf("%s (%s): %d, %s = %+v, want %+v", tc.why, order, tc.policy, tc.name, got, tc.want)
+			}
+		}
+	}
+}
+
+func TestMatch_aListOfOnePolicy(t *testing.T) {
 	f := New(options(t))
-	f.SetRules([]string{"a.example"}, []string{"b.example"})
-	f.SetRules([]string{"b.example"}, []string{"c.example"})
-	if f.Match("a.example").Allowed || !f.Match("b.example").Allowed || !f.Match("c.example").Blocked {
+	f.SetLists([]ListSpec{pasted(1, Ads, "ads.example"), pasted(2, Threat, "bad.example")})
+	f.SetPolicies(nil, nil, []PolicySpec{{ID: 5, Lists: []int64{1}}, {ID: 6}})
+	// Policy 7 is unknown and there is no DefaultPolicy: nothing but what counts for all.
+	for policy, want := range map[int64]bool{5: true, 6: false, 7: false, DefaultPolicy: false} {
+		if got := f.Match(policy, "ads.example").Blocked; got != want {
+			t.Errorf("policy %d blocks the ads list's name = %v, want %v", policy, got, want)
+		}
+		if !f.Match(policy, "bad.example").Blocked {
+			t.Errorf("policy %d lets a threat through", policy)
+		}
+	}
+	f.SetPolicies(nil, []string{"never.example"}, []PolicySpec{{ID: 6, Lists: []int64{1}}})
+	if f.Match(5, "ads.example").Blocked || !f.Match(6, "ads.example").Blocked || !f.Match(5, "never.example").Blocked {
+		t.Error("the old policies are still in use")
+	}
+}
+
+func TestSetPolicies_replaces(t *testing.T) {
+	f := New(options(t))
+	onePolicy(f, []string{"a.example"}, []string{"b.example"})
+	onePolicy(f, []string{"b.example"}, []string{"c.example"})
+	if f.Match(DefaultPolicy, "a.example").Allowed || !f.Match(DefaultPolicy, "b.example").Allowed || !f.Match(DefaultPolicy, "c.example").Blocked {
 		t.Error("the old rules are still in use")
 	}
 }
@@ -771,15 +865,15 @@ func TestFilter_concurrentUse(t *testing.T) {
 				} else {
 					f.SetLists([]ListSpec{{ID: 5, URL: b.URL, Class: Threat}})
 				}
-				f.SetRules([]string{"x.example"}, nil)
-				f.Match("b.example")
+				onePolicy(f, []string{"x.example"}, nil)
+				f.Match(DefaultPolicy, "b.example")
 				f.Lists()
 			}
 		})
 	}
 	wg.Wait()
 	f.SetLists(ads(b.URL))
-	waittest.For(t, "the list left over", func() bool { return f.Match("b.example").Blocked })
+	waittest.For(t, "the list left over", func() bool { return f.Match(DefaultPolicy, "b.example").Blocked })
 }
 
 func stored(t *testing.T, f *Filter, url string) bool {
