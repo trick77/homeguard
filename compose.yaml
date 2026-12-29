@@ -18,7 +18,7 @@ services:
     restart: unless-stopped
     read_only: true
     cap_drop: [ALL]
-    security_opt: [no-new-privileges:true]
+    security_opt: [no-new-privileges=true]
     env_file: .env
     environment:
       TZ: ${TZ:-Europe/Zurich}
