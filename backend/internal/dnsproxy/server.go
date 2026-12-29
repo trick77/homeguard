@@ -20,7 +20,7 @@ import (
 )
 
 const (
-	// queryTimeout covers every attempt of one query.
+	// queryTimeout covers every attempt of one query, counted from its arrival.
 	queryTimeout = 5 * time.Second
 	// blockedTTL is short: an allowed domain works again at once, not after the clients' caches expire.
 	blockedTTL = 10
@@ -292,10 +292,9 @@ func (s *Server) ServeDNS(w dns.ResponseWriter, req *dns.Msg) {
 		return // an answer, even a refusal, would keep a client that asks in a loop going
 	}
 	s.queries.Add(1)
-	ctx, cancel := context.WithTimeout(context.Background(), queryTimeout)
-	defer cancel()
 	policy := s.opt.Policy(client)
-	m, d := s.resolve(ctx, req, s.opt.Matcher, policy, s.safeSearch.Load().of(policy))
+	m, d := s.resolve(context.Background(), arrived.Add(queryTimeout), req, s.opt.Matcher, policy,
+		s.safeSearch.Load().of(policy))
 	resp := finish(req, m)
 	// Before Truncate, which may drop the address the client then fetches over TCP.
 	ev := newEvent(req, resp, d)
@@ -390,7 +389,7 @@ func (s *Server) Resolver() *net.Resolver {
 	}
 }
 
-// answerUnfiltered serves c, DNS over a stream, until the other end closes it.
+// answerUnfiltered serves c, DNS over a stream, until the other end closes it. The end of ctx cuts a query off early.
 func (s *Server) answerUnfiltered(ctx context.Context, c *dns.Conn) {
 	defer func() { _ = c.Close() }()
 	for {
@@ -398,10 +397,8 @@ func (s *Server) answerUnfiltered(ctx context.Context, c *dns.Conn) {
 		if err != nil {
 			return
 		}
-		qctx, cancel := context.WithTimeout(ctx, queryTimeout)
 		// Without Safe Search, whatever the default policy says. Not reported: no client asked.
-		m, _ := s.resolve(qctx, req, blockNothing{}, filter.DefaultPolicy, nil)
-		cancel()
+		m, _ := s.resolve(ctx, time.Now().Add(queryTimeout), req, blockNothing{}, filter.DefaultPolicy, nil)
 		if err := c.WriteMsg(finish(req, m)); err != nil {
 			return
 		}
@@ -433,9 +430,10 @@ func (s *Server) served(ip netip.Addr) bool {
 	return false
 }
 
-// resolve is the answer to req for a client of policy, with the Safe Search of safe, nil for none.
+// resolve is the answer to req for a client of policy, with the Safe Search of safe, nil for none. The query's budget
+// ends at deadline. It is no deadline of ctx yet: that costs a timer, and most answers wait for nobody.
 func (s *Server) resolve(
-	ctx context.Context, req *dns.Msg, by Matcher, policy int64, safe *safeTable,
+	ctx context.Context, deadline time.Time, req *dns.Msg, by Matcher, policy int64, safe *safeTable,
 ) (*dns.Msg, decision) {
 	allowed := decision{result: event.Allowed}
 	if req.Opcode != dns.OpcodeQuery {
@@ -463,29 +461,29 @@ func (s *Server) resolve(
 	}
 	// Before all else: the owner's own answer wins over every list and over the router's.
 	if rw := s.rewrites.Load().match(name); rw != nil {
-		return s.rewritten(ctx, req, name, rw, by, policy)
+		return s.rewritten(ctx, deadline, req, name, rw, by, policy)
 	}
-	return s.answerSafe(ctx, req, name, by, policy, safe)
+	return s.answerSafe(ctx, deadline, req, name, by, policy, safe)
 }
 
 // answer is the answer to req, a question for name, without the owner's rewrites and without Safe Search: the target
 // of a rewrite is the owner's choice as a whole.
 func (s *Server) answer(
-	ctx context.Context, req *dns.Msg, name string, by Matcher, policy int64,
+	ctx context.Context, deadline time.Time, req *dns.Msg, name string, by Matcher, policy int64,
 ) (*dns.Msg, decision) {
-	return s.answerSafe(ctx, req, name, by, policy, nil)
+	return s.answerSafe(ctx, deadline, req, name, by, policy, nil)
 }
 
 // answerSafe is answer with the Safe Search of safe, nil for none.
 func (s *Server) answerSafe(
-	ctx context.Context, req *dns.Msg, name string, by Matcher, policy int64, safe *safeTable,
+	ctx context.Context, deadline time.Time, req *dns.Msg, name string, by Matcher, policy int64, safe *safeTable,
 ) (*dns.Msg, decision) {
 	allowed := decision{result: event.Allowed}
 	if privateReverse(name) || s.isLocal(name) {
 		if s.local == nil {
 			return status(req, dns.RcodeNameError), allowed
 		}
-		resp, cached, asked := s.forward(ctx, s.local, req, name)
+		resp, cached, asked := s.forward(ctx, deadline, s.local, req, name)
 		allowed.cached, allowed.upstream = cached, asked
 		return resp, allowed
 	}
@@ -496,7 +494,7 @@ func (s *Server) answerSafe(
 	}
 	found := safe.find(name)
 	if found.Redirect != "" { // also while paused: a redirect is no block
-		return s.redirected(ctx, req, found.Redirect, v, by, policy, paused)
+		return s.redirected(ctx, deadline, req, found.Redirect, v, by, policy, paused)
 	}
 	if found.Block != "" && !v.Blocked && !ownAllow(v) {
 		v = engineBlock(found.Block)
@@ -506,7 +504,7 @@ func (s *Server) answerSafe(
 			return s.block(req), d
 		}
 	}
-	resp, cached, asked := s.forward(ctx, s.up.Load(), req, name)
+	resp, cached, asked := s.forward(ctx, deadline, s.up.Load(), req, name)
 	if v.Blocked {
 		// A block would have ended here, but now the client gets the whole chain: an ad's name must not hide a threat.
 		if v.Class != filter.Threat {
@@ -552,8 +550,10 @@ func blockedAlias(m *dns.Msg, by Matcher, policy int64) filter.Verdict {
 }
 
 // forward returns the answer of to, whether it came from the cache, and whether to was asked for it. A refresh in the
-// background does not count: the client's answer did not wait for it.
-func (s *Server) forward(ctx context.Context, to *pool, req *dns.Msg, name string) (m *dns.Msg, cached, asked bool) {
+// background does not count: the client's answer did not wait for it. to has until deadline.
+func (s *Server) forward(
+	ctx context.Context, deadline time.Time, to *pool, req *dns.Msg, name string,
+) (m *dns.Msg, cached, asked bool) {
 	k := key{name: name, qtype: req.Question[0].Qtype, cd: req.CheckingDisabled, ad: req.AuthenticatedData}
 	if opt := req.IsEdns0(); opt != nil {
 		k.do = opt.Do()
@@ -566,6 +566,8 @@ func (s *Server) forward(ctx context.Context, to *pool, req *dns.Msg, name strin
 		s.cached.Add(1)
 		return f.msg, true, false
 	}
+	ctx, cancel := context.WithDeadline(ctx, deadline)
+	defer cancel()
 	m, err := to.Exchange(ctx, k.question())
 	if err != nil {
 		s.noteFailure(to, err)
