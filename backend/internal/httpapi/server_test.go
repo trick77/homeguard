@@ -47,6 +47,7 @@ type fixture struct {
 	engine  *behaviour.Engine // never runs: what a test records stays queued
 	h       http.Handler
 	session *http.Cookie
+	bearer  string // the Authorization header of every call, "" for none
 	log     *bytes.Buffer
 
 	now     time.Time // t0 unless a test moves it
@@ -104,6 +105,12 @@ func (p *countingProxy) remove(match func(dnsproxy.CacheEntry) bool) int {
 
 func newFixture(t *testing.T) *fixture {
 	t.Helper()
+	return newTokenFixture(t, "")
+}
+
+// newTokenFixture is newFixture with an API token configured, "" for none.
+func newTokenFixture(t *testing.T, apiToken string) *fixture {
+	t.Helper()
 	t.Parallel() // the sign-in's bcrypt takes a second each under -race
 	st, err := store.Open(t.Context(), filepath.Join(t.TempDir(), store.FileName))
 	if err != nil {
@@ -142,7 +149,9 @@ func newFixture(t *testing.T) *fixture {
 	f.ok(err)
 	f.tracker = tracker
 	f.engine = behaviour.New(behaviour.Options{DB: st.DB, Log: log, Now: now, Buffer: 1})
-	auth, err := authn.New(t.Context(), authn.Options{Store: st, Secret: strings.Repeat("s", 32), Log: log})
+	auth, err := authn.New(t.Context(), authn.Options{
+		Store: st, Secret: strings.Repeat("s", 32), APIToken: apiToken, Log: log,
+	})
 	f.ok(err)
 	var ups []dnsproxy.Upstream
 	for _, s := range []string{"https://192.0.2.1/key/dns-query", "192.0.2.2"} {
@@ -220,6 +229,9 @@ func (f *fixture) do(method, path, body string) *httptest.ResponseRecorder {
 	r.RemoteAddr = "127.0.0.1:1000" // the probes answer this host only
 	if f.session != nil {
 		r.AddCookie(f.session)
+	}
+	if f.bearer != "" {
+		r.Header.Set("Authorization", f.bearer)
 	}
 	rec := httptest.NewRecorder()
 	f.h.ServeHTTP(rec, r)
@@ -395,6 +407,57 @@ func TestDataRoutes_answerASession(t *testing.T) {
 	f.signals()
 	for _, r := range dataRoutes {
 		f.call(r.method, r.path, r.body, r.want)
+	}
+}
+
+const apiToken = "fedcba9876543210fedcba9876543210"
+
+func TestAPIToken_noneConfigured(t *testing.T) {
+	f := newFixture(t)
+	f.bearer = "Bearer " + apiToken
+	f.call("GET", "overview", "", http.StatusUnauthorized)
+}
+
+func TestAPIToken_onlyReads(t *testing.T) {
+	f := newTokenFixture(t, apiToken)
+	session := f.call("POST", "auth/setup", `{"password":"correct horse"}`, http.StatusNoContent).Result().Cookies()[0]
+	f.household()
+
+	f.bearer = "Bearer " + apiToken[1:]
+	f.call("GET", "overview", "", http.StatusUnauthorized)
+	f.bearer = "bearer " + apiToken
+	f.call("GET", "overview", "", http.StatusOK)
+	f.bearer = "Bearer " + apiToken
+	f.call("GET", "overview", "", http.StatusOK)
+	f.call("GET", "queries", "", http.StatusOK)
+	if rec := f.do("HEAD", "/api/v1/backup", ""); rec.Code != http.StatusForbidden {
+		t.Errorf("HEAD backup = %d, want 403", rec.Code)
+	}
+
+	pause := f.call("GET", "pause", "", http.StatusOK).Body.String()
+	for pattern := range (api{}).patterns() {
+		method, path, _ := strings.Cut(pattern, " ")
+		path = strings.NewReplacer("/api/v1/", "", "{id}", "1", "{list}", "1").Replace(path)
+		if method != "GET" || path == "backup" {
+			f.call(method, path, `{"minutes":5}`, http.StatusForbidden)
+			continue
+		}
+		// Some want a parameter: what counts is that the guard let it through.
+		if rec := f.do(method, "/api/v1/"+path, ""); rec.Code == http.StatusUnauthorized || rec.Code == http.StatusForbidden {
+			t.Errorf("%s = %d, the token must read it", pattern, rec.Code)
+		}
+	}
+	f.call("POST", "auth/password", `{"old":"correct horse","new":"battery staple"}`, http.StatusForbidden)
+	if got := f.call("GET", "pause", "", http.StatusOK).Body.String(); got != pause {
+		t.Errorf("pause = %s, was %s", got, pause)
+	}
+	f.call("POST", "auth/login", `{"password":"correct horse"}`, http.StatusNoContent)
+
+	f.session = session // wins over the token
+	f.call("GET", "backup", "", http.StatusOK)
+
+	if strings.Contains(f.bodies.String(), apiToken) || strings.Contains(f.log.String(), apiToken) {
+		t.Error("the token got out")
 	}
 }
 

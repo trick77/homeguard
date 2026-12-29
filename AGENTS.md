@@ -11,6 +11,7 @@ Filtering DNS proxy for a home network. Go backend (`backend/`), React UI (`ui/`
 - Never name comparable software (other DNS filters) in code, docs, UI or commits. Resolvers, blocklists and routers may be named.
 - Stored names (database file, cookie, setting keys) never carry the product's name: a rename would lose data and sessions.
 - Change touches what DNS traffic produces or how it is shown (query path, device recognition, lists and blocking, detectors, incidents, notifications, statistics, the views of those) → run `make sim` and look at the result in its UI. Not for copy, colours, layout, docs, CI, packaging.
+- Debugging a running instance: `curl -H "Authorization: Bearer $BACKEND_API_TOKEN" http://<host>:3080/api/v1/...`, GET only; routes in `backend/internal/httpapi/server.go`.
 
 ## Why it is this way
 
@@ -29,6 +30,7 @@ Filtering DNS proxy for a home network. Go backend (`backend/`), React UI (`ui/`
 - Model never on the query path. A signal waits at most 2 minutes for its verdict, then it counts; a late verdict only shows.
 - Verdicts through chat with a schema, not llmwire's `Decide` (owner's decision).
 - Channel URLs hold credentials: never in an API answer or log line; they leave the system only encrypted, in the backup.
+- API token only reads, never the backup (it holds the encrypted channel URLs): it sits in an env file and travels over plain http, so it must not be worth the password (owner's decision).
 - Device = its MACs where the neighbour table is visible (native Linux, host network), else its IP; in the default compose the container sees only the bridge. A policy ("profile" in the UI) hangs on that: an unknown MAC, or a new IP there, is a new device in the default policy. So the default is the strict one.
 - A changed MAC (private address rotation) is recognised by the name the device reports (router's reverse name, Bonjour by unicast to port 5353). That name is the device's own text, so it merges by itself only where nothing is to be gained: both in the default policy, neither muted nor with anything the owner declared normal, the known one silent for the 10 minutes since the new one appeared, MACs random or not visible on both sides, no factory name. A reverse name made from the address counts for nothing: it goes with the lease. Otherwise a suggestion, the owner decides (owner's decision). "Different device" on either of the two ends both, merge and suggestion, for good. A merge cannot be undone.
 - Threat lists are never per policy: detection stays the same for every device, "Detection is limited." stays a statement about the whole network.

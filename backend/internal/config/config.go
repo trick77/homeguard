@@ -29,6 +29,8 @@ type Config struct {
 	Refresh   time.Duration
 	// Secret signs the sessions and encrypts the notification channels and the address gateway's key.
 	Secret string
+	// APIToken lets a caller without a session read the API; "" lets none.
+	APIToken string
 	// LLMModel rates signals, LLMTextModel writes. Their keys are llmwire's own variables.
 	LLMModel     string
 	LLMTextModel string
@@ -55,6 +57,7 @@ func Load(lookup func(string) string) (Config, error) {
 		CacheSize: r.Int("BACKEND_CACHE_SIZE", 10_000),
 		Refresh:   r.Duration("BACKEND_BLOCKLIST_REFRESH", 24*time.Hour),
 		Secret:    r.String("BACKEND_SECRET_KEY", ""),
+		APIToken:  r.String("BACKEND_API_TOKEN", ""),
 
 		LLMModel:       r.String("BACKEND_LLM_MODEL", "glm-5.3-flash"),
 		LLMDailyCalls:  positive(r, "BACKEND_LLM_DAILY_CALLS", 200),
@@ -69,6 +72,15 @@ func Load(lookup func(string) string) (Config, error) {
 	c.LLMTextModel = r.String("BACKEND_LLM_TEXT_MODEL", c.LLMModel)
 	if utf8.RuneCountInString(c.Secret) < minSecretChars {
 		r.Fail("BACKEND_SECRET_KEY is required, at least %d characters", minSecretChars)
+	}
+	if c.APIToken != "" {
+		if utf8.RuneCountInString(c.APIToken) < minSecretChars {
+			r.Fail("BACKEND_API_TOKEN needs at least %d characters", minSecretChars)
+		}
+		// The token travels in the clear, the key encrypts the channels.
+		if c.APIToken == c.Secret {
+			r.Fail("BACKEND_API_TOKEN must differ from BACKEND_SECRET_KEY")
+		}
 	}
 	for i, s := range r.List("BACKEND_UPSTREAMS", nil) {
 		u, err := dnsproxy.ParseUpstream(s)

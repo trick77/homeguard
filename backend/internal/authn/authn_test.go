@@ -217,6 +217,53 @@ func TestGuard_refuses(t *testing.T) {
 	a.wantState(t, tampered, true, false)
 }
 
+func TestGuard_apiToken(t *testing.T) {
+	t.Parallel()
+	const token = "fedcba9876543210fedcba9876543210"
+	st := openStore(t)
+	a := newApp(t, st, false)
+	ck := cookie(t, a.post(t, "setup", pw(pass), nil, http.StatusNoContent))
+	for _, tt := range []struct {
+		name, configured, method, header string
+		cookie                           *http.Cookie
+		want                             int
+		readOnly                         bool
+	}{
+		{"read", token, "GET", "Bearer " + token, nil, 200, true},
+		{"head", token, "HEAD", "Bearer " + token, nil, 200, true},
+		{"lower-case scheme", token, "GET", "bearer " + token, nil, 200, true},
+		{"write", token, "POST", "Bearer " + token, nil, 403, false},
+		{"delete", token, "DELETE", "Bearer " + token, nil, 403, false},
+		{"wrong token", token, "GET", "Bearer " + token[1:], nil, 401, false},
+		{"wrong token, write", token, "POST", "Bearer " + token[1:], nil, 401, false},
+		{"another scheme", token, "GET", "Basic " + token, nil, 401, false},
+		{"no header", token, "GET", "", nil, 401, false},
+		{"none configured", "", "GET", "Bearer " + token, nil, 401, false},
+		{"none configured, empty", "", "GET", "Bearer ", nil, 401, false},
+		{"session", token, "POST", "", ck, 200, false},
+		{"session and token", token, "POST", "Bearer " + token, ck, 200, false},
+	} {
+		a.apiToken = tt.configured
+		reached, readOnly := false, false
+		h := a.Guard(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+			reached, readOnly = true, ReadOnly(r.Context())
+		}))
+		r := httptest.NewRequest(tt.method, "/guarded", nil)
+		if tt.header != "" {
+			r.Header.Set("Authorization", tt.header)
+		}
+		if tt.cookie != nil {
+			r.AddCookie(tt.cookie)
+		}
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if w.Code != tt.want || reached != (tt.want == http.StatusOK) || readOnly != tt.readOnly {
+			t.Errorf("%s: status %d, reached %v, read only %v; want %d, read only %v",
+				tt.name, w.Code, reached, readOnly, tt.want, tt.readOnly)
+		}
+	}
+}
+
 // A cookie outlives the database it was issued for; the same secret must not make it valid on the next one.
 func TestGuard_sessionOfAnotherDatabase(t *testing.T) {
 	t.Parallel()
