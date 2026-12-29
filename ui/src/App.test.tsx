@@ -295,6 +295,29 @@ test("the signals badge is ochre, leaves out damped ones, follows a change at on
   expect(link.querySelector(".badge")).toBeNull();
 });
 
+test("the badges show ? while the counts cannot be loaded", async () => {
+  vi.useFakeTimers();
+  const backend = stubBackend({ setup: true, signedIn: true });
+  backend.open = 2;
+  backend.openSignals = 0;
+  window.history.replaceState(null, "", "/incidents");
+  render(<App />);
+  await settle();
+  const incidents = screen.getByRole("link", { name: "Incidents 2 open" });
+  const signals = screen.getByRole("link", { name: "Signals" });
+  backend.up = false;
+  await act(() => vi.advanceTimersByTimeAsync(5_000));
+  await settle();
+  expect(incidents).toHaveAccessibleName("Incidents ? unknown");
+  expect(signals).toHaveAccessibleName("Signals ? unknown");
+  expect(within(signals).getByText("?")).toHaveClass("badge", "warn");
+  backend.up = true;
+  await act(() => vi.advanceTimersByTimeAsync(5_000));
+  await settle();
+  expect(incidents).toHaveAccessibleName("Incidents 2 open");
+  expect(signals).toHaveAccessibleName("Signals");
+});
+
 /** Lets answers arrive; no time passes, so no poll can bring them. */
 const settle = async () => {
   for (let i = 0; i < 5; i++) await act(() => vi.advanceTimersByTimeAsync(0));

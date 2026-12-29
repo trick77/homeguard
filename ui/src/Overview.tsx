@@ -25,6 +25,7 @@ import { Link } from "./router";
 import {
   Empty,
   ErrorBox,
+  notAnswering,
   PageHead,
   Panel,
   Pill,
@@ -35,20 +36,18 @@ import {
 } from "./ui";
 
 export function Overview() {
-  const { data, error, reload } = usePoll(getOverview, 5_000);
+  const { data, at, error, reload } = usePoll(getOverview, 5_000);
   usePauseChanged(reload);
-  const problem = error && <ErrorBox>{errorMessage(error)}</ErrorBox>;
   if (!data)
     return (
       <>
-        {problem}
+        {error && <ErrorBox>{errorMessage(error)}</ErrorBox>}
         <PageHead title="Overview" sub={!error && "Loading …"} />
       </>
     );
   return (
     <>
-      {problem}
-      <PageHead {...headline(data)} />
+      <PageHead {...(notAnswering({ error, at }) ?? headline(data))} />
       {/* What is open must not hide that more may go unseen. */}
       {(data.state === "alarm" || data.state === "notice") &&
         data.reasons.length > 0 && (

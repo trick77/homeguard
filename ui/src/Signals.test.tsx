@@ -10,7 +10,7 @@ import {
 import type { Normal, Signal } from "./api";
 import { navigate } from "./router";
 import { Signals } from "./Signals";
-import { useSignalsChanged } from "./ui";
+import { announceSignalsChanged, useSignalsChanged } from "./ui";
 
 const signal = (change: Partial<Signal> = {}): Signal => ({
   id: 1,
@@ -111,7 +111,38 @@ beforeEach(() => {
 });
 afterEach(() => {
   window.history.replaceState(null, "", "/");
+  vi.useRealTimers();
   vi.unstubAllGlobals();
+});
+
+test("old data does not read as calm while nothing answers", async () => {
+  // Only the clock: the waits need real timers.
+  vi.useFakeTimers({ toFake: ["Date"], now: new Date(2026, 11, 27, 14, 32) });
+  stubBackend([]);
+  render(<Signals />);
+  await screen.findByText("Nothing looks unusual.");
+  const answer = vi.mocked(fetch).getMockImplementation()!;
+
+  vi.setSystemTime(new Date(2026, 11, 27, 14, 40));
+  vi.mocked(fetch).mockRejectedValue(new TypeError("Failed to fetch"));
+  act(() => announceSignalsChanged()); // asks at once
+  const head = await screen.findByRole("heading", {
+    level: 1,
+    name: "Homeguard is not answering.",
+  });
+  expect(head.querySelector(".dot")).toHaveClass("warn");
+  expect(
+    screen.getByText(
+      "Last answer at 14:32. What is shown below may be out of date.",
+    ),
+  ).toBeInTheDocument();
+  expect(screen.queryByText("Nothing looks unusual.")).not.toBeInTheDocument();
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+
+  vi.mocked(fetch).mockImplementation(answer);
+  act(() => announceSignalsChanged());
+  expect(await screen.findByText("Nothing looks unusual.")).toBeInTheDocument();
+  expect(screen.queryByText(/^Last answer at/)).not.toBeInTheDocument();
 });
 
 const press = async (name: string) =>

@@ -137,9 +137,18 @@ function TopBar({ onSignedOut }: { onSignedOut: () => void }) {
           {paths.map((path) => (
             <Link key={path} to={path}>
               {views[path].title}{" "}
-              {path === "/incidents" && <OpenBadge count={incidents.data} />}
+              {path === "/incidents" && (
+                <OpenBadge
+                  count={incidents.data}
+                  unknown={incidents.error !== undefined}
+                />
+              )}
               {path === "/signals" && (
-                <OpenBadge count={signals.data} variant="warn" />
+                <OpenBadge
+                  count={signals.data}
+                  variant="warn"
+                  unknown={signals.error !== undefined}
+                />
               )}
             </Link>
           ))}
