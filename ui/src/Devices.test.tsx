@@ -33,6 +33,9 @@ const device = (change: Partial<Device>): Device => ({
   ...change,
 });
 
+const lead = (count: string) =>
+  `${count}: those that asked in the last 7 days, and those with a name or profile of yours.`;
+
 const policy = (id: number, name: string): Policy => ({
   id,
   name,
@@ -164,9 +167,7 @@ test("lists what is known about each device", async () => {
   ]);
   render(<Devices />);
   expect(screen.getByText("Loading …")).toBeInTheDocument();
-  expect(
-    await screen.findByText("2 devices asked in the last 7 days."),
-  ).toBeInTheDocument();
+  expect(await screen.findByText(lead("2 devices"))).toBeInTheDocument();
   const camera = within(screen.getByRole("row", { name: /^garden-camera/ }));
   expect(camera.getByText("02:00:00:00:00:52")).toBeInTheDocument();
   expect(camera.getByText("4 minutes ago")).toHaveAttribute("title");
@@ -457,9 +458,7 @@ test("removes a device after asking, and says that its incidents and signals wen
 
   backend.refusal = "";
   press("Yes");
-  expect(
-    await screen.findByText("1 device asked in the last 7 days."),
-  ).toBeInTheDocument();
+  expect(await screen.findByText(lead("1 device"))).toBeInTheDocument();
   expect(screen.queryByText("garden-camera")).not.toBeInTheDocument();
   expect(screen.getByText("tablet")).toBeInTheDocument();
   expect(incidents).toHaveBeenCalledOnce();
@@ -504,9 +503,7 @@ test("a device that looks like another one is merged into it", async () => {
 
   backend.refusal = "";
   press("Merge phone into old phone");
-  expect(
-    await screen.findByText("1 device asked in the last 7 days."),
-  ).toBeInTheDocument();
+  expect(await screen.findByText(lead("1 device"))).toBeInTheDocument();
   expect(screen.queryByText(text)).not.toBeInTheDocument();
   expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   expect(incidents).toHaveBeenCalledOnce();
@@ -603,9 +600,7 @@ test("merges two devices by hand, after asking", async () => {
   expect(await screen.findByRole("alert")).toHaveTextContent("no such device");
   backend.refusal = "";
   press("Merge garden-camera into old phone");
-  expect(
-    await screen.findByText("3 devices asked in the last 7 days."),
-  ).toBeInTheDocument();
+  expect(await screen.findByText(lead("3 devices"))).toBeInTheDocument();
   expect(screen.queryByText("garden-camera")).not.toBeInTheDocument();
   expect(backend.calls).toEqual([
     'POST devices/1/merge {"into":5}',
@@ -718,6 +713,22 @@ test("unfolds the earlier MACs, and says which one was recognised by its name", 
   const plug = await cell(/^plug/);
   expect(plug.queryByText(/^Recognised/)).not.toBeInTheDocument();
   expect(plug.queryByRole("button")).not.toBeInTheDocument();
+});
+
+test("a restored device that has not asked yet has no dates", async () => {
+  const never = new Date(0).toISOString();
+  stubBackend([device({ firstSeen: never, lastSeen: never })]);
+  render(<Devices />);
+  const row = within(
+    await screen.findByRole("row", { name: /^garden-camera/ }),
+  );
+  const cells = row.getAllByText("not seen yet");
+  expect(cells.map((cell) => cell.dataset.label)).toEqual([
+    "First seen",
+    "Last lookup",
+  ]);
+  expect(cells[1]).not.toHaveAttribute("title");
+  expect(row.queryByText(/1970/)).not.toBeInTheDocument();
 });
 
 test("no devices yet", async () => {

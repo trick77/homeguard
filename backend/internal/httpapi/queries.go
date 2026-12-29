@@ -30,7 +30,6 @@ func (a api) queries(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	// By id, which is the order of writing: a time is no unique cursor. One more than a page tells whether it ends.
 	qs, err := selectAll(r.Context(), a.DB, func(rows *sql.Rows) (queryBody, error) {
 		var (
 			q            queryBody
@@ -45,11 +44,7 @@ func (a api) queries(w http.ResponseWriter, r *http.Request) error {
 		q.TS, q.Qtype, q.Rcode, q.List = fromMillis(ts), qtypeName(qtype), rcodeName(rcode), names[list]
 		q.AnswerInfo, q.AnswerPublic = info.Info(), publicAnswer(q.AnswerIP)
 		return q, err
-	}, `SELECT q.id, q.ts, coalesce(q.device_id, 0), coalesce(d.name, ''), q.client_ip, q.name, q.qtype, q.result,
-			q.cached, q.rcode, coalesce(q.list_id, 0), q.rule, q.answer_ip, q.duration_ms, q.note,
-			`+addrinfo.Columns+`
-		FROM query q LEFT JOIN device d ON d.id = q.device_id LEFT JOIN addr_info ai ON ai.addr = q.answer_ip`+
-		where+` ORDER BY q.id DESC LIMIT ?`, append(args, queriesPerPage+1)...)
+	}, queriesStatement(where), append(args, queriesPerPage+1)...) // one more than a page tells whether it ends
 	if err != nil {
 		return fmt.Errorf("read queries: %w", err)
 	}
@@ -62,11 +57,26 @@ func (a api) queries(w http.ResponseWriter, r *http.Request) error {
 	return ok(w, b)
 }
 
+// queriesStatement is the SELECT for a page of the query log under queryFilter's WHERE clause; the last argument is the
+// limit. By id, which is the order of writing: a time is no unique cursor.
+func queriesStatement(where string) string {
+	return `SELECT q.id, q.ts, coalesce(q.device_id, 0), coalesce(d.name, ''), q.client_ip, q.name, q.qtype, q.result,
+			q.cached, q.rcode, coalesce(q.list_id, 0), q.rule, q.answer_ip, q.duration_ms, q.note,
+			` + addrinfo.Columns + `
+		FROM query q LEFT JOIN device d ON d.id = q.device_id LEFT JOIN addr_info ai ON ai.addr = q.answer_ip` +
+		where + ` ORDER BY q.id DESC LIMIT ?`
+}
+
 // queryFilter turns the request's filters into a WHERE clause, "" for none, and its arguments.
 func queryFilter(params url.Values) (where string, args []any, err error) {
 	var conds []string
 	add := func(cond string, arg any) { conds, args = append(conds, cond), append(args, arg) }
-	for _, p := range []struct{ name, cond string }{{"before", "q.id < ?"}, {"device", "q.device_id = ?"}} {
+	device := "q.device_id = ?"
+	if params.Get("result") == store.ResultThreatBlocked {
+		// The + keeps the planner off query_device: threats are few, a device's rows are many.
+		device = "+q.device_id = ?"
+	}
+	for _, p := range []struct{ name, cond string }{{"before", "q.id < ?"}, {"device", device}} {
 		s := params.Get(p.name)
 		if s == "" {
 			continue
@@ -79,8 +89,11 @@ func queryFilter(params url.Values) (where string, args []any, err error) {
 	}
 	switch s := params.Get("result"); s {
 	case "":
-	case store.ResultAllowed, store.ResultAdBlocked, store.ResultThreatBlocked:
+	case store.ResultAllowed:
 		add("q.result = ?", s)
+	case store.ResultAdBlocked, store.ResultThreatBlocked:
+		// The partial index query_blocked needs the literal: a bound value does not imply its condition.
+		add("q.result = ? AND q.result <> 'allowed'", s)
 	default:
 		return "", nil, badRequest("result is allowed, ad_blocked or threat_blocked")
 	}
