@@ -475,7 +475,8 @@ func run(t *testing.T, what string, f func(context.Context)) {
 // engine runs the real engine on db until the test ends and returns it once it has read the query log.
 func engine(t *testing.T, db *sql.DB, now time.Time) *behaviour.Engine {
 	t.Helper()
-	log := slog.New(slog.DiscardHandler)
+	failed := make(firstLine, 1)
+	log := slog.New(slog.NewTextHandler(failed, &slog.HandlerOptions{Level: slog.LevelError}))
 	e := behaviour.New(behaviour.Options{
 		DB: db, Log: log, Device: device.New(device.Options{DB: db, Log: log}).Resolve,
 		OpenIncident: func(ctx context.Context, tx *sql.Tx, id int64, _, _ string, at time.Time) (incident int64, _ bool, err error) {
@@ -491,10 +492,27 @@ func engine(t *testing.T, db *sql.DB, now time.Time) *behaviour.Engine {
 		Now:      func() time.Time { return now },
 	})
 	run(t, "the engine", e.Run)
-	waittest.For(t, "the backfill", func() bool {
-		return count(t, db, `SELECT count(*) FROM setting WHERE key = ?`, keyBackfilled) == 1
-	})
+	// Without waittest's 30 s: this is computing, not waiting, and took up to 71 s in a gate on a busy machine. One that
+	// hangs ends with go test's own timeout; one that fails is only logged, the engine runs on without it.
+	for count(t, db, `SELECT count(*) FROM setting WHERE key = ?`, keyBackfilled) == 0 {
+		select {
+		case line := <-failed:
+			t.Fatalf("the engine: %s", line)
+		case <-time.After(20 * time.Millisecond):
+		}
+	}
 	return e
+}
+
+// firstLine keeps the first line a log writes, for a buffer of one.
+type firstLine chan string
+
+func (f firstLine) Write(b []byte) (int, error) {
+	select {
+	case f <- string(b):
+	default:
+	}
+	return len(b), nil
 }
 
 func registrable(t *testing.T, name string) string {
