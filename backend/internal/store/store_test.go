@@ -4,13 +4,12 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strings"
 	"testing"
-	"testing/fstest"
 
 	"github.com/ncruces/go-sqlite3"
 	"github.com/trick77/ship/kit/migrate"
@@ -110,28 +109,6 @@ const (
 		VALUES (?, ?, ?, ?, 1, 1)`
 )
 
-// openAt opens a new database at path that has only the named migrations.
-func openAt(t *testing.T, path string, names ...string) *Store {
-	t.Helper()
-	files := fstest.MapFS{}
-	for _, name := range names {
-		b, err := fs.ReadFile(migrations(), name)
-		if err != nil {
-			t.Fatal(err)
-		}
-		files[name] = &fstest.MapFile{Data: b}
-	}
-	db, err := sql.Open("sqlite3", dsn(path))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = db.Close() })
-	if _, err := migrate.Up(t.Context(), db, files, migrate.Options{Dialect: migrate.SQLite}); err != nil {
-		t.Fatal(err)
-	}
-	return &Store{DB: db}
-}
-
 // rows returns the query's rows, each printed.
 func (s *Store) rows(t *testing.T, query string) []string {
 	t.Helper()
@@ -161,352 +138,29 @@ func (s *Store) rows(t *testing.T, query string) []string {
 	return out
 }
 
-// 0002 rebuilds delivery and extends device and incident: what 0001 held stays as it was.
-func TestBehaviourMigration(t *testing.T) {
+// A database of an older build, with a history this one does not know, is refused.
+func TestOpenOldDatabase(t *testing.T) {
 	path := filepath.Join(t.TempDir(), FileName)
-	old := openAt(t, path, "0001_init.sql")
-	old.exec(t, `INSERT INTO device (id, mac, name, first_seen, last_seen, queries, blocked)
-		VALUES (1, '02:00:00:00:00:01', 'tv', 1, 2, 3, 4)`)
-	old.exec(t, `INSERT INTO channel (id, name, url_enc, last_result, last_at) VALUES (1, 'c', x'0102', 'sent', 5)`)
-	old.exec(t, `INSERT INTO incident (id, device_id, indicator, list_id, class, state, count, first_seen, last_seen,
-		notified_at, resolved_at) VALUES (7, 1, 'bad.example', 3, 'threat', 'resolved', 2, 10, 11, 12, 13)`)
-	old.exec(t, `INSERT INTO delivery (id, incident_id, kind, channel_id, title, body, state, attempts, created_at,
-		next_at, sent_at, error) VALUES
-		(4, 7, 'incident', 1, 't1', 'b1', 'sent', 2, 20, 21, 22, 'e1'),
-		(9, NULL, 'stale_list', 1, 't2', 'b2', 'pending', 1, 30, 31, NULL, 'e2')`)
-	queries := []string{
-		`SELECT id, mac, name, name_checked_at, first_seen, last_seen, queries, blocked, muted_until FROM device`,
-		`SELECT * FROM channel`,
-		`SELECT id, device_id, indicator, list_id, class, state, count, first_seen, last_seen, notified_at, resolved_at
-			FROM incident`,
-		`SELECT * FROM delivery ORDER BY id`,
+	db, err := sql.Open("sqlite3", dsn(path))
+	if err != nil {
+		t.Fatal(err)
 	}
-	var before [][]string
-	for _, q := range queries {
-		before = append(before, old.rows(t, q))
-	}
-	if err := old.DB.Close(); err != nil {
+	t.Cleanup(func() { _ = db.Close() })
+	old := &Store{DB: db}
+	old.exec(t, migrate.SQLite.CreateTable)
+	old.exec(t, `INSERT INTO `+migrate.Table+` (name) VALUES ('0001_init.sql')`)
+	old.exec(t, `CREATE TABLE device (id INTEGER PRIMARY KEY) STRICT`)
+	if err := db.Close(); err != nil {
 		t.Fatal(err)
 	}
 
-	st := open(t, path)
-	for i, q := range queries {
-		if got := st.rows(t, q); len(got) == 0 || !slices.Equal(got, before[i]) {
-			t.Errorf("%s\n got %v\nwant %v", q, got, before[i])
-		}
+	st, err := Open(t.Context(), path)
+	if err == nil {
+		_ = st.Close()
+		t.Fatal("opened a database of an older build")
 	}
-	for query, want := range map[string]string{
-		`SELECT learned_at, active_days, last_active_day FROM device`: "[<nil> 0 <nil>]",
-		`SELECT kind FROM incident`:                                   "[" + IncidentKindList + "]",
-	} {
-		if got := st.rows(t, query); !slices.Equal(got, []string{want}) {
-			t.Errorf("%s = %v, want %s", query, got, want)
-		}
-	}
-	st.exec(t, addDelivery, nil, DeliveryDigest, DeliveryPending)
-	st.exec(t, addKindIncident, BehaviourIndicator, IncidentKindBehaviour)
-	st.refused(t, sqlite3.CONSTRAINT_UNIQUE, addKindIncident, BehaviourIndicator, IncidentKindBehaviour)
-	// The rebuilt table's foreign keys still hold and still cascade.
-	st.refused(t, sqlite3.CONSTRAINT_FOREIGNKEY, addDelivery, 99, DeliveryIncident, DeliveryPending)
-	st.exec(t, `DELETE FROM incident WHERE id = 7`)
-	if got := st.rows(t, `SELECT id FROM delivery WHERE id IN (4, 9)`); !slices.Equal(got, []string{"[9]"}) {
-		t.Errorf("deliveries after deleting the incident = %v, want [9]", got)
-	}
-	st.exec(t, `DELETE FROM channel`)
-	if got := st.rows(t, `SELECT id FROM delivery`); len(got) != 0 {
-		t.Errorf("deliveries after deleting the channel = %v, want none", got)
-	}
-}
-
-// 0003 extends signal, device, incident and domain_age: what 0002 held stays as it was, and its signals count already.
-func TestModelMigration(t *testing.T) {
-	path := filepath.Join(t.TempDir(), FileName)
-	old := openAt(t, path, "0001_init.sql", "0002_behaviour.sql")
-	old.exec(t, `INSERT INTO device (id, mac, name, first_seen, last_seen, queries, blocked, learned_at, active_days,
-		last_active_day) VALUES (1, '02:00:00:00:00:01', 'tv', 1, 2, 3, 4, 5, 6, 20261201)`)
-	old.exec(t, `INSERT INTO incident (id, device_id, indicator, kind, class, state, count, first_seen, last_seen)
-		VALUES (7, 1, ?, ?, 'threat', 'open', 2, 10, 11)`, BehaviourIndicator, IncidentKindBehaviour)
-	old.exec(t, `INSERT INTO signal (id, device_id, kind, subject, detail, state, count, first_seen, last_seen,
-		digested_at, closed_at, incident_id) VALUES
-		(3, 1, 'beacon', 'a.example', '{"a":1}', 'open', 2, 20, 21, NULL, NULL, NULL),
-		(4, 1, 'nx_burst', '', '{}', 'escalated', 1, 30, 31, 32, 33, 7)`)
-	old.exec(t, `INSERT INTO domain_age (domain, registered_at, checked_at, error) VALUES ('a.example', NULL, 40, 'e')`)
-	queries := []string{
-		`SELECT id, mac, name, first_seen, last_seen, queries, blocked, learned_at, active_days, last_active_day
-			FROM device`,
-		`SELECT id, device_id, indicator, kind, class, state, count, first_seen, last_seen FROM incident`,
-		`SELECT id, device_id, kind, subject, detail, state, count, first_seen, last_seen, digested_at, closed_at,
-			incident_id FROM signal ORDER BY id`,
-		`SELECT domain, registered_at, checked_at, error FROM domain_age`,
-	}
-	var before [][]string
-	for _, q := range queries {
-		before = append(before, old.rows(t, q))
-	}
-	if err := old.DB.Close(); err != nil {
-		t.Fatal(err)
-	}
-
-	st := open(t, path)
-	for i, q := range queries {
-		if got := st.rows(t, q); len(got) == 0 || !slices.Equal(got, before[i]) {
-			t.Errorf("%s\n got %v\nwant %v", q, got, before[i])
-		}
-	}
-	for query, want := range map[string][]string{
-		`SELECT counted_at, damped, verdict, verdict_at FROM signal ORDER BY id`: {
-			"[20 0 <nil> <nil>]", "[30 0 <nil> <nil>]",
-		},
-		`SELECT kind = '', kind_at FROM device`: {"[1 <nil>]"},
-		`SELECT explanation FROM incident`:      {"[<nil>]"},
-		`SELECT failures FROM domain_age`:       {"[0]"},
-	} {
-		if got := st.rows(t, query); !slices.Equal(got, want) {
-			t.Errorf("%s = %v, want %v", query, got, want)
-		}
-	}
-	// A new signal waits for its verdict.
-	st.exec(t, addSignal, 1, SignalBeacon, "b.example", SignalOpen)
-	if got := st.rows(t, `SELECT counted_at FROM signal WHERE subject = 'b.example'`); !slices.Equal(got,
-		[]string{"[<nil>]"}) {
-		t.Errorf("counted_at of a new signal = %v, want NULL", got)
-	}
-}
-
-// 0004 rebuilds list and extends query: what 0003 held stays as it was, list ids above all, which the query log and
-// the incidents keep.
-func TestDNSMigration(t *testing.T) {
-	path := filepath.Join(t.TempDir(), FileName)
-	old := openAt(t, path, "0001_init.sql", "0002_behaviour.sql", "0003_model.sql")
-	old.exec(t, `INSERT INTO list (id, catalog_id, url, class, enabled, rules, updated_at, error, stale_notified) VALUES
-		(1, 'cat', 'https://lists.example/1', 'ads', 0, 0, NULL, '', 0),
-		(2, NULL, 'https://lists.example/2', 'threat', 1, 20, 21, 'e', 1),
-		(5, NULL, 'https://lists.example/5', 'ads', 1, 50, 51, '', 0)`)
-	old.exec(t, `INSERT INTO setting (key, value) VALUES ('last_list_id', '7')`)
-	old.exec(t, addDevice, 1)
-	old.exec(t, addQuery, 1, ResultAllowed)
-	old.exec(t, `INSERT INTO incident (id, device_id, indicator, list_id, class, state, count, first_seen, last_seen,
-		notified_at) VALUES (7, 1, 'bad.example', 2, 'threat', 'open', 2, 10, 11, 12)`)
-	queries := []string{
-		`SELECT id, device_id, indicator, list_id, class, state, count, first_seen, last_seen, notified_at, resolved_at
-			FROM incident`,
-		`SELECT id, catalog_id, url, class, enabled, rules, updated_at, error, stale_notified FROM list ORDER BY id`,
-		`SELECT * FROM setting`,
-		`SELECT id, ts, device_id, client_ip, name, qtype, result, cached, rcode, list_id, rule, answer_ip, duration_ms
-			FROM query`,
-	}
-	var before [][]string
-	for _, q := range queries {
-		before = append(before, old.rows(t, q))
-	}
-	if err := old.DB.Close(); err != nil {
-		t.Fatal(err)
-	}
-
-	st := open(t, path)
-	for i, q := range queries {
-		if got := st.rows(t, q); len(got) == 0 || !slices.Equal(got, before[i]) {
-			t.Errorf("%s\n got %v\nwant %v", q, got, before[i])
-		}
-	}
-	for query, want := range map[string][]string{
-		`SELECT name = '', content FROM list`: {"[1 <nil>]", "[1 <nil>]", "[1 <nil>]"},
-		`SELECT note = '' FROM query`:         {"[1]"},
-
-		`SELECT passed_at, notified_passed FROM incident`: {"[<nil> 0]"},
-	} {
-		if got := st.rows(t, query); !slices.Equal(got, want) {
-			t.Errorf("%s = %v, want %v", query, got, want)
-		}
-	}
-	st.exec(t, `UPDATE incident SET passed_at = 13, notified_passed = 1`)
-	st.refused(t, sqlite3.CONSTRAINT_CHECK, `UPDATE incident SET notified_passed = 2`)
-
-	const addList = `INSERT INTO list (url, content, class) VALUES (?, ?, ?)`
-	st.exec(t, addList, "https://lists.example/allow", nil, "allow")
-	for range 2 { // any number without a URL
-		st.exec(t, addList, nil, "a.example", ClassAds)
-	}
-	st.refused(t, sqlite3.CONSTRAINT_CHECK, addList, "https://lists.example/both", "a.example", ClassAds)
-	st.refused(t, sqlite3.CONSTRAINT_CHECK, addList, nil, nil, ClassAds)
-	st.refused(t, sqlite3.CONSTRAINT_UNIQUE, addList, "https://lists.example/2", nil, ClassAds)
-
-	const addRewrite = `INSERT INTO rewrite (domain, answer) VALUES (?, ?)`
-	st.exec(t, addRewrite, "nas.example", "192.0.2.1")
-	st.exec(t, addRewrite, "nas.example", "2001:db8::1")
-	st.refused(t, sqlite3.CONSTRAINT_UNIQUE, addRewrite, "nas.example", "192.0.2.1")
-}
-
-// 0007 rebuilds rule and extends device: every device is in the default policy, which uses the lists that were on, and
-// the own domains count for every policy.
-func TestPolicyMigration(t *testing.T) {
-	path := filepath.Join(t.TempDir(), FileName)
-	old := openAt(t, path, "0001_init.sql", "0002_behaviour.sql", "0003_model.sql", "0004_dns.sql", "0005_stats.sql",
-		"0006_addr_info.sql")
-	old.exec(t, `INSERT INTO list (id, url, class, enabled) VALUES
-		(1, 'https://lists.example/1', 'ads', 1), (2, 'https://lists.example/2', 'ads', 0),
-		(3, 'https://lists.example/3', 'allow', 1), (4, 'https://lists.example/4', 'allow', 0),
-		(5, 'https://lists.example/5', 'threat', 1), (6, 'https://lists.example/6', 'threat', 0)`)
-	old.exec(t, `INSERT INTO rule (domain, action) VALUES ('bad.example', 'block'), ('good.example', 'allow')`)
-	old.exec(t, addDevice, 1)
-	old.exec(t, addDevice, 2)
-	old.exec(t, `INSERT INTO device_addr (ip, device_id, last_seen) VALUES ('192.0.2.1', 1, 1)`)
-	queries := []string{
-		`SELECT id, url, class, enabled FROM list ORDER BY id`, `SELECT domain, action FROM rule ORDER BY domain`,
-		`SELECT id, first_seen, last_seen FROM device ORDER BY id`, `SELECT * FROM device_addr`,
-	}
-	var before [][]string
-	for _, q := range queries {
-		before = append(before, old.rows(t, q))
-	}
-	if err := old.DB.Close(); err != nil {
-		t.Fatal(err)
-	}
-
-	st := open(t, path)
-	for i, q := range queries {
-		if got := st.rows(t, q); len(got) == 0 || !slices.Equal(got, before[i]) {
-			t.Errorf("%s\n got %v\nwant %v", q, got, before[i])
-		}
-	}
-	for query, want := range map[string][]string{
-		`SELECT id, name, paused_until FROM policy`:                          {"[1 Default <nil>]"},
-		`SELECT policy_id, list_id FROM policy_list ORDER BY list_id`:        {"[1 1]", "[1 3]"},
-		`SELECT policy_id FROM rule`:                                         {"[<nil>]", "[<nil>]"},
-		`SELECT policy_id, coalesce(policy_id, 1) FROM device ORDER BY id`:   {"[<nil> 1]", "[<nil> 1]"},
-		`SELECT count(*) FROM device WHERE coalesce(policy_id, 1) = 1`:       {"[2]"},
-		`SELECT count(*) FROM rule WHERE policy_id IS NULL AND domain <> ''`: {"[2]"},
-	} {
-		if got := st.rows(t, query); !slices.Equal(got, want) {
-			t.Errorf("%s = %v, want %v", query, got, want)
-		}
-	}
-}
-
-// 0010 moves what a device is recognised by to device_mac: every device stays what it was, with the MAC it had.
-func TestMigrateDeviceIdentity(t *testing.T) {
-	path := filepath.Join(t.TempDir(), FileName)
-	old := openAt(t, path, "0001_init.sql", "0002_behaviour.sql", "0003_model.sql", "0004_dns.sql", "0005_stats.sql",
-		"0006_addr_info.sql", "0007_policy.sql", "0008_upstream.sql", "0009_device_name.sql")
-	old.exec(t, `INSERT INTO policy (id, name) VALUES (2, 'Kids')`)
-	old.exec(t, `INSERT INTO device (id, mac, name, name_owner, name_checked_at, policy_id, first_seen, last_seen) VALUES
-		(1, '02:00:00:00:00:01', 'tv', 0, 9, NULL, 1, 2), (2, NULL, 'Tablet', 1, NULL, 2, 3, 4),
-		(5, '02:00:00:00:00:05', 'Phone', 1, 9, 2, 5, 6)`)
-	old.exec(t, `INSERT INTO device_addr (ip, device_id, last_seen) VALUES ('192.0.2.1', 1, 1)`)
-	queries := []string{
-		`SELECT id, mac, name, name_owner, policy_id, first_seen, last_seen FROM device ORDER BY id`,
-		`SELECT * FROM device_addr`,
-	}
-	var before [][]string
-	for _, q := range queries {
-		before = append(before, old.rows(t, q))
-	}
-	if err := old.DB.Close(); err != nil {
-		t.Fatal(err)
-	}
-
-	st := open(t, path)
-	for i, q := range queries {
-		if got := st.rows(t, q); len(got) == 0 || !slices.Equal(got, before[i]) {
-			t.Errorf("%s\n got %v\nwant %v", q, got, before[i])
-		}
-	}
-	for query, want := range map[string][]string{
-		`SELECT mac, device_id, first_seen, last_seen, joined FROM device_mac ORDER BY mac`: {
-			"[02:00:00:00:00:01 1 1 2 seen]", "[02:00:00:00:00:05 5 5 6 seen]",
-		},
-		`SELECT count(*) FROM device_claim`: {"[0]"},
-		`SELECT name_checked_at, same_as, same_as_off FROM device`: {
-			"[<nil> <nil> 0]", "[<nil> <nil> 0]", "[<nil> <nil> 0]",
-		},
-	} {
-		if got := st.rows(t, query); !slices.Equal(got, want) {
-			t.Errorf("%s = %v, want %v", query, got, want)
-		}
-	}
-	// Both sources may tell the same name, each once.
-	const addClaim = `INSERT INTO device_claim (device_id, source, claim, seen_at) VALUES (1, ?, 'tv', 1)`
-	st.exec(t, addClaim, "ptr")
-	st.exec(t, addClaim, "announced")
-	st.refused(t, sqlite3.CONSTRAINT_PRIMARYKEY, addClaim, "ptr")
-	st.refused(t, sqlite3.CONSTRAINT_CHECK, addClaim, "other")
-}
-
-// 0011 rebuilds the query log: every row stays, and no id of a deleted one is given again, also when none is left.
-func TestSafeSearchMigration(t *testing.T) {
-	for _, tc := range []struct {
-		name   string
-		delete string
-		left   int
-	}{
-		{"highest ids deleted", `DELETE FROM query WHERE id > 5`, 3},
-		{"all deleted", `DELETE FROM query`, 0},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			path := filepath.Join(t.TempDir(), FileName)
-			old := openAt(t, path, "0001_init.sql", "0002_behaviour.sql", "0003_model.sql", "0004_dns.sql",
-				"0005_stats.sql", "0006_addr_info.sql", "0007_policy.sql", "0008_upstream.sql", "0009_device_name.sql",
-				"0010_device_identity.sql")
-			old.exec(t, `INSERT INTO policy (id, name) VALUES (2, 'Kids')`)
-			old.exec(t, addDevice, 1)
-			old.exec(t, `INSERT INTO query (id, ts, device_id, client_ip, name, qtype, result, cached, rcode, list_id, rule,
-				answer_ip, duration_ms, note) VALUES
-				(2, 10, 1, '192.0.2.1', 'a.example', 1, 'allowed', 1, 0, NULL, '', '198.51.100.1', 7, ''),
-				(3, 11, NULL, '192.0.2.2', 'b.example', 28, 'allowed', 0, 3, 4, 'example', '', 8, 'paused'),
-				(5, 12, 1, '192.0.2.1', 'c.example', 65, 'ad_blocked', 0, 0, 6, 'c.example', '', 9, 'rewritten'),
-				(8, 13, 1, '192.0.2.1', 'd.example', 1, 'allowed', 0, 0, NULL, '', '', 1, ''),
-				(9, 14, 1, '192.0.2.1', 'e.example', 1, 'allowed', 0, 0, NULL, '', '', 1, '')`)
-			old.exec(t, tc.delete)
-			const log = `SELECT id, ts, device_id, client_ip, name, qtype, result, cached, rcode, list_id, rule, answer_ip,
-				duration_ms, note FROM query ORDER BY id`
-			before := old.rows(t, log)
-			if len(before) != tc.left {
-				t.Fatalf("%d rows before, want %d", len(before), tc.left)
-			}
-			if err := old.DB.Close(); err != nil {
-				t.Fatal(err)
-			}
-
-			st := open(t, path)
-			if got := st.rows(t, log); !slices.Equal(got, before) {
-				t.Errorf("query\n got %v\nwant %v", got, before)
-			}
-			const addNote = `INSERT INTO query (ts, device_id, client_ip, name, qtype, result, cached, rcode, duration_ms, note)
-				VALUES (20, 1, '192.0.2.1', 'new.example', 1, 'allowed', 0, 0, 1, ?)`
-			st.exec(t, addNote, NoteSafeSearch)
-			st.refused(t, sqlite3.CONSTRAINT_CHECK, addNote, "other")
-			for query, want := range map[string][]string{
-				`SELECT id, note FROM query WHERE ts = 20`:                      {"[10 safesearch]"},
-				`SELECT name FROM sqlite_sequence WHERE name LIKE 'query%'`:     {"[query]"},
-				`SELECT id, name, safe_search, youtube FROM policy ORDER BY id`: {"[1 Default 0 ]", "[2 Kids 0 ]"},
-				`SELECT name FROM sqlite_schema WHERE type = 'index' AND tbl_name = 'query' ORDER BY name`: {
-					"[query_device_ts]", "[query_ts]",
-				},
-			} {
-				if got := st.rows(t, query); !slices.Equal(got, want) {
-					t.Errorf("%s = %v, want %v", query, got, want)
-				}
-			}
-
-			// The rebuilt log still lets go of a deleted device.
-			st.exec(t, `DELETE FROM device WHERE id = 1`)
-			if got := st.rows(t, `SELECT count(*) FROM query WHERE device_id IS NOT NULL`); !slices.Equal(got, []string{"[0]"}) {
-				t.Errorf("queries of the deleted device = %v, want [[0]]", got)
-			}
-
-			const (
-				setSafeSearch = `UPDATE policy SET safe_search = ? WHERE id = 2`
-				setYouTube    = `UPDATE policy SET youtube = ? WHERE id = 2`
-			)
-			for _, v := range []int{1, 0} {
-				st.exec(t, setSafeSearch, v)
-			}
-			st.refused(t, sqlite3.CONSTRAINT_CHECK, setSafeSearch, 2)
-			for _, v := range []string{"moderate", "strict", ""} {
-				st.exec(t, setYouTube, v)
-			}
-			st.refused(t, sqlite3.CONSTRAINT_CHECK, setYouTube, "other")
-		})
+	if !strings.Contains(err.Error(), "table device already exists") {
+		t.Errorf("err = %v, want the existing table named", err)
 	}
 }
 
@@ -626,8 +280,6 @@ func TestEnumerations(t *testing.T) {
 		{`INSERT INTO query_hour (hour, result, cached, count) VALUES (1, ?, 0, 1)`,
 			[]string{ResultAllowed, ResultAdBlocked, ResultThreatBlocked}},
 		{`INSERT INTO stat_hour (hour, kind, key, count) VALUES (1, ?, '', 1)`, StatKinds},
-		{`INSERT INTO query (ts, client_ip, name, qtype, result, cached, rcode, duration_ms, note)
-			VALUES (1, '192.0.2.1', 'a.example', 1, 'allowed', 0, 0, 1, ?)`, []string{"", NotePaused, NoteRewritten, NoteSafeSearch}},
 		{`INSERT INTO incident (device_id, indicator, kind, class, state, count, first_seen, last_seen)
 			VALUES (1, 'kind ' || ?1, ?1, 'threat', 'open', 1, 1, 1)`, []string{IncidentKindList, IncidentKindBehaviour}},
 		{`INSERT INTO signal (device_id, kind, state, first_seen, last_seen) VALUES (1, ?, 'open', 1, 1)`, signalKinds},
@@ -651,10 +303,6 @@ func TestEnumerations(t *testing.T) {
 		}
 		st.refused(t, sqlite3.CONSTRAINT_CHECK, tc.query, "unknown") // "other" is a device kind
 	}
-	for _, v := range []string{ResultAllowed, ResultAdBlocked, ResultThreatBlocked} {
-		st.exec(t, addQuery, 1, v)
-	}
-	st.refused(t, sqlite3.CONSTRAINT_CHECK, addQuery, 1, "other")
 	for _, v := range []string{ClassAds, ClassThreat} {
 		st.exec(t, addIncident, 1, v, v, IncidentOpen)
 		st.exec(t, addIncident, 1, v, v, IncidentResolved)

@@ -129,6 +129,8 @@ Go types:
 | `name_owner` | INTEGER | no | `0` |  |
 | `same_as` | INTEGER | yes |  |  |
 | `same_as_off` | INTEGER | no | `0` |  |
+| `threat_notified_at` | INTEGER | yes |  |  |
+| `threat_notified_passed` | INTEGER | no | `0` |  |
 
 Foreign keys:
 
@@ -144,6 +146,7 @@ Checks:
 - `CHECK (kind IN ('', 'phone', 'tablet', 'computer', 'tv', 'speaker', 'camera', 'console', 'printer', 'appliance', 'network', 'wearable', 'server', 'other'))`
 - `CHECK (name_owner IN (0, 1))`
 - `CHECK (same_as_off IN (0, 1))`
+- `CHECK (threat_notified_passed IN (0, 1))`
 
 ## device_addr
 
@@ -273,6 +276,7 @@ Go types:
 | `explanation` | TEXT | yes |  |  |
 | `passed_at` | INTEGER | yes |  |  |
 | `notified_passed` | INTEGER | no | `0` |  |
+| `held` | INTEGER | no | `0` |  |
 
 Foreign keys:
 
@@ -289,6 +293,7 @@ Checks:
 - `CHECK (state IN ('open', 'resolved'))`
 - `CHECK (kind IN ('list', 'behaviour'))`
 - `CHECK (notified_passed IN (0, 1))`
+- `CHECK (held IN (0, 1))`
 
 ## list
 
@@ -441,14 +446,13 @@ Foreign keys:
 
 Indexes:
 
-- `query_device_ts` (`device_id`, `ts`)
+- `query_blocked` (`result`, `id`) where `result <> 'allowed'`
+- `query_device` (`device_id`, `id`)
 - `query_ts` (`ts`)
 
 Checks:
 
-- `CHECK (result IN ('allowed', 'ad_blocked', 'threat_blocked'))`
 - `CHECK (cached IN (0, 1))`
-- `CHECK (note IN ('', 'paused', 'rewritten', 'safesearch'))`
 
 ## query_hour
 
@@ -724,6 +728,8 @@ erDiagram
         INTEGER name_owner
         INTEGER same_as FK
         INTEGER same_as_off
+        INTEGER threat_notified_at
+        INTEGER threat_notified_passed
     }
     device_addr {
         TEXT ip PK
@@ -773,6 +779,7 @@ erDiagram
         TEXT explanation
         INTEGER passed_at
         INTEGER notified_passed
+        INTEGER held
     }
     list {
         INTEGER id PK
