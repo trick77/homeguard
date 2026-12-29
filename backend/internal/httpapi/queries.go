@@ -4,9 +4,11 @@ import (
 	"database/sql"
 	"fmt"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/miekg/dns"
 
@@ -14,7 +16,10 @@ import (
 	"github.com/trick77/homeguard/internal/store"
 )
 
-const queriesPerPage = 100
+const (
+	queriesPerPage    = 100 // unless the request sets a limit
+	maxQueriesPerPage = 1000
+)
 
 type queriesBody struct {
 	Queries []queryBody `json:"queries"`
@@ -22,7 +27,12 @@ type queriesBody struct {
 }
 
 func (a api) queries(w http.ResponseWriter, r *http.Request) error {
-	where, args, err := queryFilter(r.URL.Query())
+	params := r.URL.Query()
+	where, args, err := queryFilter(params)
+	if err != nil {
+		return err
+	}
+	limit, err := queryLimit(params)
 	if err != nil {
 		return err
 	}
@@ -44,14 +54,14 @@ func (a api) queries(w http.ResponseWriter, r *http.Request) error {
 		q.TS, q.Qtype, q.Rcode, q.List = fromMillis(ts), qtypeName(qtype), rcodeName(rcode), names[list]
 		q.AnswerInfo, q.AnswerPublic = info.Info(), publicAnswer(q.AnswerIP)
 		return q, err
-	}, queriesStatement(where), append(args, queriesPerPage+1)...) // one more than a page tells whether it ends
+	}, queriesStatement(where), append(args, limit+1)...) // one more than a page tells whether it ends
 	if err != nil {
 		return fmt.Errorf("read queries: %w", err)
 	}
 	b := queriesBody{Queries: qs}
-	if len(qs) > queriesPerPage {
-		b.Queries = qs[:queriesPerPage]
-		next := strconv.FormatInt(b.Queries[queriesPerPage-1].ID, 10)
+	if len(qs) > limit {
+		b.Queries = qs[:limit]
+		next := strconv.FormatInt(b.Queries[limit-1].ID, 10)
 		b.Next = &next
 	}
 	return ok(w, b)
@@ -65,6 +75,19 @@ func queriesStatement(where string) string {
 			` + addrinfo.Columns + `
 		FROM query q LEFT JOIN device d ON d.id = q.device_id LEFT JOIN addr_info ai ON ai.addr = q.answer_ip` +
 		where + ` ORDER BY q.id DESC LIMIT ?`
+}
+
+// queryLimit is how many queries the request wants per page.
+func queryLimit(params url.Values) (int, error) {
+	s := params.Get("limit")
+	if s == "" {
+		return queriesPerPage, nil
+	}
+	n, err := strconv.Atoi(s)
+	if err != nil || n < 1 || n > maxQueriesPerPage {
+		return 0, badRequest(fmt.Sprintf("limit is a number from 1 to %d", maxQueriesPerPage))
+	}
+	return n, nil
 }
 
 // queryFilter turns the request's filters into a WHERE clause, "" for none, and its arguments.
@@ -86,6 +109,24 @@ func queryFilter(params url.Values) (where string, args []any, err error) {
 			return "", nil, badRequest(p.name + " is not a number")
 		}
 		add(p.cond, n)
+	}
+	for _, p := range []struct{ name, cond string }{{"since", "q.ts >= ?"}, {"until", "q.ts < ?"}} {
+		s := params.Get(p.name)
+		if s == "" {
+			continue
+		}
+		t, err := time.Parse(time.RFC3339, s)
+		if err != nil {
+			return "", nil, badRequest(p.name + " is not a time such as 2026-01-02T15:04:05Z")
+		}
+		add(p.cond, t.UnixMilli())
+	}
+	if s := params.Get("client"); s != "" {
+		addr, err := netip.ParseAddr(s)
+		if err != nil {
+			return "", nil, badRequest("client is not an IP address")
+		}
+		add("q.client_ip = ?", addr.Unmap().WithZone("").String()) // as the DNS server hands it to the log
 	}
 	switch s := params.Get("result"); s {
 	case "":
