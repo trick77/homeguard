@@ -123,9 +123,18 @@ func TestLogs_invalid(t *testing.T) {
 	f := signedIn(t)
 	for _, q := range []string{
 		"level=loud", "level=INFO%2B1", "since=yesterday", "until=2026-03-01", "before=x", "before=0", "before=-1",
-		"limit=0", "limit=1001", "limit=x",
+		"limit=0", "limit=1001", "limit=x", "q=100%",
 	} {
 		f.call("GET", "logs?"+q, "", http.StatusBadRequest)
+	}
+}
+
+func TestLogs_encodedPercent(t *testing.T) {
+	f := signedIn(t)
+	f.line(0, slog.LevelInfo, "disk 100% full")
+	f.line(0, slog.LevelInfo, "disk 100 full")
+	if got := messages(get[logsBody](f, "logs?q=100%25")); !slices.Equal(got, []string{"disk 100% full"}) {
+		t.Errorf("lines = %q", got)
 	}
 }
 

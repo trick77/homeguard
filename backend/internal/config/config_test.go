@@ -45,6 +45,8 @@ func TestLoad_apiToken(t *testing.T) {
 		{"32 characters", token, true},
 		{"31 characters", token[1:], false},
 		{"the secret key", secret, false},
+		{"a space inside", token + " " + token, false},
+		{"a tab inside", token + "\t" + token, false},
 	} {
 		c, err := load(map[string]string{"BACKEND_UPSTREAMS": "192.0.2.1", "BACKEND_API_TOKEN": tt.token})
 		if tt.ok {

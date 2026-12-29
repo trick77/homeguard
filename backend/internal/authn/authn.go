@@ -54,6 +54,9 @@ const (
 	allMaxWait = 15 * time.Second
 )
 
+// refusedGap is the least time between two warnings about a refused API token.
+const refusedGap = time.Minute
+
 // Options configures New.
 type Options struct {
 	Store  *store.Store
@@ -77,6 +80,9 @@ type Auth struct {
 	// change serialises setup and password change, from the check to the swap of cred.
 	change sync.Mutex
 	turns  []turn
+	// refusedAt is when a refused API token was last logged, in Unix nanoseconds, 0 for never.
+	refusedAt atomic.Int64
+	now       func() time.Time
 }
 
 type credential struct {
@@ -112,11 +118,12 @@ func New(ctx context.Context, o Options) (*Auth, error) {
 	if err != nil {
 		return nil, err
 	}
-	a := &Auth{st: o.Store, log: o.Log, sessions: sessions, apiToken: o.APIToken, decoy: decoy, turns: []turn{
+	a := &Auth{st: o.Store, log: o.Log, sessions: sessions, apiToken: o.APIToken, decoy: decoy, now: time.Now}
+	a.turns = []turn{
 		{ratelimit.NewThrottle(clientGap, maxWait), ratelimit.Key},
 		{ratelimit.NewThrottle(networkGap, maxWait), ratelimit.PrefixKey(24, 48)},
 		{ratelimit.NewThrottle(allGap, allMaxWait), func(string) string { return "" }},
-	}}
+	}
 	if err := a.load(ctx); err != nil {
 		return nil, err
 	}
@@ -165,6 +172,9 @@ func (a *Auth) Guard(next http.Handler) http.Handler {
 			return
 		}
 		if token, ok := httpx.Bearer(r); !ok || !kitsecret.Match(token, a.apiToken) {
+			if ok {
+				a.warnRefused(r)
+			}
 			httpx.WriteError(w, http.StatusUnauthorized, "not signed in")
 			return
 		}
@@ -174,6 +184,19 @@ func (a *Auth) Guard(next http.Handler) http.Handler {
 		}
 		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), readOnlyKey{}, true)))
 	})
+}
+
+// warnRefused logs a refused API token, at most once per refusedGap across all callers: tokens have no throttle, a
+// caller in a loop would flood the log.
+func (a *Auth) warnRefused(r *http.Request) {
+	now, last := a.now().UnixNano(), a.refusedAt.Load()
+	// A last one in the future means the clock was set back; waiting for it could silence the warning for long.
+	if last != 0 && now >= last && now-last < int64(refusedGap) {
+		return
+	}
+	if a.refusedAt.CompareAndSwap(last, now) { // else another request just logged
+		a.log.WarnContext(r.Context(), "API token refused", "ip", clientIP(r))
+	}
 }
 
 type readOnlyKey struct{}

@@ -27,7 +27,10 @@ type queriesBody struct {
 }
 
 func (a api) queries(w http.ResponseWriter, r *http.Request) error {
-	params := r.URL.Query()
+	params, err := queryParams(r)
+	if err != nil {
+		return err
+	}
 	where, args, err := queryFilter(params)
 	if err != nil {
 		return err
@@ -75,6 +78,16 @@ func queriesStatement(where string) string {
 			` + addrinfo.Columns + `
 		FROM query q LEFT JOIN device d ON d.id = q.device_id LEFT JOIN addr_info ai ON ai.addr = q.answer_ip` +
 		where + ` ORDER BY q.id DESC LIMIT ?`
+}
+
+// queryParams refuses a malformed query string. URL.Query drops the broken pair, and its filter would count as not set:
+// the answer would hold more than was asked for.
+func queryParams(r *http.Request) (url.Values, error) {
+	params, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil {
+		return nil, badRequest("the query string is not valid, encode % as %25 and ; as %3B")
+	}
+	return params, nil
 }
 
 // queryLimit is how many queries the request wants per page.

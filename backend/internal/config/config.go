@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/trick77/ship/kit/env"
@@ -76,6 +77,10 @@ func Load(lookup func(string) string) (Config, error) {
 	if c.APIToken != "" {
 		if utf8.RuneCountInString(c.APIToken) < minSecretChars {
 			r.Fail("BACKEND_API_TOKEN needs at least %d characters", minSecretChars)
+		}
+		// No Authorization header can carry such a token: it would be refused on every request.
+		if strings.ContainsFunc(c.APIToken, unicode.IsSpace) {
+			r.Fail("BACKEND_API_TOKEN must not contain whitespace")
 		}
 		// The token travels in the clear, the key encrypts the channels.
 		if c.APIToken == c.Secret {

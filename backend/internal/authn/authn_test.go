@@ -264,6 +264,54 @@ func TestGuard_apiToken(t *testing.T) {
 	}
 }
 
+func TestGuard_logsRefusedToken(t *testing.T) {
+	t.Parallel()
+	const token = "fedcba9876543210fedcba9876543210"
+	const wrong = "00000000000000000000000000000000"
+	for _, configured := range []string{token, ""} {
+		a := newApp(t, openStore(t), false)
+		var out strings.Builder
+		now := time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)
+		a.apiToken, a.log, a.now = configured, slog.New(slog.NewTextHandler(&out, nil)), func() time.Time { return now }
+		// logged is what one request leaves in the log.
+		logged := func(ip, header string) string {
+			t.Helper()
+			out.Reset()
+			r := httptest.NewRequest("GET", "/guarded", nil)
+			r.RemoteAddr = ip + ":1000"
+			if header != "" {
+				r.Header.Set("Authorization", header)
+			}
+			w := httptest.NewRecorder()
+			a.h.ServeHTTP(w, r)
+			if w.Code != http.StatusUnauthorized {
+				t.Errorf("configured %q, header %q: status %d, want 401", configured, header, w.Code)
+			}
+			return out.String()
+		}
+		wantLine := func(when, got, ip string) {
+			t.Helper()
+			if strings.Count(got, "\n") != 1 || !strings.Contains(got, "level=WARN") ||
+				!strings.Contains(got, `msg="API token refused" ip=`+ip+"\n") || strings.Contains(got, wrong) {
+				t.Errorf("configured %q, %s: log %q", configured, when, got)
+			}
+		}
+
+		if got := logged("192.0.2.1", ""); got != "" {
+			t.Errorf("configured %q, no header: log %q", configured, got)
+		}
+		wantLine("first", logged("192.0.2.1", "Bearer "+wrong), "192.0.2.1")
+		now = now.Add(refusedGap - 1)
+		if got := logged("192.0.2.2", "Bearer "+wrong); got != "" { // another caller shares the minute
+			t.Errorf("configured %q, within the minute: log %q", configured, got)
+		}
+		now = now.Add(1)
+		wantLine("after the minute", logged("192.0.2.2", "Bearer "+wrong), "192.0.2.2")
+		now = now.Add(-time.Hour)
+		wantLine("clock set back", logged("192.0.2.1", "Bearer "+wrong), "192.0.2.1")
+	}
+}
+
 // A cookie outlives the database it was issued for; the same secret must not make it valid on the next one.
 func TestGuard_sessionOfAnotherDatabase(t *testing.T) {
 	t.Parallel()
