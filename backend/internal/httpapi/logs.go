@@ -31,7 +31,11 @@ type logBody struct {
 }
 
 func (a api) logs(w http.ResponseWriter, r *http.Request) error {
-	f, err := logFilter(r.URL.Query())
+	params, err := queryParams(r)
+	if err != nil {
+		return err
+	}
+	f, err := logFilter(params)
 	if err != nil {
 		return err
 	}

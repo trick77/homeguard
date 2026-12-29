@@ -216,7 +216,22 @@ func TestQueries_limit(t *testing.T) {
 
 func TestQueries_badParams(t *testing.T) {
 	f := signedIn(t)
-	for _, p := range []string{"limit=0", "limit=-1", "limit=1001", "limit=x", "since=x", "until=x", "client=x"} {
+	for _, p := range []string{
+		"limit=0", "limit=-1", "limit=1001", "limit=x", "since=x", "until=x", "client=x",
+		"client=fe80::1%eth0&limit=5", "client=192.168.1.5;limit=5",
+	} {
 		f.call("GET", "queries?"+p, "", http.StatusBadRequest)
+	}
+}
+
+func TestQueries_encodedZone(t *testing.T) {
+	f := signedIn(t)
+	f.household()
+	for range 2 {
+		f.query(time.Minute, 1, "x.example", "allowed", "", nil)
+	}
+	f.exec(`UPDATE query SET client_ip = 'fe80::1' WHERE id = 2`)
+	if got := queryIDs(get[queriesBody](f, "queries?client=fe80::1%25eth0&limit=5")); !slices.Equal(got, []int64{2}) {
+		t.Errorf("queries = %v, want 2 alone", got)
 	}
 }
