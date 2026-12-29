@@ -20,7 +20,7 @@ type Counters struct {
 	Limited   map[netip.Addr]uint64 // queries the rate limit dropped, by client; the zero Addr has those beyond the bound
 }
 
-// UpstreamCounters is what one upstream was asked. An attempt cut off by the shutdown or the query's own timeout is not
+// UpstreamCounters is what one upstream was asked. An attempt cut off by the shutdown or the request's own timeout is not
 // in it.
 type UpstreamCounters struct {
 	Upstream string         // Upstream.String(): no path, so no key

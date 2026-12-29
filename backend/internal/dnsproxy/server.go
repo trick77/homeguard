@@ -20,7 +20,8 @@ import (
 )
 
 const (
-	// queryTimeout covers every attempt of one query, counted from its arrival.
+	// queryTimeout is how long a query waits, counted from its arrival, and how long all attempts of one upstream request
+	// may take, counted from its start.
 	queryTimeout = 5 * time.Second
 	// blockedTTL is short: an allowed domain works again at once, not after the clients' caches expire.
 	blockedTTL = 10
@@ -54,8 +55,9 @@ type Options struct {
 // failedWindow is what Stats.FailedLately covers: long enough to be seen, and a single failure is over soon.
 const failedWindow = 10 * time.Minute
 
-// Stats counts queries since the start. Failed ones are those no upstream answered; the home network's own resolver
-// does not count, detection works without it.
+// Stats counts queries since the start. Failed ones are those that got no upstream's answer within their time, even if
+// the request they shared with others brought one afterwards; the home network's own resolver does not count, detection
+// works without it.
 type Stats struct {
 	Queries, Blocked, Cached, Failed uint64
 	FailedLately                     uint64    // the part of Failed within the last 10 minutes
@@ -72,11 +74,12 @@ type Stats struct {
 
 // Server answers DNS queries.
 type Server struct {
-	opt   Options
-	up    atomic.Pointer[pool]
-	asked *attempts // of every pool that was up
-	local *pool
-	cache *cache
+	opt     Options
+	up      atomic.Pointer[pool]
+	asked   *attempts // of every pool that was up
+	local   *pool
+	cache   *cache
+	flights flights
 
 	limit       *limiter
 	background  *background
@@ -104,7 +107,7 @@ func New(o Options) *Server {
 		o.Policy = func(netip.Addr) int64 { return filter.DefaultPolicy }
 	}
 	s := &Server{
-		opt: o, asked: &attempts{}, cache: newCache(o.CacheSize, o.Now),
+		opt: o, asked: &attempts{}, cache: newCache(o.CacheSize, o.Now), flights: flights{byKey: map[flightKey]*flight{}},
 		limit: newLimiter(o.Now, o.Log), background: newBackground(),
 		failedLately: newRecent(failedWindow, time.Now()),
 		policyPauses: map[int64]time.Time{},
@@ -201,13 +204,20 @@ func (s *Server) Stats() Stats {
 
 // noteFailure notes that none of to answered.
 func (s *Server) noteFailure(to *pool, err error) {
-	if to != s.local { // not == s.up: that may have been replaced meanwhile
-		s.countFailure()
-	}
-	s.opt.Log.Warn("no upstream answered", logging.Err(err))
+	s.countFailure(to)
+	s.logFailure(err)
 }
 
-func (s *Server) countFailure() {
+func (s *Server) logFailure(err error) { s.opt.Log.Warn("no upstream answered", logging.Err(err)) }
+
+// countFailure counts one query, or one refresh, without an answer from to.
+func (s *Server) countFailure(to *pool) {
+	if to == s.local { // not != s.up: that may have been replaced meanwhile
+		return
+	}
+	if s.background.ctx.Err() != nil { // cut off by the shutdown says nothing about the upstream
+		return
+	}
 	s.failMu.Lock()
 	defer s.failMu.Unlock()
 	now := time.Now()
@@ -571,7 +581,7 @@ func blockedAlias(m *dns.Msg, by Matcher, policy int64) filter.Verdict {
 }
 
 // forward returns the answer of to, whether it came from the cache, and whether to was asked for it. A refresh in the
-// background does not count: the client's answer did not wait for it. to has until deadline.
+// background does not count: the client's answer did not wait for it. The query waits until deadline.
 func (s *Server) forward(
 	ctx context.Context, deadline time.Time, to *pool, req *dns.Msg, name string,
 ) (m *dns.Msg, cached, asked bool) {
@@ -587,15 +597,11 @@ func (s *Server) forward(
 		s.cached.Add(1)
 		return f.msg, true, false
 	}
-	ctx, cancel := context.WithDeadline(ctx, deadline)
-	defer cancel()
-	m, err := to.Exchange(ctx, k.question())
-	if err != nil {
-		s.noteFailure(to, err)
-		return status(req, dns.RcodeServerFailure), false, true
+	m, cached, asked = s.share(ctx, deadline, flightKey{to, k, f.generation})
+	if m == nil {
+		m = status(req, dns.RcodeServerFailure)
 	}
-	s.cache.put(k, m, f.generation)
-	return m, false, true
+	return m, cached, asked
 }
 
 // question is a message of our own: a client's EDNS options (its subnet, its cookie) stay in the house.
