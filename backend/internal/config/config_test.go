@@ -35,6 +35,32 @@ func TestLoad_secret(t *testing.T) {
 	}
 }
 
+func TestLoad_apiToken(t *testing.T) {
+	const token = "fedcba9876543210fedcba9876543210"
+	for _, tt := range []struct {
+		name, token string
+		ok          bool
+	}{
+		{"none", "", true},
+		{"32 characters", token, true},
+		{"31 characters", token[1:], false},
+		{"the secret key", secret, false},
+	} {
+		c, err := load(map[string]string{"BACKEND_UPSTREAMS": "192.0.2.1", "BACKEND_API_TOKEN": tt.token})
+		if tt.ok {
+			if err != nil || c.APIToken != tt.token {
+				t.Errorf("%s: token = %q, %v", tt.name, c.APIToken, err)
+			}
+			continue
+		}
+		if err == nil || !strings.Contains(err.Error(), "BACKEND_API_TOKEN") {
+			t.Errorf("%s: %v, want an error naming BACKEND_API_TOKEN", tt.name, err)
+		} else if strings.Contains(err.Error(), tt.token) {
+			t.Errorf("%s: the error quotes the token: %v", tt.name, err)
+		}
+	}
+}
+
 func TestLoad_defaults(t *testing.T) {
 	c, err := load(map[string]string{"BACKEND_UPSTREAMS": "192.0.2.1, https://192.0.2.2/dns-query"})
 	if err != nil {

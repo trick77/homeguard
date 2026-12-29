@@ -20,6 +20,7 @@ import (
 	"github.com/trick77/ship/kit/auth"
 	"github.com/trick77/ship/kit/httpx"
 	"github.com/trick77/ship/kit/ratelimit"
+	kitsecret "github.com/trick77/ship/kit/secret"
 
 	"github.com/trick77/homeguard/internal/store"
 )
@@ -57,7 +58,9 @@ const (
 type Options struct {
 	Store  *store.Store
 	Secret string // BACKEND_SECRET_KEY, at least 32 bytes; the session key is derived from it
-	Log    *slog.Logger
+	// APIToken is BACKEND_API_TOKEN: a request carrying it reads without a session. "" lets none in.
+	APIToken string
+	Log      *slog.Logger
 }
 
 // Auth is the sign-in.
@@ -65,6 +68,7 @@ type Auth struct {
 	st       *store.Store
 	log      *slog.Logger
 	sessions *auth.Sessions
+	apiToken string
 	// decoy costs a login the usual bcrypt run while there is no password.
 	decoy auth.Verifier
 	// cred is the current password, nil before the setup. Verifier and generation swap as one: a login checked
@@ -108,7 +112,7 @@ func New(ctx context.Context, o Options) (*Auth, error) {
 	if err != nil {
 		return nil, err
 	}
-	a := &Auth{st: o.Store, log: o.Log, sessions: sessions, decoy: decoy, turns: []turn{
+	a := &Auth{st: o.Store, log: o.Log, sessions: sessions, apiToken: o.APIToken, decoy: decoy, turns: []turn{
 		{ratelimit.NewThrottle(clientGap, maxWait), ratelimit.Key},
 		{ratelimit.NewThrottle(networkGap, maxWait), ratelimit.PrefixKey(24, 48)},
 		{ratelimit.NewThrottle(allGap, allMaxWait), func(string) string { return "" }},
@@ -151,17 +155,33 @@ func (a *Auth) Routes(mux *http.ServeMux) {
 	mux.Handle("POST /api/v1/auth/password", a.Guard(http.HandlerFunc(a.password)))
 }
 
-// Guard lets a request with a valid session through and answers 401 (JSON error body) otherwise. kit's own Guard
-// takes a fixed group; the generation changes with the password.
+// Guard lets a request with a valid session through, one with the API token only to read (403 otherwise), and answers
+// 401 to the rest, all with a JSON error body. kit's own Guard takes a fixed group; the generation changes with the
+// password. The token has no throttle: 32 random characters are not guessed.
 func (a *Auth) Guard(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		c, ok := a.session(r)
-		if !ok {
+		if c, ok := a.session(r); ok {
+			next.ServeHTTP(w, r.WithContext(auth.NewContext(r.Context(), c)))
+			return
+		}
+		if token, ok := httpx.Bearer(r); !ok || !kitsecret.Match(token, a.apiToken) {
 			httpx.WriteError(w, http.StatusUnauthorized, "not signed in")
 			return
 		}
-		next.ServeHTTP(w, r.WithContext(auth.NewContext(r.Context(), c)))
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			httpx.WriteError(w, http.StatusForbidden, "the API token only reads")
+			return
+		}
+		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), readOnlyKey{}, true)))
 	})
+}
+
+type readOnlyKey struct{}
+
+// ReadOnly reports whether Guard let the request in by the API token, not by a session.
+func ReadOnly(ctx context.Context) bool {
+	ro, _ := ctx.Value(readOnlyKey{}).(bool)
+	return ro
 }
 
 // session is the request's identity: a valid cookie issued under the current password.

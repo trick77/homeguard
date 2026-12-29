@@ -98,9 +98,25 @@ func New(o Options) http.Handler {
 func (a api) routes() http.Handler {
 	mux := http.NewServeMux()
 	for pattern, h := range a.patterns() {
+		if sessionOnly[pattern] {
+			h = needSession(h)
+		}
 		mux.Handle(pattern, h)
 	}
 	return mux
+}
+
+// sessionOnly are the reads the API token does not get. The backup carries the encrypted channel URLs.
+var sessionOnly = map[string]bool{"GET /api/v1/backup": true}
+
+func needSession(h handler) handler {
+	return func(w http.ResponseWriter, r *http.Request) error {
+		if authn.ReadOnly(r.Context()) {
+			httpx.WriteError(w, http.StatusForbidden, "this needs a session, the API token is not enough")
+			return errAnswered
+		}
+		return h(w, r)
+	}
 }
 
 func (a api) patterns() map[string]handler {

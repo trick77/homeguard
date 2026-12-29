@@ -220,7 +220,7 @@ func wire(
 	if err := conf.Start(ctx); err != nil {
 		return nil, err
 	}
-	signIn, err := authn.New(ctx, authn.Options{Store: st, Secret: cfg.Secret, Log: log})
+	signIn, err := authn.New(ctx, authn.Options{Store: st, Secret: cfg.Secret, APIToken: cfg.APIToken, Log: log})
 	if err != nil {
 		return nil, err
 	}
