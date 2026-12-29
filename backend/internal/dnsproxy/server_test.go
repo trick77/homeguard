@@ -627,7 +627,6 @@ func TestNoUpstream(t *testing.T) {
 // silent never answers: a call lasts until its context ends.
 type silent struct {
 	asked chan silentCall // gets every call when it begins
-	ended chan error      // and why its context ended
 }
 
 type silentCall struct {
@@ -636,7 +635,7 @@ type silentCall struct {
 }
 
 func newSilent() *silent {
-	return &silent{asked: make(chan silentCall, 100), ended: make(chan error, 100)} // more than any test asks
+	return &silent{asked: make(chan silentCall, 100)} // more than any test asks
 }
 
 func (*silent) String() string  { return "silent" }
@@ -647,13 +646,13 @@ func (u *silent) Exchange(ctx context.Context, q *dns.Msg) (*dns.Msg, error) {
 	until, _ := ctx.Deadline()
 	u.asked <- silentCall{q.Question[0].Name, until}
 	<-ctx.Done()
-	u.ended <- ctx.Err()
 	return nil, ctx.Err()
 }
 
-// The time before an upstream is asked counts too, and a rewrite or a redirect gets no budget of its own.
+// The time before an upstream is asked counts too, and a rewrite or a redirect gets no budget of its own. The upstreams
+// have theirs from the moment the first one is asked: others may wait for the answer, and the cache wants it.
 func TestQueryTimeout_countsFromTheArrival(t *testing.T) {
-	const before = 1500 * time.Millisecond // leaves the second attempt less than attemptTimeout
+	const before = 1500 * time.Millisecond
 	for name, asked := range map[string]string{
 		"a.example.":          "a.example.",
 		"mine.example.":       "target.example.",
@@ -677,13 +676,21 @@ func TestQueryTimeout_countsFromTheArrival(t *testing.T) {
 				if took := time.Since(arrived); took != queryTimeout {
 					t.Errorf("answered after %v, want %v", took, queryTimeout)
 				}
+				s.background.wg.Wait()
+				if took := time.Since(arrived); took != before+queryTimeout {
+					t.Errorf("the upstreams had until %v, want %v", took, before+queryTimeout)
+				}
+				if st := s.Stats(); st.Failed != 1 {
+					t.Errorf("stats = %+v, want one failed query", st)
+				}
 				close(up.asked)
 				var got []silentCall
 				for c := range up.asked {
 					got = append(got, c)
 				}
 				want := []silentCall{
-					{asked, arrived.Add(before + attemptTimeout)}, {asked, arrived.Add(queryTimeout)},
+					{asked, arrived.Add(before + attemptTimeout)}, {asked, arrived.Add(before + 2*attemptTimeout)},
+					{asked, arrived.Add(before + queryTimeout)}, // what is left, less than attemptTimeout
 				}
 				if !slices.EqualFunc(got, want, func(a, b silentCall) bool {
 					return a.name == b.name && a.until.Equal(b.until)
@@ -695,12 +702,15 @@ func TestQueryTimeout_countsFromTheArrival(t *testing.T) {
 	}
 }
 
+// It is the query that ends: the upstream's answer still fills the cache.
 func TestResolver_endsWithItsDialContext(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		up := newSilent()
+		up := &numbered{}
+		up.hold()
+		s := newTestServer(up, nil)
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
-		conn, err := newTestServer(up, nil).Resolver().Dial(ctx, "udp", "")
+		conn, err := s.Resolver().Dial(ctx, "udp", "")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -712,15 +722,22 @@ func TestResolver_endsWithItsDialContext(t *testing.T) {
 			t.Fatal(err)
 		}
 		waittest.Recv(t, "the upstream to be asked", up.asked)
-		cancel()
-		if err := waittest.Recv(t, "the upstream call to end", up.ended); !errors.Is(err, context.Canceled) {
-			t.Errorf("the call ended with %v, want it cancelled", err)
+		synctest.Wait()
+		if st := s.Stats(); st.Failed != 0 {
+			t.Fatalf("stats = %+v, the query is over before its context", st)
 		}
+		cancel()
 		if m, err := c.ReadMsg(); err != nil || m.Rcode != dns.RcodeServerFailure {
 			t.Errorf("answer = %v, %v", m, err)
 		}
 		if took := time.Since(sent); took != 0 {
 			t.Errorf("answered %v after the query, want it at once", took)
+		}
+		close(up.gate)
+		synctest.Wait()
+		wantAnswer(t, "the next one", ask(s, query("a.example.")), "192.0.2.1 60")
+		if n := up.calls.Load(); n != 1 {
+			t.Errorf("%d upstream calls, want the one that went on", n)
 		}
 	})
 }

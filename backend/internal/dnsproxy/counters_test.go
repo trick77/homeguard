@@ -3,6 +3,7 @@ package dnsproxy
 import (
 	"context"
 	"errors"
+	"fmt"
 	"maps"
 	"net/netip"
 	"reflect"
@@ -187,8 +188,12 @@ func TestTakeCounters_losesNothing(t *testing.T) {
 	s.SetRateLimit(10, nil)
 	const askers, each = 4, 200
 	var asking, taking sync.WaitGroup
-	for range askers {
-		asking.Go(func() { answered(s, udp("192.168.1.20"), each) })
+	for a := range askers {
+		asking.Go(func() {
+			for range each {
+				ask(s, query(fmt.Sprintf("n%d.example.", a))) // each its own name: the same one would share requests
+			}
+		})
 	}
 	var queries, limited uint64
 	take := func() {
