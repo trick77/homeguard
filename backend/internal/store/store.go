@@ -65,10 +65,10 @@ func Open(ctx context.Context, path string) (*Store, error) {
 }
 
 // errOld says what to do: there is no way from the migrations of then to the one of today.
-var errOld = errors.New("this database was written by version 0.8.0 or older and cannot be upgraded: " +
+var errOld = errors.New("this database was written by version 0.8.1 or older and cannot be upgraded: " +
 	"export a backup with that version, start with an empty data directory and restore it")
 
-// refuseOld returns errOld for a database with the history that ended with 0.8.0. The migration would fail on it too,
+// refuseOld returns errOld for a database with the history that ended with 0.8.1. The migration would fail on it too,
 // but only with the name of a table that exists.
 func refuseOld(ctx context.Context, db *sql.DB) error {
 	var found bool
