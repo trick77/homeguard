@@ -51,8 +51,9 @@ type Options struct {
 	Log *slog.Logger
 	// Device returns the device of an address.
 	Device func(ctx context.Context, ip netip.Addr, at time.Time) (int64, error)
-	// OpenIncident opens or counts up the device's behaviour incident and notifies by the incident rules; queued says
-	// whether they let the message out. It works in the engine's transaction only, and must not call back.
+	// OpenIncident opens or counts up the device's behaviour incident and notifies by the incident rules, only
+	// that a behaviour incident is never held for the device's window; queued says whether they let the message out. It
+	// works in the engine's transaction only, and must not call back.
 	OpenIncident func(ctx context.Context, tx *sql.Tx, deviceID int64, title, body string, at time.Time) (id int64, queued bool, err error)
 	// Digest queues one message, in the engine's transaction as well; queued 0: no channel is switched on.
 	Digest func(ctx context.Context, tx *sql.Tx, title, body string) (queued int, err error)

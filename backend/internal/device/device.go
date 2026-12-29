@@ -405,6 +405,7 @@ func merge(ctx context.Context, tx *sql.Tx, from, to int64, joined string) error
 			notified_at = nullif(max(coalesce(incident.notified_at, 0), coalesce(f.notified_at, 0)), 0),
 			notified_passed = iif(coalesce(f.notified_at, 0) > coalesce(incident.notified_at, 0),
 				f.notified_passed, incident.notified_passed),
+			held = max(incident.held, f.held), -- or its notification would never go out
 			explanation = coalesce(incident.explanation, f.explanation)
 			FROM incident f WHERE incident.device_id = ?2 AND incident.state = 'open'
 			AND f.device_id = ?1 AND f.state = 'open' AND f.indicator = incident.indicator`,
@@ -460,7 +461,10 @@ func merge(ctx context.Context, tx *sql.Tx, from, to int64, joined string) error
 			kind_at = iif(device.kind = '', f.kind_at, device.kind_at),
 			name = iif(device.name_owner = 0 AND f.name_owner = 1, f.name, device.name),
 			name_owner = max(device.name_owner, f.name_owner),
-			same_as_off = max(device.same_as_off, f.same_as_off)
+			same_as_off = max(device.same_as_off, f.same_as_off),
+			threat_notified_at = nullif(max(coalesce(device.threat_notified_at, 0), coalesce(f.threat_notified_at, 0)), 0),
+			threat_notified_passed = iif(coalesce(f.threat_notified_at, 0) > coalesce(device.threat_notified_at, 0),
+				f.threat_notified_passed, device.threat_notified_passed)
 			FROM device f WHERE device.id = ?2 AND f.id = ?1`,
 	} {
 		if _, err := tx.ExecContext(ctx, q, from, to); err != nil {

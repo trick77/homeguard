@@ -1,8 +1,10 @@
 // Package incident turns queries for threats into incidents, one per device and name, and a device's suspicious
-// behaviour into one per device, and notifies the configured channels about them. Ads never raise one.
+// behaviour into one per device, and notifies the configured channels about them. A device's first threat is told at
+// once, further names shortly after it in one message together. Ads never raise one.
 package incident
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"errors"
@@ -10,6 +12,8 @@ import (
 	"log/slog"
 	"net/netip"
 	"net/url"
+	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -26,6 +30,11 @@ const (
 	queueSize = 1024
 	// renotifyAfter keeps a device that asks every minute from sending a message every minute.
 	renotifyAfter = 6 * time.Hour
+	// bundleWindow is how long further threats of a device are held after a message about it, to go out as one. A page
+	// with dozens of listed hosts, or malware walking a name list, must not send dozens of pushes: that trains the owner
+	// to ignore them.
+	bundleWindow  = 10 * time.Minute
+	flushInterval = 30 * time.Second // between two looks for held threats that are due
 	// staleAfter is the least age of a stale list, see Tracker.staleAge.
 	staleAfter    = 3 * 24 * time.Hour
 	staleInterval = time.Hour
@@ -39,6 +48,8 @@ const (
 	maxDeviceText = 64
 	maxNameText   = 253 // a whole domain name
 	timeFormat    = "2006-01-02 15:04 MST"
+
+	maxBundleNames = 5 // spelled out in a message about several
 )
 
 // retryPauses are the waits before a threat that could not be recorded is tried again. Short: the next ones queue.
@@ -76,6 +87,7 @@ type Tracker struct {
 	queue   chan event.Event
 	pauses  []time.Duration
 	grace   time.Duration // of the drain
+	flush   time.Duration // between two calls of flushHeld
 	wake    chan struct{} // tells the delivery loop that there is something new
 	unsaved *outcome      // belongs to deliverNext
 
@@ -100,7 +112,7 @@ func New(o Options) (*Tracker, error) {
 	}
 	return &Tracker{
 		opt: o, box: b, queue: make(chan event.Event, queueSize), pauses: retryPauses, grace: drainTimeout,
-		wake: make(chan struct{}, 1),
+		flush: flushInterval, wake: make(chan struct{}, 1),
 	}, nil
 }
 
@@ -133,8 +145,9 @@ func (t *Tracker) drop(n int) {
 	t.lastDropped = now
 }
 
-// Run handles recorded threats, sends due notifications and looks for stale lists until ctx ends. The threats queued
-// by then are still handled, their notifications go out after the next start.
+// Run handles recorded threats, sends due notifications, bundles the held ones and looks for stale lists until ctx
+// ends. The threats queued by then are still handled, their notifications go out after the next start, and so do the
+// held ones.
 func (t *Tracker) Run(ctx context.Context) {
 	var wg sync.WaitGroup
 	defer wg.Wait()
@@ -142,6 +155,8 @@ func (t *Tracker) Run(ctx context.Context) {
 
 	stale := time.NewTicker(firstStaleCheck)
 	defer stale.Stop()
+	flush := time.NewTicker(t.flush)
+	defer flush.Stop()
 	var logged uint64
 	logDropped := func() {
 		if n, _ := t.Dropped(); n != logged {
@@ -163,6 +178,10 @@ func (t *Tracker) Run(ctx context.Context) {
 			}
 			if len(t.queue) == 0 {
 				logDropped()
+			}
+		case <-flush.C:
+			if err := t.flushHeld(ctx, t.opt.Now()); err != nil && ctx.Err() == nil {
+				t.opt.Log.Error("notifying about held threats failed", logging.Err(err))
 			}
 		case <-stale.C:
 			stale.Reset(staleInterval)
@@ -255,18 +274,7 @@ func (t *Tracker) handle(ctx context.Context, e event.Event, now time.Time) erro
 			deviceID: deviceID, kind: store.IncidentKindList, indicator: indicator, listID: e.ListID, at: at,
 			passed: e.Passed == event.ThreatBlocked,
 		}, now, func(name string) (string, string) {
-			// Devices choose their names themselves, and the asked name is the attacker's.
-			device := notify.Plain(name, maxDeviceText)
-			if device == "" {
-				device = e.Client.String()
-			}
-			title, body := "Threat blocked on ", "%s asked for %s at %s. The name is on a threat list and was blocked."
-			if e.Passed == event.ThreatBlocked {
-				title = "Threat not blocked on "
-				body = "%s asked for %s at %s. The name is on a threat list. It was not blocked: blocking was paused."
-			}
-			return title + device,
-				fmt.Sprintf(body, device, notify.Plain(e.Name, maxNameText), at.Local().Format(timeFormat))
+			return threatMessage(deviceText(name, e.Client.String()), e.Name, at, e.Passed == event.ThreatBlocked)
 		})
 		return err
 	})
@@ -289,20 +297,26 @@ type hit struct {
 // message makes from the device's stored name, unless the device is muted or was notified lately: about the indicator,
 // or for behaviour about the same open incident. A notification that said "blocked" does not count for a hit that
 // passed: the owner believes the device is safe.
+// A listed name that would be told is held for flushHeld instead when the device had a message about another one within
+// bundleWindow, or has held ones still waiting. Here too a hit that passed goes out at once if that message said
+// "blocked". Behaviour is never held.
 // It returns the incident and the number of queued deliveries: the caller wakes the delivery loop after the commit.
 func trackHit(ctx context.Context, tx *sql.Tx, h hit, now time.Time, message func(name string) (title, body string)) (id, queued int64, err error) {
 	var (
-		name            string
-		muted, notified sql.NullInt64
-		notifiedPassed  bool
+		name                       string
+		muted, notified, deviceAt  sql.NullInt64 // deviceAt: the last message about a listed name
+		notifiedPassed, devicePass bool
+		waiting                    bool // the device has held incidents
 	)
 	// All behaviour incidents of a device share one indicator: a resolved one says nothing about the next.
-	err = tx.QueryRowContext(ctx, `SELECT d.name, d.muted_until, i.notified_at, coalesce(i.notified_passed, 0)
+	err = tx.QueryRowContext(ctx, `SELECT d.name, d.muted_until, i.notified_at, coalesce(i.notified_passed, 0),
+			d.threat_notified_at, d.threat_notified_passed,
+			EXISTS (SELECT 1 FROM incident WHERE device_id = d.id AND state = 'open' AND held = 1)
 		FROM device d LEFT JOIN incident i ON i.id = (SELECT id FROM incident
 			WHERE device_id = d.id AND indicator = ? AND (? <> ? OR state = ?) AND notified_at IS NOT NULL
 			ORDER BY notified_at DESC, id DESC LIMIT 1)
 		WHERE d.id = ?`, h.indicator, h.kind, store.IncidentKindBehaviour, store.IncidentOpen, h.deviceID).
-		Scan(&name, &muted, &notified, &notifiedPassed)
+		Scan(&name, &muted, &notified, &notifiedPassed, &deviceAt, &devicePass, &waiting)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, 0, ErrNotFound
 	}
@@ -329,14 +343,198 @@ func trackHit(ctx context.Context, tx *sql.Tx, h hit, now time.Time, message fun
 	if lately && (notifiedPassed || !h.passed) {
 		return id, 0, nil
 	}
+	list := h.kind == store.IncidentKindList
+	if list && (devicePass || !h.passed) {
+		// waiting: between the end of the window and the next flush a new name must not start another window, a device
+		// that never stops asking would keep the held ones back for good.
+		recent := deviceAt.Valid && now.Sub(time.UnixMilli(deviceAt.Int64)).Abs() < bundleWindow
+		if recent || waiting {
+			_, err = tx.ExecContext(ctx, `UPDATE incident SET held = 1 WHERE id = ?`, id)
+			return id, 0, err
+		}
+	}
 	title, body := message(name)
 	queued, err = queueDeliveries(ctx, tx, store.DeliveryIncident, id, title, body, now)
 	if err != nil || queued == 0 {
 		return id, 0, err
 	}
-	_, err = tx.ExecContext(ctx, `UPDATE incident SET notified_at = ?, notified_passed = ? WHERE id = ?`,
-		now.UnixMilli(), h.passed, id)
+	if _, err := tx.ExecContext(ctx, `UPDATE incident SET notified_at = ?, notified_passed = ?, held = 0 WHERE id = ?`,
+		now.UnixMilli(), h.passed, id); err != nil {
+		return id, 0, err
+	}
+	if list {
+		err = stampDevice(ctx, tx, h.deviceID, now, h.passed)
+	}
 	return id, queued, err
+}
+
+// stampDevice starts the device's window: a message about a listed name goes out now.
+func stampDevice(ctx context.Context, tx *sql.Tx, deviceID int64, now time.Time, passed bool) error {
+	_, err := tx.ExecContext(ctx, `UPDATE device SET threat_notified_at = ?, threat_notified_passed = ? WHERE id = ?`,
+		now.UnixMilli(), passed, deviceID)
+	return err
+}
+
+// flushHeld queues one message per device about its held incidents, once the device's window is over.
+func (t *Tracker) flushHeld(ctx context.Context, now time.Time) error {
+	due, err := t.dueDevices(ctx, now)
+	if err != nil {
+		return fmt.Errorf("find held incidents: %w", err)
+	}
+	var errs []error
+	for _, id := range due {
+		var queued int64
+		err := t.tx(ctx, "bundle held incidents", func(tx *sql.Tx) error {
+			var err error
+			queued, err = flushDevice(ctx, tx, id, now)
+			return err
+		})
+		if err != nil {
+			errs = append(errs, err) // the other devices' threats still go out
+			continue
+		}
+		if queued > 0 {
+			t.wakeDelivery()
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// dueDevices returns the devices with held incidents whose window is over. abs as in trackHit: the clock may have been
+// set back.
+func (t *Tracker) dueDevices(ctx context.Context, now time.Time) ([]int64, error) {
+	rows, err := t.opt.DB.QueryContext(ctx, `SELECT id FROM device
+		WHERE id IN (SELECT device_id FROM incident WHERE state = ? AND kind = ? AND held = 1)
+		AND (threat_notified_at IS NULL OR abs(? - threat_notified_at) >= ?) ORDER BY id`,
+		store.IncidentOpen, store.IncidentKindList, now.UnixMilli(), bundleWindow.Milliseconds())
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var out []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out = append(out, id)
+	}
+	return out, rows.Err()
+}
+
+// flushDevice queues the message about a device's held incidents and returns the number of deliveries. A muted device
+// gets none, and nothing is held any longer either way.
+func flushDevice(ctx context.Context, tx *sql.Tx, deviceID int64, now time.Time) (queued int64, err error) {
+	var (
+		name, addr string
+		muted      sql.NullInt64
+	)
+	err = tx.QueryRowContext(ctx, `SELECT name, muted_until, coalesce((SELECT ip FROM device_addr
+		WHERE device_id = d.id ORDER BY last_seen DESC, ip LIMIT 1), '') FROM device d WHERE id = ?`, deviceID).
+		Scan(&name, &muted, &addr)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, nil // removed or merged since dueDevices
+	}
+	if err != nil {
+		return 0, err
+	}
+	held, err := heldIncidents(ctx, tx, deviceID)
+	if err != nil || len(held) == 0 {
+		return 0, err
+	}
+	if !muted.Valid || muted.Int64 <= now.UnixMilli() {
+		title, body := heldMessage(deviceText(name, addr), held)
+		queued, err = queueDeliveries(ctx, tx, store.DeliveryIncident, held[0].id, title, body, now)
+		if err != nil {
+			return 0, err
+		}
+	}
+	if queued > 0 {
+		if _, err := tx.ExecContext(ctx, `UPDATE incident SET notified_at = ?, notified_passed = `+letThroughSinceTold+`
+			WHERE device_id = ? AND state = ? AND kind = ? AND held = 1`,
+			now.UnixMilli(), deviceID, store.IncidentOpen, store.IncidentKindList); err != nil {
+			return 0, err
+		}
+		if err := stampDevice(ctx, tx, deviceID, now, anyPassed(held)); err != nil {
+			return 0, err
+		}
+	}
+	_, err = tx.ExecContext(ctx, `UPDATE incident SET held = 0 WHERE device_id = ? AND state = ? AND kind = ? AND held = 1`,
+		deviceID, store.IncidentOpen, store.IncidentKindList)
+	return queued, err
+}
+
+// letThroughSinceTold says of an incident whether a pause let a hit through after its last notification. passed_at alone
+// stays set as long as the incident is open: a pause days ago would make a name that is blocked today "not blocked".
+const letThroughSinceTold = `(passed_at IS NOT NULL AND passed_at > coalesce(notified_at, 0))`
+
+// heldIncidents returns a device's, the newest first.
+func heldIncidents(ctx context.Context, tx *sql.Tx, deviceID int64) ([]heldIncident, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT id, indicator, first_seen, last_seen, `+letThroughSinceTold+` FROM incident
+		WHERE device_id = ? AND state = ? AND kind = ? AND held = 1 ORDER BY last_seen DESC, id DESC`,
+		deviceID, store.IncidentOpen, store.IncidentKindList)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var out []heldIncident
+	for rows.Next() {
+		var h heldIncident
+		if err := rows.Scan(&h.id, &h.indicator, &h.first, &h.last, &h.passed); err != nil {
+			return nil, err
+		}
+		out = append(out, h)
+	}
+	return out, rows.Err()
+}
+
+func anyPassed(held []heldIncident) bool {
+	return slices.ContainsFunc(held, func(h heldIncident) bool { return h.passed })
+}
+
+// deviceText is what a message calls a device: its name, which it chose itself, else its address.
+func deviceText(name, addr string) string {
+	return cmp.Or(notify.Plain(name, maxDeviceText), addr, "an unnamed device")
+}
+
+// threatMessage is the message about one listed name. The name is the attacker's.
+func threatMessage(device, name string, at time.Time, passed bool) (title, body string) {
+	title, body = "Threat blocked on ", "%s asked for %s at %s. The name is on a threat list and was blocked."
+	if passed {
+		title = "Threat not blocked on "
+		body = "%s asked for %s at %s. The name is on a threat list. It was not blocked: blocking was paused."
+	}
+	return title + device, fmt.Sprintf(body, device, notify.Plain(name, maxNameText), at.Local().Format(timeFormat))
+}
+
+// heldMessage is the message about held incidents, at least one, the newest first.
+func heldMessage(device string, held []heldIncident) (title, body string) {
+	n := len(held)
+	if n == 1 {
+		return threatMessage(device, held[0].indicator, time.UnixMilli(held[0].last), held[0].passed)
+	}
+	since := held[0].first
+	var names []string
+	for i, h := range held {
+		since = min(since, h.first)
+		if i < maxBundleNames {
+			names = append(names, notify.Plain(h.indicator, maxNameText))
+		}
+	}
+	switch more := n - maxBundleNames; {
+	case more == 1:
+		names = append(names, "1 more name")
+	case more > 1:
+		names = append(names, fmt.Sprintf("%d more names", more))
+	}
+	title, end := fmt.Sprintf("%d more threats blocked on %s", n, device), "They were blocked."
+	if anyPassed(held) {
+		title = fmt.Sprintf("%d more threats on %s, not all blocked", n, device)
+		end = "Not all were blocked: blocking was paused."
+	}
+	last := len(names) - 1
+	return title, fmt.Sprintf("%s asked for %s and %s on a threat list since %s. %s", device,
+		strings.Join(names[:last], ", "), names[last], time.UnixMilli(since).Local().Format(timeFormat), end)
 }
 
 // staleAge is the age at which a list counts as stale: with a day to spare after the next download was due.
