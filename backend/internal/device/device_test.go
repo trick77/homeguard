@@ -433,6 +433,52 @@ func TestMergeKeepsWhatPassedAPause(t *testing.T) {
 	}
 }
 
+// A notification that waits for the device's window still goes out after a merge, in the window of the later message.
+func TestMergeKeepsHeldNotifications(t *testing.T) {
+	type side struct {
+		held, notifiedAt any
+		notifiedPassed   int
+	}
+	for _, tc := range []struct {
+		name         string
+		known, ghost side
+		incidents    string // held, of the shared one, then of the known's and the ghost's own
+		device       string // threat_notified_at, threat_notified_passed
+	}{
+		{"neither", side{0, nil, 0}, side{0, nil, 0}, "0 0 0", "- 0"},
+		{"known", side{1, 20, 1}, side{0, nil, 0}, "1 1 0", "20 1"},
+		{"ghost", side{0, nil, 0}, side{1, 20, 1}, "1 0 1", "20 1"},
+		{"both, known told later", side{1, 40, 0}, side{1, 20, 1}, "1 1 1", "40 0"},
+		{"both, ghost told later", side{1, 20, 1}, side{1, 40, 0}, "1 1 1", "40 0"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t)
+			f.macs[ip1], f.macs[ip2] = macA, macB
+			known, ghost := f.resolve(ip1, t0), f.resolve(ip2, t0)
+			for _, d := range []struct {
+				id  int64
+				own string
+				side
+			}{{known, "b.example", tc.known}, {ghost, "c.example", tc.ghost}} {
+				f.exec(`UPDATE device SET threat_notified_at = ?, threat_notified_passed = ? WHERE id = ?`,
+					d.notifiedAt, d.notifiedPassed, d.id)
+				f.exec(`INSERT INTO incident (device_id, indicator, class, state, count, first_seen, last_seen, held)
+					VALUES (?1, 'a.example', 'threat', 'open', 1, 1, 1, ?3), (?1, ?2, 'threat', 'open', 1, 1, 1, ?3)`,
+					d.id, d.own, d.held)
+			}
+			f.merge(ghost, known, JoinedOwner)
+			if got := query[string](f, `SELECT group_concat(held, ' ' ORDER BY indicator) FROM incident WHERE device_id = ?`,
+				known); got != tc.incidents {
+				t.Errorf("held = %s, want %s", got, tc.incidents)
+			}
+			if got := query[string](f, `SELECT coalesce(threat_notified_at, '-') || ' ' || threat_notified_passed
+				FROM device WHERE id = ?`, known); got != tc.device {
+				t.Errorf("device = %s, want %s", got, tc.device)
+			}
+		})
+	}
+}
+
 func TestMergedIsTold(t *testing.T) {
 	f := newFixture(t)
 	var told [][2]int64

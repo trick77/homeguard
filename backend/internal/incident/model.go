@@ -25,6 +25,15 @@ type delivery struct {
 	enc           []byte
 }
 
+// heldIncident is an incident whose notification waited for the device's window.
+// Table: incident
+type heldIncident struct {
+	id          int64
+	indicator   string
+	first, last int64
+	passed      bool // since it was last told
+}
+
 // staleList is a list that stopped updating.
 // Table: list
 type staleList struct {

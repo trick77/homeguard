@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/netip"
 	"os"
@@ -584,21 +585,322 @@ func TestDealtWithIsNotDelivered(t *testing.T) {
 			f.channel("a", urlA)
 			f.fail[urlA] = errors.New("down")
 			f.hit(laptop4, "bad.example") // incident 1
-			f.hit(laptop4, "worse.example")
 			f.hit(tv, "bad.example")
+			f.now = t0.Add(bundleWindow) // or the next ones are held
+			f.hit(laptop4, "worse.example")
 			f.hit(tv, "worse.example")
 			f.count(4, `SELECT count(*) FROM delivery WHERE state = 'pending'`)
 
 			f.ok(tc.act(f))
 			f.count(tc.dropped, `SELECT count(*) FROM delivery WHERE state = 'failed' AND error = ?`, tc.why)
 			delete(f.fail, urlA)
-			f.now = t0.Add(firstBackoff)
+			f.now = f.now.Add(maxBackoff)
 			f.deliver()
 			f.wantSent(4-tc.dropped, 0)
 			f.ok(tc.act(f)) // again: what was sent stays sent
 			f.count(4-tc.dropped, `SELECT count(*) FROM delivery WHERE state = 'sent'`)
 		})
 	}
+}
+
+// passedHit is hit for a threat that a pause let through.
+func (f *fixture) passedHit(client netip.Addr, rule string) {
+	f.t.Helper()
+	e := threat(client, rule, f.now)
+	e.Result, e.Passed = event.Allowed, event.ThreatBlocked
+	f.Record(e)
+	f.process()
+	f.deliver()
+}
+
+// flushAt sets the clock to t0 + after, flushes and sends what is due.
+func (f *fixture) flushAt(after time.Duration) {
+	f.t.Helper()
+	f.now = t0.Add(after)
+	f.ok(f.flushHeld(f.t.Context(), f.now))
+	f.deliver()
+}
+
+// wantLast checks how many messages went out so far and what the last one says.
+func (f *fixture) wantLast(sent int, title, body string) {
+	f.t.Helper()
+	if len(f.sent) != sent {
+		f.t.Fatalf("sent %d messages, want %d", len(f.sent), sent)
+	}
+	if m := f.sent[sent-1]; m.Title != title || m.Body != body || m.Severity != notify.High {
+		f.t.Errorf("message = %+v, want %q, %q", m, title, body)
+	}
+}
+
+func plain(name string) string { return notify.Plain(name, maxNameText) }
+
+func clock(after time.Duration) string { return t0.Add(after).Local().Format(timeFormat) }
+
+const held = `SELECT count(*) FROM incident WHERE held = 1`
+
+func TestManyThreatsAreBundled(t *testing.T) {
+	f := newFixture(t)
+	f.channel("a", urlA)
+	f.channel("b", urlB)
+	name := func(i int) string { return fmt.Sprintf("bad%02d.example", i) }
+	for i := range 40 {
+		f.now = t0.Add(time.Duration(i) * time.Second)
+		f.hit(laptop4, name(i))
+	}
+	f.wantSent(1, 1)
+	f.hit(laptop4, name(39)) // counts, stays held
+	f.count(39, held)
+	f.count(1, `SELECT count(*) FROM incident WHERE count = 2 AND held = 1`)
+	for len(f.wake) > 0 {
+		<-f.wake
+	}
+	f.flushAt(bundleWindow - time.Second)
+	f.wantSent(1, 1)
+	f.count(39, held)
+	f.wantWoken(false)
+
+	f.flushAt(bundleWindow)
+	f.wantWoken(true)
+	f.wantSent(2, 2)
+	f.wantLast(4, "39 more threats blocked on laptop", fmt.Sprintf(
+		"laptop asked for %s, %s, %s, %s, %s and 34 more names on a threat list since %s. They were blocked.",
+		plain(name(39)), plain(name(38)), plain(name(37)), plain(name(36)), plain(name(35)), clock(time.Second)))
+	f.count(0, held)
+	f.count(39, `SELECT count(*) FROM incident WHERE notified_at = ?`, f.now.UnixMilli())
+	f.count(2, `SELECT count(*) FROM delivery WHERE incident_id = (SELECT id FROM incident WHERE indicator = ?)`, name(39))
+	f.flushAt(2 * bundleWindow)
+	f.wantSent(2, 2)
+
+	// What was in the bundle is told, a new name is not.
+	f.hit(laptop4, name(7))
+	f.wantSent(2, 2)
+	f.count(0, held)
+	f.hit(laptop4, "new.example")
+	f.wantSent(3, 3)
+	f.now = t0.Add(bundleWindow + renotifyAfter)
+	f.hit(laptop4, name(7))
+	f.wantSent(4, 4)
+}
+
+func TestBundleNames(t *testing.T) {
+	for _, tc := range []struct {
+		names int
+		title string
+		asked string
+	}{
+		{2, "2 more threats blocked on laptop", "b.example and a.example"},
+		{3, "3 more threats blocked on laptop", "c.example, b.example and a.example"},
+		{5, "5 more threats blocked on laptop", "e.example, d.example, c.example, b.example and a.example"},
+		{6, "6 more threats blocked on laptop", "f.example, e.example, d.example, c.example, b.example and 1 more name"},
+	} {
+		f := newFixture(t)
+		f.channel("a", urlA)
+		f.hit(laptop4, "first.example")
+		for i := range tc.names {
+			f.hit(laptop4, string(rune('a'+i))+".example") // all at the same time: the id decides
+		}
+		f.flushAt(bundleWindow)
+		f.wantLast(2, tc.title, "laptop asked for "+strings.ReplaceAll(tc.asked, ".example", strings.TrimPrefix(plain("x.example"), "x"))+
+			" on a threat list since "+clock(0)+". They were blocked.")
+	}
+}
+
+func TestOneHeldThreat(t *testing.T) {
+	f := newFixture(t)
+	f.channel("a", urlA)
+	f.exec(`INSERT INTO device_addr (ip, device_id, last_seen) VALUES ('192.0.2.77', 2, 1), ('192.0.2.2', 2, 2)`)
+	f.hit(tv, "bad.example")
+	f.now = t0.Add(time.Minute)
+	f.hit(tv, "worse.example")
+	f.now = t0.Add(2 * time.Minute)
+	f.hit(tv, "worse.example")
+	f.flushAt(bundleWindow)
+	f.wantLast(2, "Threat blocked on 192.0.2.2", "192.0.2.2 asked for "+plain("worse.example")+" at "+
+		clock(2*time.Minute)+". The name is on a threat list and was blocked.")
+}
+
+func TestPassedThreatIsNotHeld(t *testing.T) {
+	f := newFixture(t)
+	f.channel("a", urlA)
+	f.hit(laptop4, "bad.example")
+	f.hit(laptop4, "held.example")
+	f.hit(laptop4, "both.example")
+	f.now = t0.Add(5 * time.Minute)
+	f.passedHit(laptop4, "both.example") // held so far
+	f.wantLast(2, "Threat not blocked on laptop", "laptop asked for "+plain("www.both.example")+" at "+
+		clock(5*time.Minute)+". The name is on a threat list. It was not blocked: blocking was paused.")
+	f.count(1, held)
+	f.passedHit(laptop4, "passed.example") // the owner knows by now that the pause lets threats through
+	f.wantSent(2, 0)
+	f.count(2, held)
+
+	f.flushAt(bundleWindow)
+	f.wantSent(2, 0)
+	f.flushAt(5*time.Minute + bundleWindow)
+	f.wantLast(3, "2 more threats on laptop, not all blocked", "laptop asked for "+plain("passed.example")+" and "+
+		plain("held.example")+" on a threat list since "+clock(0)+". Not all were blocked: blocking was paused.")
+	f.count(1, `SELECT count(*) FROM incident WHERE indicator = 'passed.example' AND notified_passed = 1`)
+	f.count(1, `SELECT count(*) FROM incident WHERE indicator = 'held.example' AND notified_passed = 0`)
+	f.count(1, `SELECT threat_notified_passed FROM device WHERE id = 1`)
+}
+
+func TestOneHeldThreatThatPassed(t *testing.T) {
+	f := newFixture(t)
+	f.channel("a", urlA)
+	f.passedHit(laptop4, "bad.example")
+	f.passedHit(laptop4, "worse.example")
+	f.flushAt(bundleWindow)
+	f.wantLast(2, "Threat not blocked on laptop", "laptop asked for "+plain("worse.example")+" at "+clock(0)+
+		". The name is on a threat list. It was not blocked: blocking was paused.")
+}
+
+// What passed in a pause that was told and is over says nothing about a name that is held now.
+func TestHeldThreatPassedBeforeItWasTold(t *testing.T) {
+	f := newFixture(t)
+	f.channel("a", urlA)
+	f.passedHit(laptop4, "bad.example")
+	f.count(1, `SELECT count(*) FROM incident WHERE indicator = 'bad.example' AND notified_passed = 1`)
+
+	f.now = t0.Add(renotifyAfter)
+	f.hit(laptop4, "other.example")
+	f.wantSent(2, 0)
+	f.hit(laptop4, "bad.example")
+	f.count(1, held+` AND indicator = 'bad.example' AND passed_at IS NOT NULL`)
+	f.flushAt(renotifyAfter + bundleWindow)
+	f.wantLast(3, "Threat blocked on laptop", "laptop asked for "+plain("bad.example")+" at "+clock(renotifyAfter)+
+		". The name is on a threat list and was blocked.")
+	f.count(1, `SELECT count(*) FROM incident WHERE indicator = 'bad.example' AND notified_passed = 0`)
+	f.count(1, `SELECT count(*) FROM device WHERE id = 1 AND threat_notified_passed = 0`)
+}
+
+// A device that never stops asking must not keep the held ones back.
+func TestThreatBetweenTheWindowAndTheFlush(t *testing.T) {
+	f := newFixture(t)
+	f.channel("a", urlA)
+	f.hit(laptop4, "bad.example")
+	f.hit(laptop4, "worse.example")
+	f.now = t0.Add(bundleWindow + time.Second)
+	f.hit(laptop4, "worst.example")
+	f.wantSent(1, 0)
+	f.flushAt(bundleWindow + 2*time.Second)
+	f.wantSent(2, 0)
+	if got := f.sent[1].Title; got != "2 more threats blocked on laptop" {
+		t.Errorf("title = %q", got)
+	}
+}
+
+func TestHeldAfterTheClockWasSetBack(t *testing.T) {
+	f := newFixture(t)
+	f.channel("a", urlA)
+	f.hit(laptop4, "bad.example")
+	f.hit(laptop4, "worse.example")
+	f.flushAt(-24 * time.Hour)
+	f.wantSent(2, 0)
+}
+
+func TestHeldWhileMuted(t *testing.T) {
+	f := newFixture(t)
+	f.channel("a", urlA)
+	f.hit(laptop4, "bad.example")
+	f.hit(laptop4, "worse.example")
+	f.ok(f.Mute(t.Context(), 1, time.Hour))
+	f.count(1, held)
+	f.flushAt(bundleWindow)
+	f.count(0, held)
+	f.count(1, `SELECT count(*) FROM delivery`)
+	f.count(1, `SELECT count(*) FROM incident WHERE indicator = 'worse.example' AND notified_at IS NULL`)
+	f.flushAt(2 * time.Hour)
+	f.wantSent(1, 0)
+}
+
+func TestHeldAndResolved(t *testing.T) {
+	f := newFixture(t)
+	f.channel("a", urlA)
+	f.hit(laptop4, "bad.example")
+	for _, name := range []string{"b.example", "c.example", "d.example"} {
+		f.hit(laptop4, name)
+	}
+	f.ok(f.Resolve(t.Context(), 2))
+	f.flushAt(bundleWindow)
+	f.wantLast(2, "2 more threats blocked on laptop", "laptop asked for "+plain("d.example")+" and "+plain("c.example")+
+		" on a threat list since "+clock(0)+". They were blocked.")
+
+	f.hit(laptop4, "e.example")
+	f.count(1, held+` AND state = 'open'`)
+	f.ok(f.Resolve(t.Context(), 5))
+	f.flushAt(2 * bundleWindow)
+	f.wantSent(2, 0)
+	f.hit(laptop4, "f.example") // nothing waits any longer
+	f.wantSent(3, 0)
+}
+
+func TestHeldWithoutChannel(t *testing.T) {
+	f := newFixture(t)
+	c := f.channel("a", urlA)
+	f.hit(laptop4, "bad.example")
+	f.hit(laptop4, "worse.example")
+	f.count(1, held)
+	f.ok(f.SetChannelEnabled(t.Context(), c.ID, false))
+	f.flushAt(bundleWindow)
+	f.count(0, held)
+	f.count(1, `SELECT count(*) FROM delivery`)
+	f.count(1, `SELECT count(*) FROM incident WHERE indicator = 'worse.example' AND notified_at IS NULL`)
+	f.count(1, `SELECT count(*) FROM device WHERE id = 1 AND threat_notified_at = ?`, t0.UnixMilli())
+}
+
+func TestDevicesDoNotShareAWindow(t *testing.T) {
+	f := newFixture(t)
+	f.channel("a", urlA)
+	f.hit(laptop4, "bad.example")
+	f.hit(laptop4, "worse.example")
+	f.now = t0.Add(5 * time.Minute)
+	f.hit(tv, "bad.example")
+	f.wantSent(2, 0)
+	f.hit(tv, "worse.example")
+	f.count(2, held)
+	f.flushAt(bundleWindow)
+	f.wantSent(3, 0)
+	f.count(1, held+` AND device_id = 2`)
+	f.flushAt(5*time.Minute + bundleWindow)
+	f.wantSent(4, 0)
+}
+
+// Behaviour is neither held nor does it start a window.
+func TestBehaviourIsNotBundled(t *testing.T) {
+	f := newFixture(t)
+	f.channel("a", urlA)
+	f.behaviour(1)
+	f.count(1, `SELECT count(*) FROM device WHERE id = 1 AND threat_notified_at IS NULL`)
+	f.hit(laptop4, "bad.example")
+	f.hit(laptop4, "worse.example")
+	f.wantSent(2, 0)
+	f.exec(`DELETE FROM incident WHERE kind = 'behaviour'`)
+	f.wantWoken(true) // of the calls so far
+	f.behaviourTx(true, true)
+	f.deliver()
+	f.wantSent(3, 0)
+	f.count(1, held)
+	f.count(0, held+` AND kind = 'behaviour'`)
+}
+
+func TestRunFlushesHeld(t *testing.T) {
+	f := newFixture(t)
+	f.channel("a", urlA)
+	f.hit(laptop4, "bad.example")
+	f.hit(laptop4, "worse.example")
+	f.wantSent(1, 0)
+	f.now = t0.Add(bundleWindow)
+	f.flush = time.Millisecond
+	stop := f.run()
+	defer stop()
+	waittest.For(t, "held message sent", func() bool {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		return len(f.sent) >= 2
+	})
+	stop()
+	f.wantSent(2, 0)
+	f.count(0, held)
 }
 
 func TestStaleList(t *testing.T) {

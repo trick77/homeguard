@@ -258,6 +258,7 @@ Go types:
 
 - `httpapi.incidentBody` (internal/httpapi): incidentBody is an incident with its device.
 - `httpapi.incidentDetail` (internal/httpapi): incidentDetail is an incident with all that belongs to it.
+- `incident.heldIncident` (internal/incident): heldIncident is an incident whose notification waited for the device's window.
 
 | Column | Type | Null | Default | PK |
 | --- | --- | --- | --- | --- |

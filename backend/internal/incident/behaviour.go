@@ -25,7 +25,8 @@ func (t *Tracker) OpenBehaviour(ctx context.Context, deviceID int64, title, body
 }
 
 // OpenBehaviourTx counts on the open behaviour incident of a device, or opens one, and queues the notification under
-// the same rules as a threat's, only that a new incident is always told, however recent the last one was. title and
+// the same rules as a threat's, only that a new incident is always told, however recent the last one was, and that it
+// is never held for the device's window. title and
 // body are sent as they are: what a device or a stranger chose in them has to be plain text already. An unknown device
 // is ErrNotFound. queued is false when no message goes out: the device is muted or was told of lately, or no channel
 // is on.
