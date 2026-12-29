@@ -279,6 +279,15 @@ func (r *rig) knows(device int, first time.Time, domains ...string) {
 	}
 }
 
+// old stores for domains that they were registered long ago.
+func (r *rig) old(domains ...string) {
+	r.t.Helper()
+	for _, d := range domains {
+		r.exec(`INSERT INTO domain_age (domain, registered_at, checked_at) VALUES (?, ?, ?)`,
+			d, time.Now().Add(-900*day).UnixMilli(), time.Now().UnixMilli())
+	}
+}
+
 func TestLearning(t *testing.T) {
 	inBubble(t, func(_ *testing.T, r *rig) {
 		r.start()
@@ -1699,6 +1708,7 @@ func TestVerdict_damps(t *testing.T) {
 		}
 		now := time.Now()
 		r.knows(2, now.Add(-day), "c2.com")
+		r.old("a.com", "b.com", "c2.com")
 		r.start()
 		// Each next to a signal of another kind, which counts all the same: without damping these are two incidents.
 		r.record(query(1, "a.com", now))
@@ -1733,6 +1743,7 @@ func TestVerdict_digestHourWithinTheWait(t *testing.T) {
 		r.opt.Registered = nil
 		model := hang()
 		r.opt.Verdict = model.verdict
+		r.old("harmless.com")
 		r.start()
 		toHour(7)
 		time.Sleep(59 * time.Minute)
@@ -1767,6 +1778,9 @@ func TestVerdict_youngDomainAppearsLater(t *testing.T) {
 		r.exec(`INSERT INTO normal (device_id, kind, subject, source, created_at, last_seen)
 			VALUES (2, 'young_destination', 'young.com', 'owner', 1, 1)`)
 		r.start()
+		// Old by a date that no longer stands: it lapsed and was registered anew. The start would prune it.
+		r.exec(`INSERT INTO domain_age (domain, registered_at, checked_at) VALUES ('young.com', 1, ?)`,
+			now.Add(-ageStandsFor).UnixMilli())
 		r.record(beacon(1, "young.com", now)...)
 		r.record(beacon(2, "young.com", now)...)
 		r.record(burst(2, now)...)
@@ -1825,6 +1839,103 @@ func TestVerdict_youngByItsDate(t *testing.T) {
 				r.record(query(1, "young.com", now))
 				r.want(1, `SELECT count(*) FROM signal WHERE verdict = 'likely_harmless' AND counted_at IS NOT NULL`)
 				r.want(damped, `SELECT count(*) FROM signal WHERE damped = 1`)
+			})
+		})
+	}
+}
+
+// A harmless verdict on a domain whose date is not known yet. The burst next to it makes an incident of the two as soon
+// as the signal counts.
+func TestVerdict_waitsForTheDate(t *testing.T) {
+	const domain = "x.duckdns.org" // under a private suffix: no registry knows it
+	young := []string{"new_destination " + domain + " escalated 1", "nx_burst  escalated 1",
+		"young_destination " + domain + " escalated 1"}
+	counted := []string{"new_destination " + domain + " escalated 1", "nx_burst  escalated 1"}
+	for name, c := range map[string]struct {
+		after   time.Duration // the registry answers
+		age     time.Duration // 0 is an answer without a date
+		fails   bool
+		damped  int64
+		counted time.Duration // after it was raised
+		signals []string
+	}{
+		"no date": {after: time.Minute, counted: verdictWait, signals: counted},
+		"failure": {after: time.Minute, fails: true, counted: verdictWait, signals: counted},
+		"old": {after: time.Minute, age: 900 * day, damped: 1, counted: time.Minute,
+			signals: []string{"new_destination " + domain + " open 1", "nx_burst  open 1"}},
+		"old, too late": {after: verdictWait + time.Second, age: 900 * day, counted: verdictWait, signals: counted},
+		"young":         {after: time.Minute, age: day, counted: time.Minute, signals: young},
+	} {
+		t.Run(name, func(t *testing.T) {
+			inBubble(t, func(t *testing.T, r *rig) {
+				r.opt.Verdict = says(store.VerdictLikelyHarmless)
+				now := time.Now()
+				r.opt.Registered = func(context.Context, string) (time.Time, bool, error) {
+					time.Sleep(c.after - time.Since(now)) // the bubble's clock
+					if c.fails {
+						return time.Time{}, false, errors.New("no answer")
+					}
+					return now.Add(-c.age), c.age > 0, nil
+				}
+				r.start()
+				r.record(query(1, domain, now))
+				r.record(burst(1, now)...)
+				waiting := `SELECT count(*) FROM signal WHERE kind = 'new_destination' AND verdict = 'likely_harmless'
+					AND verdict_at = ? AND counted_at IS NULL AND damped = 0 AND state = 'open'`
+				r.want(1, waiting, now.UnixMilli())
+				time.Sleep(min(c.after, verdictWait) - time.Second)
+				synctest.Wait()
+				r.want(1, waiting, now.UnixMilli())
+				if len(r.opened.all()) != 0 {
+					t.Errorf("incidents before it counts = %q", r.opened.all())
+				}
+				time.Sleep(verdictWait)
+				synctest.Wait()
+				r.want(c.damped, `SELECT count(*) FROM signal WHERE damped = 1`)
+				r.want(now.Add(c.counted).UnixMilli(), `SELECT counted_at FROM signal WHERE kind = 'new_destination'`)
+				r.wantSignals(1, c.signals...)
+				if got, want := len(r.opened.all()), 1-int(c.damped); got != want {
+					t.Errorf("%d incidents, want %d: %q", got, want, r.opened.all())
+				}
+			})
+		})
+	}
+}
+
+// The date alone damps nothing: a signal without a verdict waits on for it.
+func TestVerdict_dateBeforeTheVerdict(t *testing.T) {
+	for verdict, damped := range map[string]int64{store.VerdictLikelyHarmless: 1, store.VerdictUnclear: 0} {
+		t.Run(verdict, func(t *testing.T) {
+			inBubble(t, func(t *testing.T, r *rig) {
+				model := hang()
+				r.opt.Verdict = model.verdict
+				r.registered["a.com"] = time.Now().Add(-900 * day)
+				r.start()
+				r.record(query(1, "a.com", time.Now()))
+				waittest.Done(t, "model asked", model.asked)
+				r.want(1, `SELECT count(*) FROM domain_age WHERE registered_at IS NOT NULL`)
+				r.want(1, `SELECT count(*) FROM signal WHERE counted_at IS NULL AND damped = 0`)
+				model.reply(verdict)
+				r.want(damped, `SELECT damped FROM signal WHERE counted_at IS NOT NULL`)
+			})
+		})
+	}
+}
+
+func TestVerdict_noDateToWaitFor(t *testing.T) {
+	for name, set := range map[string]func(r *rig){
+		"nobody to ask": func(r *rig) { r.opt.Registered = nil },
+		"switched off":  func(r *rig) { r.exec(`INSERT INTO setting (key, value) VALUES (?, 'false')`, keyRDAP) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			inBubble(t, func(_ *testing.T, r *rig) {
+				set(r)
+				r.opt.Verdict = says(store.VerdictLikelyHarmless)
+				r.start()
+				now := time.Now()
+				r.record(query(1, "a.com", now))
+				r.want(1, `SELECT count(*) FROM signal WHERE verdict = 'likely_harmless' AND damped = 0 AND counted_at = ?`,
+					now.UnixMilli())
 			})
 		})
 	}
@@ -2034,6 +2145,7 @@ func TestVerdict_asksAgain(t *testing.T) {
 		r.exec(`INSERT INTO signal (device_id, kind, subject, state, first_seen, last_seen) VALUES
 			(1, 'beacon', 'never.com', 'open', ?1, ?1), (2, 'beacon', 'fresh.com', 'open', ?2, ?2)`,
 			now.Add(-verdictWait).UnixMilli(), now.Add(-time.Minute).UnixMilli())
+		r.old("fresh.com", "new.com")
 		r.exec(`INSERT INTO signal (device_id, kind, subject, state, first_seen, last_seen, counted_at) VALUES
 			(3, 'young_destination', 'young.com', 'open', ?1, ?1, ?1)`, now.UnixMilli())
 		r.start()

@@ -88,7 +88,7 @@ func scanSignal(row interface{ Scan(dest ...any) error }) (signal, error) {
 }
 
 // damps says whether a verdict may keep a signal of this kind from counting. The other kinds hold names an attacker
-// picks: one could talk itself harmless.
+// picks: one could talk itself harmless. The kind alone is not enough, see storeVerdict.
 func damps(kind string) bool { return kind == store.SignalNewDestination || kind == store.SignalBeacon }
 
 // verdictLeft is how much of its wait a signal first seen at first, unix ms, has left, not positive when it is over.
@@ -397,7 +397,7 @@ func private(domain string) bool {
 }
 
 // rated stores the verdict on s. It damps only what did not count yet: what an incident or a digest told of is not
-// taken back.
+// taken back. One that still waits for its domain's date is left to dampWaiting, or to countLoop when none comes.
 func (e *Engine) rated(ctx context.Context, s signal, verdict string) error {
 	counts, err := e.storeVerdict(ctx, &s, verdict)
 	if err != nil {
@@ -410,6 +410,10 @@ func (e *Engine) rated(ctx context.Context, s signal, verdict string) error {
 }
 
 // storeVerdict brings s up to date. counts: it does so from now on.
+//
+// A harmless verdict damps only where the domain is known to be old: the name is all the model judges by, and an
+// attacker picks it. While the date can still come, the signal keeps its verdict and waits on, no longer than it would
+// for the verdict itself. follow queued the domain for its age when the signal was raised.
 func (e *Engine) storeVerdict(ctx context.Context, s *signal, verdict string) (counts bool, err error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -429,6 +433,7 @@ func (e *Engine) storeVerdict(ctx context.Context, s *signal, verdict string) (c
 		if err != nil {
 			return err
 		}
+		var waits bool // for the date
 		if !now.counted && verdict == store.VerdictLikelyHarmless && damps(now.kind) && e.verdictLeft(now.first) > 0 {
 			// The date as well: where a young domain is normal or was dismissed there is no signal of it.
 			var young bool
@@ -442,19 +447,34 @@ func (e *Engine) storeVerdict(ctx context.Context, s *signal, verdict string) (c
 			if registered.Valid && Young(time.UnixMilli(registered.Int64), e.opt.Now(), For(settings.Sensitivity)) {
 				young = true
 			}
-			now.damped = !young
+			now.damped = registered.Valid && !young
+			waits = !registered.Valid && !young && e.opt.Registered != nil && settings.RDAP
 		}
 		at := e.opt.Now().UnixMilli()
 		if _, err := tx.ExecContext(ctx, `UPDATE signal SET verdict = ?1, verdict_at = ?2,
-			counted_at = coalesce(counted_at, ?2), damped = ?3 WHERE id = ?4`, verdict, at, now.damped, now.id); err != nil {
+			counted_at = iif(?3, NULL, coalesce(counted_at, ?2)), damped = ?4 WHERE id = ?5`,
+			verdict, at, waits, now.damped, now.id); err != nil {
 			return err
 		}
-		counts = !now.counted && !now.damped
-		now.counted = true
+		counts = !now.counted && !now.damped && !waits
+		now.counted = !waits
 		*s = now
 		return nil
 	})
 	return counts && err == nil, err
+}
+
+// dampWaiting damps the signals rated harmless that only waited for the date of their domain, which turned out to be
+// old, on every device. One whose wait is over counts, even if countLoop has yet to come to it. The caller holds e.mu.
+func (e *Engine) dampWaiting(ctx context.Context, domain string) error {
+	now := e.opt.Now()
+	if _, err := e.opt.DB.ExecContext(ctx, `UPDATE signal SET damped = 1, counted_at = ? WHERE subject = ? AND state = ?
+		AND counted_at IS NULL AND verdict = ? AND kind IN (?, ?) AND first_seen > ?`, now.UnixMilli(), domain,
+		store.SignalOpen, store.VerdictLikelyHarmless, store.SignalNewDestination, store.SignalBeacon,
+		now.Add(-verdictWait).UnixMilli()); err != nil {
+		return fmt.Errorf("damp waiting signals: %w", err)
+	}
+	return nil
 }
 
 // liftDamping takes back what verdicts did for a domain that turned out to be young, on every device. Those that still
