@@ -91,7 +91,7 @@ func TestBackup(t *testing.T) {
 
 	for body, want := range map[string]string{
 		strings.Replace(file, "https://192.0.2.1/key/", "https://dns.example/key/", 1): "upstream 1: ",
-		strings.Replace(file, `"version":2`, `"version":1`, 1):                         "version 1 is unknown",
+		strings.Replace(file, `"version":2`, `"version":3`, 1):                         "version 3 is unknown",
 		strings.Replace(file, `"name":"phone"`, `"name":""`, 1):                        `channel 1 "": `,
 	} {
 		if got := f.call("POST", "backup", body, 400).Body.String(); !strings.Contains(got, strings.ReplaceAll(want, `"`, `\"`)) {

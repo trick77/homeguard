@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/trick77/homeguard/internal/filter"
+	"github.com/trick77/homeguard/internal/safesearch"
 )
 
 // Backup is what a backup holds of the lists, the own domains and the policies. A nil slice or pointer is a part that is
@@ -45,6 +46,25 @@ type PolicyBackup struct {
 	Lists      []ListRef `json:"lists"`
 	SafeSearch *bool     `json:"safeSearch"`
 	YouTube    *string   `json:"youtube"` // as Policy.YouTube
+}
+
+// UpgradeBackup returns b, from a document of the given version, with what that version did not have filled in. b itself
+// stays as it is.
+func UpgradeBackup(b Backup, version int) Backup {
+	if version > 1 {
+		return b
+	}
+	b.Policies = slices.Clone(b.Policies)
+	for i := range b.Policies {
+		p := &b.Policies[i]
+		if p.SafeSearch == nil {
+			p.SafeSearch = new(false)
+		}
+		if p.YouTube == nil {
+			p.YouTube = new(safesearch.YouTubeOff)
+		}
+	}
+	return b
 }
 
 // ListRef names a list within the file: a catalogue list by CatalogID, an own one by URL, a pasted one by Name and Class.

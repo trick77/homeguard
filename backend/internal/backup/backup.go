@@ -18,7 +18,8 @@ import (
 	"github.com/trick77/homeguard/internal/lists"
 )
 
-// Version is that of the documents this server writes, and the only one it reads.
+// Version is that of the documents this server writes. Older ones are read by filling in what they did not have; it is
+// raised only when an older document cannot be read with defaults.
 const Version = 2
 
 // ErrInvalid wraps what is wrong with a document as a whole; a fault in a section is its package's ErrInvalid. The text
@@ -117,13 +118,13 @@ type checked struct {
 }
 
 func check(d Document) (c checked, err error) {
-	if d.Version != Version {
-		return c, fmt.Errorf("%w: version %d is unknown, this server reads version %d", ErrInvalid, d.Version, Version)
+	if d.Version < 1 || d.Version > Version {
+		return c, fmt.Errorf("%w: version %d is unknown, this server reads versions 1 to %d", ErrInvalid, d.Version, Version)
 	}
 	if d.Lists == nil || d.DNS == nil || d.Behaviour == nil {
 		return c, fmt.Errorf("%w: lists, dns and behaviour are all needed", ErrInvalid)
 	}
-	if c.lists, err = lists.CheckBackup(*d.Lists); err != nil {
+	if c.lists, err = lists.CheckBackup(lists.UpgradeBackup(*d.Lists, d.Version)); err != nil {
 		return c, err
 	}
 	if c.dns, err = dnsconf.CheckBackup(*d.DNS); err != nil {
