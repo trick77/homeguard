@@ -19,6 +19,9 @@ func Reexec(context.Context, []string, []string, []*os.File) (exitCode int, err 
 	return 0, errLinuxOnly
 }
 
+// LAN is never made here: Linux only.
+type LAN struct{}
+
 // Setup fails: Linux only.
 func Setup(context.Context, []netip.Prefix, []Host) (*LAN, error) { return nil, errLinuxOnly }
 

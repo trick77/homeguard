@@ -128,6 +128,11 @@ func exitStatus(err error) (int, error) {
 	return exit.ExitCode(), nil
 }
 
+// LAN is the network Setup made. Its methods are safe for concurrent use.
+type LAN struct {
+	routers []netip.Prefix // never changes
+}
+
 // Setup makes the LAN, once, in the process Reexec started. Each of routers is an address of the router with the
 // length of its network. The hosts must be in one of these networks. Their addresses are this machine's own, so that a
 // socket can send from them, and are in its neighbour table as if they were not.
