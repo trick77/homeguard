@@ -116,6 +116,11 @@ func (a api) incident(w http.ResponseWriter, r *http.Request) error {
 	return ok(w, b)
 }
 
+// lookupsStatement goes by id, the order of writing: the index query_device delivers it without a sort.
+const lookupsStatement = `SELECT q.ts, q.name, q.qtype, q.result, q.cached, q.answer_ip, q.note, ` + addrinfo.Columns + `
+	FROM query q LEFT JOIN addr_info ai ON ai.addr = q.answer_ip
+	WHERE q.device_id = ?1 AND (q.name = ?2 OR q.rule = ?2) ORDER BY q.id DESC LIMIT ?3`
+
 // readLookups returns the latest queries of a device for an indicator.
 func (a api) readLookups(ctx context.Context, deviceID int64, indicator string) ([]lookupEntry, error) {
 	ls, err := selectAll(ctx, a.DB, func(rows *sql.Rows) (lookupEntry, error) {
@@ -129,10 +134,7 @@ func (a api) readLookups(ctx context.Context, deviceID int64, indicator string) 
 		l.TS, l.Qtype = fromMillis(ts), qtypeName(qtype)
 		l.AnswerInfo, l.AnswerPublic = info.Info(), publicAnswer(l.AnswerIP)
 		return l, err
-	}, `SELECT q.ts, q.name, q.qtype, q.result, q.cached, q.answer_ip, q.note, `+addrinfo.Columns+`
-		FROM query q LEFT JOIN addr_info ai ON ai.addr = q.answer_ip
-		WHERE q.device_id = ?1 AND (q.name = ?2 OR q.rule = ?2) ORDER BY q.ts DESC, q.id DESC LIMIT ?3`,
-		deviceID, indicator, maxLookups)
+	}, lookupsStatement, deviceID, indicator, maxLookups)
 	if err != nil {
 		return nil, fmt.Errorf("read an incident's lookups: %w", err)
 	}

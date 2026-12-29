@@ -495,22 +495,28 @@ func (a api) hours(ctx context.Context, now time.Time) ([]hourBody, totalsBody, 
 	return hours, t, nil
 }
 
+// topDevicesStatement names its index: for the grouping the planner prefers query_device, and reads the whole log
+// instead of the time window.
+const topDevicesStatement = `SELECT d.id, d.name, ` + deviceIP + `, t.queries, t.blocked
+	FROM (SELECT device_id, count(*) AS queries, count(*) FILTER (WHERE result <> ?1) AS blocked
+		FROM query INDEXED BY query_ts WHERE ts >= ?2 AND device_id IS NOT NULL
+		GROUP BY device_id ORDER BY queries DESC, device_id LIMIT ?3) t
+	JOIN device d ON d.id = t.device_id ORDER BY t.queries DESC, d.id`
+
 func (a api) topDevices(ctx context.Context, since int64) ([]topDevice, error) {
 	ds, err := selectAll(ctx, a.DB, func(rows *sql.Rows) (topDevice, error) {
 		var d topDevice
 		err := rows.Scan(&d.ID, &d.Name, &d.IP, &d.Queries, &d.Blocked)
 		return d, err
-	}, `SELECT d.id, d.name, `+deviceIP+`, t.queries, t.blocked
-		FROM (SELECT device_id, count(*) AS queries, count(*) FILTER (WHERE result <> ?1) AS blocked
-			FROM query WHERE ts >= ?2 AND device_id IS NOT NULL
-			GROUP BY device_id ORDER BY queries DESC, device_id LIMIT ?3) t
-		JOIN device d ON d.id = t.device_id ORDER BY t.queries DESC, d.id`,
-		store.ResultAllowed, since, overviewTop)
+	}, topDevicesStatement, store.ResultAllowed, since, overviewTop)
 	if err != nil {
 		return nil, fmt.Errorf("read top devices: %w", err)
 	}
 	return ds, nil
 }
+
+const topBlockedStatement = `SELECT name, result, count(*) AS n FROM query WHERE ts >= ? AND result <> ?
+	GROUP BY name, result ORDER BY n DESC, name, result LIMIT ?`
 
 func (a api) topBlocked(ctx context.Context, since int64) ([]topBlocked, error) {
 	ns, err := selectAll(ctx, a.DB, func(rows *sql.Rows) (topBlocked, error) {
@@ -524,8 +530,7 @@ func (a api) topBlocked(ctx context.Context, since int64) ([]topBlocked, error) 
 			n.Class = store.ClassThreat
 		}
 		return n, err
-	}, `SELECT name, result, count(*) AS n FROM query WHERE ts >= ? AND result <> ?
-		GROUP BY name, result ORDER BY n DESC, name, result LIMIT ?`, since, store.ResultAllowed, overviewTop)
+	}, topBlockedStatement, since, store.ResultAllowed, overviewTop)
 	if err != nil {
 		return nil, fmt.Errorf("read top blocked names: %w", err)
 	}

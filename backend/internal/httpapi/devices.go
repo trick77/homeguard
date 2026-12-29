@@ -20,7 +20,8 @@ const (
 )
 
 const (
-	deviceAge  = 7 * 24 * time.Hour // as long as the query log keeps its rows
+	// deviceAge is how long a silent device stays listed that has neither configuration nor anything open.
+	deviceAge  = 7 * 24 * time.Hour
 	maxDevices = 500
 	// maxAddresses of one device: privacy extensions give it a new one every day.
 	maxAddresses = 50
@@ -81,10 +82,11 @@ func (a api) devices(w http.ResponseWriter, r *http.Request) error {
 				(SELECT * FROM device_mac WHERE device_id = d.id ORDER BY last_seen DESC, mac = d.mac DESC, mac)),
 			o.id, o.name, o.last_seen
 		FROM device d LEFT JOIN device o ON o.id = d.same_as
-		WHERE d.last_seen >= ?3 OR open_incidents > 0 OR open_signals > 0
+		WHERE d.last_seen >= ?3 OR d.policy_id IS NOT NULL OR d.name_owner = 1 OR d.muted_until > ?7
+			OR open_incidents > 0 OR open_signals > 0
 		ORDER BY d.last_seen DESC, d.id DESC LIMIT ?4`,
 		store.IncidentOpen, maxAddresses, now.Add(-deviceAge).UnixMilli(), maxDevices, store.SignalOpen,
-		filter.DefaultPolicy)
+		filter.DefaultPolicy, now.UnixMilli())
 	if err != nil {
 		return fmt.Errorf("read devices: %w", err)
 	}

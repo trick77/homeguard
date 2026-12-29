@@ -82,7 +82,9 @@ export function Devices() {
         title="Devices"
         lead={
           devices &&
-          `${devices.length === 0 ? "No devices" : counted(devices.length, "device")} asked in the last 7 days.`
+          (devices.length === 0
+            ? "No devices asked in the last 7 days."
+            : `${counted(devices.length, "device")}: those that asked in the last 7 days, and those with a name or profile of yours.`)
         }
         sub={!devices && !error && "Loading …"}
       />
@@ -635,14 +637,20 @@ function DeviceRow({
         className="whitespace-nowrap [grid-area:first]"
         data-label="First seen"
       >
-        {formatDateTime(device.firstSeen)}
+        {wasSeen(device.firstSeen)
+          ? formatDateTime(device.firstSeen)
+          : "not seen yet"}
       </td>
       <td
         className="whitespace-nowrap [grid-area:last]"
         data-label="Last lookup"
-        title={formatDateTime(device.lastSeen)}
+        title={
+          wasSeen(device.lastSeen) ? formatDateTime(device.lastSeen) : undefined
+        }
       >
-        {formatRelative(device.lastSeen)}
+        {wasSeen(device.lastSeen)
+          ? formatRelative(device.lastSeen)
+          : "not seen yet"}
       </td>
       <td className="num [grid-area:queries]" data-label="Queries">
         {formatInteger(device.queries)}
