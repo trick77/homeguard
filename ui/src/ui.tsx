@@ -9,7 +9,7 @@ import {
 } from "react";
 
 import { errorMessage, type Verdict } from "./api";
-import { formatInteger } from "./format";
+import { formatInteger, formatUntil } from "./format";
 
 export type State = "ok" | "warn" | "bad";
 
@@ -234,6 +234,8 @@ export function Empty({ children }: { children: ReactNode }) {
 export interface Poll<T> {
   /** The last good answer, kept when a later round fails. */
   data: T | undefined;
+  /** When data arrived; kept and dropped with it. */
+  at: Date | undefined;
   /** Of the last round; undefined again once one succeeds. */
   error: Error | undefined;
   /** Drops the round under way and starts one now. */
@@ -254,9 +256,12 @@ export function usePoll<T>(
   key: string = "",
 ): Poll<T> {
   const [round, setRound] = useState(0);
-  const [last, setLast] = useState<{ key: string; data?: T; error?: Error }>({
-    key,
-  });
+  const [last, setLast] = useState<{
+    key: string;
+    data?: T;
+    at?: Date;
+    error?: Error;
+  }>({ key });
   const load = useEffectEvent(fn);
 
   useEffect(() => {
@@ -269,13 +274,12 @@ export function usePoll<T>(
           AbortSignal.any([signal, AbortSignal.timeout(roundTimeout)]),
         );
         if (signal.aborted) return;
-        setLast({ key, data });
+        setLast({ key, data, at: new Date() });
       } catch (cause) {
         if (signal.aborted) return;
         const error = cause instanceof Error ? cause : new Error(String(cause));
         setLast((before) => ({
-          key,
-          data: before.key === key ? before.data : undefined,
+          ...(before.key === key ? before : { key }),
           error,
         }));
       }
@@ -290,7 +294,29 @@ export function usePoll<T>(
 
   const reload = useCallback(() => setRound((n) => n + 1), []);
   const current = last.key === key ? last : undefined;
-  return { data: current?.data, error: current?.error, reload };
+  return {
+    data: current?.data,
+    at: current?.at,
+    error: current?.error,
+    reload,
+  };
+}
+
+/**
+ * The page head while a poll fails and what shows is its old data, which must
+ * not read as calm. undefined while it answers, and before its first answer.
+ */
+export function notAnswering({
+  error,
+  at,
+}: Pick<Poll<unknown>, "error" | "at">):
+  { title: string; sub: string; state: State } | undefined {
+  if (!error || !at) return undefined;
+  return {
+    title: "Homeguard is not answering.",
+    sub: `Last answer at ${formatUntil(at.toISOString())}. What is shown below may be out of date.`,
+    state: "warn",
+  };
 }
 
 const incidentsChanged = "incidents-changed";
@@ -340,14 +366,21 @@ function useWindowEvent(name: string, onEvent: () => void): void {
 export function OpenBadge({
   count,
   variant = "bad",
+  unknown,
 }: {
   count: number | undefined;
   variant?: "bad" | "warn";
+  /** The count is not known or out of date: a "?" in its place, also for none. */
+  unknown?: boolean;
 }) {
-  if (!count) return null;
+  if (!count && !unknown) return null;
   return (
-    <span className={classes("badge", variant === "warn" && "warn")}>
-      {formatInteger(count)} <span className="sr-only">open</span>
+    <span
+      // Red is for a threat, an unknown count is none.
+      className={classes("badge", (unknown || variant === "warn") && "warn")}
+    >
+      {unknown ? "?" : formatInteger(count ?? 0)}{" "}
+      <span className="sr-only">{unknown ? "unknown" : "open"}</span>
     </span>
   );
 }

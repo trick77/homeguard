@@ -1462,7 +1462,8 @@ function Behaviour({ restored }: { restored: number }) {
               <div className="min-w-0 flex-[1_1_220px]">
                 <p>{registration}</p>
                 <p className="text-[13px] text-muted">
-                  The registry then sees those domain names.
+                  The registry then sees those domain names. Without it the
+                  model's verdict never damps a signal.
                 </p>
               </div>
               <Switch

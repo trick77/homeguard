@@ -27,6 +27,7 @@ import {
   Button,
   Empty,
   ErrorBox,
+  notAnswering,
   PageHead,
   Panel,
   Pill,
@@ -141,7 +142,7 @@ function asSentence(text: string): string {
 export function Signals() {
   const device = useLinkedDevice();
   const [filter, setFilter] = useState<SignalFilter>("open");
-  const { data, error, reload } = usePoll(
+  const { data, at, error, reload } = usePoll(
     (signal) => getSignals(filter, signal, device),
     pollEvery,
     `${filter} ${device}`,
@@ -153,15 +154,18 @@ export function Signals() {
   const damped =
     signals?.filter((signal) => signal.damped && signal.state === "open")
       .length ?? 0;
-  const problem = error ?? normals.error;
+  const outage = notAnswering({ error, at });
+  // The headline says it already, for the normals too.
+  const problem = outage ? undefined : (error ?? normals.error);
 
   return (
     <>
       {problem && <ErrorBox>{errorMessage(problem)}</ErrorBox>}
       <PageHead
-        {...(data
-          ? headline(filter, data, device !== undefined)
-          : { title: "Signals", sub: error ? explained : "Loading …" })}
+        {...(outage ??
+          (data
+            ? headline(filter, data, device !== undefined)
+            : { title: "Signals", sub: error ? explained : "Loading …" }))}
       />
       {damped > 0 && (
         <p className="mt-2 text-muted">

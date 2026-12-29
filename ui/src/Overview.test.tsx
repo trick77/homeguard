@@ -134,11 +134,39 @@ function show(change: Partial<OverviewData> = {}) {
 }
 
 afterEach(() => {
+  vi.useRealTimers();
   vi.unstubAllGlobals();
 });
 
 const headline = (name: string) =>
   screen.findByRole("heading", { level: 1, name });
+
+test("old data does not read as calm while nothing answers", async () => {
+  // Only the clock: the waits need real timers.
+  vi.useFakeTimers({ toFake: ["Date"], now: new Date(2026, 11, 27, 14, 32) });
+  show();
+  await headline("No anomalies detected.");
+  const answer = vi.mocked(fetch).getMockImplementation()!;
+
+  vi.setSystemTime(new Date(2026, 11, 27, 14, 40));
+  vi.mocked(fetch).mockRejectedValue(new TypeError("Failed to fetch"));
+  act(() => announcePauseChanged()); // asks at once
+  const head = await headline("Homeguard is not answering.");
+  expect(head.querySelector(".dot")).toHaveClass("warn");
+  expect(
+    screen.getByText(
+      "Last answer at 14:32. What is shown below may be out of date.",
+    ),
+  ).toBeInTheDocument();
+  expect(screen.queryByText("No anomalies detected.")).not.toBeInTheDocument();
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  expect(screen.getByText("No open incidents.")).toBeInTheDocument();
+
+  vi.mocked(fetch).mockImplementation(answer);
+  act(() => announcePauseChanged());
+  await headline("No anomalies detected.");
+  expect(screen.queryByText(/^Last answer at/)).not.toBeInTheDocument();
+});
 
 test("names each profile that is paused, and only then", async () => {
   const soon = new Date(Date.now() + 5 * 60_000);

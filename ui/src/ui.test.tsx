@@ -136,6 +136,16 @@ test("the open badge shows a count and nothing for none", () => {
   expect(container).toBeEmptyDOMElement();
 });
 
+test.each([undefined, 0, 3])(
+  "the open badge shows ? while the count %s is unknown",
+  (count) => {
+    const { container } = render(<OpenBadge count={count} unknown />);
+    expect(container.firstChild).toHaveClass("badge");
+    expect(container).toHaveTextContent(/^\? unknown$/);
+    expect(screen.getByText("unknown")).toHaveClass("sr-only");
+  },
+);
+
 test.each([
   ["likely_harmless", "Likely harmless", "muted"],
   ["unclear", "Unclear", "warn"],
@@ -187,7 +197,7 @@ describe("usePoll", () => {
     });
 
   function Probe({ filter = "" }: { filter?: string }) {
-    const { data, error, reload } = usePoll(
+    const { data, at, error, reload } = usePoll(
       (signal) => fetcher(signal),
       5_000,
       filter,
@@ -195,6 +205,7 @@ describe("usePoll", () => {
     return (
       <>
         <output>{`${data ?? "none"}, ${error?.message ?? "fine"}`}</output>
+        <time>{at?.getTime() ?? "never"}</time>
         <button onClick={reload}>Reload</button>
       </>
     );
@@ -223,6 +234,27 @@ describe("usePoll", () => {
     expect(rounds).toHaveLength(3);
     await act(async () => rounds[2].answer("two"));
     shows("two, fine");
+  });
+
+  test("knows when the last good answer came, over a failed round too", async () => {
+    const { rerender } = render(<Probe filter="a" />);
+    const at = (expected: number | "never") =>
+      expect(screen.getByRole("time")).toHaveTextContent(String(expected));
+    at("never");
+    const first = Date.now();
+    await act(async () => rounds[0].answer("one"));
+    at(first);
+    await wait(5_000);
+    await act(async () => rounds[1].fail(new Error("down")));
+    shows("one, down");
+    at(first);
+    await wait(5_000);
+    await act(async () => rounds[2].answer("two"));
+    at(first + 10_000);
+    rerender(<Probe filter="b" />);
+    at("never");
+    await act(async () => rounds[3].fail(new Error("down")));
+    at("never");
   });
 
   test("reload drops the round under way", async () => {
