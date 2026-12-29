@@ -50,6 +50,61 @@ func udp(ip string) net.Addr {
 	return net.UDPAddrFromAddrPort(netip.AddrPortFrom(netip.MustParseAddr(ip), 4000))
 }
 
+// textAddr is a net.Addr of a type clientAddr does not know.
+type textAddr string
+
+func (textAddr) Network() string  { return "text" }
+func (a textAddr) String() string { return string(a) }
+
+func TestClientAddr(t *testing.T) {
+	v4, v6 := net.IP{192, 168, 1, 20}, net.ParseIP("fe80::1")
+	mapped := net.ParseIP("192.168.1.20") // 16 bytes
+	for _, tc := range []struct {
+		name string
+		addr net.Addr
+		want string // empty: refused
+	}{
+		{"udp v4", &net.UDPAddr{IP: v4, Port: 4000}, "192.168.1.20"},
+		{"tcp v4", &net.TCPAddr{IP: v4, Port: 4000}, "192.168.1.20"},
+		{"udp mapped", &net.UDPAddr{IP: mapped, Port: 4000}, "192.168.1.20"},
+		{"tcp mapped", &net.TCPAddr{IP: mapped, Port: 4000}, "192.168.1.20"},
+		{"udp v6", &net.UDPAddr{IP: v6, Port: 4000}, "fe80::1"},
+		{"udp v6 zone", &net.UDPAddr{IP: v6, Port: 4000, Zone: "eth0"}, "fe80::1"},
+		{"tcp v6 zone", &net.TCPAddr{IP: v6, Port: 4000, Zone: "eth0"}, "fe80::1"},
+		{"udp v4 zone", &net.UDPAddr{IP: v4, Port: 4000, Zone: "eth0"}, ""},
+		{"udp mapped zone", &net.UDPAddr{IP: mapped, Port: 4000, Zone: "eth0"}, ""},
+		{"udp port 0", &net.UDPAddr{IP: v4}, "192.168.1.20"},
+		{"udp port 65535", &net.UDPAddr{IP: v4, Port: 65535}, "192.168.1.20"},
+		{"udp port too large", &net.UDPAddr{IP: v4, Port: 65536}, ""},
+		{"udp port negative", &net.UDPAddr{IP: v4, Port: -1}, ""},
+		{"udp nil ip", &net.UDPAddr{Port: 4000}, ""},
+		{"udp empty ip", &net.UDPAddr{IP: net.IP{}, Port: 4000}, ""},
+		{"tcp nil ip", &net.TCPAddr{Port: 4000}, ""},
+		{"udp ip of 5 bytes", &net.UDPAddr{IP: net.IP{1, 2, 3, 4, 5}, Port: 4000}, ""},
+		{"udp nil pointer", (*net.UDPAddr)(nil), ""},
+		{"tcp nil pointer", (*net.TCPAddr)(nil), ""},
+		{"other type", textAddr("192.168.1.20:4000"), "192.168.1.20"},
+		{"other type mapped", textAddr("[::ffff:192.168.1.20]:4000"), "192.168.1.20"},
+		{"other type unparsable", textAddr("pipe"), ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var want netip.Addr
+			if tc.want != "" {
+				want = netip.MustParseAddr(tc.want)
+			}
+			got, ok := clientAddr(tc.addr)
+			if got != want || ok != (tc.want != "") {
+				t.Errorf("clientAddr = %v, %v; want %v, %v", got, ok, want, tc.want != "")
+			}
+			// The address's text, parsed, says the same.
+			ap, err := netip.ParseAddrPort(tc.addr.String())
+			if text := ap.Addr().Unmap().WithZone(""); got != text || ok != (err == nil) {
+				t.Errorf("clientAddr = %v, %v; the text %q gives %v, %v", got, ok, tc.addr, text, err)
+			}
+		})
+	}
+}
+
 func ask(s *Server, q *dns.Msg) *dns.Msg {
 	r := &recorder{addr: udp("192.168.1.20")}
 	s.ServeDNS(r, q)
