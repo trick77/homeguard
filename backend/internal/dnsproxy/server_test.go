@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net"
 	"net/netip"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -564,6 +565,107 @@ func TestNoUpstream(t *testing.T) {
 		ask(s, query("a.example."))
 		if st := s.Stats(); st.Failed != 1 || !st.LastFailed.Equal(failedAt) {
 			t.Errorf("stats = %+v, want one failure at %v", st, failedAt)
+		}
+	})
+}
+
+// silent never answers: a call lasts until its context ends.
+type silent struct {
+	asked chan silentCall // gets every call when it begins
+	ended chan error      // and why its context ended
+}
+
+type silentCall struct {
+	name  string
+	until time.Time // the deadline of its context
+}
+
+func newSilent() *silent {
+	return &silent{asked: make(chan silentCall, 100), ended: make(chan error, 100)} // more than any test asks
+}
+
+func (*silent) String() string  { return "silent" }
+func (*silent) Address() string { return "silent" }
+func (*silent) Encrypted() bool { return false }
+
+func (u *silent) Exchange(ctx context.Context, q *dns.Msg) (*dns.Msg, error) {
+	until, _ := ctx.Deadline()
+	u.asked <- silentCall{q.Question[0].Name, until}
+	<-ctx.Done()
+	u.ended <- ctx.Err()
+	return nil, ctx.Err()
+}
+
+// The time before an upstream is asked counts too, and a rewrite or a redirect gets no budget of its own.
+func TestQueryTimeout_countsFromTheArrival(t *testing.T) {
+	const before = 1500 * time.Millisecond // leaves the second attempt less than attemptTimeout
+	for name, asked := range map[string]string{
+		"a.example.":          "a.example.",
+		"mine.example.":       "target.example.",
+		"www.search.example.": "safe.search.example.",
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				up := newSilent()
+				s := withKids(newTestServer(up, nil, func(o *Options) {
+					o.Upstreams = []Upstream{up, up, up}
+					o.Policy = func(netip.Addr) int64 {
+						time.Sleep(before)
+						return filter.DefaultPolicy
+					}
+				}))
+				s.SetRewrites([]Rewrite{{"mine.example", "target.example"}})
+				arrived := time.Now()
+				if m := ask(s, query(name)); m.Rcode != dns.RcodeServerFailure {
+					t.Errorf("answer = %v", m)
+				}
+				if took := time.Since(arrived); took != queryTimeout {
+					t.Errorf("answered after %v, want %v", took, queryTimeout)
+				}
+				close(up.asked)
+				var got []silentCall
+				for c := range up.asked {
+					got = append(got, c)
+				}
+				want := []silentCall{
+					{asked, arrived.Add(before + attemptTimeout)}, {asked, arrived.Add(queryTimeout)},
+				}
+				if !slices.EqualFunc(got, want, func(a, b silentCall) bool {
+					return a.name == b.name && a.until.Equal(b.until)
+				}) {
+					t.Errorf("calls = %v, want %v", got, want)
+				}
+			})
+		})
+	}
+}
+
+func TestResolver_endsWithItsDialContext(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		up := newSilent()
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		conn, err := newTestServer(up, nil).Resolver().Dial(ctx, "udp", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		c := &dns.Conn{Conn: conn}
+		defer func() { _ = c.Close() }()
+		time.Sleep(2 * queryTimeout) // the budget is the query's, not the connection's
+		sent := time.Now()
+		if err := c.WriteMsg(query("a.example.")); err != nil {
+			t.Fatal(err)
+		}
+		waittest.Recv(t, "the upstream to be asked", up.asked)
+		cancel()
+		if err := waittest.Recv(t, "the upstream call to end", up.ended); !errors.Is(err, context.Canceled) {
+			t.Errorf("the call ended with %v, want it cancelled", err)
+		}
+		if m, err := c.ReadMsg(); err != nil || m.Rcode != dns.RcodeServerFailure {
+			t.Errorf("answer = %v, %v", m, err)
+		}
+		if took := time.Since(sent); took != 0 {
+			t.Errorf("answered %v after the query, want it at once", took)
 		}
 	})
 }

@@ -5,6 +5,7 @@ import (
 	"net/netip"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/miekg/dns"
 
@@ -101,10 +102,10 @@ func (s *Server) LookupRewrite(name string) []Rewrite {
 
 // rewritten answers name with rw.
 func (s *Server) rewritten(
-	ctx context.Context, req *dns.Msg, name string, rw *rewrite, by Matcher, policy int64,
+	ctx context.Context, deadline time.Time, req *dns.Msg, name string, rw *rewrite, by Matcher, policy int64,
 ) (*dns.Msg, decision) {
 	if rw.target != "" {
-		return s.renamed(ctx, req, name, rw.target, by, policy)
+		return s.renamed(ctx, deadline, req, name, rw.target, by, policy)
 	}
 	m := status(req, dns.RcodeSuccess)
 	q := req.Question[0]
@@ -127,11 +128,11 @@ func (s *Server) rewritten(
 // renamed answers name with a CNAME to target and the target's own answer. Rewrites do not apply to the target: one
 // step, so none can loop.
 func (s *Server) renamed(
-	ctx context.Context, req *dns.Msg, name, target string, by Matcher, policy int64,
+	ctx context.Context, deadline time.Time, req *dns.Msg, name, target string, by Matcher, policy int64,
 ) (*dns.Msg, decision) {
 	treq := req.Copy()
 	treq.Question[0].Name = dns.Fqdn(target)
-	m, d := s.answer(ctx, treq, target, by, policy)
+	m, d := s.answer(ctx, deadline, treq, target, by, policy)
 	if d.result != event.Allowed {
 		return blockedAnswer(req), d
 	}

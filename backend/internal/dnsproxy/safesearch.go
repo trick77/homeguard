@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"maps"
 	"strings"
+	"time"
 
 	"github.com/miekg/dns"
 
@@ -81,7 +82,8 @@ func (s *Server) LookupSafeSearch(policy int64, name string) SafeSearchOutcome {
 // redirected answers req with a CNAME to target, the provider's safe-search name, and the target's own addresses: one
 // step, without rewrites and Safe Search. v is the verdict on the asked name, a blocking one only while paused.
 func (s *Server) redirected(
-	ctx context.Context, req *dns.Msg, target string, v filter.Verdict, by Matcher, policy int64, paused bool,
+	ctx context.Context, deadline time.Time, req *dns.Msg, target string, v filter.Verdict, by Matcher, policy int64,
+	paused bool,
 ) (*dns.Msg, decision) {
 	q := req.Question[0]
 	if q.Qtype != dns.TypeA && q.Qtype != dns.TypeAAAA {
@@ -95,7 +97,7 @@ func (s *Server) redirected(
 	}
 	treq := req.Copy()
 	treq.Question[0].Name = dns.Fqdn(target)
-	m, cached, asked := s.forward(ctx, s.up.Load(), treq, target)
+	m, cached, asked := s.forward(ctx, deadline, s.up.Load(), treq, target)
 	if !isThreat(threat) {
 		threat = blockedAlias(m, by, policy)
 	}
