@@ -2,7 +2,7 @@
 
 # Database schema
 
-25 tables; the diagram is at the end. Go types are the `model.go` structs whose rows they hold.
+27 tables; the diagram is at the end. Go types are the `model.go` structs whose rows they hold.
 
 ## addr_info
 
@@ -60,6 +60,22 @@ Checks:
 
 - `CHECK (enabled IN (0, 1))`
 
+## decoy
+
+Go types:
+
+- `dnsconf.Decoy` (internal/dnsconf): Decoy is a name nothing should ever ask for.
+
+| Column | Type | Null | Default | PK |
+| --- | --- | --- | --- | --- |
+| `id` | INTEGER | no |  | 1 |
+| `name` | TEXT | no |  |  |
+| `created_at` | INTEGER | no |  |  |
+
+Indexes:
+
+- `sqlite_autoindex_decoy_1` (`name`) unique
+
 ## delivery
 
 Go types:
@@ -108,6 +124,7 @@ Go types:
 - `httpapi.learningBody` (internal/httpapi): learningBody is how far a device's profile is.
 - `httpapi.mergeTarget` (internal/httpapi): mergeTarget is a device another one can be merged into.
 - `httpapi.sameAsBody` (internal/httpapi): sameAsBody is the device another one may well be. It carries what the UI shows: the list leaves out one not seen for long.
+- `lookback.device` (internal/lookback): device is a device to look back at.
 
 | Column | Type | Null | Default | PK |
 | --- | --- | --- | --- | --- |
@@ -131,6 +148,7 @@ Go types:
 | `same_as_off` | INTEGER | no | `0` |  |
 | `threat_notified_at` | INTEGER | yes |  |  |
 | `threat_notified_passed` | INTEGER | no | `0` |  |
+| `frozen_at` | INTEGER | yes |  |  |
 
 Foreign keys:
 
@@ -252,6 +270,28 @@ Go types:
 | `error` | TEXT | no | `''` |  |
 | `failures` | INTEGER | no | `0` |  |
 
+## frozen_domain
+
+Go types:
+
+- `device.FrozenDomain` (internal/device): FrozenDomain is a registrable domain a frozen device may still ask for, with everything below it.
+- `httpapi.frozenDomain` (internal/httpapi): frozenDomain is a domain a frozen device may ask for, with everything below it.
+
+| Column | Type | Null | Default | PK |
+| --- | --- | --- | --- | --- |
+| `device_id` | INTEGER | no |  | 1 |
+| `domain` | TEXT | no |  | 2 |
+| `source` | TEXT | no |  |  |
+| `added_at` | INTEGER | no |  |  |
+
+Foreign keys:
+
+- `device_id` → `device` (`id`), on delete CASCADE
+
+Checks:
+
+- `CHECK (source IN ('snapshot', 'owner'))`
+
 ## incident
 
 Go types:
@@ -279,6 +319,8 @@ Go types:
 | `notified_passed` | INTEGER | no | `0` |  |
 | `held` | INTEGER | no | `0` |  |
 | `notified_with` | INTEGER | yes |  |  |
+| `origin` | TEXT | no | `''` |  |
+| `asked_at` | INTEGER | yes |  |  |
 
 Foreign keys:
 
@@ -297,6 +339,7 @@ Checks:
 - `CHECK (kind IN ('list', 'behaviour'))`
 - `CHECK (notified_passed IN (0, 1))`
 - `CHECK (held IN (0, 1))`
+- `CHECK (origin IN ('', 'decoy', 'lookback'))`
 
 ## list
 
@@ -370,7 +413,7 @@ Indexes:
 
 Checks:
 
-- `CHECK (kind IN ('new_destination', 'beacon', 'nx_burst', 'lookup_data', 'young_destination'))`
+- `CHECK (kind IN ('new_destination', 'beacon', 'nx_burst', 'lookup_data', 'young_destination', 'frozen', 'bypass'))`
 - `CHECK (source IN ('learned', 'owner'))`
 
 ## policy
@@ -388,6 +431,7 @@ Go types:
 | `paused_until` | INTEGER | yes |  |  |
 | `safe_search` | INTEGER | no | `0` |  |
 | `youtube` | TEXT | no | `''` |  |
+| `keep_dns` | INTEGER | no | `0` |  |
 
 Indexes:
 
@@ -397,6 +441,7 @@ Checks:
 
 - `CHECK (safe_search IN (0, 1))`
 - `CHECK (youtube IN ('', 'moderate', 'strict'))`
+- `CHECK (keep_dns IN (0, 1))`
 
 ## policy_list
 
@@ -425,6 +470,7 @@ Go types:
 - `behaviour.logPlace` (internal/behaviour): logPlace is a place in the query log, read in the order of time.
 - `httpapi.lookupEntry` (internal/httpapi): lookupEntry is a query that belongs to an incident.
 - `httpapi.queryBody` (internal/httpapi): queryBody is one entry of the query log.
+- `lookback.asked` (internal/lookback): asked is a name and when a device last asked for it, from the query log or the device's profile.
 
 | Column | Type | Null | Default | PK |
 | --- | --- | --- | --- | --- |
@@ -559,7 +605,7 @@ Indexes:
 
 Checks:
 
-- `CHECK (kind IN ('new_destination', 'beacon', 'nx_burst', 'lookup_data', 'young_destination'))`
+- `CHECK (kind IN ('new_destination', 'beacon', 'nx_burst', 'lookup_data', 'young_destination', 'frozen', 'bypass'))`
 - `CHECK (state IN ('open', 'dismissed', 'normal', 'escalated', 'expired'))`
 - `CHECK (verdict IN ('likely_harmless', 'unclear', 'likely_malicious'))`
 - `CHECK (damped IN (0, 1))`
@@ -698,6 +744,11 @@ erDiagram
         TEXT last_error
         INTEGER last_at
     }
+    decoy {
+        INTEGER id PK
+        TEXT name
+        INTEGER created_at
+    }
     delivery {
         INTEGER id PK
         INTEGER incident_id FK
@@ -733,6 +784,7 @@ erDiagram
         INTEGER same_as_off
         INTEGER threat_notified_at
         INTEGER threat_notified_passed
+        INTEGER frozen_at
     }
     device_addr {
         TEXT ip PK
@@ -766,6 +818,12 @@ erDiagram
         TEXT error
         INTEGER failures
     }
+    frozen_domain {
+        INTEGER device_id PK, FK
+        TEXT domain PK
+        TEXT source
+        INTEGER added_at
+    }
     incident {
         INTEGER id PK
         INTEGER device_id FK
@@ -784,6 +842,8 @@ erDiagram
         INTEGER notified_passed
         INTEGER held
         INTEGER notified_with FK
+        TEXT origin
+        INTEGER asked_at
     }
     list {
         INTEGER id PK
@@ -818,6 +878,7 @@ erDiagram
         INTEGER paused_until
         INTEGER safe_search
         TEXT youtube
+        INTEGER keep_dns
     }
     policy_list {
         INTEGER policy_id PK, FK
@@ -909,6 +970,7 @@ erDiagram
     device_claim }o--|| device : "device_id"
     device_domain }o--|| device : "device_id"
     device_mac }o--|| device : "device_id"
+    frozen_domain }o--|| device : "device_id"
     incident }o--o| incident : "notified_with"
     incident }o--|| device : "device_id"
     normal }o--|| device : "device_id"

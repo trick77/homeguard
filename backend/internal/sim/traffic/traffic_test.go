@@ -284,6 +284,25 @@ func TestRun_scenarios(t *testing.T) {
 		wantOnce(t, w, rec.askedFor(s.NXDomains...), s.NXDomains, 90*time.Second, 270*time.Second)
 		wantOnce(t, w, rec.askedFor(s.LookupNames...), s.LookupNames, 120*time.Second, 300*time.Second)
 	})
+	t.Run("a single time", func(t *testing.T) {
+		for name, want := range map[string]question{
+			world.Decoy:         {at: 20 * time.Second, from: w.Laptop().V4},
+			world.PrivateRelay:  {at: 25 * time.Second, from: w.Phone().V4},
+			world.OtherResolver: {at: 25 * time.Second, from: w.Kid().V4},
+			s.Frozen:            {at: 73 * time.Second, from: w.TV().V4},
+		} {
+			want.name, want.qtype = name, dns.TypeA
+			if got := rec.askedFor(name); !slices.Equal(got, []question{want}) {
+				t.Errorf("%s: %+v, want %+v", name, got, want)
+			}
+		}
+	})
+	t.Run("earlier", func(t *testing.T) {
+		_, domain := w.Earlier()
+		if got := rec.asked(func(q question) bool { return behaviour.Under(q.name, []string{domain}) }); len(got) != 0 {
+			t.Errorf("%s asked for live: %+v", domain, got)
+		}
+	})
 	t.Run("safe search", func(t *testing.T) {
 		names := w.Search()
 		asked := map[string]map[uint16]int{}
@@ -328,7 +347,7 @@ func TestRun_scenarios(t *testing.T) {
 		}
 		for scenario, want := range map[string]int{
 			Ads: 1, Threat: 1, NewDestination: 1, NXBurst: 2, LookupData: 2, Beacon: 1, Rotate: 15, Guest: 1,
-			SafeSearch: 1, Flood: 0,
+			SafeSearch: 1, Decoy: 1, Lookback: 1, Freeze: 1, Bypass: 2, Flood: 0,
 			"failed": 0,
 		} {
 			if got := rec.logged(scenario + ":"); len(got) != want {
@@ -336,6 +355,83 @@ func TestRun_scenarios(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestRun_freeze(t *testing.T) {
+	w := newWorld(t)
+	tv := w.TV()
+	for _, refused := range []error{nil, errors.New("still learning")} {
+		rec := &recorder{}
+		var frozen []*world.Device
+		var before int // questions for the new domain
+		rec.run(t, Options{World: w, Scenarios: []string{Beacon, Freeze}, Seed: 1, Freeze: func(d *world.Device) error {
+			rec.mu.Lock()
+			defer rec.mu.Unlock()
+			frozen, before = append(frozen, d), len(rec.askedFor(w.Scenarios.Frozen))
+			if len(rec.askedFor(w.Scenarios.Beacon)) == 0 {
+				t.Error("frozen before the beacon's domain is known")
+			}
+			own := question{at: 70 * time.Second, from: tv.V4, name: tv.Names[0], qtype: dns.TypeA}
+			if !slices.Contains(rec.questions, own) {
+				t.Error("frozen before the TV asked for a name of its own")
+			}
+			return refused
+		}}, 2*time.Hour)
+		if !slices.Equal(frozen, []*world.Device{tv}) || before != 0 {
+			t.Errorf("frozen %v after %d questions, want the TV before the first", frozen, before)
+		}
+		want, line := 1, " asks "
+		if refused != nil {
+			want, line = 0, "stopped, "
+		}
+		if got := rec.askedFor(w.Scenarios.Frozen); len(got) != want {
+			t.Errorf("%v: %d questions, want %d", refused, len(got), want)
+		}
+		if got := rec.logged(Freeze); len(got) != 1 || !strings.Contains(got[0], line) {
+			t.Errorf("%v: logged %q", refused, got)
+		}
+		// Each would be another frozen signal.
+		for _, q := range rec.askedFrom(tv.Addrs()...) {
+			_, ok := behaviour.Registrable(q.name)
+			if ok && !w.Exists(q.name) && !behaviour.Under(q.name, []string{world.LocalDomain}) {
+				t.Errorf("the TV asked for %s, which does not exist", q.name)
+			}
+		}
+	}
+}
+
+// In a small world the TV is the kid's device too: frozen, it could not search.
+func TestRun_freezeLeftOut(t *testing.T) {
+	w, err := world.New(1, 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		scenarios []string
+		want      int
+	}{{[]string{Freeze}, 1}, {[]string{Freeze, SafeSearch}, 0}} {
+		rec := record(t, Options{World: w, Scenarios: c.scenarios, Seed: 1}, 2*time.Minute)
+		if got := rec.askedFor(w.Scenarios.Frozen); len(got) != c.want || len(rec.logged(Freeze)) != 1 {
+			t.Errorf("%v: %d questions, want %d; logged %q", c.scenarios, len(got), c.want, rec.lines)
+		}
+	}
+}
+
+func TestRun_lookback(t *testing.T) {
+	w := newWorld(t)
+	_, domain := w.Earlier()
+	var listed []string
+	rec := &recorder{}
+	rec.run(t, Options{World: w, Scenarios: []string{Lookback}, Seed: 1, ListThreat: func(d string) error {
+		listed = append(listed, d)
+		return errors.New("no list")
+	}}, 2*time.Minute)
+	if !slices.Equal(listed, []string{domain}) {
+		t.Errorf("listed %v, want %s once", listed, domain)
+	}
+	if got := rec.logged(Lookback); len(got) != 2 || !strings.Contains(got[0], domain) || !strings.HasSuffix(got[1], "no list") {
+		t.Errorf("logged %q, want what to expect and the error", got)
+	}
 }
 
 // key is what makes a question of the mix unique in a test.
@@ -725,10 +821,14 @@ func TestRun_refusesBadOptions(t *testing.T) {
 }
 
 func TestParseScenarios(t *testing.T) {
+	byDefault := []string{
+		Ads, Threat, NewDestination, NXBurst, LookupData, Beacon, Rotate, Guest, SafeSearch, Decoy, Lookback, Freeze,
+		Bypass,
+	}
 	for in, want := range map[string][]string{
-		"":                      {Ads, Threat, NewDestination, NXBurst, LookupData, Beacon, Rotate, Guest, SafeSearch},
+		"":                      byDefault,
 		"none":                  {},
-		"all":                   {Ads, Threat, NewDestination, NXBurst, LookupData, Beacon, Rotate, Guest, SafeSearch, Flood},
+		"all":                   append(slices.Clone(byDefault), Flood),
 		"flood":                 {Flood},
 		"rotate,guest":          {Rotate, Guest},
 		" threat , ads,threat ": {Threat, Ads},

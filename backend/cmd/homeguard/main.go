@@ -36,6 +36,7 @@ import (
 	"github.com/trick77/homeguard/internal/lists"
 	"github.com/trick77/homeguard/internal/llm"
 	"github.com/trick77/homeguard/internal/logring"
+	"github.com/trick77/homeguard/internal/lookback"
 	"github.com/trick77/homeguard/internal/mdnsname"
 	"github.com/trick77/homeguard/internal/neigh"
 	"github.com/trick77/homeguard/internal/oui"
@@ -148,9 +149,11 @@ func wire(
 	ctx context.Context, cfg config.Config, st *store.Store, log *slog.Logger, ring *logring.Ring, host hostResolver,
 ) (*app, error) {
 	// Filter and manager need each other, as do the manager and the proxy, the proxy and the devices, whose names and
-	// policies the two ask each other for, the proxy and the recorders, and the devices and the engine. The closures are
-	// first called by manager.Start and the goroutines serve starts, when all of it is set.
+	// policies the two ask each other for, the proxy and the recorders, the devices and the engine, and the manager and
+	// the look back. The closures are first called by manager.Start and the goroutines serve starts, when all of it is
+	// set.
 	var (
+		earlier  *lookback.Runner
 		manager  *lists.Manager
 		proxy    *dnsproxy.Server
 		devices  *device.Devices
@@ -166,10 +169,13 @@ func wire(
 		DB: st.DB, Filter: f, Log: log,
 		OnPolicyPause: func(policy int64, until time.Time) { proxy.SetPolicyPause(policy, until) },
 		OnSafeSearch:  func(by map[int64]safesearch.Choice) { proxy.SetSafeSearch(safeSearch(by)) },
+		OnKeepDNS:     func(on map[int64]bool) { proxy.SetKeepDNS(on) },
+		OnThreats:     func() { earlier.Wake() },
 	})
 	proxy = dnsproxy.New(dnsproxy.Options{
 		Local: cfg.Local, Clients: cfg.Clients, CacheSize: cfg.CacheSize,
 		Matcher: f, Policy: func(client netip.Addr) int64 { return devices.Policy(client) },
+		Frozen:   func(client netip.Addr, name string) (string, bool) { return devices.Refused(client, name) },
 		Recorder: event.Func(func(e event.Event) { recorder.Record(e) }), Log: log,
 	})
 	// The notification library takes no dialer, it dials with the default resolver.
@@ -183,6 +189,7 @@ func wire(
 		DB: st.DB, MAC: neigh.New().Lookup, PTR: proxy.LookupPTR, Announced: mdnsname.Lookup, Log: log,
 		Merged:  func(from, to int64) { engine.Merged(from, to) },
 		Removed: func(id int64) { engine.Forget(id) },
+		Flush:   func(ctx context.Context) error { return engine.Flush(ctx) },
 	})
 	queries := querylog.New(querylog.Options{DB: st.DB, Device: devices.Resolve, Log: log})
 	tracker, err := incident.New(incident.Options{
@@ -200,11 +207,12 @@ func wire(
 	if err != nil {
 		return nil, err
 	}
+	earlier = lookback.New(lookback.Options{DB: st.DB, Match: f.Match, Open: tracker.OpenEarlier, Log: log})
 	registry := &rdap.Client{HTTP: client} // it copies client: only after the transport is set
 	opt := behaviour.Options{
 		DB: st.DB, Log: log, Device: devices.Resolve, OpenIncident: tracker.OpenBehaviourTx, Digest: tracker.DigestTx,
 		Wake: tracker.Wake, Registered: registry.Registered, Vendor: oui.Vendor, Explained: tracker.SetExplanation,
-		Local: cfg.Local.Domains,
+		AllowFrozen: devices.AllowFrozen, Local: cfg.Local.Domains,
 	}
 	models, err := addModels(&opt, cfg, t)
 	if err != nil {
@@ -237,6 +245,7 @@ func wire(
 		proxy: proxy, incidents: tracker,
 		background: []func(context.Context){
 			f.Run, devices.Run, queries.Run, tracker.Run, engine.Run, models.Run, addresses.Run, prober.Run,
+			earlier.Run,
 		},
 		statistics: stats.New(stats.Options{DB: st.DB, Take: proxy.TakeCounters, Log: log}).Run,
 		handler: httpapi.New(httpapi.Options{
@@ -278,7 +287,7 @@ func newDNSConf(
 	queries *querylog.Log, engine *behaviour.Engine,
 ) *dnsconf.Conf {
 	return dnsconf.New(dnsconf.Options{
-		DB: st.DB, Log: log, CacheSize: cfg.CacheSize, Upstreams: cfg.Upstreams,
+		DB: st.DB, Log: log, CacheSize: cfg.CacheSize, Upstreams: cfg.Upstreams, Local: cfg.Local.Domains,
 		OnUpstreams: func(ups []dnsproxy.Upstream) {
 			proxy.SetUpstreams(ups)
 			prober.SetUpstreams(ups)
@@ -299,6 +308,7 @@ func newDNSConf(
 			}
 			proxy.SetRewrites(out)
 		},
+		OnDecoys: proxy.SetDecoys,
 	})
 }
 

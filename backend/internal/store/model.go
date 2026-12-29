@@ -24,12 +24,16 @@ const (
 	ResultThreatBlocked = "threat_blocked"
 )
 
-// Notes on a query, most have none (""): a rule would have blocked it but blocking was paused, a rewrite answered it, or
-// Safe Search made the answer.
+// Notes on a query, most have none (""): a rule would have blocked it but blocking was paused, a rewrite answered it,
+// Safe Search made the answer, the name is a decoy, it is outside a frozen device's snapshot, or the profile's "DNS
+// stays here" refused it.
 const (
 	NotePaused     = "paused"
 	NoteRewritten  = "rewritten"
 	NoteSafeSearch = "safesearch"
+	NoteDecoy      = "decoy"
+	NoteFrozen     = "frozen"
+	NoteBypass     = "bypass"
 )
 
 // Kinds of stat_hour, the hourly counters, and what the key of each holds.
@@ -38,7 +42,7 @@ const (
 	StatRcode           = "rcode"            // the code's number
 	StatTimeCache       = "time_cache"       // the time class; answers from the cache
 	StatTimeUpstream    = "time_upstream"    // the time class; answers an upstream was asked for
-	StatBlockedAds      = "blocked_ads"      // the list's id, 0 for the owner's own rules, or StatSafeSearchID
+	StatBlockedAds      = "blocked_ads"      // the list's id, 0 for the owner's own rules, or one of the ids below
 	StatBlockedThreats  = "blocked_threats"  // the list's id, 0 for the owner's own rules
 	StatName            = "name"             // the name asked for
 	StatUpstreamQueries = "upstream_queries" // the upstream as it is shown
@@ -47,9 +51,13 @@ const (
 	StatLimited         = "limited"          // the client's address, "" for the rest
 )
 
-// StatSafeSearchID stands for a list's id where Safe Search blocked. A number no list gets: the reader skips a key that
-// is not one, or is negative.
-const StatSafeSearchID int64 = math.MaxInt64
+// These stand for a list's id where no list and no rule blocked. Numbers no list gets: the reader skips a key that is
+// not one, or is negative.
+const (
+	StatSafeSearchID int64 = math.MaxInt64     // Safe Search blocked
+	StatFrozenID     int64 = math.MaxInt64 - 1 // a frozen device was refused a name
+	StatOwnDNSID     int64 = math.MaxInt64 - 2 // a profile's "DNS stays here" refused a name
+)
 
 // StatKinds are all kinds of stat_hour. Old rows are deleted by kind: one missing here would be kept forever.
 var StatKinds = []string{
@@ -86,6 +94,19 @@ const (
 	IncidentKindBehaviour = "behaviour"
 )
 
+// Origins of an incident, a live hit on a list has none (""): a decoy name was asked for, or a name was asked for before
+// a list knew it.
+const (
+	IncidentOriginDecoy    = "decoy"
+	IncidentOriginLookback = "lookback"
+)
+
+// Sources of a frozen device's domains: in its profile when it was frozen, or added by the owner.
+const (
+	FrozenSnapshot = "snapshot"
+	FrozenOwner    = "owner"
+)
+
 // BehaviourIndicator is the indicator of every behaviour incident, which has no name to show.
 const BehaviourIndicator = "behaviour"
 
@@ -96,6 +117,8 @@ const (
 	SignalNXBurst          = "nx_burst"
 	SignalLookupData       = "lookup_data"
 	SignalYoungDestination = "young_destination"
+	SignalFrozen           = "frozen"
+	SignalBypass           = "bypass"
 )
 
 // States of a signal.

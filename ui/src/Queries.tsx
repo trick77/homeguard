@@ -242,7 +242,7 @@ function QueryTable({
                   cached={query.cached}
                   note={query.note}
                 />
-                {(query.result !== "allowed" || query.note === "paused") &&
+                {(query.result !== "allowed" || passedNotes[query.note]) &&
                   (query.list || query.rule) && (
                     <small className="name">
                       {[query.list, query.rule].filter(Boolean).join(": ")}
@@ -279,10 +279,38 @@ export function LogTime({ ts }: { ts: string }) {
   );
 }
 
-const allowedLabels: Record<Exclude<QueryNote, "paused">, string> = {
-  "": "allowed",
+const allowedLabels: Partial<Record<QueryNote, string>> = {
   rewritten: "rewritten",
   safesearch: "safe search",
+};
+
+/** What an allowed query would have been without a pause. */
+const passedNotes: Partial<
+  Record<QueryNote, { label: string; title: string }>
+> = {
+  paused: {
+    label: "allowed, paused",
+    title: "A list would have blocked this; blocking was paused.",
+  },
+  decoy: {
+    label: "decoy, not blocked",
+    title: "One of your decoy names; blocking was paused.",
+  },
+};
+
+/** What refused a query that no list blocked. */
+const refusedLabels: Partial<
+  Record<QueryNote, { label: string; title: string }>
+> = {
+  safesearch: { label: "safe search blocked", title: "Blocked by Safe Search" },
+  frozen: {
+    label: "outside frozen profile",
+    title: "The device is frozen and this domain is not among its own.",
+  },
+  bypass: {
+    label: "DNS stays here",
+    title: "The name of another encrypted resolver or relay, refused.",
+  },
 };
 
 export function ResultPill({
@@ -295,29 +323,39 @@ export function ResultPill({
   note: QueryNote;
 }) {
   switch (result) {
-    case "allowed":
+    case "allowed": {
+      const passed = passedNotes[note];
       return (
         <>
-          {note === "paused" ? (
-            <span title="A list would have blocked this; blocking was paused.">
-              <Pill>allowed, paused</Pill>
+          {passed ? (
+            <span title={passed.title}>
+              <Pill>{passed.label}</Pill>
             </span>
           ) : (
-            <Pill>{allowedLabels[note]}</Pill>
+            <Pill>{allowedLabels[note] ?? "allowed"}</Pill>
           )}
           {cached && <span className="ml-2 text-xs text-muted">cached</span>}
         </>
       );
-    case "ad_blocked":
-      return note === "safesearch" ? (
-        <span title="Blocked by Safe Search">
-          <Pill variant="muted">safe search blocked</Pill>
+    }
+    case "ad_blocked": {
+      const refused = refusedLabels[note];
+      return refused ? (
+        <span title={refused.title}>
+          <Pill variant="muted">{refused.label}</Pill>
         </span>
       ) : (
         <Pill variant="muted">ad blocked</Pill>
       );
+    }
     case "threat_blocked":
-      return (
+      return note === "decoy" ? (
+        <span title="A decoy name: nothing should ever ask for it.">
+          <Pill variant="bad" dot>
+            decoy
+          </Pill>
+        </span>
+      ) : (
         <Pill variant="bad" dot>
           threat blocked
         </Pill>

@@ -9,6 +9,7 @@ import (
 	"strconv"
 
 	"github.com/trick77/homeguard/internal/behaviour"
+	"github.com/trick77/homeguard/internal/owndns"
 	"github.com/trick77/homeguard/internal/store"
 )
 
@@ -31,6 +32,7 @@ func (a api) readSignals(ctx context.Context, limit int, cond string, args ...an
 		)
 		err := rows.Scan(&s.ID, &s.DeviceID, &s.DeviceName, &s.DeviceIP, &s.Kind, &s.Subject, &detail, &s.State,
 			&s.Count, &first, &last, &s.IncidentID, &s.Verdict, &s.Damped, &registered)
+		s.SubjectName = subjectName(s.Kind, s.Subject)
 		s.Reason = behaviour.Reason(s.Kind, s.Subject, detail)
 		s.FirstSeen, s.LastSeen, s.RegisteredAt = fromMillis(first), fromMillis(last), nullTime(registered)
 		return s, err
@@ -42,6 +44,15 @@ func (a api) readSignals(ctx context.Context, limit int, cond string, args ...an
 		return nil, fmt.Errorf("read signals: %w", err)
 	}
 	return ss, nil
+}
+
+// subjectName returns what to show for a subject that is an id, "" for one that is a domain.
+func subjectName(kind, subject string) string {
+	if kind != store.SignalBypass {
+		return ""
+	}
+	p, _ := owndns.ByID(subject)
+	return p.Name
 }
 
 type signalsBody struct {
@@ -127,7 +138,7 @@ func (a api) normals(w http.ResponseWriter, r *http.Request) error {
 			created int64
 		)
 		err := rows.Scan(&n.ID, &n.DeviceID, &n.DeviceName, &n.DeviceIP, &n.Kind, &n.Subject, &created)
-		n.CreatedAt = fromMillis(created)
+		n.SubjectName, n.CreatedAt = subjectName(n.Kind, n.Subject), fromMillis(created)
 		return n, err
 	}, `SELECT n.id, n.device_id, d.name, `+deviceIP+`, n.kind, n.subject, n.created_at
 		FROM normal n JOIN device d ON d.id = n.device_id

@@ -40,7 +40,7 @@ func readRewrites(ctx context.Context, db querier) ([]Rewrite, error) {
 }
 
 // AddRewrite stores an answer for domain, a name or "*.name". A domain has either addresses or one name: ErrInvalid
-// for a mix, ErrExists for the same answer twice.
+// for a mix and for the name of a decoy, ErrExists for the same answer twice.
 func (c *Conf) AddRewrite(ctx context.Context, domain, answer string) (Rewrite, error) {
 	r, err := parseRewrite(domain, answer)
 	if err != nil {
@@ -54,6 +54,16 @@ func (c *Conf) AddRewrite(ctx context.Context, domain, answer string) (Rewrite, 
 		}
 		if err := fits(r, have); err != nil {
 			return err
+		}
+		decoys, err := readDecoys(ctx, tx)
+		if err != nil {
+			return err
+		}
+		for _, d := range decoys {
+			if clash(d.Name, r.Domain) {
+				return fmt.Errorf("%w: %s is a decoy name, a rewrite of %s would answer it or a name below it",
+					ErrInvalid, d.Name, r.Domain)
+			}
 		}
 		if err := tx.QueryRowContext(ctx, `INSERT INTO rewrite (domain, answer) VALUES (?, ?) RETURNING id`,
 			r.Domain, r.Answer).Scan(&r.ID); err != nil {

@@ -34,6 +34,7 @@ type Proxy interface {
 	RemoveCacheEntry(name string, qtype uint16) int
 	RemoveCacheMatching(text string) int
 	LookupRewrite(name string) []dnsproxy.Rewrite
+	LookupDecoy(policy int64, name string) string
 	LookupSafeSearch(policy int64, name string) dnsproxy.SafeSearchOutcome
 }
 
@@ -299,4 +300,50 @@ func (a api) removeRewrite(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	return done(w, a.DNSConf.RemoveRewrite(r.Context(), id))
+}
+
+type decoyBody struct {
+	ID   int64  `json:"id"`
+	Name string `json:"name"` // covers everything below it too
+}
+
+type decoysBody struct {
+	Decoys []decoyBody `json:"decoys"`
+}
+
+func (a api) decoys(w http.ResponseWriter, r *http.Request) error {
+	ds, err := a.DNSConf.Decoys(r.Context())
+	if err != nil {
+		return err
+	}
+	b := decoysBody{Decoys: make([]decoyBody, 0, len(ds))}
+	for _, d := range ds {
+		b.Decoys = append(b.Decoys, decoyBody(d))
+	}
+	return ok(w, b)
+}
+
+type addDecoyBody struct {
+	Name string `json:"name"`
+}
+
+func (a api) addDecoy(w http.ResponseWriter, r *http.Request) error {
+	b, err := decode[addDecoyBody](w, r)
+	if err != nil {
+		return err
+	}
+	d, err := a.DNSConf.AddDecoy(r.Context(), b.Name)
+	if err != nil {
+		return err
+	}
+	httpx.WriteJSON(w, http.StatusCreated, decoyBody(d))
+	return nil
+}
+
+func (a api) removeDecoy(w http.ResponseWriter, r *http.Request) error {
+	id, err := pathID(r)
+	if err != nil {
+		return err
+	}
+	return done(w, a.DNSConf.RemoveDecoy(r.Context(), id))
 }

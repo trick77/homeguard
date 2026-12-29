@@ -186,6 +186,48 @@ test("lists the open signals", async () => {
   ).toBeInTheDocument();
 });
 
+test("names a frozen device's refused domain and a resolver elsewhere", async () => {
+  stubBackend([
+    signal({ deviceName: "tv", kind: "frozen" }),
+    signal({ id: 2, deviceName: "phone", kind: "bypass" }),
+  ]);
+  render(<Signals />);
+  for (const [device, label] of [
+    ["tv", "Outside frozen profile"],
+    ["phone", "Asks elsewhere"],
+  ] as const) {
+    const row = within(
+      await screen.findByRole("row", { name: RegExp(`^${device}`) }),
+    );
+    expect(row.getByText(label)).toHaveClass("warn");
+  }
+});
+
+test("names the provider of a resolver elsewhere, not its id", async () => {
+  const relay = {
+    kind: "bypass",
+    subject: "private-relay",
+    subjectName: "iCloud Private Relay",
+  } as const;
+  stubBackend(
+    [signal({ deviceName: "phone", ...relay })],
+    [normal({ deviceName: "tablet", ...relay })],
+  );
+  render(<Signals />);
+  for (const device of ["phone", "tablet"]) {
+    const row = within(
+      await screen.findByRole("row", { name: RegExp(`^${device}`) }),
+    );
+    expect(row.getByText("iCloud Private Relay")).not.toHaveClass("mono");
+  }
+  expect(screen.queryByText("private-relay")).not.toBeInTheDocument();
+  expect(
+    screen.getByRole("button", {
+      name: "Dismiss: Asks elsewhere, iCloud Private Relay on phone",
+    }),
+  ).toBeInTheDocument();
+});
+
 test("the filter asks for its signals, closed ones say how they ended", async () => {
   const backend = stubBackend([
     signal(),
@@ -379,6 +421,18 @@ test.each([
   expect(await screen.findByText("No open signals.")).toBeInTheDocument();
   expect(backend.calls.filter((c) => c.startsWith("POST"))).toEqual([call]);
   expect(announced).toHaveBeenCalledTimes(1);
+});
+
+test("what a frozen device was refused is allowed for it", async () => {
+  const backend = stubBackend([
+    signal({ kind: "frozen", subject: "new.example" }),
+  ]);
+  render(<Signals />);
+  await press(
+    "Allow for this device: Outside frozen profile, new.example on garden-camera",
+  );
+  expect(await screen.findByText("No open signals.")).toBeInTheDocument();
+  expect(backend.calls).toContain("POST signals/1/normal");
 });
 
 test("a false alarm that became an incident can be marked as normal", async () => {

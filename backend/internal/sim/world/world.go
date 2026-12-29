@@ -154,7 +154,17 @@ type Scenarios struct {
 	LookupNames    []string // distinct names "<32 hex characters>." + LookupDomain; asked by the laptop
 	Beacon         string   // a host under a domain no device has in Names; asked by the TV
 	FloodDomain    string   // a registrable domain in no device's Names; the flood asks "<n>." + FloodDomain
+	Frozen         string   // a host under a domain no device has in Names; asked by the TV once it is frozen
 }
+
+// Real names of encrypted DNS elsewhere, in no device's Names.
+const (
+	PrivateRelay  = "mask.icloud.com" // asked by the phone
+	OtherResolver = "dns.google"      // asked by the kid's device
+)
+
+// Decoy is the owner's decoy name; asked by the laptop. No device has the name.
+const Decoy = "backup-nas." + LocalDomain
 
 // World is the simulated home network and the part of the internet it talks to. It is read-only after New and then
 // safe for concurrent use.
@@ -219,7 +229,8 @@ func New(seed int64, devices int) (*World, error) {
 	w.know(w.AdNames...)
 	w.know(w.ThreatNames...)
 	s := &w.Scenarios
-	w.know(s.NewDestination, s.Beacon, s.LookupDomain, s.FloodDomain)
+	w.know(s.NewDestination, s.Beacon, s.LookupDomain, s.FloodDomain, s.Frozen)
+	w.know(PrivateRelay, OtherResolver)
 	w.know(searchProviders()...)
 	return w, nil
 }
@@ -244,13 +255,13 @@ func (w *World) know(names ...string) {
 	}
 }
 
-// Laptop returns the device that asks for the scenarios' NXDomains and LookupNames.
+// Laptop returns the device that asks for the scenarios' NXDomains and LookupNames, and for Decoy.
 func (w *World) Laptop() *Device { return w.Devices[0] }
 
-// Phone returns the device that asks for the scenarios' Threat.
+// Phone returns the device that asks for the scenarios' Threat, and for PrivateRelay.
 func (w *World) Phone() *Device { return w.Devices[1] }
 
-// TV returns the device that asks for the scenarios' Beacon.
+// TV returns the device that asks for the scenarios' Beacon and Frozen.
 func (w *World) TV() *Device { return w.Devices[2] }
 
 // Sensor returns the device that asks for the scenarios' NewDestination.
@@ -270,6 +281,31 @@ func (w *World) Kid() *Device {
 	return w.TV()
 }
 
+// Earlier returns a registrable domain the threat list learns of too late, and the one device that has it in Names: the
+// first computer, in a world too small for one the laptop. The seeded history has every domain of a device.
+func (w *World) Earlier() (d *Device, domain string) {
+	d = w.Laptop()
+	if i := slices.IndexFunc(w.Devices, func(d *Device) bool { return d.Kind == Computer }); i >= 0 {
+		d = w.Devices[i]
+	}
+	shared := map[string]bool{}
+	for _, other := range w.withGuest() {
+		if other == d {
+			continue
+		}
+		for _, domain := range other.Domains() {
+			shared[domain] = true
+		}
+	}
+	// The last one is asked for the least. Most domains of a device are its own.
+	for _, own := range slices.Backward(d.Domains()) {
+		if !shared[own] {
+			return d, own
+		}
+	}
+	panic("world: " + d.Name + " has no domain of its own")
+}
+
 // Search returns the real names Kid asks for, in a slice of its own: ones Safe Search redirects and ones it blocks.
 // They are in no device's Names.
 func (w *World) Search() []string {
@@ -283,8 +319,8 @@ func (w *World) Search() []string {
 func (w *World) All() []*Device { return slices.Clone(w.Devices) }
 
 // Exists reports whether the fake internet has name (normalized): true for every name at or below a registrable domain
-// of a device, a list, a scenario or a search provider Safe Search knows, false for the scenarios' NXDomains and for
-// everything else.
+// of a device, a list, a scenario, PrivateRelay, OtherResolver or a search provider Safe Search knows, false for the
+// scenarios' NXDomains and for everything else.
 func (w *World) Exists(name string) bool {
 	domain, ok := behaviour.Registrable(name)
 	return ok && w.known[domain]
@@ -477,6 +513,7 @@ func (g *generator) scenarios(threat string) Scenarios {
 		seen[name] = true
 		s.LookupNames = append(s.LookupNames, name)
 	}
+	s.Frozen = g.host(quietHosts) // drawn last: a kept database knows the names above
 	return s
 }
 
@@ -491,7 +528,7 @@ func (g *generator) hexLabel() string {
 }
 
 // An invented domain is head + tail + "-" + noun: the first two make a word that means nothing, so no real company is
-// hit. The only real names are those of searchProviders.
+// hit. The only real names are those of searchProviders, PrivateRelay and OtherResolver.
 var (
 	domainHeads = []string{
 		"balvo", "brumi", "corva", "dalmu", "drevo", "elspa", "farno", "fenvi", "galdo", "grunva",

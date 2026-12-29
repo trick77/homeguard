@@ -76,8 +76,8 @@ addresses and its MAC address there, homeguard is the router's address. The name
 the machine, and only the UI can be reached from the host.
 
 Starts a fake upstream and a list server, seeds a database with a week of history, starts homeguard on them and sets
-it up: password, one ads and one threat list, a notification channel that prints here, a profile Kids with Safe Search
-for one device. No model, no registry lookups.
+it up: password, one ads and one threat list, a notification channel that prints here, a decoy name, a profile Kids with
+Safe Search and "DNS stays here" for one device. No model, no registry lookups.
 
 Scenarios:
   ads              names of the ads list: blocked, no incident
@@ -85,10 +85,15 @@ Scenarios:
   new_destination  a sensor asks for an unknown domain, once: a signal
   nx_burst         a laptop asks for many names that do not exist: a signal
   lookup_data      a laptop sends data in names: a signal, with nx_burst an incident
-  beacon           a TV asks for one name in a rhythm: a signal after a good 2 hours
+  beacon           a TV asks for one name in a rhythm: a signal after a good 2 hours, with freeze an incident
   rotate           the phone takes a new temporary IPv6 address again and again: the same device
   guest            a phone joins after 3 minutes: a new device, learning
   safe_search      the device of the profile Kids asks search engines and YouTube: safe search answers, some blocked
+  decoy            a laptop asks for the decoy name, once: an incident and a notification
+  lookback         the threat list learns a domain a device asked for last week: an incident, once per database
+  freeze           the TV is frozen, then asks for a new domain: refused, a signal; with safe_search from 7 devices on
+  bypass           the phone looks up iCloud Private Relay, the device of the profile Kids another resolver: two signals,
+                   the second one refused
   flood            a laptop asks 400000 questions within seconds: the rate limit drops most, the overview says so
 
 The data directory is locked with a file next to it, <directory>.lock: a second simulator on it stops with an error.
@@ -341,10 +346,8 @@ func simulate(ctx context.Context, cfg config, out *printer, stderr io.Writer) e
 	// Ends when the caller's does, and with a cause when one of the servers does.
 	ctx, fail := context.WithCancelCause(ctx)
 	defer fail(nil)
-	srv := &http.Server{
-		Handler:           fakenet.Handler(w, func(message string) { out.printf("notification received: %s", message) }),
-		ReadHeaderTimeout: readHeaderTimeout,
-	}
+	lists := fakenet.Handler(w, func(message string) { out.printf("notification received: %s", message) })
+	srv := &http.Server{Handler: lists, ReadHeaderTimeout: readHeaderTimeout}
 	go func() {
 		if err := srv.Serve(listener); !errors.Is(err, http.ErrServerClosed) {
 			fail(fmt.Errorf("list server: %w", err))
@@ -393,6 +396,11 @@ func simulate(ctx context.Context, cfg config, out *printer, stderr io.Writer) e
 		OtherTemp:  seed.TodayTemp,
 		GuestKnown: guestKnown,
 		Rotate:     cfg.rotate,
+		Freeze:     func(d *world.Device) error { return c.freeze(trafficCtx, d.Name+"."+world.LocalDomain) },
+		ListThreat: func(domain string) error {
+			lists.AddThreat(domain)
+			return c.refreshList(trafficCtx, listsAt(listsURL).ThreatURL)
+		},
 		Logf: func(format string, args ...any) {
 			out.printf("%s %s", time.Now().Format(time.TimeOnly), fmt.Sprintf(format, args...))
 		},
@@ -415,7 +423,7 @@ func summary(cfg config, w *world.World) string {
 UI:         %s
 Password:   %s
 Devices:    %d
-Profile:    %s with Safe Search, for %s
+Profile:    %s with Safe Search and "DNS stays here", for %s
 Scenarios:  %s
 Ask it:     nsenter -U -n --preserve-credentials -t %d dig @%s %s
 Ctrl-C stops everything.

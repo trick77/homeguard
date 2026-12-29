@@ -57,7 +57,7 @@ func (f *fixture) idOf(url string) (id int64) {
 // policyBackup is a policy without domains and safe search.
 func policyBackup(name string, refs ...ListRef) PolicyBackup {
 	return PolicyBackup{Name: name, Allow: []string{}, Block: []string{}, Lists: append([]ListRef{}, refs...),
-		SafeSearch: new(false), YouTube: new("")}
+		SafeSearch: new(false), YouTube: new(""), KeepDNS: new(false)}
 }
 
 func home(refs ...ListRef) PolicyBackup {
@@ -88,6 +88,30 @@ func TestRestore_safeSearch(t *testing.T) {
 	b.Policies = []PolicyBackup{home()}
 	f.restore(b)
 	f.wantSafe(map[int64]safesearch.Choice{filter.DefaultPolicy: {}})
+}
+
+// A file from before the switch has none: that is off, also where it was on.
+func TestRestore_keepDNS(t *testing.T) {
+	f := newFixture(t)
+	f.start()
+	kids := f.addPolicy("Kids")
+	b := Backup{Catalogue: []CatalogueBackup{}, Own: []OwnBackup{}, Allow: []string{}, Block: []string{},
+		Policies: []PolicyBackup{home(), policyBackup("Kids")}}
+	b.Policies[1].KeepDNS = new(true)
+	f.restore(b)
+	f.wantKept(map[int64]bool{filter.DefaultPolicy: false, kids.ID: true})
+	f.wantBackup(b)
+
+	raw, err := json.Marshal(b)
+	f.ok(err)
+	old := strings.NewReplacer(`,"keepDns":true`, "", `,"keepDns":false`, "").Replace(string(raw))
+	if strings.Contains(old, "keepDns") {
+		t.Fatalf("file = %s", old)
+	}
+	var before Backup
+	f.ok(json.Unmarshal([]byte(old), &before))
+	f.restore(before)
+	f.wantKept(map[int64]bool{filter.DefaultPolicy: false, kids.ID: false})
 }
 
 func TestCheckBackup_safeSearch(t *testing.T) {

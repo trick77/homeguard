@@ -43,7 +43,8 @@ type fixture struct {
 	st      *store.Store
 	filter  *filter.Filter
 	lists   *lists.Manager
-	devices *device.Devices // without a neighbour table
+	devices *device.Devices
+	visible map[netip.Addr]string // the neighbour table, empty unless a test fills it
 	tracker *incident.Tracker
 	engine  *behaviour.Engine // never runs: what a test records stays queued
 	h       http.Handler
@@ -141,7 +142,9 @@ func newTokenFixture(t *testing.T, apiToken string) *fixture {
 		},
 	})
 	f.ok(f.lists.Start(t.Context()))
-	f.devices = device.New(device.Options{DB: st.DB, Log: log})
+	f.devices = device.New(device.Options{
+		DB: st.DB, Log: log, MAC: func(ip netip.Addr) (string, bool) { m, ok := f.visible[ip]; return m, ok },
+	})
 	tracker, err := incident.New(incident.Options{
 		DB: st.DB, Log: log, Now: now, Key: bytes.Repeat([]byte{7}, 32),
 		Device:       func(context.Context, netip.Addr, time.Time) (int64, error) { return 1, nil },
@@ -150,7 +153,9 @@ func newTokenFixture(t *testing.T, apiToken string) *fixture {
 	})
 	f.ok(err)
 	f.tracker = tracker
-	f.engine = behaviour.New(behaviour.Options{DB: st.DB, Log: log, Now: now, Buffer: 1})
+	f.engine = behaviour.New(behaviour.Options{
+		DB: st.DB, Log: log, Now: now, Buffer: 1, AllowFrozen: f.devices.AllowFrozen,
+	})
 	auth, err := authn.New(t.Context(), authn.Options{
 		Store: st, Secret: strings.Repeat("s", 32), APIToken: apiToken, Log: log,
 	})
@@ -173,6 +178,7 @@ func newTokenFixture(t *testing.T, apiToken string) *fixture {
 			}
 			f.proxy.SetRewrites(out)
 		},
+		OnDecoys: f.proxy.SetDecoys,
 	})
 	f.ok(conf.Start(t.Context()))
 	f.conf = nil // only what the test changes
@@ -361,6 +367,9 @@ var dataRoutes = []struct {
 	{"GET", "rewrites", "", 200},
 	{"POST", "rewrites", `{"domain":"nas.example","answer":"192.0.2.1"}`, 201},
 	{"DELETE", "rewrites/1", "", 204},
+	{"GET", "decoys", "", 200},
+	{"POST", "decoys", `{"name":"trap.example"}`, 201},
+	{"DELETE", "decoys/1", "", 204},
 	{"GET", "addrinfo", "", 200},
 	{"PUT", "addrinfo", `{"key":"k"}`, 204},
 	{"POST", "addrinfo/lookup", `{"addresses":["192.168.1.1"]}`, 200},
@@ -376,6 +385,11 @@ var dataRoutes = []struct {
 	{"DELETE", "policies/2", "", 204},
 	{"PUT", "devices/1/name", `{"name":"Laptop"}`, 204},
 	{"DELETE", "devices/1/same-as", "", 204},
+	{"PUT", "devices/1/freeze", "", 409}, // still learning
+	{"GET", "devices/1/frozen", "", 200},
+	{"PUT", "devices/1/frozen/a.example", "", 409},
+	{"DELETE", "devices/1/frozen/a.example", "", 404},
+	{"DELETE", "devices/1/freeze", "", 204},
 	{"POST", "devices/2/merge", `{"into":1}`, 204},
 	{"DELETE", "devices/1", "", 204},
 	{"GET", "upstreams", "", 200},
@@ -535,12 +549,13 @@ func TestDevices_mergeTargets(t *testing.T) {
 	if ds := get[devicesBody](f, "devices").Devices; len(ds) != 2 {
 		t.Fatalf("listed = %+v, want the two seen lately", ds)
 	}
+	f.exec(`UPDATE device SET frozen_at = 1 WHERE id = 3`)
 	got := get[mergeTargetsBody](f, "devices/merge-targets").Devices
 	want := []mergeTarget{
-		{1, "laptop", "2001:db8::10", fromMillis(at(time.Minute))},
-		{2, "", "192.168.1.20", fromMillis(at(time.Hour))},
-		{3, "phone", "", fromMillis(at(8 * 24 * time.Hour))},
-		{4, "restored", "", fromMillis(0)},
+		{1, "laptop", "2001:db8::10", fromMillis(at(time.Minute)), false},
+		{2, "", "192.168.1.20", fromMillis(at(time.Hour)), false},
+		{3, "phone", "", fromMillis(at(8 * 24 * time.Hour)), true},
+		{4, "restored", "", fromMillis(0), false},
 	}
 	if !slices.Equal(got, want) {
 		t.Errorf("targets = %+v, want %+v", got, want)
@@ -603,6 +618,68 @@ func TestDevices_declineSameAs(t *testing.T) {
 	f.call("DELETE", "devices/x/same-as", "", 404)
 }
 
+func TestDevices_freeze(t *testing.T) {
+	f := signedIn(t)
+	f.household()
+	f.macs()
+	want := func(freeze string, frozen bool, domains ...string) {
+		t.Helper()
+		d := get[devicesBody](f, "devices").Devices[0]
+		if d.ID != 1 || d.Freeze != freeze || (d.FrozenAt != nil) != frozen || d.FrozenDomains != len(domains) {
+			t.Errorf("device = %+v", d)
+		}
+		var got []string
+		for _, d := range get[frozenBody](f, "devices/1/frozen").Domains {
+			if d.AddedAt.IsZero() {
+				t.Errorf("%s has no date", d.Domain)
+			}
+			got = append(got, d.Domain+" "+d.Source)
+		}
+		if !slices.Equal(got, domains) {
+			t.Errorf("domains = %q, want %q", got, domains)
+		}
+	}
+	refused := func(why string) {
+		t.Helper()
+		if body := f.call("PUT", "devices/1/freeze", "", 409).Body.String(); !strings.Contains(body, why) {
+			t.Errorf("answer = %s, want %q", body, why)
+		}
+	}
+	want("learning", false)
+	refused("the device is still learning")
+	f.exec(`UPDATE device SET learned_at = 1 WHERE id = 1`)
+	want("mac", false)
+	refused("its MAC address is not visible here")
+	f.visible = map[netip.Addr]string{netip.MustParseAddr("192.168.1.10"): "02:00:00:00:00:01"}
+	want("", false)
+
+	f.exec(`INSERT INTO device_domain (device_id, domain, first_seen, last_seen, queries) VALUES (1, 'known.example', 1, 1, 1)`)
+	f.call("PUT", "devices/1/freeze", "", 204)
+	want("", true, "known.example snapshot")
+	f.call("PUT", "devices/1/frozen/www.new.example", "", 204)
+	f.call("PUT", "devices/1/frozen/nas", "", 400)
+	want("", true, "known.example snapshot", "new.example owner")
+	f.call("DELETE", "devices/1/frozen/known.example", "", 204)
+	want("", true, "new.example owner")
+
+	f.exec(`INSERT INTO signal (id, device_id, kind, subject, detail, state, count, first_seen, last_seen, counted_at)
+		VALUES (1, 1, 'frozen', 'refused.example', '{}', 'open', 1, 1, 1, 1)`)
+	f.call("POST", "signals/1/normal", "", 204)
+	want("", true, "new.example owner", "refused.example owner")
+
+	f.visible = nil // frozen, but nothing is refused here
+	f.exec(`UPDATE device SET learned_at = NULL WHERE id = 1`)
+	want("mac", true, "new.example owner", "refused.example owner")
+	f.call("DELETE", "devices/1/freeze", "", 204)
+	want("learning", false)
+	for _, r := range [][2]string{
+		{"PUT", "devices/99/freeze"}, {"DELETE", "devices/99/freeze"}, {"GET", "devices/99/frozen"},
+		{"PUT", "devices/99/frozen/a.example"}, {"DELETE", "devices/99/frozen/a.example"}, {"PUT", "devices/x/freeze"},
+	} {
+		f.call(r[0], r[1], "", 404)
+	}
+}
+
 // The UI maps over every array, so an empty one must not be null.
 func TestEmptyArrays(t *testing.T) {
 	f := signedIn(t)
@@ -611,7 +688,7 @@ func TestEmptyArrays(t *testing.T) {
 		"overview":  {"openIncidents", "topDevices", "topBlocked", "reasons", "pausedPolicies"},
 		"incidents": {"incidents"}, "queries": {"queries"}, "devices": {"devices"}, "channels": {"channels"},
 		"rules": {"allow", "block"}, "signals": {"signals", "reasons"}, "normals": {"normals"},
-		"dns": {"rateLimitExempt"}, "rewrites": {"rewrites"}, "lookup?domain=x.example": {"rewrite"},
+		"dns": {"rateLimitExempt"}, "rewrites": {"rewrites"}, "decoys": {"decoys"}, "lookup?domain=x.example": {"rewrite"},
 		"devices/merge-targets": {"devices"}, "dns/cache?search=x": {"entries"},
 		"statistics": {"types", "codes", "topNames", "lists"}, "logs?q=no-such-line": {"logs"},
 	} {
@@ -623,6 +700,9 @@ func TestEmptyArrays(t *testing.T) {
 		}
 	}
 	f.household()
+	if b := get[map[string]json.RawMessage](f, "devices/1/frozen"); string(b["domains"]) != "[]" {
+		t.Errorf("frozen domains = %s, want []", b["domains"])
+	}
 	b := get[map[string]json.RawMessage](f, "incidents/2")
 	if string(b["lookups"]) != "[]" || string(b["signals"]) != "[]" || string(b["deliveries"]) != "[]" {
 		t.Errorf("incident = %s", b)
@@ -721,6 +801,11 @@ func TestBadInput(t *testing.T) {
 		{"POST", "rewrites", `{"domain":"nas.example"}`, 400},
 		{"DELETE", "rewrites/99", "", 404},
 		{"DELETE", "rewrites/x", "", 404},
+		{"POST", "decoys", `{"name":"no name"}`, 400},
+		{"POST", "decoys", `{"name":"co.uk"}`, 400},
+		{"POST", "decoys", `{}`, 400},
+		{"DELETE", "decoys/99", "", 404},
+		{"DELETE", "decoys/x", "", 404},
 		{"POST", "channels", `{"name":"","url":"ntfy://ntfy.example/s3cret"}`, 400},
 		{"POST", "channels", `{"name":"x","url":"nope://ntfy.example/s3cret"}`, 400},
 		{"PUT", "channels/99", `{"enabled":true}`, 404},
@@ -741,6 +826,7 @@ func TestBadInput(t *testing.T) {
 		{"PUT", "policies/99", `{"name":"x"}`, 404},
 		{"PUT", "policies/99", `{"safeSearch":true}`, 404},
 		{"PUT", "policies/99", `{"youtube":"strict"}`, 404},
+		{"PUT", "policies/99", `{"keepDns":true}`, 404},
 		{"PUT", "policies/99", `{"allow":[],"block":[]}`, 404},
 		{"PUT", "policies/x", `{"name":"x"}`, 404},
 		{"DELETE", "policies/1", "", 409},

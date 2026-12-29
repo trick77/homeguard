@@ -12,6 +12,7 @@ import (
 
 	"github.com/trick77/homeguard/internal/behaviour"
 	"github.com/trick77/homeguard/internal/oui"
+	"github.com/trick77/homeguard/internal/owndns"
 	"github.com/trick77/homeguard/internal/safesearch"
 )
 
@@ -305,7 +306,7 @@ func TestNames_wellFormed(t *testing.T) {
 	eachWorld(t, func(t *testing.T, w *World, _ int) {
 		s := w.Scenarios
 		names := slices.Concat(w.AdNames, w.ThreatNames, s.NXDomains, s.LookupNames,
-			[]string{s.Threat, s.NewDestination, s.LookupDomain, s.Beacon, s.FloodDomain})
+			[]string{s.Threat, s.NewDestination, s.LookupDomain, s.Beacon, s.FloodDomain, s.Frozen})
 		for _, d := range w.withGuest() {
 			names = append(names, d.Names...)
 		}
@@ -358,7 +359,35 @@ func TestScenarios_disjoint(t *testing.T) {
 		claim("LookupDomain", s.LookupDomain)
 		claim("Beacon", s.Beacon)
 		claim("FloodDomain", s.FloodDomain)
+		claim("Frozen", s.Frozen)
 	})
+}
+
+func TestEarlier(t *testing.T) {
+	eachWorld(t, func(t *testing.T, w *World, devices int) {
+		want := Computer
+		if devices < 10 {
+			want = Laptop
+		}
+		d, domain := w.Earlier()
+		if d.Kind != want || !slices.Contains(w.Devices, d) {
+			t.Errorf("%d devices: %s is a %s, want a %s", devices, d.Name, d.Kind, want)
+		}
+		for _, other := range w.withGuest() {
+			if has := slices.Contains(other.Domains(), domain); has != (other == d) {
+				t.Errorf("%d devices: %s has %s: %v, want %s alone to", devices, other.Name, domain, has, d.Name)
+			}
+		}
+	})
+}
+
+func TestOwnDNS(t *testing.T) {
+	w := mustNew(t, 1, 4)
+	for _, name := range []string{PrivateRelay, OtherResolver} {
+		if _, _, ok := owndns.Find(name); !ok || !w.Exists(name) {
+			t.Errorf("%s: known to the product %v, exists %v", name, ok, w.Exists(name))
+		}
+	}
 }
 
 func TestScenarios_lookupNames(t *testing.T) {
@@ -386,7 +415,7 @@ func TestExists(t *testing.T) {
 	eachWorld(t, func(t *testing.T, w *World, _ int) {
 		s := w.Scenarios
 		yes := slices.Concat(w.AdNames, w.ThreatNames, s.LookupNames,
-			[]string{s.Threat, s.NewDestination, s.Beacon, s.LookupDomain, s.FloodDomain, "17." + s.FloodDomain})
+			[]string{s.Threat, s.NewDestination, s.Beacon, s.LookupDomain, s.FloodDomain, "17." + s.FloodDomain, s.Frozen})
 		for _, d := range w.withGuest() {
 			yes = append(yes, d.Names...)
 			yes = append(yes, d.Domains()...)

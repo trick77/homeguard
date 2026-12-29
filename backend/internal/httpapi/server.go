@@ -179,6 +179,9 @@ func (a api) patterns() map[string]handler {
 		"GET /api/v1/rewrites":                a.rewrites,
 		"POST /api/v1/rewrites":               a.addRewrite,
 		"DELETE /api/v1/rewrites/{id}":        a.removeRewrite,
+		"GET /api/v1/decoys":                  a.decoys,
+		"POST /api/v1/decoys":                 a.addDecoy,
+		"DELETE /api/v1/decoys/{id}":          a.removeDecoy,
 		"GET /api/v1/addrinfo":                a.addrInfo,
 		"PUT /api/v1/addrinfo":                a.setAddrInfoKey,
 		"DELETE /api/v1/addrinfo":             a.removeAddrInfoKey,
@@ -191,6 +194,12 @@ func (a api) patterns() map[string]handler {
 		"POST /api/v1/backup":                 a.restore,
 
 		"PUT /api/v1/policies/{id}/lists/{list}": a.switchPolicyList,
+
+		"PUT /api/v1/devices/{id}/freeze":             a.freezeDevice,
+		"DELETE /api/v1/devices/{id}/freeze":          a.unfreezeDevice,
+		"GET /api/v1/devices/{id}/frozen":             a.frozenDomains,
+		"PUT /api/v1/devices/{id}/frozen/{domain}":    a.allowFrozen,
+		"DELETE /api/v1/devices/{id}/frozen/{domain}": a.removeFrozen,
 	}
 }
 
@@ -242,6 +251,14 @@ func (h handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, http.StatusConflict, incident.ErrNameTaken.Error())
 	case errors.Is(err, incident.ErrNoIndicator):
 		httpx.WriteError(w, http.StatusConflict, incident.ErrNoIndicator.Error())
+	case errors.Is(err, incident.ErrDecoy):
+		httpx.WriteError(w, http.StatusConflict, incident.ErrDecoy.Error())
+	case errors.Is(err, device.ErrLearning):
+		httpx.WriteError(w, http.StatusConflict, device.ErrLearning.Error())
+	case errors.Is(err, device.ErrNoMAC):
+		httpx.WriteError(w, http.StatusConflict, device.ErrNoMAC.Error())
+	case errors.Is(err, device.ErrNotFrozen):
+		httpx.WriteError(w, http.StatusConflict, device.ErrNotFrozen.Error())
 	default:
 		httpx.ServerError(w, r, err, "internal error")
 	}

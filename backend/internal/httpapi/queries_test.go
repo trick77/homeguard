@@ -63,7 +63,7 @@ func TestQueryLog_plans(t *testing.T) {
 		f.ok(err)
 		check(tt.params, f.plan(queriesStatement(where), append(args, queriesPerPage+1)...), tt.search, false)
 	}
-	check("lookups", f.plan(lookupsStatement, 1, "bad.example", maxLookups), byDevice+")", false)
+	check("lookups", f.plan(lookupsStatement, 1, "bad.example", maxLookups, true), byDevice+")", false)
 	const window = "SEARCH query USING INDEX query_ts (ts>?)"
 	check("top devices", f.plan(topDevicesStatement, store.ResultAllowed, at(time.Hour), overviewTop), window, true)
 	check("top blocked", f.plan(topBlockedStatement, at(time.Hour), store.ResultAllowed, overviewTop), window, true)

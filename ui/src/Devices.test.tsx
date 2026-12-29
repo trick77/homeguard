@@ -6,7 +6,7 @@ import {
   within,
 } from "@testing-library/react";
 
-import type { Device, MergeTarget, Policy } from "./api";
+import type { Device, FrozenDomain, MergeTarget, Policy } from "./api";
 import { Devices } from "./Devices";
 import { useIncidentsChanged, useSignalsChanged } from "./ui";
 
@@ -30,11 +30,13 @@ const device = (change: Partial<Device>): Device => ({
   learning: { state: "watching", activeDays: 7, learnedAt: null },
   mutedUntil: null,
   policy: 1,
+  frozenDomains: 0,
+  freeze: "",
   ...change,
 });
 
 const lead = (count: string) =>
-  `${count}: those that asked in the last 7 days, and those with a name or profile of yours.`;
+  `${count}: those that asked in the last 7 days, those with a name or profile of yours, and frozen ones.`;
 
 const policy = (id: number, name: string): Policy => ({
   id,
@@ -59,8 +61,10 @@ function stubBackend(devices: Device[], policies = [policy(1, "Default")]) {
     targetsGate: undefined as Promise<void> | undefined,
     muteFails: false,
     policyFails: false,
-    /** Why a rename, a removal, a merge or a declined suggestion is refused. */
+    /** Why anything but a mute or a change of the profile is refused. */
     refusal: "",
+    /** Of any frozen device; freezing one starts with these. */
+    frozen: ["known.example"],
     /** The next answer to a change of the profile waits for it. */
     gate: undefined as Promise<void> | undefined,
     calls: [] as string[],
@@ -76,16 +80,25 @@ function stubBackend(devices: Device[], policies = [policy(1, "Default")]) {
         if (backend.targetsFail)
           return Response.json({ error: "internal error" }, { status: 500 });
         const listed = backend.devices.map(
-          ({ id, name, addresses, lastSeen }) => ({
+          ({ id, name, addresses, lastSeen, frozenAt }) => ({
             id,
             name,
             address: addresses[0] ?? "",
             lastSeen,
+            frozen: frozenAt !== undefined,
           }),
         );
         return Response.json({ devices: [...listed, ...backend.unlisted] });
       }
       if (call === "GET policies") return Response.json({ policies });
+      if (/^GET devices\/\d+\/frozen$/.test(call))
+        return Response.json({
+          domains: backend.frozen.map((domain): FrozenDomain => ({
+            domain,
+            source: "snapshot",
+            addedAt: new Date().toISOString(),
+          })),
+        });
       backend.calls.push(init.body ? `${call} ${init.body as string}` : call);
       const own = /^(?:DELETE devices\/(\d+)|PUT devices\/(\d+)\/name)$/.exec(
         call,
@@ -106,6 +119,27 @@ function stubBackend(devices: Device[], policies = [policy(1, "Default")]) {
               : device,
           );
         }
+        return new Response(null, { status: 204 });
+      }
+      const freeze =
+        /^(PUT|DELETE) devices\/(\d+)\/fr(?:eeze|ozen\/(.+))$/.exec(call);
+      if (freeze) {
+        if (backend.refusal)
+          return Response.json({ error: backend.refusal }, { status: 409 });
+        const [, method, id, domain] = freeze;
+        const others = backend.frozen.filter((each) => each !== domain);
+        if (domain)
+          backend.frozen =
+            method === "PUT" ? [...others, domain].sort() : others;
+        const frozenAt =
+          domain || method === "PUT"
+            ? new Date(2026, 11, 3, 9).toISOString()
+            : undefined;
+        backend.devices = backend.devices.map((device) =>
+          device.id === Number(id)
+            ? { ...device, frozenAt, frozenDomains: backend.frozen.length }
+            : device,
+        );
         return new Response(null, { status: 204 });
       }
       const same =
@@ -179,7 +213,7 @@ test("lists what is known about each device", async () => {
   );
   const unnamed = within(screen.getByRole("row", { name: /^10\.0\.0\.1/ }));
   expect(unnamed.getAllByRole("cell")[0]).toHaveTextContent(
-    /^10\.0\.0\.1RenameRemoveSame device as…$/,
+    /^10\.0\.0\.1RenameRemoveSame device as…Freeze$/,
   );
   expect(unnamed.getAllByRole("cell")[0]).toHaveClass("text-muted");
   expect(unnamed.getByText("not visible")).toBeInTheDocument();
@@ -549,8 +583,20 @@ test("merges two devices by hand, after asking", async () => {
   ]);
   // Neither is in the list: seen too long ago, restored from a backup.
   backend.unlisted = [
-    { id: 5, name: "old phone", address: "192.168.1.5", lastSeen: daysAgo(21) },
-    { id: 6, name: "", address: "", lastSeen: "1970-01-01T00:00:00Z" },
+    {
+      id: 5,
+      name: "old phone",
+      address: "192.168.1.5",
+      lastSeen: daysAgo(21),
+      frozen: false,
+    },
+    {
+      id: 6,
+      name: "",
+      address: "",
+      lastSeen: "1970-01-01T00:00:00Z",
+      frozen: false,
+    },
   ];
   let answer!: () => void;
   backend.targetsGate = new Promise((resolve) => (answer = resolve));
@@ -628,7 +674,13 @@ test("says so when the name given by the owner replaces one that was looked up",
     device({ id: 3, name: "nas", nameOwner: true }),
   ]);
   backend.unlisted = [
-    { id: 4, name: "old phone", address: "", lastSeen: daysAgo(21) },
+    {
+      id: 4,
+      name: "old phone",
+      address: "",
+      lastSeen: daysAgo(21),
+      frozen: false,
+    },
   ];
   render(<Devices />);
   await screen.findByRole("table");
@@ -729,6 +781,174 @@ test("a restored device that has not asked yet has no dates", async () => {
   ]);
   expect(cells[1]).not.toHaveAttribute("title");
   expect(row.queryByText(/1970/)).not.toBeInTheDocument();
+});
+
+const freezeOf = async (name: string) =>
+  within(await screen.findByRole("group", { name: `Freeze: ${name}` }));
+
+test("says why a device cannot be frozen, and where a frozen one is not held to it", async () => {
+  stubBackend([
+    device({ id: 1, name: "tv", freeze: "learning" }),
+    device({ id: 2, name: "nas", freeze: "mac" }),
+    device({
+      id: 3,
+      name: "plug",
+      freeze: "mac",
+      frozenAt: new Date().toISOString(),
+      frozenDomains: 2,
+    }),
+    device({ id: 4 }),
+  ]);
+  render(<Devices />);
+  const tv = await freezeOf("tv");
+  expect(tv.getByRole("button", { name: "Freeze" })).toBeDisabled();
+  expect(tv.getByText("Still learning.")).toBeInTheDocument();
+  const nas = await freezeOf("nas");
+  expect(nas.getByRole("button", { name: "Freeze" })).toBeDisabled();
+  expect(
+    nas.getByText("Its MAC address is not visible here."),
+  ).toBeInTheDocument();
+  const plug = await freezeOf("plug");
+  expect(
+    plug.getByText(
+      "Frozen, not enforced here: its MAC address is not visible.",
+    ),
+  ).toBeInTheDocument();
+  expect(plug.getByRole("button", { name: "Unfreeze" })).toBeEnabled();
+  // Freezing takes no width from the other columns.
+  for (const group of screen.getAllByRole("group", { name: /^Freeze/ }))
+    expect(group).toHaveClass("min-[820px]:max-w-[164px]");
+  expect(plug.getByText(/^Frozen, not enforced/)).toHaveClass("basis-full");
+  const camera = await freezeOf("garden-camera");
+  expect(camera.getByRole("button", { name: "Freeze" })).toBeEnabled();
+});
+
+test("freezes a device after asking, changes its domains and unfreezes it", async () => {
+  const backend = stubBackend([device({})]);
+  render(<Devices />);
+  const camera = await freezeOf("garden-camera");
+  const click = (name: string) =>
+    fireEvent.click(camera.getByRole("button", { name }));
+  const domains = async (...want: string[]) => {
+    await waitFor(() =>
+      expect(
+        screen
+          .queryAllByRole("listitem")
+          .map((item) => item.firstElementChild?.textContent),
+      ).toEqual(want),
+    );
+    expect(
+      await camera.findByRole("button", {
+        name: `${want.length} ${want.length === 1 ? "domain" : "domains"}`,
+      }),
+    ).toHaveAttribute("aria-expanded", "true");
+  };
+
+  click("Freeze");
+  expect(
+    camera.getByText(
+      "Freeze garden-camera? The domains it has used so far and everything below them stay reachable, everything else is refused.",
+    ),
+  ).toBeVisible();
+  click("No");
+  expect(backend.calls).toEqual([]);
+  click("Freeze");
+  backend.refusal = "its MAC address is not visible here";
+  click("Yes");
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "its MAC address is not visible here",
+  );
+  backend.refusal = "";
+  click("Yes");
+  expect(await camera.findByText(/^Frozen since 3 Dec/)).toBeVisible();
+  expect(screen.getByRole("group", { name: /^Freeze/ })).toHaveFocus();
+
+  expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
+  click("1 domain");
+  await domains("known.example");
+  // In a row of its own below the device's.
+  const field = screen.getByRole("textbox", { name: "Domain to allow" });
+  expect(field.closest("tr")).toHaveAttribute(
+    "id",
+    camera
+      .getByRole("button", { name: "1 domain" })
+      .getAttribute("aria-controls"),
+  );
+  press("Add"); // nothing in it
+  fireEvent.change(field, { target: { value: " new.example " } });
+  backend.refusal = "no domain";
+  press("Add");
+  expect(await screen.findByRole("alert")).toHaveTextContent("no domain");
+  expect(field).toHaveValue(" new.example ");
+  backend.refusal = "";
+  press("Add");
+  await domains("known.example", "new.example");
+  expect(field).toHaveValue("");
+  press("Remove known.example");
+  press("No");
+  expect(
+    screen.getByRole("button", { name: "Remove known.example" }),
+  ).toHaveFocus();
+  press("Remove known.example");
+  press("Yes");
+  await domains("new.example");
+
+  click("Unfreeze");
+  click("Yes");
+  expect(await camera.findByRole("button", { name: "Freeze" })).toBeEnabled();
+  expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
+  click("Freeze");
+  click("Yes");
+  expect(
+    await camera.findByRole("button", { name: "1 domain" }),
+  ).toHaveAttribute("aria-expanded", "false");
+  expect(backend.calls).toEqual([
+    "PUT devices/1/freeze",
+    "PUT devices/1/freeze",
+    "PUT devices/1/frozen/new.example",
+    "PUT devices/1/frozen/new.example",
+    "DELETE devices/1/frozen/known.example",
+    "DELETE devices/1/freeze",
+    "PUT devices/1/freeze",
+  ]);
+});
+
+test("a merge says which frozen profile stays", async () => {
+  const frozenAt = new Date().toISOString();
+  const backend = stubBackend([
+    device({ id: 1, name: "tv" }),
+    device({
+      id: 2,
+      name: "nas",
+      frozenAt,
+      sameAs: { id: 1, name: "tv", lastSeen: daysAgo(3) },
+    }),
+  ]);
+  backend.unlisted = [
+    { id: 3, name: "plug", address: "", lastSeen: daysAgo(21), frozen: true },
+  ];
+  render(<Devices />);
+  expect(await screen.findByText(/^Looks like tv/)).toHaveTextContent(
+    "Same device? If merged: tv is not frozen and stays so; nas's frozen profile is dropped.",
+  );
+  const asked = async (name: string, into: string) => {
+    press(`Same device as…: ${name}`);
+    fireEvent.change(await screen.findByRole("combobox"), {
+      target: { value: into },
+    });
+    const text = screen.getByText(/cannot be undone/).textContent;
+    press("Cancel");
+    return text;
+  };
+  expect(await asked("nas", "1")).toBe(
+    "Merge nas into tv? tv keeps its name and profile. tv is not frozen and stays so; nas's frozen profile is dropped. This cannot be undone.",
+  );
+  expect(await asked("nas", "3")).toBe(
+    "Merge nas into plug? plug keeps its name and profile. plug keeps its own frozen profile; nas's is dropped. This cannot be undone.",
+  );
+  expect(await asked("tv", "3")).toBe(
+    "Merge tv into plug? plug keeps its name and profile. plug keeps its own frozen profile, which then counts for tv too. This cannot be undone.",
+  );
 });
 
 test("no devices yet", async () => {

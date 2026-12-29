@@ -15,11 +15,12 @@ import (
 
 	"github.com/trick77/homeguard/internal/safesearch"
 	"github.com/trick77/homeguard/internal/sim/seed"
+	"github.com/trick77/homeguard/internal/sim/world"
 )
 
 const (
 	channelName = "simulator"
-	kidsName    = "Kids" // the profile with Safe Search
+	kidsName    = "Kids" // the profile with Safe Search and "DNS stays here"
 
 	requestTimeout = 30 * time.Second // a login may queue for 15 s
 	maxResponse    = 1 << 20
@@ -135,8 +136,8 @@ func listsAt(base string) seed.Lists {
 }
 
 // setUpWhenReady waits for the server, signs in with password, adds the lists and the notification channel of the
-// server at listsURL, switches the registry lookups off, puts the device named kid into the Kids profile and waits for
-// the lists. The lists and the channel that are there already are left alone: the seeded database has the lists, and
+// server at listsURL, switches the registry lookups off, adds the decoy name, puts the device named kid into the Kids
+// profile and waits for the lists. The lists and the channel that are there already are left alone: the seeded database has the lists, and
 // homeguard loads one that never was at its start.
 func (c *client) setUpWhenReady(
 	ctx context.Context, password, listsURL, kid string, printf func(format string, args ...any),
@@ -156,6 +157,9 @@ func (c *client) setUpWhenReady(
 		return err
 	}
 	if err := c.switchOffRDAP(ctx); err != nil {
+		return err
+	}
+	if err := c.addDecoy(ctx, world.Decoy, printf); err != nil {
 		return err
 	}
 	if err := c.setUpKids(ctx, kid, printf); err != nil {
@@ -193,6 +197,7 @@ func (c *client) signIn(ctx context.Context, password string) error {
 
 // list is what the simulator needs of a block list.
 type list struct {
+	ID        int64      `json:"id"`
 	URL       string     `json:"url"`
 	Enabled   bool       `json:"enabled"`
 	Rules     int        `json:"rules"`
@@ -251,6 +256,78 @@ func (c *client) waitLists(ctx context.Context, urls []string) error {
 	})
 }
 
+// refreshList has the list with this URL loaded anew. It does not wait for that.
+func (c *client) refreshList(ctx context.Context, url string) error {
+	have, err := c.lists(ctx)
+	if err != nil {
+		return err
+	}
+	i := slices.IndexFunc(have, func(l list) bool { return l.URL == url })
+	if i < 0 {
+		return fmt.Errorf("no list %s", url)
+	}
+	return c.call(ctx, http.MethodPost, fmt.Sprintf("/api/v1/lists/%d/refresh", have[i].ID), http.StatusNoContent, nil, nil)
+}
+
+// addDecoy adds a decoy name unless there is one like it. The simulation goes on without it when homeguard refuses it:
+// kept data may have a rewrite in its way.
+func (c *client) addDecoy(ctx context.Context, name string, printf func(format string, args ...any)) error {
+	const path = "/api/v1/decoys"
+	type decoy struct {
+		Name string `json:"name"`
+	}
+	var b struct {
+		Decoys []decoy `json:"decoys"`
+	}
+	if err := c.call(ctx, http.MethodGet, path, http.StatusOK, nil, &b); err != nil {
+		return err
+	}
+	if slices.Contains(b.Decoys, decoy{name}) {
+		return nil
+	}
+	err := c.call(ctx, http.MethodPost, path, http.StatusCreated, decoy{name}, nil)
+	if status := statusOf(err); status >= 400 && status < 500 {
+		printf("no decoy name: %v", err)
+		return nil
+	}
+	return err
+}
+
+// named is a policy or device.
+type named struct {
+	ID   int64  `json:"id"`
+	Name string `json:"name"`
+}
+
+const devicesPath = "/api/v1/devices"
+
+// device returns the id of the device with this name, false when there is none.
+func (c *client) device(ctx context.Context, name string) (id int64, ok bool, err error) {
+	var b struct {
+		Devices []named `json:"devices"`
+	}
+	if err := c.call(ctx, http.MethodGet, devicesPath, http.StatusOK, nil, &b); err != nil {
+		return 0, false, err
+	}
+	i := slices.IndexFunc(b.Devices, func(d named) bool { return d.Name == name })
+	if i < 0 {
+		return 0, false, nil
+	}
+	return b.Devices[i].ID, true, nil
+}
+
+// freeze limits the device with this name to the domains it knows. One that is frozen already stays as it is.
+func (c *client) freeze(ctx context.Context, name string) error {
+	id, ok, err := c.device(ctx, name)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return fmt.Errorf("no device %s", name)
+	}
+	return c.call(ctx, http.MethodPut, fmt.Sprintf("%s/%d/freeze", devicesPath, id), http.StatusNoContent, nil, nil)
+}
+
 // addChannel adds the notification channel unless there is one. The simulation goes on without it when homeguard
 // refuses the URL.
 func (c *client) addChannel(ctx context.Context, url string, printf func(format string, args ...any)) error {
@@ -276,17 +353,12 @@ func (c *client) addChannel(ctx context.Context, url string, printf func(format 
 	return err
 }
 
-// setUpKids makes the Kids profile unless there is one, sets its Safe Search and puts the device named kid into it,
-// both again with kept data. The simulation goes on when the owner renamed the device there.
+// setUpKids makes the Kids profile unless there is one, sets its Safe Search and "DNS stays here" and puts the device
+// named kid into it, all again with kept data. The simulation goes on when the owner renamed the device there.
 func (c *client) setUpKids(ctx context.Context, kid string, printf func(format string, args ...any)) error {
-	type named struct {
-		ID   int64  `json:"id"`
-		Name string `json:"name"`
-	}
-	const policies, devices = "/api/v1/policies", "/api/v1/devices"
+	const policies = "/api/v1/policies"
 	var have struct {
 		Policies []named `json:"policies"`
-		Devices  []named `json:"devices"`
 	}
 	if err := c.call(ctx, http.MethodGet, policies, http.StatusOK, nil, &have); err != nil {
 		return err
@@ -299,18 +371,18 @@ func (c *client) setUpKids(ctx context.Context, kid string, printf func(format s
 		return err
 	}
 	if err := c.call(ctx, http.MethodPut, fmt.Sprintf("%s/%d", policies, kids.ID), http.StatusNoContent,
-		map[string]any{"safeSearch": true, "youtube": safesearch.YouTubeModerate}, nil); err != nil {
+		map[string]any{"safeSearch": true, "youtube": safesearch.YouTubeModerate, "keepDns": true}, nil); err != nil {
 		return err
 	}
-	if err := c.call(ctx, http.MethodGet, devices, http.StatusOK, nil, &have); err != nil {
+	id, ok, err := c.device(ctx, kid)
+	if err != nil {
 		return err
 	}
-	i := slices.IndexFunc(have.Devices, func(d named) bool { return d.Name == kid })
-	if i < 0 {
+	if !ok {
 		printf("no device %s for the profile %s", kid, kidsName)
 		return nil
 	}
-	return c.call(ctx, http.MethodPut, fmt.Sprintf("%s/%d/policy", devices, have.Devices[i].ID), http.StatusNoContent,
+	return c.call(ctx, http.MethodPut, fmt.Sprintf("%s/%d/policy", devicesPath, id), http.StatusNoContent,
 		map[string]int64{"policy": kids.ID}, nil)
 }
 

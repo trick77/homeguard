@@ -61,6 +61,9 @@ var ErrNotFound = errors.New("not found")
 // ErrNoIndicator is the answer to allowing a behaviour incident: it is about no name that a rule could allow.
 var ErrNoIndicator = errors.New("incident has no name to allow")
 
+// ErrDecoy is the answer to allowing an incident about a decoy name: the owner removes the decoy instead.
+var ErrDecoy = errors.New("a decoy name cannot be allowed, remove it from the decoy names instead")
+
 var errKey = errors.New("the channel key has to be 32 bytes")
 
 // Options configures a Tracker.
@@ -261,6 +264,11 @@ func (t *Tracker) handle(ctx context.Context, e event.Event, now time.Time) erro
 	if indicator == "" {
 		indicator = e.Name
 	}
+	origin := ""
+	if e.Decoy {
+		origin = store.IncidentOriginDecoy
+	}
+	passed := e.Passed == event.ThreatBlocked
 	var queued int64
 	err = t.tx(ctx, "track incident", func(tx *sql.Tx) error {
 		var allowed bool
@@ -272,9 +280,9 @@ func (t *Tracker) handle(ctx context.Context, e event.Event, now time.Time) erro
 		}
 		_, queued, err = trackHit(ctx, tx, hit{
 			deviceID: deviceID, kind: store.IncidentKindList, indicator: indicator, listID: e.ListID, at: at,
-			passed: e.Passed == event.ThreatBlocked,
+			origin: origin, passed: passed,
 		}, now, func(name string) (string, string) {
-			return threatMessage(deviceText(name, e.Client.String()), e.Name, at, e.Passed == event.ThreatBlocked)
+			return threatMessage(deviceText(name, e.Client.String()), e.Name, at, e.Decoy, passed)
 		})
 		return err
 	})
@@ -288,7 +296,8 @@ func (t *Tracker) handle(ctx context.Context, e event.Event, now time.Time) erro
 type hit struct {
 	deviceID        int64
 	kind, indicator string
-	listID          int64 // 0 is none
+	origin          string // of a new incident, an open one keeps its own
+	listID          int64  // 0 is none
 	at              time.Time
 	passed          bool // a pause let it through
 }
@@ -324,14 +333,14 @@ func trackHit(ctx context.Context, tx *sql.Tx, h hit, now time.Time, message fun
 		return 0, 0, err
 	}
 	if err := tx.QueryRowContext(ctx, `INSERT INTO incident
-		(device_id, kind, indicator, list_id, class, state, count, first_seen, last_seen, passed_at)
-		VALUES (?1, ?2, ?3, ?4, ?5, ?6, 1, ?7, ?7, ?8)
+		(device_id, kind, indicator, list_id, class, state, count, first_seen, last_seen, passed_at, origin)
+		VALUES (?1, ?2, ?3, ?4, ?5, ?6, 1, ?7, ?7, ?8, ?9)
 		ON CONFLICT (device_id, indicator) WHERE state = 'open'
 		DO UPDATE SET count = count + 1, last_seen = max(last_seen, excluded.last_seen),
 			passed_at = max(coalesce(passed_at, excluded.passed_at), coalesce(excluded.passed_at, passed_at))
 		RETURNING id`,
 		h.deviceID, h.kind, h.indicator, sql.NullInt64{Int64: h.listID, Valid: h.listID != 0}, store.ClassThreat,
-		store.IncidentOpen, h.at.UnixMilli(), sql.NullInt64{Int64: h.at.UnixMilli(), Valid: h.passed}).
+		store.IncidentOpen, h.at.UnixMilli(), sql.NullInt64{Int64: h.at.UnixMilli(), Valid: h.passed}, h.origin).
 		Scan(&id); err != nil {
 		return 0, 0, err
 	}
@@ -344,14 +353,8 @@ func trackHit(ctx context.Context, tx *sql.Tx, h hit, now time.Time, message fun
 		return id, 0, nil
 	}
 	list := h.kind == store.IncidentKindList
-	if list && (devicePass || !h.passed) {
-		// waiting: between the end of the window and the next flush a new name must not start another window, a device
-		// that never stops asking would keep the held ones back for good.
-		recent := deviceAt.Valid && now.Sub(time.UnixMilli(deviceAt.Int64)).Abs() < bundleWindow
-		if recent || waiting {
-			_, err = tx.ExecContext(ctx, `UPDATE incident SET held = 1 WHERE id = ?`, id)
-			return id, 0, err
-		}
+	if list && (devicePass || !h.passed) && holds(deviceAt, waiting, now) {
+		return id, 0, hold(ctx, tx, id)
 	}
 	title, body := message(name)
 	queued, err = queueDeliveries(ctx, tx, store.DeliveryIncident, id, title, body, now)
@@ -366,6 +369,18 @@ func trackHit(ctx context.Context, tx *sql.Tx, h hit, now time.Time, message fun
 		err = stampDevice(ctx, tx, h.deviceID, now, h.passed)
 	}
 	return id, queued, err
+}
+
+// holds says whether a further name waits for flushHeld. last is when a message about one last went out for the device,
+// waiting whether it has held ones: between the end of the window and the next flush a new name must not start
+// another window, a device that never stops asking would keep the held ones back for good.
+func holds(last sql.NullInt64, waiting bool, now time.Time) bool {
+	return waiting || last.Valid && now.Sub(time.UnixMilli(last.Int64)).Abs() < bundleWindow
+}
+
+func hold(ctx context.Context, tx *sql.Tx, id int64) error {
+	_, err := tx.ExecContext(ctx, `UPDATE incident SET held = 1 WHERE id = ?`, id)
+	return err
 }
 
 // stampDevice starts the device's window: a message about a listed name goes out now.
@@ -471,7 +486,8 @@ const letThroughSinceTold = `(passed_at IS NOT NULL AND passed_at > coalesce(not
 
 // heldIncidents returns a device's, the newest first.
 func heldIncidents(ctx context.Context, tx *sql.Tx, deviceID int64) ([]heldIncident, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT id, indicator, first_seen, last_seen, `+letThroughSinceTold+` FROM incident
+	rows, err := tx.QueryContext(ctx, `SELECT id, indicator, origin, count, first_seen, last_seen, coalesce(asked_at, 0),
+			`+letThroughSinceTold+` FROM incident
 		WHERE device_id = ? AND state = ? AND kind = ? AND held = 1 ORDER BY last_seen DESC, id DESC`,
 		deviceID, store.IncidentOpen, store.IncidentKindList)
 	if err != nil {
@@ -481,7 +497,7 @@ func heldIncidents(ctx context.Context, tx *sql.Tx, deviceID int64) ([]heldIncid
 	var out []heldIncident
 	for rows.Next() {
 		var h heldIncident
-		if err := rows.Scan(&h.id, &h.indicator, &h.first, &h.last, &h.passed); err != nil {
+		if err := rows.Scan(&h.id, &h.indicator, &h.origin, &h.count, &h.first, &h.last, &h.asked, &h.passed); err != nil {
 			return nil, err
 		}
 		out = append(out, h)
@@ -498,21 +514,81 @@ func deviceText(name, addr string) string {
 	return cmp.Or(notify.Plain(name, maxDeviceText), addr, "an unnamed device")
 }
 
-// threatMessage is the message about one listed name. The name is the attacker's.
-func threatMessage(device, name string, at time.Time, passed bool) (title, body string) {
-	title, body = "Threat blocked on ", "%s asked for %s at %s. The name is on a threat list and was blocked."
-	if passed {
+// threatMessage is the message about one name, a decoy or one on a threat list. The name is the attacker's.
+func threatMessage(device, name string, at time.Time, decoy, passed bool) (title, body string) {
+	switch {
+	case decoy && passed:
+		title = "Decoy name asked for, not blocked, on "
+	case decoy:
+		title = "Decoy name asked for on "
+	case passed:
 		title = "Threat not blocked on "
-		body = "%s asked for %s at %s. The name is on a threat list. It was not blocked: blocking was paused."
+	default:
+		title = "Threat blocked on "
+	}
+	body = "%s asked for %s at %s. "
+	switch {
+	case decoy:
+		body += "It is a decoy name: nothing should ever ask for it."
+	case passed:
+		body += "The name is on a threat list."
+	default:
+		body += "The name is on a threat list and was blocked."
+	}
+	if passed {
+		body += " It was not blocked: blocking was paused."
 	}
 	return title + device, fmt.Sprintf(body, device, notify.Plain(name, maxNameText), at.Local().Format(timeFormat))
 }
 
-// heldMessage is the message about held incidents, at least one, the newest first.
+// heldMessage is the message about held incidents, at least one, the newest first. Listed names, decoys and earlier
+// lookups get a paragraph each.
 func heldMessage(device string, held []heldIncident) (title, body string) {
+	var (
+		listed, decoys []heldIncident
+		finds          []Earlier
+	)
+	for _, h := range held {
+		switch {
+		case h.earlier():
+			finds = append(finds, Earlier{Indicator: h.indicator, Name: h.indicator, AskedAt: time.UnixMilli(h.asked)})
+		case h.origin == store.IncidentOriginDecoy:
+			decoys = append(decoys, h)
+		default:
+			listed = append(listed, h)
+		}
+	}
+	finds = latestEarlier(finds)
+	if len(finds) == len(held) {
+		return earlierMessage(device, finds)
+	}
+	if len(held) == 1 {
+		return threatMessage(device, held[0].indicator, time.UnixMilli(held[0].last), len(decoys) == 1, held[0].passed)
+	}
+	title = fmt.Sprintf("%d more threats blocked on %s", len(held), device)
+	if anyPassed(held) || len(finds) > 0 {
+		title = fmt.Sprintf("%d more threats on %s, not all blocked", len(held), device)
+	}
+	var parts []string
+	if len(listed) > 0 {
+		parts = append(parts, heldText(device, listed, false))
+	}
+	if len(decoys) > 0 {
+		parts = append(parts, heldText(device, decoys, true))
+	}
+	if len(finds) > 0 {
+		_, text := earlierMessage(device, finds)
+		parts = append(parts, text)
+	}
+	return title, strings.Join(parts, "\n")
+}
+
+// heldText is the text about held names, at least one and the newest first, which are all decoys or all listed.
+func heldText(device string, held []heldIncident, decoys bool) string {
 	n := len(held)
 	if n == 1 {
-		return threatMessage(device, held[0].indicator, time.UnixMilli(held[0].last), held[0].passed)
+		_, text := threatMessage(device, held[0].indicator, time.UnixMilli(held[0].last), decoys, held[0].passed)
+		return text
 	}
 	since := held[0].first
 	var names []string
@@ -528,14 +604,19 @@ func heldMessage(device string, held []heldIncident) (title, body string) {
 	case more > 1:
 		names = append(names, fmt.Sprintf("%d more names", more))
 	}
-	title, end := fmt.Sprintf("%d more threats blocked on %s", n, device), "They were blocked."
-	if anyPassed(held) {
-		title = fmt.Sprintf("%d more threats on %s, not all blocked", n, device)
-		end = "Not all were blocked: blocking was paused."
+	on, end := " on a threat list", ""
+	if decoys {
+		on, end = "", " They are decoy names: nothing should ever ask for them."
+	}
+	switch {
+	case anyPassed(held):
+		end += " Not all were blocked: blocking was paused."
+	case !decoys:
+		end = " They were blocked."
 	}
 	last := len(names) - 1
-	return title, fmt.Sprintf("%s asked for %s and %s on a threat list since %s. %s", device,
-		strings.Join(names[:last], ", "), names[last], time.UnixMilli(since).Local().Format(timeFormat), end)
+	return fmt.Sprintf("%s asked for %s and %s%s since %s.%s", device, strings.Join(names[:last], ", "), names[last], on,
+		time.UnixMilli(since).Local().Format(timeFormat), end)
 }
 
 // staleAge is the age at which a list counts as stale: with a day to spare after the next download was due.
@@ -647,11 +728,12 @@ func dropDeliveries(ctx context.Context, tx *sql.Tx, why string, id, indicator, 
 }
 
 // Allow writes an allow rule for an incident's indicator, one that counts for every policy, and closes the open
-// incidents about it on every device. A behaviour incident is ErrNoIndicator.
+// incidents about it on every device. A behaviour incident is ErrNoIndicator, one about a decoy name ErrDecoy.
 func (t *Tracker) Allow(ctx context.Context, id int64) error {
 	err := t.tx(ctx, "allow incident", func(tx *sql.Tx) error {
-		var kind, indicator string
-		err := tx.QueryRowContext(ctx, `SELECT kind, indicator FROM incident WHERE id = ?`, id).Scan(&kind, &indicator)
+		var kind, indicator, origin string
+		err := tx.QueryRowContext(ctx, `SELECT kind, indicator, origin FROM incident WHERE id = ?`, id).
+			Scan(&kind, &indicator, &origin)
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrNotFound
 		}
@@ -660,6 +742,9 @@ func (t *Tracker) Allow(ctx context.Context, id int64) error {
 		}
 		if kind == store.IncidentKindBehaviour {
 			return ErrNoIndicator
+		}
+		if origin == store.IncidentOriginDecoy {
+			return ErrDecoy
 		}
 		if _, err := tx.ExecContext(ctx, `INSERT INTO rule (domain, action) VALUES (?, ?)
 			ON CONFLICT (coalesce(policy_id, 0), domain) DO UPDATE SET action = excluded.action`,

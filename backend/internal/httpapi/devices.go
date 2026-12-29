@@ -19,6 +19,12 @@ const (
 	stateWatching = "watching"
 )
 
+// Why a device cannot be frozen.
+const (
+	freezeLearning = "learning"
+	freezeMAC      = "mac"
+)
+
 const (
 	// deviceAge is how long a silent device stays listed that has neither configuration nor anything open.
 	deviceAge  = 7 * 24 * time.Hour
@@ -37,6 +43,10 @@ type devicesBody struct {
 
 func (a api) devices(w http.ResponseWriter, r *http.Request) error {
 	now := a.Now()
+	visible, err := a.Devices.Visible(r.Context())
+	if err != nil {
+		return err
+	}
 	ds, err := selectAll(r.Context(), a.DB, func(rows *sql.Rows) (deviceBody, error) {
 		var (
 			d               deviceBody
@@ -46,10 +56,12 @@ func (a api) devices(w http.ResponseWriter, r *http.Request) error {
 			learned         sql.NullInt64
 			sameID, sameAt  sql.NullInt64
 			sameName        sql.NullString
+			frozen          sql.NullInt64
 		)
 		if err := rows.Scan(&d.ID, &d.Name, &d.MAC, &d.Kind, &first, &last, &d.Queries, &d.Blocked, &muted,
 			&learned, &d.Learning.ActiveDays, &d.OpenIncidents, &d.OpenSignals, &addresses, &d.Policy,
-			&d.NameOwner, &macs, &sameID, &sameName, &sameAt); err != nil {
+			&d.NameOwner, &macs, &sameID, &sameName, &sameAt, &frozen,
+			&d.FrozenDomains); err != nil {
 			return d, err
 		}
 		d.FirstSeen, d.LastSeen = fromMillis(first), fromMillis(last)
@@ -58,6 +70,13 @@ func (a api) devices(w http.ResponseWriter, r *http.Request) error {
 		d.Learning.State, d.Learning.LearnedAt = stateLearning, nullTime(learned)
 		if learned.Valid {
 			d.Learning.State = stateWatching
+		}
+		d.FrozenAt = nullTime(frozen)
+		switch {
+		case !learned.Valid && !frozen.Valid:
+			d.Freeze = freezeLearning
+		case !visible[d.ID]:
+			d.Freeze = freezeMAC
 		}
 		if muted.Int64 > now.UnixMilli() {
 			d.MutedUntil = nullTime(muted)
@@ -80,10 +99,11 @@ func (a api) devices(w http.ResponseWriter, r *http.Request) error {
 			coalesce(d.policy_id, ?6), d.name_owner,
 			(SELECT json_group_array(json_object('mac', mac, 'first', first_seen, 'last', last_seen, 'joined', joined)) FROM
 				(SELECT * FROM device_mac WHERE device_id = d.id ORDER BY last_seen DESC, mac = d.mac DESC, mac)),
-			o.id, o.name, o.last_seen
+			o.id, o.name, o.last_seen,
+			d.frozen_at, (SELECT count(*) FROM frozen_domain f WHERE f.device_id = d.id)
 		FROM device d LEFT JOIN device o ON o.id = d.same_as
 		WHERE d.last_seen >= ?3 OR d.policy_id IS NOT NULL OR d.name_owner = 1 OR d.muted_until > ?7
-			OR open_incidents > 0 OR open_signals > 0
+			OR d.frozen_at IS NOT NULL OR open_incidents > 0 OR open_signals > 0
 		ORDER BY d.last_seen DESC, d.id DESC LIMIT ?4`,
 		store.IncidentOpen, maxAddresses, now.Add(-deviceAge).UnixMilli(), maxDevices, store.SignalOpen,
 		filter.DefaultPolicy, now.UnixMilli())
@@ -123,10 +143,10 @@ func (a api) mergeTargets(w http.ResponseWriter, r *http.Request) error {
 			d    mergeTarget
 			last int64
 		)
-		err := rows.Scan(&d.ID, &d.Name, &d.Address, &last)
+		err := rows.Scan(&d.ID, &d.Name, &d.Address, &last, &d.Frozen)
 		d.LastSeen = fromMillis(last)
 		return d, err
-	}, `SELECT d.id, d.name, `+deviceIP+`, d.last_seen FROM device d
+	}, `SELECT d.id, d.name, `+deviceIP+`, d.last_seen, d.frozen_at IS NOT NULL FROM device d
 		ORDER BY d.last_seen DESC, d.id DESC LIMIT ?`, maxDevices)
 	if err != nil {
 		return fmt.Errorf("read merge targets: %w", err)
@@ -197,6 +217,58 @@ func (a api) declineSameAs(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	return done(w, a.Devices.NotSame(r.Context(), id))
+}
+
+func (a api) freezeDevice(w http.ResponseWriter, r *http.Request) error {
+	id, err := pathID(r)
+	if err != nil {
+		return err
+	}
+	return done(w, a.Devices.Freeze(r.Context(), id))
+}
+
+func (a api) unfreezeDevice(w http.ResponseWriter, r *http.Request) error {
+	id, err := pathID(r)
+	if err != nil {
+		return err
+	}
+	return done(w, a.Devices.Unfreeze(r.Context(), id))
+}
+
+type frozenBody struct {
+	Domains []frozenDomain `json:"domains"`
+}
+
+func (a api) frozenDomains(w http.ResponseWriter, r *http.Request) error {
+	id, err := pathID(r)
+	if err != nil {
+		return err
+	}
+	ds, err := a.Devices.FrozenDomains(r.Context(), id)
+	if err != nil {
+		return err
+	}
+	body := frozenBody{Domains: make([]frozenDomain, 0, len(ds))} // never null
+	for _, d := range ds {
+		body.Domains = append(body.Domains, frozenDomain{Domain: d.Domain, Source: d.Source, AddedAt: d.AddedAt.UTC()})
+	}
+	return ok(w, body)
+}
+
+func (a api) allowFrozen(w http.ResponseWriter, r *http.Request) error {
+	id, err := pathID(r)
+	if err != nil {
+		return err
+	}
+	return done(w, a.Devices.AllowFrozen(r.Context(), id, r.PathValue("domain")))
+}
+
+func (a api) removeFrozen(w http.ResponseWriter, r *http.Request) error {
+	id, err := pathID(r)
+	if err != nil {
+		return err
+	}
+	return done(w, a.Devices.RemoveFrozen(r.Context(), id, r.PathValue("domain")))
 }
 
 func (a api) removeDevice(w http.ResponseWriter, r *http.Request) error {

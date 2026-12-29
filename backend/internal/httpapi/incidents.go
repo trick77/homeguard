@@ -27,15 +27,18 @@ func (a api) readIncidents(ctx context.Context, limit int, cond string, args ...
 		var (
 			i           incidentBody
 			first, last int64
+			asked       sql.NullInt64
 			muted       sql.NullInt64
 		)
 		err := rows.Scan(&i.ID, &i.Kind, &i.DeviceID, &i.DeviceName, &i.DeviceIP, &i.Indicator, &i.ListID, &i.Class, &i.State,
-			&i.Count, &first, &last, &i.Passed, &muted)
+			&i.Count, &first, &last, &i.Passed, &i.Origin, &asked, &muted)
 		i.FirstSeen, i.LastSeen, i.Muted = fromMillis(first), fromMillis(last), muted.Int64 > now
+		i.AskedAt = nullTime(asked)
 		i.ListName = names[i.ListID]
 		return i, err
 	}, `SELECT i.id, i.kind, i.device_id, d.name, `+deviceIP+`, i.indicator, coalesce(i.list_id, 0), i.class,
-			i.state, i.count, i.first_seen, i.last_seen, i.passed_at IS NOT NULL, d.muted_until
+			i.state, i.count, i.first_seen, i.last_seen, i.passed_at IS NOT NULL, i.origin, i.asked_at,
+			d.muted_until
 		FROM incident i JOIN device d ON d.id = i.device_id
 		WHERE `+cond+` ORDER BY i.last_seen DESC, i.id DESC LIMIT ?`, append(args, limit)...)
 	if err != nil {
@@ -91,7 +94,7 @@ func (a api) incident(w http.ResponseWriter, r *http.Request) error {
 	if b.Kind == store.IncidentKindBehaviour {
 		b.Signals, err = a.readSignals(ctx, maxIncidentSignals, "s.incident_id = ?", id)
 	} else {
-		b.Lookups, err = a.readLookups(ctx, b.DeviceID, b.Indicator)
+		b.Lookups, err = a.readLookups(ctx, b.DeviceID, b.Indicator, b.Origin == store.IncidentOriginLookback)
 	}
 	if err != nil {
 		return err
@@ -128,10 +131,13 @@ type incidentAnswer struct {
 // lookupsStatement goes by id, the order of writing: the index query_device delivers it without a sort.
 const lookupsStatement = `SELECT q.ts, q.name, q.qtype, q.result, q.cached, q.answer_ip, q.note, ` + addrinfo.Columns + `
 	FROM query q LEFT JOIN addr_info ai ON ai.addr = q.answer_ip
-	WHERE q.device_id = ?1 AND (q.name = ?2 OR q.rule = ?2) ORDER BY q.id DESC LIMIT ?3`
+	WHERE q.device_id = ?1 AND (q.name = ?2 OR q.rule = ?2
+		OR ?4 AND substr(q.name, -length(?2) - 1) = '.' || ?2) -- not LIKE: "_" is a character of names
+	ORDER BY q.id DESC LIMIT ?3`
 
-// readLookups returns the latest queries of a device for an indicator.
-func (a api) readLookups(ctx context.Context, deviceID int64, indicator string) ([]lookupEntry, error) {
+// readLookups returns the latest queries of a device for an indicator. below adds those for names under it that no rule
+// matched: the lookups from before a list knew it carry none.
+func (a api) readLookups(ctx context.Context, deviceID int64, indicator string, below bool) ([]lookupEntry, error) {
 	ls, err := selectAll(ctx, a.DB, func(rows *sql.Rows) (lookupEntry, error) {
 		var (
 			l     lookupEntry
@@ -143,7 +149,7 @@ func (a api) readLookups(ctx context.Context, deviceID int64, indicator string) 
 		l.TS, l.Qtype = fromMillis(ts), qtypeName(qtype)
 		l.AnswerInfo, l.AnswerPublic = info.Info(), publicAnswer(l.AnswerIP)
 		return l, err
-	}, lookupsStatement, deviceID, indicator, maxLookups)
+	}, lookupsStatement, deviceID, indicator, maxLookups, below)
 	if err != nil {
 		return nil, fmt.Errorf("read an incident's lookups: %w", err)
 	}

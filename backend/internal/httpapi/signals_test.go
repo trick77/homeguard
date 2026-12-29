@@ -74,6 +74,26 @@ func TestSignals_verdict(t *testing.T) {
 	}
 }
 
+func TestSignals_subjectName(t *testing.T) {
+	f := signedIn(t)
+	f.household()
+	f.exec(`INSERT INTO signal (id, device_id, kind, subject, state, first_seen, last_seen) VALUES
+		(1, 1, 'bypass', 'private-relay', 'open', 4, 4), (2, 1, 'bypass', 'nobody', 'open', 3, 3),
+		(3, 1, 'beacon', 'google', 'open', 2, 2)`)
+	f.exec(`INSERT INTO normal (id, device_id, kind, subject, source, created_at, last_seen) VALUES
+		(1, 1, 'bypass', 'google', 'owner', 2, 2), (2, 1, 'beacon', 'google', 'owner', 1, 1)`)
+	var got []string
+	for _, s := range get[signalsBody](f, "signals").Signals {
+		got = append(got, s.SubjectName)
+	}
+	for _, n := range get[normalsBody](f, "normals").Normals {
+		got = append(got, n.SubjectName)
+	}
+	if want := []string{"iCloud Private Relay", "", "", "Google", ""}; !slices.Equal(got, want) {
+		t.Errorf("names = %q, want %q", got, want)
+	}
+}
+
 func TestSignals_countsThoseCutOff(t *testing.T) {
 	f := signedIn(t)
 	f.household()
@@ -143,6 +163,15 @@ func TestBehaviourSettings(t *testing.T) {
 	want(changed, f.call("PUT", "behaviour", changed, 200).Body.Bytes())
 	f.call("PUT", "behaviour", `{"sensitivity":"max","digestHour":1,"rdap":true,"weeklySummary":true}`, 400)
 	want(changed, read())
+}
+
+func TestDevices_listsAFrozenOneThatIsSilent(t *testing.T) {
+	f := signedIn(t)
+	f.exec(`INSERT INTO device (id, name, first_seen, last_seen, frozen_at) VALUES
+		(1, 'gone', ?1, ?1, NULL), (2, 'tv', ?1, ?1, ?1)`, at(8*24*time.Hour))
+	if ds := get[devicesBody](f, "devices").Devices; len(ds) != 1 || ds[0].ID != 2 || ds[0].FrozenAt == nil {
+		t.Errorf("devices = %+v, want the frozen one", ds)
+	}
 }
 
 func TestDevices_behaviour(t *testing.T) {

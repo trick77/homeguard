@@ -47,7 +47,10 @@ type Options struct {
 	Merged func(from, to int64)
 	// Removed is told that Remove deleted a device, under the same rules as Merged.
 	Removed func(id int64)
-	Log     *slog.Logger
+	// Flush writes the domains of the devices' profiles that are not in the database yet, before Freeze copies them;
+	// nil: there are none.
+	Flush func(ctx context.Context) error
+	Log   *slog.Logger
 }
 
 // Devices maps addresses to devices. Safe for concurrent use.
@@ -60,16 +63,18 @@ type Devices struct {
 	// asked is when a device last asked, by its id: last_seen lags, and a merge by name goes by who still asks.
 	asked map[int64]time.Time
 
-	policies *policies // changed with mu held, like the cache; read without it
+	// Changed with mu held, like the cache; read without it.
+	policies *policies
+	frozen   *frozen
 
 	naming naming
 }
 
-// New returns Devices on the database; Load fills in their policies.
+// New returns Devices on the database; Load fills in their policies and which are frozen.
 func New(o Options) *Devices {
 	return &Devices{
 		opt: o, cache: make(map[netip.Addr]entry), asked: make(map[int64]time.Time), policies: newPolicies(),
-		naming: newNaming(),
+		frozen: newFrozen(), naming: newNaming(),
 	}
 }
 
@@ -121,6 +126,7 @@ func (d *Devices) Resolve(ctx context.Context, ip netip.Addr, at time.Time) (int
 	}
 	d.noteAsked(e.id, at)
 	d.policies.set(e.id, e.policy, []string{e.mac}, ip)
+	d.frozen.learned(e.id, e.mac)
 	if _, ok := d.cache[ip]; !ok && len(d.cache) >= maxCached {
 		for k := range d.cache { // any one: a miss costs one transaction
 			delete(d.cache, k)
@@ -153,9 +159,9 @@ func (d *Devices) noteAsked(id int64, at time.Time) {
 	d.asked[id] = at
 }
 
-// Merge makes device from part of device to, which keeps its id, its policy and, unless only from has one the owner
-// chose, its name. joined says who found them to be one: JoinedName or JoinedOwner. It writes to the database: never
-// call it inside a transaction.
+// Merge makes device from part of device to, which keeps its id, its policy, whether and to what it is frozen and,
+// unless only from has one the owner chose, its name. joined says who found them to be one: JoinedName or JoinedOwner.
+// It writes to the database: never call it inside a transaction.
 func (d *Devices) Merge(ctx context.Context, from, to int64, joined string) error {
 	if from == to {
 		return fmt.Errorf("%w: a device cannot be merged with itself", ErrInvalid)
@@ -178,6 +184,7 @@ func (d *Devices) Merge(ctx context.Context, from, to int64, joined string) erro
 func (d *Devices) afterMerge(m merged, into int64) {
 	// Before from is forgotten: a query in between must not find its MACs in the default policy.
 	d.policies.set(m.to, m.known.policy, m.known.macs, m.known.ips...)
+	d.frozen.set(m.to, m.known.frozen, m.known.macs)
 	d.noteAsked(m.to, d.asked[m.from])
 	d.forget(m.from)
 	d.uncache(m.to)
@@ -271,6 +278,7 @@ func (d *Devices) forget(id int64) {
 	delete(d.asked, id)
 	d.naming.drop(id)
 	d.policies.drop(func(a assigned) bool { return a.device == id })
+	d.frozen.drop(id)
 }
 
 func (d *Devices) uncache(id int64) {
@@ -382,8 +390,9 @@ func (d *Devices) lookup(ctx context.Context, ip netip.Addr, mac string, at time
 	return e, stale, tx.Commit()
 }
 
-// merge moves all that is known of device from to device to and deletes it. to keeps its policy, whatever that of from
-// was, and its name unless only that of from is the owner's. The MACs of from are noted as joined.
+// merge moves all that is known of device from to device to and deletes it, with its frozen domains. to keeps its
+// policy and whether it is frozen, whatever from had, and its name unless only that of from is the owner's. The MACs of
+// from are noted as joined.
 func merge(ctx context.Context, tx *sql.Tx, from, to int64, joined string) error {
 	if _, err := tx.ExecContext(ctx, `UPDATE device_mac SET device_id = ?, joined = ? WHERE device_id = ?`,
 		to, joined, from); err != nil {

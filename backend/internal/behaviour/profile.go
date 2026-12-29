@@ -12,6 +12,7 @@ import (
 	"github.com/miekg/dns"
 
 	"github.com/trick77/homeguard/internal/event"
+	"github.com/trick77/homeguard/internal/owndns"
 	"github.com/trick77/homeguard/internal/store"
 )
 
@@ -27,6 +28,9 @@ const (
 	maxBeaconTimes = 256 // queries kept per domain, over two hours of the fastest beacon
 	maxLookups     = 32  // lookup windows per device
 	examples       = 3   // names kept with an nx_burst
+
+	// repeatAfter is how long the same refusal or the same resolver's name on a device is not looked at again.
+	repeatAfter = time.Hour
 
 	backfillRead  = 5000 // query rows per read
 	backfillWrite = 500  // profile rows per transaction
@@ -47,6 +51,7 @@ type profile struct {
 	beacons map[string][]time.Time
 	nx      *Window
 	lookups map[string]*Window
+	repeats map[normalKey]time.Time // the last query observation.hitHourly let through
 
 	lastEvent time.Time
 	// Not written yet.
@@ -58,7 +63,8 @@ type profile struct {
 func newProfile(id int64) *profile {
 	return &profile{
 		id: id, domains: map[string]*known{}, newDays: map[int]int{}, normal: map[normalKey]struct{}{},
-		beacons: map[string][]time.Time{}, lookups: map[string]*Window{}, dirtyDomains: map[string]struct{}{},
+		beacons: map[string][]time.Time{}, lookups: map[string]*Window{}, repeats: map[normalKey]time.Time{},
+		dirtyDomains: map[string]struct{}{},
 	}
 }
 
@@ -152,6 +158,22 @@ func (e *Engine) observe(ctx context.Context, id int64, ev event.Event, domain s
 	}
 	o := observation{e: e, p: p, th: For(settings.Sensitivity), at: ev.Time, domain: domain}
 	p.lastEvent = e.opt.Now()
+	if ev.OwnDNS {
+		if provider, _, ok := owndns.Find(ev.Name); ok {
+			refused := ev.Result == event.AdBlocked && !ev.Frozen
+			if err := o.hitHourly(ctx, store.SignalBypass, provider.ID, detail{Refused: refused}); err != nil {
+				return o.raised, err
+			}
+		}
+	}
+	if ev.Frozen && ev.Passed == "" {
+		if err := o.hitHourly(ctx, store.SignalFrozen, ev.Rule, detail{}); err != nil {
+			return o.raised, err
+		}
+	}
+	if !teaches(ev) {
+		return o.raised, nil
+	}
 	changed := p.countDay(e.date(ev.Time, 0), ev.Time) || ev.Rcode == dns.RcodeSuccess
 	err = o.detect(ctx, ev.Name, ev.Rcode)
 	if err == nil && changed {
@@ -219,6 +241,20 @@ func (o *observation) hit(ctx context.Context, kind, subject string, d detail) e
 		o.raised = append(o.raised, *s)
 	}
 	return err
+}
+
+// hitHourly is hit for what every single query is: a device keeps retrying. A repeat within repeatAfter of the last one
+// that went through is dropped before any database work.
+func (o *observation) hitHourly(ctx context.Context, kind, subject string, d detail) error {
+	key := normalKey{kind, subject}
+	if last, ok := o.p.repeats[key]; ok && o.at.Sub(last).Abs() < repeatAfter {
+		return nil
+	}
+	if err := o.hit(ctx, kind, subject, d); err != nil {
+		return err
+	}
+	o.p.repeats[key] = o.at
+	return nil
 }
 
 // answered handles a name that exists: only those belong to the profile.
@@ -360,9 +396,16 @@ func (e *Engine) knownElsewhere(ctx context.Context, id int64, domain string, by
 	return found, err
 }
 
-// flush writes what changed in the profiles. After a failure the events since the last one count as lost; their
-// changes stay in memory, so a database that recovers still gets them.
+// flush is Flush for the worker, which has nobody to tell of a failure.
 func (e *Engine) flush(ctx context.Context) {
+	if err := e.Flush(ctx); err != nil {
+		e.warn("writing device profiles failed", err)
+	}
+}
+
+// Flush writes what changed in the profiles. After a failure the events since the last one count as lost; their
+// changes stay in memory, so a database that recovers still gets them. The caller must not hold a transaction.
+func (e *Engine) Flush(ctx context.Context) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	var (
@@ -376,7 +419,7 @@ func (e *Engine) flush(ctx context.Context) {
 		}
 	}
 	if len(dirty) == 0 {
-		return
+		return nil
 	}
 	var gone []int64
 	err := e.tx(ctx, "write profiles", func(tx *sql.Tx) error {
@@ -396,8 +439,7 @@ func (e *Engine) flush(ctx context.Context) {
 	}
 	if err != nil {
 		e.drop(events)
-		e.warn("writing device profiles failed", err)
-		return
+		return err
 	}
 	for _, p := range dirty {
 		for d := range p.dirtyDomains {
@@ -409,6 +451,7 @@ func (e *Engine) flush(ctx context.Context) {
 	for _, id := range gone {
 		delete(e.devices, id)
 	}
+	return nil
 }
 
 // write stores the changes; exists is false, and nothing is written, for a device deleted meanwhile.
@@ -471,6 +514,11 @@ func (e *Engine) sweep(now time.Time) {
 		for d, w := range p.lookups {
 			if now.Sub(w.Newest()) > LookupDataWindow {
 				delete(p.lookups, d)
+			}
+		}
+		for key, at := range p.repeats {
+			if now.Sub(at) >= repeatAfter {
+				delete(p.repeats, key)
 			}
 		}
 		if p.nx != nil && now.Sub(p.nx.Newest()) > NXBurstWindow {

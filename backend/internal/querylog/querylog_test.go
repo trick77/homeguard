@@ -612,3 +612,50 @@ func TestNote(t *testing.T) {
 	want(t, db, 1, `SELECT count FROM query_hour WHERE result = 'ad_blocked'`)
 	want(t, db, 1, `SELECT blocked FROM device`)
 }
+
+// What was refused without a list has its note and, unless it is a threat, a row of its own among the lists.
+func TestRefusedWithoutList(t *testing.T) {
+	const ads, threats = store.StatBlockedAds, store.StatBlockedThreats
+	for _, c := range []struct {
+		name   string
+		result event.Result
+		change func(*event.Event)
+		note   string
+		kind   string // "": not counted as blocked
+		id     int64
+	}{
+		{"decoy", event.ThreatBlocked, func(e *event.Event) { e.Decoy = true }, store.NoteDecoy, threats, 0},
+		{"decoy, paused", event.Allowed, func(e *event.Event) { e.Decoy, e.Passed = true, event.ThreatBlocked },
+			store.NoteDecoy, "", 0},
+		{"decoy, paused and rewritten", event.Allowed, func(e *event.Event) {
+			e.Decoy, e.Passed, e.Rewritten = true, event.ThreatBlocked, true
+		}, store.NoteDecoy, "", 0},
+		{"frozen", event.AdBlocked, func(e *event.Event) { e.Frozen = true }, store.NoteFrozen, ads, store.StatFrozenID},
+		{"frozen, a resolver", event.AdBlocked, func(e *event.Event) { e.Frozen, e.OwnDNS = true, true },
+			store.NoteFrozen, ads, store.StatFrozenID},
+		{"resolver refused", event.AdBlocked, func(e *event.Event) { e.OwnDNS = true },
+			store.NoteBypass, ads, store.StatOwnDNSID},
+		{"resolver and Safe Search", event.AdBlocked, func(e *event.Event) { e.OwnDNS, e.SafeSearch = true, true },
+			store.NoteBypass, ads, store.StatOwnDNSID},
+		{"resolver seen", event.Allowed, func(e *event.Event) { e.OwnDNS = true }, "", "", 0},
+		{"resolver on a threat list", event.ThreatBlocked, func(e *event.Event) { e.OwnDNS, e.ListID = true, 7 },
+			"", threats, 7},
+		{"resolver rewritten", event.Allowed, func(e *event.Event) { e.OwnDNS, e.Rewritten = true, true },
+			store.NoteRewritten, "", 0},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			db := openDB(t)
+			e := ev(t0, c.result, false)
+			c.change(&e)
+			newLog(db, nil).flush(t.Context(), []event.Event{e})
+			want(t, db, 1, `SELECT count(*) FROM query WHERE note = ?`, c.note)
+			blocked := 0
+			if c.kind != "" {
+				blocked = 1
+			}
+			want(t, db, blocked, `SELECT count(*) FROM stat_hour WHERE kind IN (?, ?)`, ads, threats)
+			want(t, db, blocked, `SELECT count(*) FROM stat_hour WHERE kind = ? AND key = ?`,
+				c.kind, strconv.FormatInt(c.id, 10))
+		})
+	}
+}

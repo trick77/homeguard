@@ -61,7 +61,7 @@ func (m *Manager) Policies(ctx context.Context) ([]Policy, error) {
 
 // readPolicies reads the policies alone, without their domains and lists.
 func (m *Manager) readPolicies(ctx context.Context) ([]Policy, error) {
-	rows, err := m.opt.DB.QueryContext(ctx, `SELECT id, name, coalesce(paused_until, 0), safe_search, youtube,
+	rows, err := m.opt.DB.QueryContext(ctx, `SELECT id, name, coalesce(paused_until, 0), safe_search, youtube, keep_dns,
 			(SELECT count(*) FROM device d WHERE coalesce(d.policy_id, ?1) = policy.id)
 		FROM policy ORDER BY id <> ?1, name COLLATE NOCASE, id`, filter.DefaultPolicy)
 	if err != nil {
@@ -73,7 +73,7 @@ func (m *Manager) readPolicies(ctx context.Context) ([]Policy, error) {
 	for rows.Next() {
 		p := Policy{Lists: []int64{}}
 		var until int64
-		if err := rows.Scan(&p.ID, &p.Name, &until, &p.SafeSearch, &p.YouTube, &p.Devices); err != nil {
+		if err := rows.Scan(&p.ID, &p.Name, &until, &p.SafeSearch, &p.YouTube, &p.KeepDNS, &p.Devices); err != nil {
 			return nil, err
 		}
 		if t := time.UnixMilli(until); t.After(now) {
@@ -173,8 +173,8 @@ func policyChanged(res sql.Result, err error) error {
 	return err
 }
 
-// AddPolicy adds a policy that starts as a copy of the default one: its lists, its own domains and its safe search, not
-// its pause.
+// AddPolicy adds a policy that starts as a copy of the default one: its lists, its own domains, its safe search and
+// whether DNS stays here, not its pause.
 func (m *Manager) AddPolicy(ctx context.Context, name string) (Policy, error) {
 	name, err := checkPolicyName(name)
 	if err != nil {
@@ -189,8 +189,8 @@ func (m *Manager) AddPolicy(ctx context.Context, name string) (Policy, error) {
 		if n >= maxPolicies {
 			return fmt.Errorf("%w: there can be no more than %d profiles", ErrInvalid, maxPolicies)
 		}
-		err := tx.QueryRowContext(ctx, `INSERT INTO policy (name, safe_search, youtube)
-			SELECT ?, safe_search, youtube FROM policy WHERE id = ? RETURNING id`, name, filter.DefaultPolicy).Scan(&id)
+		err := tx.QueryRowContext(ctx, `INSERT INTO policy (name, safe_search, youtube, keep_dns)
+			SELECT ?, safe_search, youtube, keep_dns FROM policy WHERE id = ? RETURNING id`, name, filter.DefaultPolicy).Scan(&id)
 		if errors.Is(err, sqlite3.CONSTRAINT_UNIQUE) {
 			return ErrPolicyExists
 		}
@@ -261,6 +261,13 @@ func (m *Manager) SetPolicySafeSearch(ctx context.Context, id int64, search *boo
 	return m.change(ctx, "set safe search", func(ctx context.Context, tx *sql.Tx) error {
 		return policyChanged(tx.ExecContext(ctx, `UPDATE policy SET safe_search = coalesce(?, safe_search),
 			youtube = coalesce(?, youtube) WHERE id = ?`, search, youtube, id))
+	})
+}
+
+// SetPolicyKeepDNS switches whether a policy refuses the names of other encrypted resolvers.
+func (m *Manager) SetPolicyKeepDNS(ctx context.Context, id int64, on bool) error {
+	return m.change(ctx, "keep dns", func(ctx context.Context, tx *sql.Tx) error {
+		return policyChanged(tx.ExecContext(ctx, `UPDATE policy SET keep_dns = ? WHERE id = ?`, on, id))
 	})
 }
 

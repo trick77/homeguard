@@ -118,6 +118,66 @@ func TestIncidents_passed(t *testing.T) {
 	}
 }
 
+func TestIncidents_origin(t *testing.T) {
+	f := signedIn(t)
+	f.household()
+	f.exec(`UPDATE incident SET origin = 'decoy' WHERE id = 1`)
+	f.exec(`UPDATE incident SET origin = 'lookback', asked_at = ? WHERE id = 2`, at(time.Hour))
+	check := func(where string, i incidentBody) {
+		t.Helper()
+		switch i.ID {
+		case 1:
+			if i.Origin != "decoy" || i.AskedAt != nil {
+				t.Errorf("%s: %+v", where, i)
+			}
+		case 2:
+			if i.Origin != "lookback" || i.AskedAt == nil || !i.AskedAt.Equal(t0.Add(-time.Hour)) {
+				t.Errorf("%s: %+v", where, i)
+			}
+		}
+	}
+	is := get[incidentsBody](f, "incidents?state=all").Incidents
+	if len(is) != 2 {
+		t.Fatalf("%d incidents", len(is))
+	}
+	for _, i := range is {
+		check("list", i)
+	}
+	check("detail", get[incidentDetail](f, "incidents/1").incidentBody)
+	check("detail", get[incidentDetail](f, "incidents/2").incidentBody)
+	open := get[overviewBody](f, "overview").OpenIncidents
+	if len(open) != 1 {
+		t.Fatalf("%d open incidents", len(open))
+	}
+	check("overview", open[0])
+	f.call("POST", "incidents/1/allow", "", 409)
+}
+
+func TestIncident_lookupsBeforeItWasListed(t *testing.T) {
+	f := signedIn(t)
+	f.household()
+	f.exec(`UPDATE incident SET indicator = 'my_old.example' WHERE id = 2`)
+	for i, name := range []string{
+		"my_old.example", "cdn.my_old.example", "notmy_old.example", "cdn.my-old.example", "my_old.example.net",
+	} {
+		f.query(time.Duration(i+1)*time.Minute, 1, name, "allowed", "", nil)
+	}
+	f.query(time.Minute, 2, "cdn.my_old.example", "allowed", "", nil)
+	want := func(names ...string) {
+		t.Helper()
+		var got []string
+		for _, l := range get[incidentDetail](f, "incidents/2").Lookups {
+			got = append(got, l.Name)
+		}
+		if !slices.Equal(got, names) {
+			t.Errorf("lookups = %v, want %v", got, names)
+		}
+	}
+	want("my_old.example")
+	f.exec(`UPDATE incident SET origin = 'lookback', asked_at = 1 WHERE id = 2`)
+	want("cdn.my_old.example", "my_old.example") // by id, the one written last first
+}
+
 func TestIncidents_countsThoseCutOff(t *testing.T) {
 	f := signedIn(t)
 	f.household()

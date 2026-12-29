@@ -55,6 +55,8 @@ const kindLabels: Record<SignalKind, string> = {
   nx_burst: "Burst of unknown names",
   lookup_data: "Data in lookups",
   young_destination: "Young destination",
+  frozen: "Outside frozen profile",
+  bypass: "Asks elsewhere",
 };
 
 const closedLabels: Record<Exclude<SignalState, "open">, string> = {
@@ -91,7 +93,7 @@ function useLinkedDevice(): number | undefined {
 }
 
 const explained =
-  "A signal is behaviour that does not fit a device. Nothing is blocked; several signals on one device open an incident.";
+  "A signal is behaviour that does not fit a device. A signal by itself blocks nothing; several signals on one device open an incident.";
 
 function headline(
   filter: SignalFilter,
@@ -260,7 +262,7 @@ function SignalRow({ signal }: { signal: Signal }) {
         <span className="name">{signal.reason}</span>
       </td>
       <td className="min-w-40 [grid-area:list]">
-        <span className="mono name">{signal.subject || "–"}</span>
+        <Subject of={signal} />
         {signal.registeredAt && (
           <small>
             registered {registered.format(new Date(signal.registeredAt))}
@@ -321,6 +323,11 @@ function Actions({ signal }: { signal: Signal }) {
   const [done, setDone] = useState(false);
   const disabled = action.busy || done;
   const about = describe(signal);
+  // What a frozen device was refused is not told from now on, but let through.
+  const accept =
+    signal.kind === "frozen"
+      ? "Allow for this device"
+      : "This is normal for this device";
 
   async function run(send: (id: number) => Promise<void>) {
     if (!(await action.run(() => send(signal.id)))) return;
@@ -333,11 +340,11 @@ function Actions({ signal }: { signal: Signal }) {
     <div className="flex flex-wrap gap-2 min-[820px]:w-max min-[820px]:max-w-56">
       <Button
         className="text-[13px]"
-        aria-label={`This is normal for this device: ${about}`}
+        aria-label={`${accept}: ${about}`}
         disabled={disabled}
         onClick={() => void run(markSignalNormal)}
       >
-        This is normal for this device
+        {accept}
       </Button>
       {signal.state === "open" && (
         <Button
@@ -407,7 +414,7 @@ function NormalRow({
       </td>
       <td className="[grid-area:name]">
         {normal.subject ? (
-          <span className="mono name">{normal.subject}</span>
+          <Subject of={normal} />
         ) : (
           <span className="text-muted">bursts of names that do not exist</span>
         )}
@@ -443,13 +450,24 @@ function DeviceCell({ of }: { of: Signal | Normal }) {
   );
 }
 
+/** A domain, or a provider by its name. */
+function Subject({ of: { subject, subjectName } }: { of: Signal | Normal }) {
+  return subjectName ? (
+    <span className="name">{subjectName}</span>
+  ) : (
+    <span className="mono name">{subject || "–"}</span>
+  );
+}
+
 /** For a button's label: one device may have several signals on one domain. */
 function describe({
   kind,
   subject,
+  subjectName,
   deviceName,
   deviceIp,
 }: Signal | Normal): string {
-  const what = subject ? `${kindLabels[kind]}, ${subject}` : kindLabels[kind];
+  const about = subjectName || subject;
+  const what = about ? `${kindLabels[kind]}, ${about}` : kindLabels[kind];
   return `${what} on ${deviceLabel(deviceName, deviceIp)}`;
 }

@@ -40,6 +40,19 @@ type Event struct {
 	// SafeSearch is set when Safe Search made this answer: a redirect to the
 	// provider's safe-search name, or the block of a search engine without one.
 	SafeSearch bool
+	// Decoy is set when the name is one of the owner's decoy names. Result or
+	// Passed is then ThreatBlocked and Rule is the decoy.
+	Decoy bool
+	// Frozen is set when the device is frozen and the name's domain is outside
+	// its snapshot. Result is then AdBlocked, or during a pause Allowed with
+	// Passed AdBlocked: the freeze would have refused it. Rule is the domain.
+	Frozen bool
+	// OwnDNS is set when the name belongs to a known encrypted resolver or
+	// relay. With Result AdBlocked the profile's "DNS stays here" refused it;
+	// with Allowed and Passed AdBlocked it would have (or a list, or the
+	// freeze) but for a pause; with Allowed and no Passed the name was only
+	// seen.
+	OwnDNS bool
 	// Cached is set when the upstream's answer came from the cache. It is a
 	// trait and not a Result: a cached answer can be allowed or blocked.
 	Cached bool

@@ -297,18 +297,27 @@ func countStats(stats map[statKey]int, hour int64, e event.Event) {
 	case e.Upstream:
 		add(store.StatTimeUpstream, class)
 	}
-	id := e.ListID
-	if e.SafeSearch && e.Result == event.AdBlocked { // a threat is never blocked by Safe Search
-		id = store.StatSafeSearchID
-	}
-	list := strconv.FormatInt(id, 10)
 	switch e.Result {
 	case event.AdBlocked:
-		add(store.StatBlockedAds, list)
-	case event.ThreatBlocked:
-		add(store.StatBlockedThreats, list)
+		add(store.StatBlockedAds, strconv.FormatInt(adBlocker(e), 10))
+	case event.ThreatBlocked: // always a list or the owner's own
+		add(store.StatBlockedThreats, strconv.FormatInt(e.ListID, 10))
 	case event.Allowed:
 	}
+}
+
+// adBlocker is the id an AdBlocked e counts for: what refused it if that was no list, else the list's. The order is that
+// of note.
+func adBlocker(e event.Event) int64 {
+	switch {
+	case e.Frozen:
+		return store.StatFrozenID
+	case e.OwnDNS:
+		return store.StatOwnDNSID
+	case e.SafeSearch:
+		return store.StatSafeSearchID
+	}
+	return e.ListID
 }
 
 func writeStats(ctx context.Context, tx *sql.Tx, stats map[statKey]int) error {
@@ -326,14 +335,21 @@ func writeStats(ctx context.Context, tx *sql.Tx, stats map[statKey]int) error {
 	return nil
 }
 
-// note is why e was let through, answered locally or changed by Safe Search. The pause goes first: it hid a block. Then
-// the owner's own answer, before that of Safe Search.
+// note is why e was let through, answered locally, refused without a list or changed by Safe Search. A decoy goes first,
+// also one a pause let through: its result says that. Then the pause: it hid a block. Then the owner's own answer, before
+// all others. A resolver's name that was only seen has none.
 func note(e event.Event) string {
 	switch {
+	case e.Decoy:
+		return store.NoteDecoy
 	case e.Passed != "":
 		return store.NotePaused
 	case e.Rewritten:
 		return store.NoteRewritten
+	case e.Frozen:
+		return store.NoteFrozen
+	case e.OwnDNS && e.Result == event.AdBlocked:
+		return store.NoteBypass
 	case e.SafeSearch:
 		return store.NoteSafeSearch
 	}

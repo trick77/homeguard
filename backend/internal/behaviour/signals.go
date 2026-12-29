@@ -14,6 +14,7 @@ import (
 	"github.com/trick77/ship/kit/logging"
 	"github.com/trick77/toolkit/notify"
 
+	"github.com/trick77/homeguard/internal/owndns"
 	"github.com/trick77/homeguard/internal/store"
 )
 
@@ -28,6 +29,8 @@ const (
 	ageStandsFor = 90 * day
 	// requeueEvery is how often the open signals are looked through for a domain of unknown age.
 	requeueEvery = 5 * time.Minute
+	// dismissedFor is how long a frozen signal stays dismissed. Closed signals are kept longer than that.
+	dismissedFor = 7 * day
 	maxErrorText = 200
 
 	maxDeviceText = 64
@@ -41,6 +44,7 @@ type detail struct {
 	IntervalS  int64    `json:"interval_s,omitempty"`
 	Examples   []string `json:"examples,omitempty"`
 	Registered string   `json:"registered,omitempty"` // yyyy-mm-dd
+	Refused    bool     `json:"refused,omitempty"`    // of a bypass: DNS had to stay here
 }
 
 // Reason is the plain-English sentence of a signal from its detail JSON. It holds names from the network as they are:
@@ -92,8 +96,29 @@ func reason(kind, subject, raw string, clean func(string) string) string {
 			return fmt.Sprintf("Asked for %s, which was registered only recently.", subject)
 		}
 		return fmt.Sprintf("Asked for %s, which was registered only on %s.", subject, clean(d.Registered))
+	case store.SignalFrozen:
+		return fmt.Sprintf("Asked for %s, outside its frozen profile, and was refused.", subject)
+	case store.SignalBypass:
+		return bypassReason(subject, d.Refused)
 	}
 	return "Behaved unusually."
+}
+
+// bypassReason is the sentence of a bypass; id is the provider's, an unknown one stands for its name.
+func bypassReason(id string, refused bool) string {
+	target, does := id, "it may ask its questions there"
+	if p, ok := owndns.ByID(id); ok {
+		target = p.Name
+	}
+	if id == owndns.PrivateRelay {
+		does = "its traffic may go there"
+	} else {
+		target += "'s encrypted DNS"
+	}
+	if refused {
+		return fmt.Sprintf("Tried to reach %s and was refused.", target)
+	}
+	return fmt.Sprintf("Looks up %s: %s, past this server.", target, does)
 }
 
 // span says a duration in the largest unit that keeps it fairly exact.
@@ -127,10 +152,13 @@ func learn(ctx context.Context, db interface {
 
 // hit handles what a detector found. While the device learns it becomes normal; afterwards it raises a signal, unless
 // it is normal. The signal is returned for follow: a new one, or the one it counts on, open or part of the device's
-// open incident. That is no load: every detector starts over after a hit, so a repeat is a whole new burst or run.
+// open incident. That is no load: every detector starts over after a hit, so a repeat is a whole new burst or run, and
+// what every query would repeat comes through hitHourly.
 func (e *Engine) hit(ctx context.Context, p *profile, kind, subject string, d detail, at time.Time) (*signal, error) {
 	key, ts := normalKey{kind, subject}, at.UnixMilli()
-	if p.learning() {
+	// What a frozen device was refused is no habit; one that a backup restored may still be learning. Nor is a bypass:
+	// whoever asks elsewhere is not seen here, however long it has done so.
+	if p.learning() && kind != store.SignalFrozen && kind != store.SignalBypass {
 		if err := learn(ctx, e.opt.DB, p.id, key, habit{ts, ts}); err != nil {
 			return nil, err
 		}
@@ -165,9 +193,14 @@ func (e *Engine) hit(ctx context.Context, p *profile, kind, subject string, d de
 	if !errors.Is(err, sql.ErrNoRows) {
 		return nil, fmt.Errorf("repeat %s: %w", kind, err)
 	}
-	// Without a model there is nothing to wait for, and a young domain is never damped.
+	if kind == store.SignalFrozen {
+		if quiet, err := e.dismissedLately(ctx, p.id, key); err != nil || quiet {
+			return nil, err
+		}
+	}
+	// Without a model there is nothing to wait for, a young domain is never damped, and a bypass is never rated.
 	counted := sql.NullInt64{Int64: e.opt.Now().UnixMilli(),
-		Valid: e.opt.Verdict == nil || kind == store.SignalYoungDestination}
+		Valid: e.opt.Verdict == nil || kind == store.SignalYoungDestination || kind == store.SignalBypass}
 	s, err = scanSignal(e.opt.DB.QueryRowContext(ctx, `INSERT INTO signal
 		(device_id, kind, subject, detail, state, first_seen, last_seen, counted_at)
 		SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?6, ?7 WHERE EXISTS (SELECT 1 FROM device WHERE id = ?1)
@@ -184,8 +217,22 @@ func (e *Engine) hit(ctx context.Context, p *profile, kind, subject string, d de
 	return &s, nil
 }
 
+// dismissedLately says whether the owner dismissed a signal of this kind within dismissedFor.
+func (e *Engine) dismissedLately(ctx context.Context, device int64, key normalKey) (bool, error) {
+	var lately bool
+	if err := e.opt.DB.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM signal
+		WHERE device_id = ? AND kind = ? AND subject = ? AND state = ? AND closed_at > ?)`, device, key.kind, key.subject,
+		store.SignalDismissed, e.opt.Now().Add(-dismissedFor).UnixMilli()).Scan(&lately); err != nil {
+		return false, fmt.Errorf("look for a dismissed %s: %w", key.kind, err)
+	}
+	return lately, nil
+}
+
 // follow does what a signal entails, a new or a repeated one. Failures are logged: the signal itself is stored.
 func (e *Engine) follow(ctx context.Context, s signal) {
+	if s.kind == store.SignalBypass {
+		return // the digest tells of it: it has no domain to look up, and joins no incident
+	}
 	if s.count == 1 && s.kind != store.SignalNXBurst && s.kind != store.SignalYoungDestination {
 		e.queueAge(ctx, s.subject)
 	}
@@ -253,11 +300,11 @@ func (e *Engine) queueUnknownAges(ctx context.Context) error {
 func (e *Engine) unknownAges(ctx context.Context) ([]string, error) {
 	return selectAll(ctx, e.opt.DB, func(rows *sql.Rows) (d string, err error) { return d, rows.Scan(&d) },
 		`SELECT s.subject FROM signal s LEFT JOIN domain_age a ON a.domain = s.subject
-		WHERE s.state = ? AND s.kind NOT IN (?, ?) AND (a.domain IS NULL OR abs(? - a.checked_at) >=
+		WHERE s.state = ? AND s.kind NOT IN (?, ?, ?) AND (a.domain IS NULL OR abs(? - a.checked_at) >=
 			CASE WHEN a.registered_at IS NOT NULL THEN ? WHEN a.failures <= 0 THEN ? WHEN a.failures = 1 THEN ?
 				WHEN a.failures = 2 THEN ? WHEN a.failures = 3 THEN ? ELSE ? END)
 		GROUP BY s.subject ORDER BY min(s.first_seen) LIMIT ?`,
-		store.SignalOpen, store.SignalNXBurst, store.SignalYoungDestination, e.opt.Now().UnixMilli(),
+		store.SignalOpen, store.SignalNXBurst, store.SignalYoungDestination, store.SignalBypass, e.opt.Now().UnixMilli(),
 		ageStandsFor.Milliseconds(), askAgainAfter(0).Milliseconds(), askAgainAfter(1).Milliseconds(),
 		askAgainAfter(2).Milliseconds(), askAgainAfter(3).Milliseconds(), askAgainAfter(4).Milliseconds(),
 		candidateBuffer)
@@ -366,6 +413,7 @@ func incidentText(ctx context.Context, tx *sql.Tx, picked []signal) (string, err
 }
 
 // pick returns the signals that go into an incident because of s, none when they do not add up, and whether one is open.
+// A bypass never does: it is about what can be seen, not about danger.
 func pick(ctx context.Context, tx *sql.Tx, s signal, th Thresholds) (picked []signal, ongoing bool, err error) {
 	var inside bool // s is part of the open one
 	if err := tx.QueryRowContext(ctx, `SELECT count(*) > 0,
@@ -376,7 +424,7 @@ func pick(ctx context.Context, tx *sql.Tx, s signal, th Thresholds) (picked []si
 	}
 	open, err := selectAll(ctx, tx, func(rows *sql.Rows) (signal, error) { return scanSignal(rows) },
 		`SELECT `+signalColumns+` FROM signal WHERE device_id = ? AND state = ? AND counted_at IS NOT NULL AND damped = 0
-		ORDER BY first_seen, id`, s.deviceID, store.SignalOpen)
+		AND kind <> ? ORDER BY first_seen, id`, s.deviceID, store.SignalOpen, store.SignalBypass)
 	if err != nil {
 		return nil, false, fmt.Errorf("read open signals: %w", err)
 	}
@@ -554,9 +602,9 @@ func (e *Engine) wantsAge(ctx context.Context, domain string) (bool, error) {
 // Read anew each time: devices are merged and signals closed while a registry answers.
 func (e *Engine) devicesWithoutAge(ctx context.Context, domain string) ([]int64, error) {
 	rows, err := e.opt.DB.QueryContext(ctx, `SELECT DISTINCT s.device_id FROM signal s
-		WHERE s.subject = ?1 AND s.state = ?2 AND s.kind NOT IN (?3, ?4) AND NOT EXISTS (SELECT 1 FROM signal y
+		WHERE s.subject = ?1 AND s.state = ?2 AND s.kind NOT IN (?3, ?4, ?5) AND NOT EXISTS (SELECT 1 FROM signal y
 			WHERE y.device_id = s.device_id AND y.kind = ?4 AND y.subject = ?1 AND y.last_seen >= s.first_seen)
-		ORDER BY s.device_id`, domain, store.SignalOpen, store.SignalNXBurst, store.SignalYoungDestination)
+		ORDER BY s.device_id`, domain, store.SignalOpen, store.SignalNXBurst, store.SignalYoungDestination, store.SignalBypass)
 	if err != nil {
 		return nil, err
 	}
@@ -650,7 +698,8 @@ func (e *Engine) young(ctx context.Context, domain string, registered time.Time)
 	return raised, lifted, nil
 }
 
-// Dismiss closes an open signal; the same behaviour raises another one, a beacon only after a whole new run.
+// Dismiss closes an open signal; the same behaviour raises another one, a beacon only after a whole new run, what a
+// frozen device is refused only after dismissedFor: it keeps asking.
 func (e *Engine) Dismiss(ctx context.Context, signalID int64) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -673,17 +722,21 @@ func (e *Engine) Dismiss(ctx context.Context, signalID int64) error {
 	return nil
 }
 
-// restart forgets the calls collected since a beacon was found. A signal expires long after beaconAge, there is none
-// to forget then.
+// restart forgets the calls collected since a beacon was found, and when hitHourly let one through: after the owner's
+// word the next one counts. A signal expires long after beaconAge, there is none to forget then.
 func (p *profile) restart(key normalKey) {
+	delete(p.repeats, key)
 	if key.kind == store.SignalBeacon {
 		delete(p.beacons, key.subject)
 	}
 }
 
 // MarkNormal declares what a signal stands for normal on its device: it closes the signal, also one that is part of an
-// incident, and raises none any more.
+// incident, and raises none any more. For what a frozen device was refused it is AllowFrozen that sees to it.
 func (e *Engine) MarkNormal(ctx context.Context, signalID int64) error {
+	if err := e.allowFrozen(ctx, signalID); err != nil {
+		return err
+	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	var (
@@ -700,12 +753,15 @@ func (e *Engine) MarkNormal(ctx context.Context, signalID int64) error {
 			return err
 		}
 		now := e.opt.Now().UnixMilli()
-		if _, err := tx.ExecContext(ctx, `INSERT INTO normal (device_id, kind, subject, source, created_at, last_seen)
-			VALUES (?1, ?2, ?3, ?4, ?5, ?5) ON CONFLICT (device_id, kind, subject) DO UPDATE SET
-			created_at = CASE source WHEN excluded.source THEN created_at ELSE excluded.created_at END,
-			source = excluded.source, last_seen = max(last_seen, excluded.last_seen)`,
-			device, key.kind, key.subject, store.NormalOwner, now); err != nil {
-			return err
+		// A frozen one would outlast the domain's place among the device's: taken from there, it is to raise a signal again.
+		if key.kind != store.SignalFrozen {
+			if _, err := tx.ExecContext(ctx, `INSERT INTO normal (device_id, kind, subject, source, created_at, last_seen)
+				VALUES (?1, ?2, ?3, ?4, ?5, ?5) ON CONFLICT (device_id, kind, subject) DO UPDATE SET
+				created_at = CASE source WHEN excluded.source THEN created_at ELSE excluded.created_at END,
+				source = excluded.source, last_seen = max(last_seen, excluded.last_seen)`,
+				device, key.kind, key.subject, store.NormalOwner, now); err != nil {
+				return err
+			}
 		}
 		_, err = tx.ExecContext(ctx, `UPDATE signal SET state = ?, closed_at = coalesce(closed_at, ?)
 			WHERE device_id = ? AND kind = ? AND subject = ? AND state IN (?, ?)`,
@@ -716,10 +772,33 @@ func (e *Engine) MarkNormal(ctx context.Context, signalID int64) error {
 		return err
 	}
 	if p := e.devices[device]; p != nil {
-		p.normal[key] = struct{}{}
+		if key.kind != store.SignalFrozen {
+			p.normal[key] = struct{}{}
+		}
 		p.restart(key)
 	}
 	return nil
+}
+
+// allowFrozen lets the device ask for the domain of a frozen signal, if it still is frozen. Without mu held: whoever
+// changes a frozen device may be waiting for it.
+func (e *Engine) allowFrozen(ctx context.Context, signalID int64) error {
+	if e.opt.AllowFrozen == nil {
+		return nil
+	}
+	var (
+		device int64
+		domain string
+	)
+	err := e.opt.DB.QueryRowContext(ctx, `SELECT s.device_id, s.subject FROM signal s JOIN device d ON d.id = s.device_id
+		WHERE s.id = ? AND s.kind = ? AND d.frozen_at IS NOT NULL`, signalID, store.SignalFrozen).Scan(&device, &domain)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("mark signal as normal: %w", err)
+	}
+	return e.opt.AllowFrozen(ctx, device, domain)
 }
 
 // Unlearn takes back the owner's word that something is normal.
@@ -740,6 +819,7 @@ func (e *Engine) Unlearn(ctx context.Context, normalID int64) error {
 	}
 	if p := e.devices[device]; p != nil {
 		delete(p.normal, key)
+		delete(p.repeats, key)
 	}
 	return nil
 }

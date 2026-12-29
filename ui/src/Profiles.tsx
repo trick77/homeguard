@@ -14,6 +14,7 @@ import {
   resumePolicy,
   type Rules,
   type SafeSearch,
+  setPolicyKeepDns,
   setPolicyRules,
   setPolicySafeSearch,
   setPolicyYouTube,
@@ -154,6 +155,10 @@ function Profile({
     send: (on) => setPolicySafeSearch(id, on),
     onDone: reload,
   });
+  const keepDnsSwitch = useSwitch(policy.keepDns ?? false, at, action, {
+    send: (on) => setPolicyKeepDns(id, on),
+    onDone: reload,
+  });
 
   // A change sends both lists: it builds on the domains as they are now, or
   // one written elsewhere meanwhile is lost.
@@ -292,6 +297,20 @@ function Profile({
                   onChange={(level) =>
                     void run(() => setPolicyYouTube(id, level))
                   }
+                />
+              </li>
+              <li>
+                <div className="min-w-0 flex-[1_1_220px]">
+                  <p>DNS stays here</p>
+                  <p className="text-[13px] text-muted">
+                    Refuses the names of public encrypted DNS services and of
+                    iCloud Private Relay, so its devices keep asking here. Fixed
+                    addresses and VPNs get past it; a pause lifts it.
+                  </p>
+                </div>
+                <Switch
+                  label={`DNS stays here for ${name}`}
+                  {...keepDnsSwitch}
                 />
               </li>
             </ul>

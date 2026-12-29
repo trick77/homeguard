@@ -1355,6 +1355,379 @@ func TestMarkNormal_ofAnEscalatedSignal(t *testing.T) {
 	})
 }
 
+// refusal is a query of a frozen device for a name outside its domains.
+func refusal(device byte, name, domain string, at time.Time) event.Event {
+	ev := query(device, name, at)
+	ev.Result, ev.Frozen, ev.Rule = event.AdBlocked, true, domain
+	return ev
+}
+
+func TestFrozen_raisesAndLearnsNothing(t *testing.T) {
+	inBubble(t, func(t *testing.T, r *rig) {
+		r.start()
+		now := time.Now()
+		blocked := query(1, "ads.com", now)
+		blocked.Result, blocked.Rule = event.AdBlocked, "ads.com"
+		r.record(blocked, refusal(1, "cdn.new.com", "new.com", now), refusal(1, "new.com", "new.com", now.Add(time.Second)))
+		r.wantSignals(1, "frozen new.com open 1")
+		if got := r.names.all(); !slices.Equal(got, []string{"new.com"}) {
+			t.Errorf("age asked of %q", got)
+		}
+		// Not even while it learns: a refusal must not become normal.
+		r.record(refusal(3, "new.com", "new.com", now))
+		r.wantSignals(3, "frozen new.com open 1")
+		time.Sleep(flushEvery)
+		synctest.Wait()
+		r.want(0, `SELECT count(*) FROM device_domain`)
+		r.want(0, `SELECT count(*) FROM normal`)
+		r.want(0, `SELECT active_days FROM device WHERE id = 3`)
+
+		want := "Asked for new.com, outside its frozen profile, and was refused."
+		if got := Reason(store.SignalFrozen, "new.com", "{}"); got != want {
+			t.Errorf("reason = %q, want %q", got, want)
+		}
+	})
+}
+
+func TestFrozen_escalates(t *testing.T) {
+	inBubble(t, func(_ *testing.T, r *rig) {
+		r.opt.Registered = nil
+		r.start()
+		now := time.Now()
+		r.record(refusal(1, "new.com", "new.com", now))
+		r.record(burst(1, now)...)
+		r.wantSignals(1, "frozen new.com escalated 1", "nx_burst  escalated 1")
+	})
+}
+
+// A device keeps retrying: once an hour is enough, for each device, kind and subject.
+func TestRepeats_hourly(t *testing.T) {
+	inBubble(t, func(_ *testing.T, r *rig) {
+		r.opt.Registered = nil
+		r.start()
+		now := time.Now()
+		for _, after := range []time.Duration{0, time.Second, 0, time.Hour - time.Second} {
+			r.record(refusal(1, "a.new.com", "new.com", now.Add(after)), elsewhere(1, "dns.google", true, now.Add(after)))
+		}
+		r.wantSignals(1, "frozen new.com open 1", "bypass google open 1")
+		// Another subject or device is no repeat.
+		r.record(refusal(1, "other.com", "other.com", now), refusal(2, "new.com", "new.com", now),
+			elsewhere(1, "dns.quad9.net", true, now))
+		r.wantSignals(1, "frozen new.com open 1", "bypass google open 1", "frozen other.com open 1", "bypass quad9 open 1")
+		r.wantSignals(2, "frozen new.com open 1")
+		// The last one that went through counts, not the last query.
+		r.record(refusal(1, "new.com", "new.com", now.Add(time.Hour)), elsewhere(1, "dns.google", true, now.Add(time.Hour)))
+		r.wantSignals(1, "frozen new.com open 2", "bypass google open 2", "frozen other.com open 1", "bypass quad9 open 1")
+	})
+}
+
+func TestRepeats_inAnIncident(t *testing.T) {
+	inBubble(t, func(t *testing.T, r *rig) {
+		r.opt.Registered = nil
+		r.start()
+		now := time.Now()
+		r.record(refusal(1, "new.com", "new.com", now))
+		r.record(burst(1, now)...)
+		r.want(1, `SELECT count FROM incident`)
+		for i := range 50 {
+			r.record(refusal(1, "new.com", "new.com", now.Add(time.Duration(i)*time.Second)))
+		}
+		r.want(1, `SELECT count FROM incident`)
+		if got := r.opened.all(); len(got) != 1 {
+			t.Errorf("told the incidents %d times", len(got))
+		}
+		r.record(refusal(1, "new.com", "new.com", now.Add(time.Hour)))
+		r.want(2, `SELECT count FROM incident`)
+	})
+}
+
+// A repeat asks the database nothing: it does not even see that it is broken. The first one that failed is no last one.
+func TestRepeats_withoutTheDatabase(t *testing.T) {
+	inBubble(t, func(t *testing.T, r *rig) {
+		r.opt.Registered = nil
+		r.start()
+		now := time.Now()
+		r.record(refusal(1, "new.com", "new.com", now), elsewhere(1, "dns.google", true, now))
+		r.exec(`CREATE TRIGGER broken BEFORE UPDATE ON signal BEGIN SELECT RAISE(ABORT, 'broken'); END`)
+		r.exec(`CREATE TRIGGER full BEFORE INSERT ON signal BEGIN SELECT RAISE(ABORT, 'full'); END`)
+		r.record(refusal(1, "new.com", "new.com", now), elsewhere(1, "dns.google", true, now)) // wants no event dropped
+		r.e.Record(refusal(1, "other.com", "other.com", now))
+		synctest.Wait()
+		if n, _ := r.e.Dropped(); n != 1 {
+			t.Errorf("%d events dropped", n)
+		}
+		r.exec(`DROP TRIGGER full`)
+		r.e.Record(refusal(1, "other.com", "other.com", now))
+		synctest.Wait()
+		r.wantSignals(1, "frozen new.com open 1", "bypass google open 1", "frozen other.com open 1")
+	})
+}
+
+func TestRepeats_memoryIsFreed(t *testing.T) {
+	inBubble(t, func(t *testing.T, r *rig) {
+		r.opt.Registered = nil
+		r.start()
+		r.record(refusal(1, "new.com", "new.com", time.Now()))
+		time.Sleep(30 * time.Minute)
+		r.record(refusal(1, "other.com", "other.com", time.Now()))
+		held := func(want int) {
+			t.Helper()
+			r.e.mu.Lock()
+			defer r.e.mu.Unlock()
+			if got := len(r.e.devices[1].repeats); got != want {
+				t.Errorf("%d repeats held, want %d", got, want)
+			}
+		}
+		held(2)
+		r.e.sweep(time.Now().Add(30 * time.Minute))
+		held(1)
+	})
+}
+
+// The owner said "keep refusing": it stays quiet for a week, for this device and domain.
+func TestFrozen_dismissed(t *testing.T) {
+	inBubble(t, func(_ *testing.T, r *rig) {
+		r.opt.Registered = nil
+		r.start()
+		ask := func(device byte, domain string) { r.record(refusal(device, domain, domain, time.Now())) }
+		ask(1, "new.com")
+		r.must(r.e.Dismiss(r.t.Context(), r.signalID(store.SignalFrozen)))
+		ask(1, "new.com")
+		time.Sleep(7*day - time.Second)
+		ask(1, "new.com")
+		r.wantSignals(1, "frozen new.com dismissed 1")
+		ask(1, "other.com")
+		ask(2, "new.com")
+		r.wantSignals(1, "frozen new.com dismissed 1", "frozen other.com open 1")
+		r.wantSignals(2, "frozen new.com open 1")
+		time.Sleep(time.Hour)
+		ask(1, "new.com")
+		r.wantSignals(1, "frozen new.com dismissed 1", "frozen other.com open 1", "frozen new.com open 1")
+	})
+}
+
+// What a pause let through is neither refused nor a habit.
+func TestFrozen_passed(t *testing.T) {
+	inBubble(t, func(t *testing.T, r *rig) {
+		r.start()
+		passed := refusal(1, "new.com", "new.com", time.Now())
+		passed.Result, passed.Passed = event.Allowed, event.AdBlocked
+		r.record(passed)
+		r.wantSignals(1)
+		r.must(r.e.Flush(t.Context()))
+		r.want(0, `SELECT count(*) FROM device_domain`)
+	})
+}
+
+// elsewhere is a query for the name of another encrypted resolver, answered or refused by "DNS stays here".
+func elsewhere(device byte, name string, refused bool, at time.Time) event.Event {
+	ev := query(device, name, at)
+	ev.OwnDNS = true
+	if refused {
+		ev.Result, ev.Rcode, ev.Rule = event.AdBlocked, dns.RcodeNameError, name
+	}
+	return ev
+}
+
+func TestBypass(t *testing.T) {
+	inBubble(t, func(t *testing.T, r *rig) {
+		r.start()
+		now := time.Now()
+		// Also while it learns, once for each provider.
+		r.record(elsewhere(3, "mask.icloud.com", false, now), elsewhere(3, "mask-h2.icloud.com", false, now),
+			elsewhere(3, "dns.google", false, now))
+		r.wantSignals(3, "bypass private-relay open 1", "bypass google open 1")
+		r.want(0, `SELECT count(*) FROM normal`)
+		r.record(elsewhere(1, "dns.quad9.net", true, now))
+		r.wantSignals(1, "bypass quad9 open 1")
+
+		// What was answered is learned, what was refused is not.
+		r.must(r.e.Flush(t.Context()))
+		r.want(2, `SELECT count(*) FROM device_domain WHERE device_id = 3 AND domain IN ('icloud.com', 'dns.google')`)
+		r.want(2, `SELECT count(*) FROM device_domain`)
+
+		toHour(8)
+		if sent := r.sent.all(); len(sent) != 1 || sent[0].title != "3 unusual things on your network" ||
+			!strings.Contains(sent[0].body, "device 1: Tried to reach Quad9's encrypted DNS and was refused.") {
+			t.Fatalf("digests = %q", sent)
+		}
+		r.record(elsewhere(1, "dns.quad9.net", true, time.Now()), query(1, "new.com", time.Now()))
+		toHour(8)
+		if sent := r.sent.all(); len(sent) != 2 || sent[1].title != "1 unusual thing on your network" ||
+			!strings.Contains(sent[1].body, "Asked for new") {
+			t.Errorf("digests = %q", sent)
+		}
+		r.wantSignals(1, "bypass quad9 open 2", "new_destination new.com open 1")
+		// The registry was asked for another signal's domain meanwhile, never for a provider.
+		if got := r.names.all(); len(got) == 0 || slices.ContainsFunc(got, func(d string) bool { return d != "new.com" }) {
+			t.Errorf("age asked of %q", got)
+		}
+	})
+}
+
+func TestBypass_neverEscalates(t *testing.T) {
+	inBubble(t, func(t *testing.T, r *rig) {
+		r.opt.Registered = nil
+		r.start()
+		now := time.Now()
+		r.record(elsewhere(1, "dns.google", true, now))
+		r.record(burst(1, now)...)
+		r.record(elsewhere(1, "dns.google", true, now), elsewhere(1, "mask.icloud.com", true, now))
+		r.wantSignals(1, "bypass google open 1", "nx_burst  open 1", "bypass private-relay open 1")
+		if got := r.opened.all(); len(got) != 0 {
+			t.Errorf("incidents = %q", got)
+		}
+		// Nor does it join one that others open.
+		r.record(lookups(1, "a.com", now)...)
+		r.record(elsewhere(1, "dns.google", true, now))
+		r.want(0, `SELECT count(*) FROM signal WHERE kind = 'bypass' AND state <> 'open'`)
+		r.want(1, `SELECT count(*) FROM incident`)
+	})
+}
+
+func TestBypass_isNeverRated(t *testing.T) {
+	inBubble(t, func(t *testing.T, r *rig) {
+		r.opt.Registered = nil
+		var asked notes[string]
+		r.opt.Verdict = func(_ context.Context, in VerdictInput) (string, error) {
+			asked.add(in.Kind)
+			return store.VerdictLikelyHarmless, nil
+		}
+		r.start()
+		now := time.Now()
+		r.record(elsewhere(1, "dns.google", true, now), query(1, "new.com", now))
+		r.want(1, `SELECT count(*) FROM signal WHERE kind = 'bypass' AND counted_at IS NOT NULL AND damped = 0`)
+		// The backlog leaves it out as well.
+		r.stop()
+		r.exec(`UPDATE signal SET verdict = NULL`)
+		r.start()
+		if got := asked.all(); !slices.Equal(got, []string{store.SignalNewDestination, store.SignalNewDestination}) {
+			t.Errorf("rated %q", got)
+		}
+	})
+}
+
+func TestBypass_normal(t *testing.T) {
+	inBubble(t, func(t *testing.T, r *rig) {
+		r.opt.Registered = nil
+		r.start()
+		now := time.Now()
+		r.record(elsewhere(3, "dns.google", false, now))
+		r.must(r.e.MarkNormal(t.Context(), r.signalID(store.SignalBypass)))
+		r.record(elsewhere(3, "dns.google", false, now.Add(time.Second)), elsewhere(3, "dns.google", true, now),
+			elsewhere(3, "mask.icloud.com", false, now), elsewhere(1, "dns.google", true, now))
+		r.wantSignals(3, "bypass google normal 1", "bypass private-relay open 1")
+		r.wantSignals(1, "bypass google open 1")
+		// After a dismissal the next one tells again.
+		r.must(r.e.Dismiss(t.Context(), r.signalID(store.SignalBypass)))
+		r.record(elsewhere(1, "dns.google", true, now))
+		r.wantSignals(1, "bypass google dismissed 1", "bypass google open 1")
+	})
+}
+
+// Refused by the freeze it is both; let through by a pause it is only this, and nothing is learned.
+func TestBypass_frozenAndPaused(t *testing.T) {
+	inBubble(t, func(t *testing.T, r *rig) {
+		r.opt.Registered = nil
+		r.start()
+		now := time.Now()
+		frozen := refusal(1, "dns.google", "dns.google", now)
+		frozen.OwnDNS = true
+		r.record(frozen)
+		r.wantSignals(1, "bypass google open 1", "frozen dns.google open 1")
+		r.want(1, `SELECT count(*) FROM signal WHERE kind = 'bypass' AND detail = '{}'`)
+
+		passed := elsewhere(2, "dns.google", false, now)
+		passed.Passed = event.AdBlocked
+		r.record(passed)
+		r.wantSignals(2, "bypass google open 1")
+		r.must(r.e.Flush(t.Context()))
+		r.want(0, `SELECT count(*) FROM device_domain`)
+	})
+}
+
+func TestBypass_reason(t *testing.T) {
+	for _, c := range []struct{ id, detail, want string }{
+		{"google", `{}`, "Looks up Google's encrypted DNS: it may ask its questions there, past this server."},
+		{"google", `{"refused":true}`, "Tried to reach Google's encrypted DNS and was refused."},
+		{"private-relay", `{}`, "Looks up iCloud Private Relay: its traffic may go there, past this server."},
+		{"private-relay", `{"refused":true}`, "Tried to reach iCloud Private Relay and was refused."},
+		{"gone", `{"refused":true}`, "Tried to reach gone's encrypted DNS and was refused."},
+	} {
+		if got := Reason(store.SignalBypass, c.id, c.detail); got != c.want {
+			t.Errorf("%s %s: %q, want %q", c.id, c.detail, got, c.want)
+		}
+	}
+}
+
+func TestMarkNormal_allowsAFrozenDevice(t *testing.T) {
+	inBubble(t, func(t *testing.T, r *rig) {
+		r.opt.Registered = nil
+		var (
+			allowed notes[string]
+			fail    error
+		)
+		r.opt.AllowFrozen = func(_ context.Context, id int64, domain string) error {
+			// As the devices do: a merge holds their lock and waits for the engine's.
+			r.e.Forget(id)
+			allowed.add(fmt.Sprintf("%d %s", id, domain))
+			return fail
+		}
+		r.start()
+		now := time.Now()
+		r.exec(`UPDATE device SET frozen_at = 1 WHERE id = 1`)
+		r.record(refusal(1, "new.com", "new.com", now))
+		fail = errors.New("disk full")
+		if err := r.e.MarkNormal(t.Context(), r.signalID(store.SignalFrozen)); !errors.Is(err, fail) {
+			t.Errorf("err = %v", err)
+		}
+		r.wantSignals(1, "frozen new.com open 1")
+		fail = nil
+		r.must(r.e.MarkNormal(t.Context(), r.signalID(store.SignalFrozen)))
+		r.wantSignals(1, "frozen new.com normal 1")
+		r.want(0, `SELECT count(*) FROM normal`)
+		if got := allowed.all(); !slices.Equal(got, []string{"1 new.com", "1 new.com"}) {
+			t.Errorf("allowed %q", got)
+		}
+		// Taken from its domains again, it is told again.
+		r.record(refusal(1, "new.com", "new.com", now.Add(time.Minute)))
+		r.wantSignals(1, "frozen new.com normal 1", "frozen new.com open 1")
+
+		// No longer frozen: there is nothing to allow.
+		r.exec(`UPDATE device SET frozen_at = NULL`)
+		r.must(r.e.MarkNormal(t.Context(), r.signalID(store.SignalFrozen)))
+		r.wantSignals(1, "frozen new.com normal 1", "frozen new.com normal 1")
+		// Nor for another kind.
+		r.exec(`UPDATE device SET frozen_at = 1 WHERE id = 1`)
+		r.record(burst(1, now)...)
+		r.must(r.e.MarkNormal(t.Context(), r.signalID(store.SignalNXBurst)))
+		if got := allowed.all(); len(got) != 2 {
+			t.Errorf("allowed %q", got)
+		}
+	})
+}
+
+func TestFlush(t *testing.T) {
+	inBubble(t, func(t *testing.T, r *rig) {
+		r.start()
+		r.record(query(1, "www.new.com", time.Now()))
+		r.want(0, `SELECT count(*) FROM device_domain`)
+		r.must(r.e.Flush(t.Context()))
+		r.want(1, `SELECT count(*) FROM device_domain WHERE domain = 'new.com' AND queries = 1`)
+		r.must(r.e.Flush(t.Context()))
+		time.Sleep(flushEvery)
+		synctest.Wait()
+		r.want(1, `SELECT queries FROM device_domain`) // written once
+
+		r.record(query(1, "www.new.com", time.Now()))
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		if err := r.e.Flush(ctx); !errors.Is(err, context.Canceled) {
+			t.Errorf("err = %v", err)
+		}
+	})
+}
+
 func TestSettings(t *testing.T) {
 	inBubble(t, func(t *testing.T, r *rig) {
 		r.opt.Registered = nil

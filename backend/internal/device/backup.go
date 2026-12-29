@@ -24,7 +24,7 @@ const (
 	maxLookedUpRunes = 1024
 )
 
-// Backup is what a backup holds of a device the owner named or put into a policy.
+// Backup is what a backup holds of a device the owner named, put into a policy or froze.
 type Backup struct {
 	MACs []string `json:"macs"` // the most recently seen first, none for unknown
 	// MAC is the first of MACs, "" for none: a version from before a device could have several reads and writes only
@@ -34,6 +34,9 @@ type Backup struct {
 	Name      string   `json:"name"`
 	NameOwner bool     `json:"nameOwner"` // the owner chose it, no reverse lookup did
 	Policy    string   `json:"policy"`    // its name
+	// Frozen is what a frozen device may ask for, sorted; nil, as in a file from before there was such a thing: it is not
+	// frozen.
+	Frozen *[]string `json:"frozen,omitempty"`
 }
 
 // Backup reads the devices that carry configuration, sorted by what they are known by.
@@ -42,9 +45,12 @@ func (d *Devices) Backup(ctx context.Context, tx *sql.Tx) ([]Backup, error) {
 			(SELECT json_group_array(mac) FROM
 				(SELECT m.mac FROM device_mac m WHERE m.device_id = d.id ORDER BY m.last_seen DESC, m.mac = d.mac DESC, m.mac)),
 			(SELECT json_group_array(ip) FROM
-				(SELECT ip FROM device_addr WHERE device_id = d.id ORDER BY last_seen DESC, ip LIMIT ?))
+				(SELECT ip FROM device_addr WHERE device_id = d.id ORDER BY last_seen DESC, ip LIMIT ?)),
+			iif(d.frozen_at IS NULL, NULL, (SELECT json_group_array(domain) FROM
+				(SELECT domain FROM frozen_domain WHERE device_id = d.id ORDER BY domain)))
 		FROM device d JOIN policy p ON p.id = coalesce(d.policy_id, ?)
-		WHERE d.name_owner = 1 OR d.policy_id IS NOT NULL`, maxBackupAddrs, filter.DefaultPolicy)
+		WHERE d.name_owner = 1 OR d.policy_id IS NOT NULL OR d.frozen_at IS NOT NULL`,
+		maxBackupAddrs, filter.DefaultPolicy)
 	if err != nil {
 		return nil, fmt.Errorf("read devices: %w", err)
 	}
@@ -54,11 +60,22 @@ func (d *Devices) Backup(ctx context.Context, tx *sql.Tx) ([]Backup, error) {
 		var (
 			name, policy, macs, addresses string
 			owner                         bool
+			domains                       sql.NullString
 		)
-		if err := rows.Scan(&name, &owner, &policy, &macs, &addresses); err != nil {
+		if err := rows.Scan(&name, &owner, &policy, &macs, &addresses, &domains); err != nil {
 			return nil, fmt.Errorf("read devices: %w", err)
 		}
 		b := Backup{Name: name, NameOwner: owner, Policy: policy}
+		if domains.Valid {
+			b.Frozen = &[]string{}
+			if err := json.Unmarshal([]byte(domains.String), b.Frozen); err != nil {
+				return nil, fmt.Errorf("read devices: %w", err)
+			}
+			*b.Frozen = slices.DeleteFunc(*b.Frozen, func(domain string) bool {
+				_, ok := freezable(domain)
+				return !ok
+			})
+		}
 		if err := errors.Join(json.Unmarshal([]byte(macs), &b.MACs),
 			json.Unmarshal([]byte(addresses), &b.Addresses)); err != nil {
 			return nil, fmt.Errorf("read devices: %w", err)
@@ -148,6 +165,16 @@ func (b Backup) checked() (Backup, error) {
 	if len(b.MACs) == 0 && len(b.Addresses) == 0 {
 		return b, fmt.Errorf("%w: it has neither a MAC nor an address", ErrInvalid)
 	}
+	if b.Frozen != nil {
+		domains := make([]string, 0, len(*b.Frozen))
+		for _, s := range *b.Frozen {
+			// Skipped, not refused: an earlier version wrote those too.
+			if domain, ok := freezable(s); ok {
+				domains = append(domains, domain)
+			}
+		}
+		b.Frozen = &domains
+	}
 	b.Name = strings.TrimSpace(b.Name)
 	limit := maxLookedUpRunes
 	if b.NameOwner {
@@ -164,17 +191,23 @@ func (b Backup) checked() (Backup, error) {
 	return b, nil
 }
 
-// RestoreTx gives the devices of bs, which CheckBackup returned, their name and policy, and puts all others into the
-// default policy. One is found by any of its MACs, else by an address, and gets those of its MACs nobody has here. Where
-// they are several devices here, all get the policy, the one seen last the name. One that is not there is created, as
+// RestoreTx gives the devices of bs, which CheckBackup returned, their name, policy and frozen domains; all others end
+// in the default policy and not frozen. One is found by any of its MACs, else by an address, and gets those of its MACs
+// nobody has here. Where they are several devices here, all get the policy and are frozen, the one seen last gets the
+// name. Frozen does not ask for a visible MAC or a finished profile: only a MAC is ever refused anything. One that is not there is created, as
 // never seen: it has its policy when it asks for the first time. policies are the ids by name. skipped names those that
 // turned out to be a device an earlier one of the file is already, and those nothing here will be recognised as: another
 // device has their addresses, and no MAC is visible. Nothing in memory follows before AfterRestore.
 func (d *Devices) RestoreTx(
 	ctx context.Context, tx *sql.Tx, bs []Backup, policies map[string]int64,
 ) (skipped []string, err error) {
-	if _, err := tx.ExecContext(ctx, `UPDATE device SET policy_id = NULL WHERE policy_id IS NOT NULL`); err != nil {
-		return nil, fmt.Errorf("restore devices: %w", err)
+	for _, q := range []string{
+		`UPDATE device SET policy_id = NULL, frozen_at = NULL WHERE policy_id IS NOT NULL OR frozen_at IS NOT NULL`,
+		`DELETE FROM frozen_domain`,
+	} {
+		if _, err := tx.ExecContext(ctx, q); err != nil {
+			return nil, fmt.Errorf("restore devices: %w", err)
+		}
 	}
 	taken := make(map[int64]bool, len(bs))
 	for _, b := range bs {
@@ -194,6 +227,9 @@ func (d *Devices) RestoreTx(
 				policies[b.Policy], filter.DefaultPolicy, other); err != nil {
 				return nil, fmt.Errorf("restore devices: %w", err)
 			}
+			if err := storeFrozen(ctx, tx, other, b.Frozen); err != nil {
+				return nil, fmt.Errorf("restore devices: %w", err)
+			}
 		}
 		if taken[id] || !reachable {
 			skipped = append(skipped, cmp.Or(b.Name, slices.Concat(b.Addresses, b.MACs)[0])) // it has one of them
@@ -209,6 +245,9 @@ func (d *Devices) RestoreTx(
 		if _, err := tx.ExecContext(ctx, `UPDATE device SET name = iif(?1 = '' AND name_owner = 0, name, ?1),
 			name_owner = ?2, name_checked_at = iif(?2, name_checked_at, NULL), policy_id = nullif(?3, ?4) WHERE id = ?5`,
 			b.Name, b.NameOwner, policies[b.Policy], filter.DefaultPolicy, id); err != nil {
+			return nil, fmt.Errorf("restore devices: %w", err)
+		}
+		if err := storeFrozen(ctx, tx, id, b.Frozen); err != nil {
 			return nil, fmt.Errorf("restore devices: %w", err)
 		}
 	}
@@ -317,16 +356,17 @@ func (d *Devices) seesMAC(ip string) bool {
 }
 
 // AfterRestore brings the memory in step once the transaction of RestoreTx is committed. Unlike Load it never leaves a
-// moment, nor after an error the devices, without their policies: queries are being answered.
+// moment, nor after an error the devices, without their policies and frozen domains: queries are being answered.
 func (d *Devices) AfterRestore(ctx context.Context) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	clear(d.cache)   // a created device may have the id of one deleted other than by Remove or a merge
 	d.naming.reset() // names that were looked up are looked up again
-	fresh := &Devices{opt: d.opt, policies: newPolicies()}
+	fresh := &Devices{opt: d.opt, policies: newPolicies(), frozen: newFrozen()}
 	if err := fresh.Load(ctx); err != nil {
 		return err
 	}
+	d.frozen.replace(fresh.frozen)
 	d.policies.mu.Lock()
 	defer d.policies.mu.Unlock()
 	d.policies.byMAC, d.policies.byIP = fresh.policies.byMAC, fresh.policies.byIP

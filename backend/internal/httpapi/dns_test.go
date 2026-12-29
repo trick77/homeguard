@@ -206,6 +206,41 @@ func TestRemoveCached(t *testing.T) {
 	}
 }
 
+func TestDecoys(t *testing.T) {
+	f := signedIn(t)
+	trap := parse[decoyBody](t, f.call("POST", "decoys", `{"name":"Trap.example."}`, 201))
+	if trap.ID == 0 || trap.Name != "trap.example" {
+		t.Errorf("decoy = %+v", trap)
+	}
+	nas := parse[decoyBody](t, f.call("POST", "decoys", `{"name":"nas"}`, 201))
+	if got := get[decoysBody](f, "decoys").Decoys; !slices.Equal(got, []decoyBody{nas, trap}) {
+		t.Errorf("decoys = %+v", got)
+	}
+	// The UI shows the text.
+	if got := f.call("POST", "decoys", `{"name":"www.trap.example"}`, 400).Body.String(); !strings.Contains(got,
+		"the decoy name trap.example covers www.trap.example already") {
+		t.Errorf("answer = %s", got)
+	}
+	f.call("POST", "rewrites", `{"domain":"nas","answer":"192.0.2.1"}`, 400)
+
+	f.ok(f.lists.SetRules(t.Context(), []string{"ok.trap.example"}, []string{}))
+	path := fmt.Sprintf("decoys/%d", trap.ID)
+	for _, want := range []map[string]string{
+		{"trap.example": "trap.example", "a.trap.example": "trap.example", "ok.trap.example": "", "example": ""},
+		{"trap.example": "", "a.trap.example": "", "nas": "nas"},
+	} {
+		for name, decoy := range want {
+			if got := get[lookupBody](f, "lookup?domain="+name).Decoy; got != decoy {
+				t.Errorf("lookup of %s = %q, want %q", name, got, decoy)
+			}
+		}
+		if want["nas"] == "" {
+			f.call("DELETE", path, "", 204)
+		}
+	}
+	f.call("DELETE", path, "", 404)
+}
+
 func TestRewrites(t *testing.T) {
 	f := signedIn(t)
 	nas := parse[rewriteBody](t, f.call("POST", "rewrites", `{"domain":"NAS.example.","answer":"192.0.2.1"}`, 201))

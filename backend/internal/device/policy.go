@@ -98,7 +98,7 @@ func (d *Devices) Policy(ip netip.Addr) int64 {
 	return a.policy
 }
 
-// Load reads the devices' policies from the database, before the first query.
+// Load reads the devices' policies and which are frozen from the database, before the first query.
 func (d *Devices) Load(ctx context.Context) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -124,6 +124,9 @@ func (d *Devices) Load(ctx context.Context) error {
 	}
 	if err := rows.Err(); err != nil {
 		return fmt.Errorf("load the devices' policies: %w", err)
+	}
+	if err := d.loadFrozen(ctx); err != nil {
+		return fmt.Errorf("load the frozen devices: %w", err)
 	}
 	return nil
 }
@@ -187,9 +190,10 @@ func (d *Devices) storePolicy(ctx context.Context, id, policy int64) (known, err
 	return k, tx.Commit()
 }
 
-// known is what policies holds of a device: its policy and all it is recognised by.
+// known is what policies and frozen hold of a device: its policy, its frozen domains and all it is recognised by.
 type known struct {
 	policy int64
+	frozen map[string]struct{} // nil: it is not frozen
 	macs   []string
 	ips    []netip.Addr
 }
@@ -200,7 +204,11 @@ func (d *Devices) known(ctx context.Context, tx *sql.Tx, id int64) (known, error
 		Scan(&policy); err != nil {
 		return known{}, err
 	}
-	k := known{policy: policy}
+	domains, err := frozenDomains(ctx, tx, id)
+	if err != nil {
+		return known{}, err
+	}
+	k := known{policy: policy, frozen: domains}
 	rows, err := tx.QueryContext(ctx, `SELECT mac, '' FROM device_mac WHERE device_id = ?1
 		UNION ALL SELECT '', ip FROM device_addr WHERE device_id = ?1`, id)
 	if err != nil {

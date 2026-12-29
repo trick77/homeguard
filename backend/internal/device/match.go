@@ -277,7 +277,8 @@ func (d *Devices) afterMerges(merges []merged) (gone []int64) {
 // match looks for the one other device that reported the same name as device id. Of the two the one seen first keeps
 // its id: the later one is merged into it (ok), or, where that would give either something or the two may well be
 // different devices, only noted as possibly the same. Neither before the later one is there for quietFor: a later round
-// decides. A name is the device's own claim, anyone can take one: so nothing is ever to be gained by it.
+// decides. A name is the device's own claim, anyone can take one: so nothing is ever to be gained by it. Nor may it lift
+// a freeze or hand it on: a frozen device is only ever noted.
 func (d *Devices) match(ctx context.Context, tx *sql.Tx, id int64, key string, now time.Time) (m merged, ok bool, err error) {
 	pair, err := claimants(ctx, tx, key, now)
 	if err != nil || len(pair) != 2 || (pair[0].id != id && pair[1].id != id) {
@@ -328,7 +329,7 @@ func (c claimant) isNew(now time.Time) bool {
 // any more.
 func claimants(ctx context.Context, tx *sql.Tx, key string, now time.Time) ([]claimant, error) {
 	rows, err := tx.QueryContext(ctx, `SELECT d.id, d.first_seen, d.last_seen, coalesce(d.policy_id, ?1) = ?1 AND d.name_owner = 0,
-			coalesce(d.policy_id, ?1) = ?1 AND coalesce(d.muted_until, 0) <= ?2
+			coalesce(d.policy_id, ?1) = ?1 AND coalesce(d.muted_until, 0) <= ?2 AND d.frozen_at IS NULL
 				AND NOT EXISTS (SELECT 1 FROM normal n WHERE n.device_id = d.id AND n.source = 'owner'),
 			coalesce((SELECT group_concat(m.mac, ' ') FROM device_mac m WHERE m.device_id = d.id), ''), d.same_as_off
 		FROM device d WHERE d.id IN (SELECT c.device_id FROM device_claim c WHERE c.claim = ?3 AND c.seen_at >= ?4)

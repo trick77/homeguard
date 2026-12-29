@@ -155,6 +155,14 @@ export function Incidents() {
   );
 }
 
+function openLabel({ kind, origin, passed }: Incident): string {
+  // Behaviour is only watched, its names were answered.
+  if (kind === "behaviour") return "open";
+  if (origin === "decoy") return passed ? "decoy, not blocked" : "decoy";
+  if (origin === "lookback" && !passed) return "before listed";
+  return passed ? "not blocked" : "blocked";
+}
+
 function IncidentRows({
   incident,
   expanded,
@@ -208,12 +216,7 @@ function IncidentRows({
           <span className="flex flex-wrap gap-1.5">
             {incident.state === "open" ? (
               <Pill variant="bad" dot>
-                {/* Behaviour is only watched, its names were answered. */}
-                {behaviour
-                  ? "open"
-                  : incident.passed
-                    ? "not blocked"
-                    : "blocked"}
+                {openLabel(incident)}
               </Pill>
             ) : (
               <Pill variant="muted">resolved</Pill>
@@ -313,7 +316,7 @@ function Detail({ id, onChanged }: { id: number; onChanged: () => void }) {
                   Mark as resolved
                 </Button>
               )}
-              {data.kind === "list" && (
+              {data.kind === "list" && data.origin !== "decoy" && (
                 <Button
                   disabled={busy}
                   onClick={() => void run(allowIncident(id))}
@@ -357,6 +360,20 @@ function Detail({ id, onChanged }: { id: number; onChanged: () => void }) {
             </div>
           ) : (
             <Block title="Lookups">
+              {data.origin === "decoy" && (
+                <p className="mb-3">
+                  <span className="name">{data.indicator}</span> is one of your
+                  decoy names: nothing should ever ask for it.
+                </p>
+              )}
+              {data.origin === "lookback" && data.askedAt && (
+                <p className="mb-3">
+                  Asked for last on {formatDateTime(data.askedAt)}, before the
+                  list knew the name. It was not blocked then.
+                  {data.count > 1 &&
+                    ` Asked for again since, ${counted(data.count - 1, "time")}.`}
+                </p>
+              )}
               <div className="lookups">
                 <Lookups lookups={data.lookups} details={details} />
               </div>
@@ -398,7 +415,11 @@ function IncidentSignals({ signals }: { signals: IncidentDetail["signals"] }) {
             )}
           </p>
           <p className="name">{signal.reason}</p>
-          {signal.subject && <p className="mono name">{signal.subject}</p>}
+          {signal.subjectName ? (
+            <p className="name">{signal.subjectName}</p>
+          ) : (
+            signal.subject && <p className="mono name">{signal.subject}</p>
+          )}
           <SignalActions signal={signal} />
         </li>
       ))}

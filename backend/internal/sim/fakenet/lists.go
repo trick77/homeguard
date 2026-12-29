@@ -4,6 +4,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync"
 
 	"github.com/trick77/homeguard/internal/sim/world"
 )
@@ -11,12 +12,23 @@ import (
 // maxMessage is how many bytes of a notification are read.
 const maxMessage = 64 << 10
 
+// Server is the HTTP server of the simulator. Safe for concurrent use.
+type Server struct {
+	http.Handler
+
+	threat *list
+}
+
+// AddThreat puts a domain and everything below it on the threat list, from the next download on.
+func (s *Server) AddThreat(domain string) { s.threat.add("||" + domain + "^") }
+
 // Handler serves the block lists of w in hosts format at GET /ads.txt and GET /threat.txt. It takes notifications at
 // POST /notify and calls notified with the trimmed body, up to 64 KiB of it; a nil notified drops them.
-func Handler(w *world.World, notified func(message string)) http.Handler {
+func Handler(w *world.World, notified func(message string)) *Server {
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /ads.txt", serveList("simulated ads", w.AdNames))
-	mux.HandleFunc("GET /threat.txt", serveList("simulated threats", w.ThreatNames))
+	threat := newList("simulated threats", w.ThreatNames)
+	mux.Handle("GET /ads.txt", newList("simulated ads", w.AdNames))
+	mux.Handle("GET /threat.txt", threat)
 	mux.HandleFunc("POST /notify", func(rw http.ResponseWriter, r *http.Request) {
 		body, err := io.ReadAll(io.LimitReader(r.Body, maxMessage))
 		if err != nil {
@@ -28,19 +40,36 @@ func Handler(w *world.World, notified func(message string)) http.Handler {
 		}
 		rw.WriteHeader(http.StatusNoContent)
 	})
-	return mux
+	return &Server{Handler: mux, threat: threat}
 }
 
-// serveList answers with names in hosts format under a comment line with the title.
-func serveList(title string, names []string) http.HandlerFunc {
+// list is a block list that can grow while it is served.
+type list struct {
+	mu   sync.Mutex
+	text string
+}
+
+// newList returns names in hosts format under a comment line with the title.
+func newList(title string, names []string) *list {
 	var b strings.Builder
 	b.WriteString("# " + title + "\n")
 	for _, name := range names {
 		b.WriteString("0.0.0.0 " + name + "\n")
 	}
-	list := b.String()
-	return func(rw http.ResponseWriter, _ *http.Request) {
-		rw.Header().Set("Content-Type", "text/plain; charset=utf-8")
-		_, _ = io.WriteString(rw, list) // a client that is gone needs no list
-	}
+	return &list{text: b.String()}
+}
+
+func (l *list) add(line string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.text += line + "\n"
+}
+
+// ServeHTTP implements http.Handler.
+func (l *list) ServeHTTP(rw http.ResponseWriter, _ *http.Request) {
+	l.mu.Lock()
+	text := l.text
+	l.mu.Unlock()
+	rw.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	_, _ = io.WriteString(rw, text) // a client that is gone needs no list
 }

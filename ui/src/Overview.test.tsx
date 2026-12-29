@@ -428,6 +428,64 @@ test("an open incident is a card on a narrow page", async () => {
   ]);
 });
 
+test("alarm with decoy names", async () => {
+  const decoy = (change: Partial<Incident> = {}) =>
+    incident({ origin: "decoy", indicator: "nas-backup", ...change });
+  const other = decoy({ id: 8, deviceId: 2 });
+  const known = incident({ id: 10 });
+  for (const [openIncidents, count, devices, title] of [
+    [[decoy()], 1, 1, "garden-camera asked for a decoy name."],
+    [[decoy(), behaviour()], 2, 1, "garden-camera asked for a decoy name."],
+    [[decoy(), other], 2, 1, "garden-camera asked for decoy names."],
+    [[decoy(), other], 2, 2, "2 devices asked for decoy names."],
+    // A known threat is among them, or may be among those cut off.
+    [[decoy(), known], 2, 1, "garden-camera is asking for known threats."],
+    [[decoy()], 2, 1, "garden-camera is asking for known threats."],
+  ] as const) {
+    const { unmount } = show({
+      state: "alarm",
+      openIncidents: [...openIncidents],
+      openIncidentCount: count,
+      openBehaviourIncidentCount: openIncidents.filter(
+        ({ kind }) => kind === "behaviour",
+      ).length,
+      openDeviceCount: devices,
+    });
+    expect(await headline(title)).toBeInTheDocument();
+    unmount();
+  }
+});
+
+test("alarm with names asked for before they were listed", async () => {
+  const earlier = (change: Partial<Incident> = {}) =>
+    incident({ origin: "lookback", ...change });
+  const other = earlier({ id: 8, deviceId: 2 });
+  const decoy = incident({ id: 9, origin: "decoy" });
+  const one = "asked for a name that is now on a threat list.";
+  const several = "asked for names that are now on a threat list.";
+  for (const [openIncidents, count, devices, title] of [
+    [[earlier()], 1, 1, `garden-camera ${one}`],
+    [[earlier(), behaviour()], 2, 1, `garden-camera ${one}`],
+    [[earlier(), other], 2, 1, `garden-camera ${several}`],
+    [[earlier(), other], 2, 2, `2 devices ${several}`],
+    // Another kind is among them, or may be among those cut off.
+    [[earlier(), decoy], 2, 1, "garden-camera is asking for known threats."],
+    [[earlier()], 2, 1, "garden-camera is asking for known threats."],
+  ] as const) {
+    const { unmount } = show({
+      state: "alarm",
+      openIncidents: [...openIncidents],
+      openIncidentCount: count,
+      openBehaviourIncidentCount: openIncidents.filter(
+        ({ kind }) => kind === "behaviour",
+      ).length,
+      openDeviceCount: devices,
+    });
+    expect(await headline(title)).toBeInTheDocument();
+    unmount();
+  }
+});
+
 test("alarm with several incidents of one device", async () => {
   show({
     state: "alarm",
