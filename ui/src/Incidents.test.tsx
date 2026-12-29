@@ -587,9 +587,9 @@ test("mutes the device and unmutes it", async () => {
   render(<Incidents />);
   await press("Details");
   await press("Mute device (24 h)");
-  // Both the detail and the list were asked again.
-  await press("Unmute device");
+  // Both the detail and the list were asked again. The list first: unmuting takes its pill away.
   expect(await screen.findByText("muted")).toBeInTheDocument();
+  await press("Unmute device");
   await screen.findByRole("button", { name: "Mute device (24 h)" });
   await waitFor(() =>
     expect(screen.queryByText("muted")).not.toBeInTheDocument(),
