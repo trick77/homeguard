@@ -411,6 +411,27 @@ func (blockNothing) Match(int64, string) filter.Verdict { return filter.Verdict{
 
 // clientAddr is the address in a, unmapped and without a zone.
 func clientAddr(a net.Addr) (netip.Addr, bool) {
+	var (
+		ip   net.IP
+		port int
+		zone string
+	)
+	switch a := a.(type) {
+	case *net.UDPAddr:
+		if a != nil {
+			ip, port, zone = a.IP, a.Port, a.Zone
+		}
+	case *net.TCPAddr:
+		if a != nil {
+			ip, port, zone = a.IP, a.Port, a.Zone
+		}
+	}
+	// Not AddrPort: it cuts a port out of range and drops an IPv4 zone, where parsing refuses both.
+	if addr, ok := netip.AddrFromSlice(ip); ok && port >= 0 && port <= 65535 {
+		if addr = addr.Unmap(); zone == "" || addr.Is6() {
+			return addr, true
+		}
+	}
 	ap, err := netip.ParseAddrPort(a.String())
 	if err != nil {
 		return netip.Addr{}, false
