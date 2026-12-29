@@ -21,10 +21,10 @@ Filtering DNS proxy for a home network. Go backend (`backend/`), React UI (`ui/`
 - "New destination" counts only for quiet devices: a laptop asks for dozens of new domains a day.
 - RDAP only for domains that already raised a signal: the registry sees the name.
 - Address details only for an opened incident's addresses and on a click: the gateway sees the address, quota is 1000 a month. They only show: never open, raise or notify anything, never reach the model. Red there without an incident is the owner's decision.
-- Incidents never depend on the query log: it drops under load, an incident must not.
+- Incidents never depend on the query log: it drops under load, an incident must not. Look-back alone reads it too, best effort (owner's decision); a find that ever had an incident never comes back.
 - "No anomalies detected." never while detection is blind (no threat list, list never loaded, entries dropped): then "Detection is limited."
 - Model is not optional, no switch: without it, failing or over budget, DNS and signals go on unrated and it is "Detection is limited."
-- Threat notifications are bundled per device: the first at once, further names within 10 minutes as one message. A page with dozens of listed hosts sent dozens of pushes, which trains the owner to ignore them too. A hit a pause let through still goes out at once.
+- Threat notifications are bundled per device: the first at once, further names within 10 minutes as one message. A page with dozens of listed hosts sent dozens of pushes, which trains the owner to ignore them too. A hit a pause let through still goes out at once. Decoys and look-back finds go by the same window, the message says which is which.
 - Model only damps, only `new_destination` and `beacon`, only on a domain whose registration date is known and old: names are the attacker's text, one could talk itself harmless, and a registry never knows a name below a private suffix (owner's decision; unknown age never damps, so without the registry lookup nothing is damped). Never opens or raises anything, never makes a figure: text with a digit is dropped.
 - Every choice is spelled out in the prompt, in the schema's enum alone models mix them up. Names go in as JSON data only.
 - Model never on the query path. A signal waits at most 2 minutes for its verdict, then it counts; a late verdict only shows.
@@ -36,14 +36,21 @@ Filtering DNS proxy for a home network. Go backend (`backend/`), React UI (`ui/`
 - Threat lists are never per policy: detection stays the same for every device, "Detection is limited." stays a statement about the whole network.
 - An allow list counts against ads lists only, never a threat list: a third party must not unlock a threat, the owner's own allow domains do.
 - A pause lets everything through but still reports: a threat hit opens its incident and notifies, saying it was not blocked. What a list would have blocked stays out of the device profile.
+- Decoys follow every threat's rules: a pause lets one through and says "not blocked", the owner's allow wins.
+- Freeze is a snapshot of registrable domains, everything below one stays reachable: CDN and update hosts change. Price: a shared parent domain stays open.
+- Freeze is enforced by MAC only, never by IP: an address moves to another device (owner's decision). MAC not visible → not enforced. Frozen devices never merge by themselves: a device's own reported name must not lift or move a block.
+- A pause lifts freeze and "DNS stays here", unlike Safe Search (owner's decision).
+- A dismissed `frozen` signal stays quiet for 7 days: the device keeps retrying, the owner said keep refusing.
+- `bypass` never escalates and is raised while learning too: it says something about visibility, not danger; else every phone with Private Relay would open an incident.
+- "DNS stays here" answers NXDOMAIN, not 0.0.0.0: the documented way to make Private Relay stand down. Resolver names ship in the binary, no filtering services among them (naming rule above).
 - Safe Search redirects, never inspects: only the exact names a provider documents, never those below (a provider warns its subdomains break). They ship in the binary, never downloaded: a foreign file would redirect answers.
 - Search engines without a safe-search name are blocked while it is on, else switching the engine bypasses it (owner's decision).
 - A pause does not lift Safe Search: a redirect blocks nothing; the blocked engines do pass (owner's decision). The owner's allow domain lifts only such a block, never the redirect; the owner's rewrite and every block win over the redirect.
 - Safe Search fails closed: safe-search name does not resolve → SERVFAIL, never the unfiltered address. Every other record type of a redirected name is empty: a browser would take the real address from the HTTPS record.
-- Safe Search limits, accepted: own encrypted DNS, a VPN, an app with pinned addresses, a device in the wrong profile after a MAC change get past it.
+- Safe Search limits, accepted: own encrypted DNS by a fixed address (by name "DNS stays here" refuses the known ones), a VPN, an app with pinned addresses, a device in the wrong profile after a MAC change get past it.
 - Upstreams by IP only: resolving their names would need the DNS they provide. Blocklist downloads resolve through homeguard itself, unfiltered: the host's resolver is often homeguard, and a list blocking its own host would never get its fix.
 - Upstreams live in the database, the env seeds the first start only (owner's decision). DNSSEC state is shown, not enforced.
 - Testing against a public upstream: a home firewall may redirect port 53 to its own filter. An allowed name answered 0.0.0.0 with a TTL other than 10 is that filter's work, not ours.
 - On OPNsense it runs as root: FreeBSD lets only root bind below 1024 (owner's decision, as is usual there); the container stays unprivileged.
 - FreeBSD never ran in CI: no runner action above the star bar. The package is checked on the box, `docs/opnsense.md`.
-- Simulator is not a home network: one upstream that answers at once and never fails, no CNAME, no DNSSEC, invented names but for the search providers'; no model, registry lookups and address details off, so signals stay unrated and it never says "No anomalies detected."; MACs are static neighbour entries, not ARP. Green there says nothing about those. Its namespace tests skip where a runner forbids unprivileged user namespaces.
+- Simulator is not a home network: one upstream that answers at once and never fails, no CNAME, no DNSSEC, invented names but for the search providers' and two of encrypted DNS; no model, registry lookups and address details off, so signals stay unrated and it never says "No anomalies detected."; MACs are static neighbour entries, not ARP, so a freeze never lapses for want of one. Green there says nothing about those. Its namespace tests skip where a runner forbids unprivileged user namespaces.

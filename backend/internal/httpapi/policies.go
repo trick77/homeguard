@@ -17,7 +17,8 @@ import (
 func newPolicyBody(p lists.Policy) policyBody {
 	return policyBody{
 		ID: p.ID, Name: p.Name, Default: p.ID == filter.DefaultPolicy, Allow: p.Allow, Block: p.Block, Lists: p.Lists,
-		SafeSearch: p.SafeSearch, YouTube: p.YouTube, PausedUntil: optional(p.PausedUntil), Devices: p.Devices,
+		SafeSearch: p.SafeSearch, YouTube: p.YouTube, KeepDNS: p.KeepDNS, PausedUntil: optional(p.PausedUntil),
+		Devices: p.Devices,
 	}
 }
 
@@ -60,6 +61,7 @@ type changePolicyBody struct { // a missing one stays as it is
 	Block      []string `json:"block"`
 	SafeSearch *bool    `json:"safeSearch"`
 	YouTube    *string  `json:"youtube"`
+	KeepDNS    *bool    `json:"keepDns"`
 }
 
 func (a api) changePolicy(w http.ResponseWriter, r *http.Request) error {
@@ -75,8 +77,8 @@ func (a api) changePolicy(w http.ResponseWriter, r *http.Request) error {
 		return badRequest("allow and block are both needed") // as in setRules
 	}
 	safe := b.SafeSearch != nil || b.YouTube != nil
-	if b.Name == nil && b.Allow == nil && !safe {
-		return badRequest("name, safeSearch, youtube, or allow and block are needed")
+	if b.Name == nil && b.Allow == nil && !safe && b.KeepDNS == nil {
+		return badRequest("name, safeSearch, youtube, keepDns, or allow and block are needed")
 	}
 	if b.YouTube != nil && !safesearch.ValidYouTube(*b.YouTube) { // before the first write
 		return badRequest("the YouTube level is moderate, strict or empty for off")
@@ -89,6 +91,11 @@ func (a api) changePolicy(w http.ResponseWriter, r *http.Request) error {
 	}
 	if safe {
 		if err := a.Lists.SetPolicySafeSearch(r.Context(), id, b.SafeSearch, b.YouTube); err != nil {
+			return err
+		}
+	}
+	if b.KeepDNS != nil {
+		if err := a.Lists.SetPolicyKeepDNS(r.Context(), id, *b.KeepDNS); err != nil {
 			return err
 		}
 	}

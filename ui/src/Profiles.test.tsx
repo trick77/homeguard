@@ -20,6 +20,7 @@ const policy = (id: number, more: Partial<Policy> = {}): Policy => ({
   devices: 0,
   safeSearch: false,
   youtube: "",
+  keepDns: false,
   ...more,
 });
 
@@ -285,6 +286,7 @@ test.each<[string, Partial<Policy>, string, string]>([
     " Safe Search and the YouTube setting stay on.",
     passWhilePaused,
   ],
+  ["not DNS stays here", { keepDns: true }, "", blockedWhileOn],
 ])("a pause says what stays on: %s", async (_, set, staysOn, engines) => {
   const pausedUntil = new Date(Date.now() + 3_600_000).toISOString();
   stubBackend([policy(1, { ...set, pausedUntil })]);
@@ -333,11 +335,44 @@ test("switches Safe Search for one profile and names what it covers", async () =
   expect(toggle).toBeChecked();
 });
 
+test("keeps the DNS of one profile here", async () => {
+  const backend = stubBackend([
+    policy(1, { keepDns: true }),
+    policy(2, { name: "Kids" }),
+  ]);
+  render(<Profiles />);
+  const kids = await profile("Kids");
+  expect(
+    kids.getByText(
+      "Refuses the names of public encrypted DNS services and of iCloud Private Relay, so its devices keep asking here. Fixed addresses and VPNs get past it; a pause lifts it.",
+    ),
+  ).toBeInTheDocument();
+  expect(
+    screen.getByRole("switch", { name: "DNS stays here for Default" }),
+  ).toBeChecked();
+  const toggle = kids.getByRole("switch", { name: "DNS stays here for Kids" });
+  expect(toggle).not.toBeChecked();
+  fireEvent.click(toggle);
+  await waitFor(() =>
+    expect(backend.sent("GET policies").length).toBeGreaterThanOrEqual(2),
+  );
+  await waitFor(() => expect(toggle).toBeEnabled());
+  expect(toggle).toBeChecked();
+  expect(backend.sent("PUT policies/2")).toEqual([{ keepDns: true }]);
+
+  backend.failing.add("PUT policies/2");
+  fireEvent.click(toggle);
+  expect(await kids.findByRole("alert")).toHaveTextContent("PUT policies/2");
+  expect(toggle).toBeChecked();
+});
+
 test("shows what is stored for Safe Search and YouTube", async () => {
   stubBackend([policy(1, { safeSearch: true, youtube: "moderate" })]);
   render(<Profiles />);
   const first = await profile("Default");
-  expect(first.getByRole("switch")).toBeChecked();
+  expect(
+    first.getByRole("switch", { name: "Safe Search for Default" }),
+  ).toBeChecked();
   expect(
     first.getByRole("button", { name: "Moderate", pressed: true }),
   ).toBeInTheDocument();

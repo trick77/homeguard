@@ -225,6 +225,54 @@ test("says what Safe Search answered and what it blocked", async () => {
   expect(ad.queryByTitle("Blocked by Safe Search")).not.toBeInTheDocument();
 });
 
+test("a decoy name that a pause let through does not pass for blocked", async () => {
+  stubBackend(() => ({
+    queries: [
+      query({ name: "www.trap.example", note: "decoy", rule: "trap.example" }),
+    ],
+    next: null,
+  }));
+  render(<Queries />);
+  const row = within(await screen.findByRole("row", { name: /www\.trap/ }));
+  expect(
+    within(
+      row.getByTitle("One of your decoy names; blocking was paused."),
+    ).getByText("decoy, not blocked"),
+  ).toBeInTheDocument();
+  expect(row.getByText("trap.example")).toBeInTheDocument();
+});
+
+test("says what refused a name that no list blocked", async () => {
+  stubBackend(() => ({
+    queries: [
+      query({ name: "trap.example", result: "threat_blocked", note: "decoy" }),
+      query({
+        id: 2,
+        name: "new.example",
+        result: "ad_blocked",
+        note: "frozen",
+      }),
+      query({
+        id: 3,
+        name: "resolver.example",
+        result: "ad_blocked",
+        note: "bypass",
+      }),
+    ],
+    next: null,
+  }));
+  render(<Queries />);
+  for (const [name, label, tone] of [
+    [/trap\.example/, "decoy", "bad"],
+    [/new\.example/, "outside frozen profile", "muted"],
+    [/resolver\.example/, "DNS stays here", "muted"],
+  ] as const) {
+    const row = within(await screen.findByRole("row", { name }));
+    expect(row.getByText(label)).toHaveClass(tone);
+    expect(row.queryByText(/^(ad|threat) blocked$/)).not.toBeInTheDocument();
+  }
+});
+
 test("result, device and Enter in the search add to the request", async () => {
   const asked = stubBackend(one);
   render(<Queries />);

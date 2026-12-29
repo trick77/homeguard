@@ -38,6 +38,7 @@ type fixture struct {
 	now    time.Time           // of the pauses
 	pauses map[int64]time.Time // as handed on
 	safe   map[int64]safesearch.Choice
+	keep   map[int64]bool
 }
 
 func (f *fixture) match(name string) filter.Verdict {
@@ -63,6 +64,7 @@ func newFixtureOn(t *testing.T, st *store.Store, entries ...catalog.Entry) *fixt
 		DB: st.DB, Log: log, Now: func() time.Time { return f.now },
 		OnPolicyPause: func(policy int64, until time.Time) { f.pauses[policy] = until },
 		OnSafeSearch:  func(by map[int64]safesearch.Choice) { f.safe = by },
+		OnKeepDNS:     func(on map[int64]bool) { f.keep = on },
 		Filter: filter.New(filter.Options{
 			Dir: f.dir, Refresh: time.Hour, Client: http.DefaultClient, Log: slog.New(slog.DiscardHandler),
 			OnUpdate: func(s filter.ListState) { f.Updated(s) },
@@ -296,6 +298,61 @@ func TestUpdated_persistsFailure(t *testing.T) {
 	f.ok(f.SetEnabled(t.Context(), l.ID, false))
 	if got := f.byID(l.ID); got.Error != "" || got.Rules != 7 || !got.UpdatedAt.Equal(at) {
 		t.Errorf("list = %+v", got)
+	}
+}
+
+func TestOnThreats(t *testing.T) {
+	srv := listServer(t)
+	f := newFixture(t)
+	calls := 0
+	f.opt.OnThreats = func() { calls++ }
+	want := func(what string, n int) {
+		t.Helper()
+		if calls != n {
+			t.Errorf("%s: called %d times, want %d", what, calls, n)
+		}
+		calls = 0
+	}
+	f.start()
+	want("the start", 1)
+	f.ok(f.SetRules(t.Context(), []string{"good.example"}, nil))
+	want("a change", 1)
+	if err := f.SetEnabled(t.Context(), 99, true); !errors.Is(err, ErrNotFound) {
+		t.Errorf("unknown list: %v", err)
+	}
+	want("a change that failed", 0)
+	gone, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := f.Reload(gone); err == nil {
+		t.Error("reloaded without a database")
+	}
+	want("a reload that failed", 0)
+
+	// Each download as the filter reports it, on this goroutine.
+	for _, tc := range []struct {
+		name  string
+		path  string
+		class filter.Class
+		want  int
+	}{
+		{"threat list", "/bad.example", filter.Threat, 1},
+		{"failed threat list", "/broken", filter.Threat, 0},
+		{"ads list", "/ads.example", filter.Ads, 0},
+	} {
+		states := make(chan filter.ListState, 1)
+		one := filter.New(filter.Options{
+			Dir: t.TempDir(), Refresh: time.Hour, Client: http.DefaultClient, Log: slog.New(slog.DiscardHandler),
+			OnUpdate: func(s filter.ListState) { states <- s },
+		})
+		one.SetLists([]filter.ListSpec{{ID: 1, URL: srv.URL + tc.path, Class: tc.class}})
+		ctx, stop := context.WithCancel(t.Context())
+		done := make(chan struct{})
+		go func() { defer close(done); one.Run(ctx) }()
+		s := waittest.Recv(t, "the download", states)
+		stop()
+		waittest.Done(t, "the filter ends", done)
+		f.Updated(s)
+		want(tc.name, tc.want)
 	}
 }
 

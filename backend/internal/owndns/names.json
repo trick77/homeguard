@@ -1,0 +1,17 @@
+[
+  { "id": "cloudflare", "name": "Cloudflare", "hosts": ["cloudflare-dns.com", "one.one.one.one"] },
+  { "id": "google", "name": "Google", "hosts": ["dns.google"] },
+  { "id": "quad9", "name": "Quad9", "hosts": ["dns.quad9.net", "dns10.quad9.net", "dns11.quad9.net"] },
+  { "id": "opendns", "name": "OpenDNS", "hosts": ["dns.opendns.com", "doh.opendns.com"] },
+  { "id": "mullvad", "name": "Mullvad", "hosts": ["dns.mullvad.net"] },
+  { "id": "dns-sb", "name": "DNS.SB", "hosts": ["doh.dns.sb", "doh.sb", "dot.sb"] },
+  { "id": "wikimedia", "name": "Wikimedia", "hosts": ["wikimedia-dns.org"] },
+  { "id": "alidns", "name": "Alibaba Cloud", "hosts": ["dns.alidns.com"] },
+  { "id": "dnspod", "name": "DNSPod", "hosts": ["doh.pub", "dot.pub"] },
+  { "id": "iij", "name": "IIJ", "hosts": ["public.dns.iij.jp"] },
+  { "id": "hurricane-electric", "name": "Hurricane Electric", "hosts": ["ordns.he.net"] },
+  { "id": "digitale-gesellschaft", "name": "Digitale Gesellschaft", "hosts": ["dns.digitale-gesellschaft.ch"] },
+  { "id": "applied-privacy", "name": "Applied Privacy", "hosts": ["doh.applied-privacy.net", "dot1.applied-privacy.net"] },
+  { "id": "fdn", "name": "FDN", "hosts": ["ns0.fdn.fr", "ns1.fdn.fr"] },
+  { "id": "private-relay", "name": "iCloud Private Relay", "hosts": ["mask.icloud.com", "mask-h2.icloud.com"] }
+]

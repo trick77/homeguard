@@ -37,7 +37,7 @@ func TestPolicies(t *testing.T) {
 	f.household()
 	if raw := f.call("GET", "policies", "", 200).Body.String(); strings.TrimSpace(raw) != `{"policies":[{"id":1,`+
 		`"name":"Default","default":true,"allow":[],"block":[],"lists":[],"safeSearch":false,"youtube":"",`+
-		`"pausedUntil":null,"devices":2}]}` {
+		`"keepDns":false,"pausedUntil":null,"devices":2}]}` {
 		t.Errorf("policies = %s", raw)
 	}
 	list := f.paste(filter.Ads, "games.example")
@@ -127,6 +127,51 @@ func TestChangePolicy_unknownYouTubeLevelChangesNothing(t *testing.T) {
 		t.Errorf("policies = %+v\nwant %+v", got, before)
 	}
 	f.call("PUT", "policies/1", fmt.Sprintf(change, "strict"), 204) // the level was all that was wrong
+}
+
+func TestPolicies_keepDNS(t *testing.T) {
+	f := signedIn(t)
+	want := func(want ...bool) {
+		t.Helper()
+		var got []bool
+		for _, p := range f.policies() {
+			got = append(got, p.KeepDNS)
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("policies = %v, want %v", got, want)
+		}
+	}
+	f.call("PUT", "policies/1", `{"keepDns":true}`, 204)
+	want(true)
+	if kids := parse[policyBody](t, f.call("POST", "policies", `{"name":"Kids"}`, 201)); !kids.KeepDNS {
+		t.Errorf("new policy = %+v", kids)
+	}
+	f.call("PUT", "policies/1", `{"keepDns":false}`, 204)
+	want(false, true)
+	f.call("PUT", "policies/2", `{"name":"Children","safeSearch":true}`, 204) // a missing one stays
+	want(false, true)
+}
+
+func TestLookup_keepDNS(t *testing.T) {
+	f := signedIn(t)
+	f.call("POST", "policies", `{"name":"Kids"}`, 201)
+	f.call("PUT", "policies/2", `{"keepDns":true,"allow":["dns.quad9.net"],"block":["dns.google"]}`, 204)
+	for _, tc := range []struct{ query, host, provider string }{
+		{"mozilla.cloudflare-dns.com&policy=2", "cloudflare-dns.com", "Cloudflare"},
+		{"Mask.iCloud.com.&policy=2", "mask.icloud.com", "iCloud Private Relay"},
+		{"dns.google&policy=2", "dns.google", "Google"}, // blocked as well
+		{"dns.quad9.net&policy=2", "", ""},              // the owner's allow lifts it
+		{"www.icloud.com&policy=2", "", ""},
+		{"cloudflare-dns.com&policy=1", "", ""},
+		{"cloudflare-dns.com", "", ""},
+	} {
+		if b := get[lookupBody](f, "lookup?domain="+tc.query); b.KeepDNS != tc.host || b.KeepDNSName != tc.provider {
+			t.Errorf("%s: %q of %q, want %q of %q", tc.query, b.KeepDNS, b.KeepDNSName, tc.host, tc.provider)
+		}
+	}
+	if got := f.call("GET", "lookup?domain=www.icloud.com&policy=2", "", 200).Body.String(); strings.Contains(got, "keepDns") {
+		t.Errorf("body = %s", got)
+	}
 }
 
 func TestPolicyPause(t *testing.T) {

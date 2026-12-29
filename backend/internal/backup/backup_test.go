@@ -495,7 +495,7 @@ func TestRestore_version1(t *testing.T) {
 	d := carried(t, from.export())
 	d.Version = 1
 	for n := range d.Lists.Policies {
-		d.Lists.Policies[n].SafeSearch, d.Lists.Policies[n].YouTube = nil, nil
+		d.Lists.Policies[n].SafeSearch, d.Lists.Policies[n].YouTube, d.Lists.Policies[n].KeepDNS = nil, nil, nil
 	}
 
 	to := newInstance(t, key)

@@ -4,9 +4,12 @@ export type ListClass = "ads" | "threat" | "allow";
 /**
  * Why a query got another answer than usual. paused: a list would have blocked
  * it. rewritten: the owner's own answer. safesearch: answered with the safe
- * address of a search engine, or blocked as one that has none.
+ * address of a search engine, or blocked as one that has none. decoy: one of the
+ * owner's decoy names. frozen: refused, outside what the frozen device may ask
+ * for. bypass: refused, the name of another encrypted resolver or relay.
  */
-export type QueryNote = "" | "paused" | "rewritten" | "safesearch";
+export type QueryNote =
+  "" | "paused" | "rewritten" | "safesearch" | "decoy" | "frozen" | "bypass";
 
 export interface AuthState {
   /** A password exists. */
@@ -134,6 +137,13 @@ export interface Incident {
   /** A pause let a lookup through; never for kind behaviour. */
   passed: boolean;
   muted: boolean;
+  /**
+   * decoy: the indicator is a decoy name. lookback: asked for before a list
+   * knew the name. "" for a live hit on a list.
+   */
+  origin?: "" | "decoy" | "lookback";
+  /** When the device last asked, for origin lookback. */
+  askedAt?: string;
 }
 
 export type IncidentFilter = "open" | "resolved" | "all";
@@ -225,7 +235,9 @@ export type SignalKind =
   | "beacon"
   | "nx_burst"
   | "lookup_data"
-  | "young_destination";
+  | "young_destination"
+  | "frozen"
+  | "bypass";
 
 export type SignalState =
   "open" | "dismissed" | "normal" | "escalated" | "expired";
@@ -239,8 +251,10 @@ export interface Signal {
   deviceName: string;
   deviceIp: string;
   kind: SignalKind;
-  /** The domain; "" for nx_burst. */
+  /** The domain; "" for nx_burst, a provider's id for bypass. */
   subject: string;
+  /** Of that provider; "" or missing for the other kinds. */
+  subjectName?: string;
   /** A sentence for the owner. */
   reason: string;
   state: SignalState;
@@ -274,8 +288,10 @@ export interface Normal {
   deviceName: string;
   deviceIp: string;
   kind: SignalKind;
-  /** The domain; "" for nx_burst. */
+  /** The domain; "" for nx_burst, a provider's id for bypass. */
   subject: string;
+  /** Of that provider; "" or missing for the other kinds. */
+  subjectName?: string;
   createdAt: string;
 }
 
@@ -354,6 +370,15 @@ export interface MergeTarget {
   address: string;
   /** 1970 for one that was restored and not seen yet. */
   lastSeen: string;
+  frozen: boolean;
+}
+
+/** What a frozen device may ask for, with everything below it. */
+export interface FrozenDomain {
+  domain: string;
+  /** In its profile when it was frozen, or added by the owner. */
+  source: "snapshot" | "owner";
+  addedAt: string;
 }
 
 export interface Device {
@@ -390,6 +415,15 @@ export interface Device {
   mutedUntil: string | null;
   /** The id of its policy. */
   policy: number;
+  /** Missing while it is not frozen. */
+  frozenAt?: string;
+  /** How many it may ask for while frozen. */
+  frozenDomains: number;
+  /**
+   * Why it cannot be frozen now, "" when it can: still learning, or its MAC is
+   * not visible here. Of a frozen one "mac" says that nothing is refused here.
+   */
+  freeze: "" | "learning" | "mac";
 }
 
 export interface BlockList {
@@ -516,7 +550,10 @@ export interface StatisticsTimes {
 }
 
 export interface StatisticsList {
-  /** 0: the owner's own rules, -1: Safe Search. */
+  /**
+   * 0: the owner's own rules, -1: Safe Search, -2: frozen devices, -3: "DNS
+   * stays here".
+   */
   id: number;
   /** "": a list removed since. */
   name: string;
@@ -577,6 +614,12 @@ export interface Rewrite {
   answer: string;
 }
 
+/** A name nothing should ever ask for, and everything below it. */
+export interface Decoy {
+  id: number;
+  name: string;
+}
+
 export interface Rules {
   allow: string[];
   block: string[];
@@ -600,6 +643,8 @@ export interface Policy extends Rules {
   safeSearch: boolean;
   /** Independent of safeSearch. */
   youtube: YouTubeLevel;
+  /** Refuses the names of other encrypted resolvers; a missing one is off. */
+  keepDns?: boolean;
 }
 
 /** YouTube's Restricted Mode; "" is off. */
@@ -649,6 +694,15 @@ export interface DomainLookup {
     provider: string;
     target: string;
   } | null;
+  /** The decoy name that covers this one, before all of the above. */
+  decoy?: string;
+  /**
+   * The resolver's host the profile's "DNS stays here" refuses the name for;
+   * counts after a rewrite and a block, before Safe Search.
+   */
+  keepDns?: string;
+  /** Whose resolver that is. */
+  keepDnsName?: string;
 }
 
 /** What the owner has to know after a restore; all empty when it took everything. */
@@ -882,6 +936,30 @@ export const mergeDevice = (id: number, into: number) =>
 export const declineSameDevice = (id: number) =>
   request<void>(`devices/${id}/same-as`, { method: "DELETE" });
 
+/** From now on it may ask for the domains it has used so far, no others. */
+export const freezeDevice = (id: number) =>
+  request<void>(`devices/${id}/freeze`, { method: "PUT" });
+
+/** Its frozen domains are forgotten. */
+export const unfreezeDevice = (id: number) =>
+  request<void>(`devices/${id}/freeze`, { method: "DELETE" });
+
+export const frozenDomains = (id: number, signal?: AbortSignal) =>
+  request<{ domains: FrozenDomain[] }>(`devices/${id}/frozen`, {
+    signal,
+  }).then((body) => body.domains);
+
+/** Of a name below a domain, the domain is allowed. */
+export const allowFrozen = (id: number, domain: string) =>
+  request<void>(`devices/${id}/frozen/${encodeURIComponent(domain)}`, {
+    method: "PUT",
+  });
+
+export const removeFrozen = (id: number, domain: string) =>
+  request<void>(`devices/${id}/frozen/${encodeURIComponent(domain)}`, {
+    method: "DELETE",
+  });
+
 /** The default one first. */
 export const getPolicies = (signal?: AbortSignal) =>
   request<{ policies: Policy[] }>("policies", { signal }).then(
@@ -904,6 +982,9 @@ export const setPolicySafeSearch = (id: number, safeSearch: boolean) =>
 
 export const setPolicyYouTube = (id: number, youtube: YouTubeLevel) =>
   request<void>(`policies/${id}`, { method: "PUT", body: { youtube } });
+
+export const setPolicyKeepDns = (id: number, keepDns: boolean) =>
+  request<void>(`policies/${id}`, { method: "PUT", body: { keepDns } });
 
 export const getSafeSearch = (signal?: AbortSignal) =>
   request<SafeSearch>("safesearch", { signal });
@@ -982,6 +1063,17 @@ export const addRewrite = (domain: string, answer: string) =>
 
 export const deleteRewrite = (id: number) =>
   request<void>(`rewrites/${id}`, { method: "DELETE" });
+
+export const decoys = (signal?: AbortSignal) =>
+  request<{ decoys: Decoy[] }>("decoys", { signal }).then(
+    (body) => body.decoys,
+  );
+
+export const addDecoy = (name: string) =>
+  request<Decoy>("decoys", { method: "POST", body: { name } });
+
+export const removeDecoy = (id: number) =>
+  request<void>(`decoys/${id}`, { method: "DELETE" });
 
 export const getPause = (signal?: AbortSignal) =>
   request<Pause>("pause", { signal });

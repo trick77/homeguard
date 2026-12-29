@@ -31,6 +31,7 @@ type Policy struct {
 	PausedUntil  time.Time // zero: not paused, also when it has passed
 	SafeSearch   bool
 	YouTube      string // a level of package safesearch, "" for off
+	KeepDNS      bool   // refuses the names of package owndns
 	Devices      int
 }
 

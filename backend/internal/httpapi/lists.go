@@ -4,12 +4,14 @@ import (
 	"context"
 	"net/http"
 	"net/netip"
+	"slices"
 	"time"
 
 	"github.com/trick77/ship/kit/httpx"
 
 	"github.com/trick77/homeguard/internal/filter"
 	"github.com/trick77/homeguard/internal/lists"
+	"github.com/trick77/homeguard/internal/owndns"
 )
 
 type listBody struct {
@@ -184,6 +186,12 @@ type lookupBody struct {
 	RewriteTarget *targetBody `json:"rewriteTarget"`
 	// SafeSearch counts only without a rewrite and unless Blocked; null when it does nothing.
 	SafeSearch *safeSearchLookup `json:"safeSearch"`
+	// Decoy is the decoy name that covers this one, before all of the above; "" for none or when the owner allows it.
+	Decoy string `json:"decoy,omitempty"`
+	// KeepDNS is the resolver's host the policy's "DNS stays here" refuses the name for, and KeepDNSName whose it is.
+	// Both count only without a rewrite and unless Blocked, but before SafeSearch; "" for none.
+	KeepDNS     string `json:"keepDns,omitempty"`
+	KeepDNSName string `json:"keepDnsName,omitempty"`
 }
 
 type targetBody struct { // as in lookupBody
@@ -208,7 +216,10 @@ func (a api) lookup(w http.ResponseWriter, r *http.Request) error {
 	}
 	b := lookupBody{
 		Domain: d, Blocked: v.Blocked, Rule: v.Rule, Source: v.Source, Class: v.Class, Rewrite: []string{},
-		SafeSearch: a.lookupSafeSearch(policy, d),
+		SafeSearch: a.lookupSafeSearch(policy, d), Decoy: a.Proxy.LookupDecoy(policy, d),
+	}
+	if b.KeepDNS, b.KeepDNSName, err = a.lookupKeepDNS(r.Context(), policy, d); err != nil {
+		return err
 	}
 	for _, rw := range a.Proxy.LookupRewrite(d) {
 		b.Rewrite = append(b.Rewrite, rw.Answer)
@@ -222,6 +233,23 @@ func (a api) lookup(w http.ResponseWriter, r *http.Request) error {
 		b.RewriteTarget = &t
 	}
 	return ok(w, b)
+}
+
+// lookupKeepDNS returns the resolver's host a normalized name is refused for by the policy's "DNS stays here", and whose
+// it is; both "" when it is not, or when the owner allows the name.
+func (a api) lookupKeepDNS(ctx context.Context, policy int64, name string) (host, provider string, err error) {
+	p, host, known := owndns.Find(name)
+	if v := a.Filter.Match(policy, name); !known || v.Allowed && v.Source == "allow" {
+		return "", "", nil
+	}
+	ps, err := a.Lists.Policies(ctx)
+	if err != nil {
+		return "", "", err
+	}
+	if !slices.ContainsFunc(ps, func(p lists.Policy) bool { return p.ID == policy && p.KeepDNS }) {
+		return "", "", nil
+	}
+	return host, p.Name, nil
 }
 
 // verdict is what the filter says about a normalized name for the devices of a policy.

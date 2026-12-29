@@ -29,6 +29,11 @@ type deviceBody struct {
 	Learning      learningBody `json:"learning"`
 	MutedUntil    *time.Time   `json:"mutedUntil"` // null unless in the future
 	Policy        int64        `json:"policy"`     // its id
+	FrozenAt      *time.Time   `json:"frozenAt,omitempty"`
+	FrozenDomains int          `json:"frozenDomains"` // how many it may ask for while frozen
+	// Freeze is why it cannot be frozen now, learning or mac (not visible here), "" when it can. Of a frozen one mac says
+	// that nothing is refused here.
+	Freeze string `json:"freeze"`
 }
 
 // deviceMAC is one MAC of a device.
@@ -56,6 +61,15 @@ type mergeTarget struct {
 	Name     string    `json:"name"`     // "" for none
 	Address  string    `json:"address"`  // the latest one, "" for none
 	LastSeen time.Time `json:"lastSeen"` // 1970 for never
+	Frozen   bool      `json:"frozen"`
+}
+
+// frozenDomain is a domain a frozen device may ask for, with everything below it.
+// Table: frozen_domain
+type frozenDomain struct {
+	Domain  string    `json:"domain"`
+	Source  string    `json:"source"` // snapshot or owner
+	AddedAt time.Time `json:"addedAt"`
 }
 
 // policyBody is a policy as the API lists it.
@@ -69,6 +83,7 @@ type policyBody struct {
 	Lists       []int64    `json:"lists"` // ids of the ads and allow lists it uses; threat lists count for all
 	SafeSearch  bool       `json:"safeSearch"`
 	YouTube     string     `json:"youtube"`     // moderate or strict, "" for off
+	KeepDNS     bool       `json:"keepDns"`     // refuses the names of other encrypted resolvers
 	PausedUntil *time.Time `json:"pausedUntil"` // null: not paused
 	Devices     int        `json:"devices"`
 }
@@ -97,7 +112,8 @@ type signalBody struct {
 	DeviceName   string     `json:"deviceName"`
 	DeviceIP     string     `json:"deviceIp"`
 	Kind         string     `json:"kind"`
-	Subject      string     `json:"subject"` // the domain, "" for a burst of names that do not exist
+	Subject      string     `json:"subject"`     // the domain, "" for a burst of names that do not exist, for bypass an id
+	SubjectName  string     `json:"subjectName"` // what to show for such an id, "" for the other kinds
 	Reason       string     `json:"reason"`
 	State        string     `json:"state"`
 	Count        int64      `json:"count"`
@@ -120,13 +136,14 @@ type summaryBody struct {
 // normalBody is what the owner declared normal for a device.
 // Table: normal
 type normalBody struct {
-	ID         int64     `json:"id"`
-	DeviceID   int64     `json:"deviceId"`
-	DeviceName string    `json:"deviceName"`
-	DeviceIP   string    `json:"deviceIp"`
-	Kind       string    `json:"kind"`
-	Subject    string    `json:"subject"`
-	CreatedAt  time.Time `json:"createdAt"`
+	ID          int64     `json:"id"`
+	DeviceID    int64     `json:"deviceId"`
+	DeviceName  string    `json:"deviceName"`
+	DeviceIP    string    `json:"deviceIp"`
+	Kind        string    `json:"kind"`
+	Subject     string    `json:"subject"`
+	SubjectName string    `json:"subjectName"` // as of a signal
+	CreatedAt   time.Time `json:"createdAt"`
 }
 
 // incidentBody is an incident with its device.
@@ -147,6 +164,9 @@ type incidentBody struct {
 	LastSeen   time.Time `json:"lastSeen"`
 	Passed     bool      `json:"passed"` // a pause let a lookup through; never for kind behaviour
 	Muted      bool      `json:"muted"`
+	Origin     string    `json:"origin"` // decoy, lookback or "" for a live hit on a list
+
+	AskedAt *time.Time `json:"askedAt,omitempty"` // when the device last asked, for origin lookback
 }
 
 // incidentDetail is an incident with all that belongs to it.

@@ -20,6 +20,8 @@ type Backup struct {
 	Settings  *SettingsBackup `json:"settings"`
 	Rewrites  []RewriteBackup `json:"rewrites"`  // by domain, then answer
 	Upstreams []string        `json:"upstreams"` // full addresses in the order they are asked
+	// Decoys are sorted. The one part that may be missing, for none: older files do not have it.
+	Decoys []string `json:"decoys,omitempty"`
 }
 
 // SettingsBackup is Settings in the units they are stored in.
@@ -40,9 +42,14 @@ type RewriteBackup struct {
 	Answer string `json:"answer"`
 }
 
-// Backup reads the rewrites and the upstreams in tx; s are the Settings, which nothing else in a backup refers to.
+// Backup reads the rewrites, the decoy names and the upstreams in tx; s are the Settings, which nothing else in a backup
+// refers to.
 func (c *Conf) Backup(ctx context.Context, tx *sql.Tx, s Settings) (Backup, error) {
 	rewrites, err := readRewrites(ctx, tx)
+	if err != nil {
+		return Backup{}, err
+	}
+	decoys, err := readDecoys(ctx, tx)
 	if err != nil {
 		return Backup{}, err
 	}
@@ -66,6 +73,9 @@ func (c *Conf) Backup(ctx context.Context, tx *sql.Tx, s Settings) (Backup, erro
 	for _, u := range upstreams {
 		b.Upstreams = append(b.Upstreams, u.Address())
 	}
+	if len(decoys) > 0 {
+		b.Decoys = names(decoys)
+	}
 	return b, nil
 }
 
@@ -81,11 +91,13 @@ func exemptTexts(s Settings) []string {
 type CheckedBackup struct {
 	settings  Settings
 	rewrites  []Rewrite
+	decoys    []string
 	upstreams []Upstream
 }
 
-// CheckBackup applies the rules the settings, a new rewrite and a new upstream have to follow, but asks no upstream: a
-// restore has to work without internet. Its error names the entry and never quotes an upstream's address.
+// CheckBackup applies the rules the settings, a new rewrite, a new decoy name and a new upstream have to follow, but
+// asks no upstream: a restore has to work without internet. Nor does it ask whether devices use a decoy name: they may
+// have since the backup. Its error names the entry and never quotes an upstream's address.
 func CheckBackup(b Backup) (CheckedBackup, error) {
 	var c CheckedBackup
 	if b.Settings == nil || b.Rewrites == nil || b.Upstreams == nil {
@@ -107,6 +119,19 @@ func CheckBackup(b Backup) (CheckedBackup, error) {
 			return c, fmt.Errorf("rewrite %d %.80q: %w", i+1, r.Domain, err)
 		}
 		c.rewrites = append(c.rewrites, rw)
+	}
+	for i, d := range b.Decoys {
+		name, err := parseDecoy(d)
+		if err == nil {
+			err = decoyFits(name, c.decoys)
+		}
+		if err == nil {
+			err = notRewritten(name, c.rewrites)
+		}
+		if err != nil {
+			return c, fmt.Errorf("decoy name %d %.80q: %w", i+1, d, err)
+		}
+		c.decoys = append(c.decoys, name)
 	}
 	if len(b.Upstreams) == 0 {
 		return c, fmt.Errorf("upstreams: %w: at least one is needed", ErrInvalid)
@@ -148,11 +173,19 @@ func (b SettingsBackup) parse() (Settings, error) {
 	}.normalized()
 }
 
-// RestoreTx makes the settings, the rewrites and the upstreams what b says; what is there already keeps its id. Nothing
-// in memory follows before AfterRestore.
+// RestoreTx makes the settings, the rewrites, the decoy names and the upstreams what b says; what is there already keeps
+// its id. Nothing in memory follows before AfterRestore. ErrInvalid for a decoy name that is or covers a local domain:
+// CheckBackup does not know those, and the file may come from another network.
 func (c *Conf) RestoreTx(ctx context.Context, tx *sql.Tx, b CheckedBackup) error {
+	for _, d := range b.decoys {
+		if err := notLocal(d, c.opt.Local); err != nil {
+			return fmt.Errorf("decoy name %.80q: %w", d, err)
+		}
+	}
 	for _, restore := range []func(context.Context, *sql.Tx) error{
-		b.restoreSettings, b.restoreRewrites, b.restoreUpstreams,
+		b.restoreSettings, b.restoreRewrites,
+		func(ctx context.Context, tx *sql.Tx) error { return b.restoreDecoys(ctx, tx, c.opt.Now()) },
+		b.restoreUpstreams,
 	} {
 		if err := restore(ctx, tx); err != nil {
 			return fmt.Errorf("restore DNS: %w", err)

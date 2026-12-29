@@ -404,7 +404,7 @@ func TestPrompts_spellOutChoices(t *testing.T) {
 		}
 	}
 	for _, kind := range []string{store.SignalNewDestination, store.SignalBeacon, store.SignalNXBurst,
-		store.SignalLookupData, store.SignalYoungDestination} {
+		store.SignalLookupData, store.SignalYoungDestination, store.SignalFrozen, store.SignalBypass} {
 		if !strings.Contains(signalKinds, `- "`+kind+`": `) {
 			t.Errorf("%q is not explained", kind)
 		}

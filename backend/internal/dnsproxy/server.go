@@ -17,6 +17,7 @@ import (
 
 	"github.com/trick77/homeguard/internal/event"
 	"github.com/trick77/homeguard/internal/filter"
+	"github.com/trick77/homeguard/internal/owndns"
 )
 
 const (
@@ -46,7 +47,10 @@ type Options struct {
 	CacheSize int
 	Matcher   Matcher
 	// Policy is the policy of a client, from memory only: called on every query. nil: always filter.DefaultPolicy.
-	Policy   func(client netip.Addr) int64
+	Policy func(client netip.Addr) int64
+	// Frozen reports whether a client is a frozen device and a normalized name outside what it may ask for, and the
+	// domain that would have to be added. From memory only, like Policy; nil: never.
+	Frozen   func(client netip.Addr, name string) (domain string, refused bool)
 	Recorder event.Recorder // gets every query of a served client; nil: nothing is reported
 	Log      *slog.Logger
 	Now      func() time.Time // for the pause, the rate limit and the cache; nil: time.Now
@@ -84,7 +88,9 @@ type Server struct {
 	limit       *limiter
 	background  *background
 	rewrites    atomic.Pointer[rewrites]
+	decoys      atomic.Pointer[decoys]
 	safeSearch  atomic.Pointer[safeTables]
+	keepDNS     atomic.Pointer[keepDNS]
 	pausedUntil atomic.Pointer[time.Time]
 
 	pauseMu      sync.RWMutex
@@ -114,7 +120,9 @@ func New(o Options) *Server {
 	}
 	s.SetUpstreams(o.Upstreams)
 	s.SetRewrites(nil)
+	s.SetDecoys(nil)
 	s.SetSafeSearch(nil)
+	s.SetKeepDNS(nil)
 	s.SetPause(time.Time{})
 	if o.Local.Upstream != nil {
 		s.local = &pool{ups: []Upstream{o.Local.Upstream}, log: o.Log}
@@ -303,7 +311,7 @@ func (s *Server) ServeDNS(w dns.ResponseWriter, req *dns.Msg) {
 	}
 	s.queries.Add(1)
 	policy := s.opt.Policy(client)
-	m, d := s.resolve(context.Background(), arrived.Add(queryTimeout), req, s.opt.Matcher, policy,
+	m, d := s.resolve(context.Background(), arrived.Add(queryTimeout), req, client, s.opt.Matcher, policy,
 		s.safeSearch.Load().of(policy))
 	resp := finish(req, m)
 	// Before Truncate, which may drop the address the client then fetches over TCP.
@@ -331,6 +339,9 @@ type decision struct {
 	passed     event.Result // what blocking would have made of it, "" when it is not paused or had no objection
 	rewritten  bool
 	safeSearch bool // Safe Search made the answer
+	decoy      bool // rule is the decoy that covers the name
+	frozen     bool // rule is the domain a frozen device was refused, or would have been without the pause
+	ownDNS     bool // the name of another encrypted resolver; rule is its host if that is why it was refused, or passed
 	cached     bool // the upstream's answer came from the cache, even if a block replaced it
 	upstream   bool // an upstream was asked, even if a block replaced its answer
 	listID     int64
@@ -346,10 +357,15 @@ func blockedBy(v filter.Verdict, cached, asked bool) decision {
 	return d
 }
 
-// pass lets resp through despite a blocking verdict, while blocking is paused. Its TTLs are cut, or the clients' caches
-// would keep the name working long after the pause. resp is the client's own, the cache keeps another copy.
-func pass(resp *dns.Msg, v filter.Verdict, cached, asked bool) (*dns.Msg, decision) {
+// cutTTLs is for an answer only a pause lets through: the clients' caches would keep the name working long after it.
+// resp is the client's own, the cache keeps another copy.
+func cutTTLs(resp *dns.Msg) {
 	eachTTL(resp, func(ttl time.Duration) time.Duration { return min(ttl, blockedTTL*time.Second) })
+}
+
+// pass lets resp through despite a blocking verdict, while blocking is paused.
+func pass(resp *dns.Msg, v filter.Verdict, cached, asked bool) (*dns.Msg, decision) {
+	cutTTLs(resp)
 	d := blockedBy(v, cached, asked)
 	d.result, d.passed = event.Allowed, d.result
 	return resp, d
@@ -358,8 +374,9 @@ func pass(resp *dns.Msg, v filter.Verdict, cached, asked bool) (*dns.Msg, decisi
 // newEvent describes the answer resp to req; who asked and when is left to the caller.
 func newEvent(req, resp *dns.Msg, d decision) event.Event {
 	e := event.Event{
-		Result: d.result, Passed: d.passed, Rewritten: d.rewritten, SafeSearch: d.safeSearch,
-		Cached: d.cached, Upstream: d.upstream, Rcode: resp.Rcode, ListID: d.listID, Rule: d.rule,
+		Result: d.result, Passed: d.passed, Rewritten: d.rewritten, SafeSearch: d.safeSearch, Decoy: d.decoy,
+		Frozen: d.frozen, OwnDNS: d.ownDNS, Cached: d.cached, Upstream: d.upstream, Rcode: resp.Rcode, ListID: d.listID,
+		Rule: d.rule,
 	}
 	if len(req.Question) > 0 {
 		e.Name, e.Qtype = filter.Normalize(req.Question[0].Name), req.Question[0].Qtype
@@ -393,7 +410,7 @@ func (s *Server) Resolver() *net.Resolver { return NewResolver(s.AnswerUnfiltere
 // AnswerUnfiltered is the answer to req as Resolver gets it. The end of ctx cuts a query off early.
 func (s *Server) AnswerUnfiltered(ctx context.Context, req *dns.Msg) *dns.Msg {
 	// Without Safe Search, whatever the default policy says. Not reported: no client asked.
-	m, _ := s.resolve(ctx, time.Now().Add(queryTimeout), req, blockNothing{}, filter.DefaultPolicy, nil)
+	m, _ := s.resolve(ctx, time.Now().Add(queryTimeout), req, netip.Addr{}, blockNothing{}, filter.DefaultPolicy, nil)
 	return finish(req, m)
 }
 
@@ -423,9 +440,12 @@ func serveStream(ctx context.Context, c *dns.Conn, answer func(context.Context, 
 	}
 }
 
+// blockNothing allows every name as the owner's own domains do: that lifts a decoy too.
 type blockNothing struct{}
 
-func (blockNothing) Match(int64, string) filter.Verdict { return filter.Verdict{Allowed: true} }
+func (blockNothing) Match(int64, string) filter.Verdict {
+	return filter.Verdict{Allowed: true, Source: "allow"}
+}
 
 // clientAddr is the address in a, unmapped and without a zone.
 func clientAddr(a net.Addr) (netip.Addr, bool) {
@@ -469,10 +489,11 @@ func (s *Server) served(ip netip.Addr) bool {
 	return false
 }
 
-// resolve is the answer to req for a client of policy, with the Safe Search of safe, nil for none. The query's budget
-// ends at deadline. It is no deadline of ctx yet: that costs a timer, and most answers wait for nobody.
+// resolve is the answer to req for a client of policy, the zero Addr for none, with the Safe Search of safe, nil for
+// none. The query's budget ends at deadline. It is no deadline of ctx yet: that costs a timer, and most answers wait
+// for nobody.
 func (s *Server) resolve(
-	ctx context.Context, deadline time.Time, req *dns.Msg, by Matcher, policy int64, safe *safeTable,
+	ctx context.Context, deadline time.Time, req *dns.Msg, client netip.Addr, by Matcher, policy int64, safe *safeTable,
 ) (*dns.Msg, decision) {
 	allowed := decision{result: event.Allowed}
 	if req.Opcode != dns.OpcodeQuery {
@@ -498,24 +519,46 @@ func (s *Server) resolve(
 		// Discovery of encrypted resolvers: the upstream's answer would send clients there directly (RFC 9462).
 		return status(req, dns.RcodeSuccess), allowed
 	}
+	// Before the rewrites and the local names: nothing should ever ask for a decoy, wherever it would be answered.
+	decoy := s.decoyOf(name, by, policy)
+	if decoy == "" {
+		return s.answerOwn(ctx, deadline, req, name, client, by, policy, safe)
+	}
+	if !s.paused(policy) {
+		return s.block(req), decision{result: event.ThreatBlocked, decoy: true, rule: decoy}
+	}
+	m, d := s.answerOwn(ctx, deadline, req, name, client, by, policy, safe)
+	if d.result == event.Allowed {
+		cutTTLs(m)
+		d.passed, d.decoy, d.frozen, d.rule, d.listID = event.ThreatBlocked, true, false, decoy, 0
+	}
+	return m, d
+}
+
+// answerOwn is the answer to req, a question for name, whatever the decoys say.
+func (s *Server) answerOwn(
+	ctx context.Context, deadline time.Time, req *dns.Msg, name string, client netip.Addr, by Matcher, policy int64,
+	safe *safeTable,
+) (*dns.Msg, decision) {
 	// Before all else: the owner's own answer wins over every list and over the router's.
 	if rw := s.rewrites.Load().match(name); rw != nil {
 		return s.rewritten(ctx, deadline, req, name, rw, by, policy)
 	}
-	return s.answerSafe(ctx, deadline, req, name, by, policy, safe)
+	return s.answerSafe(ctx, deadline, req, name, client, by, policy, safe)
 }
 
-// answer is the answer to req, a question for name, without the owner's rewrites and without Safe Search: the target
-// of a rewrite is the owner's choice as a whole.
+// answer is the answer to req, a question for name, without the owner's rewrites, without Safe Search, for frozen
+// devices too and whatever DNS has to stay here: the target of a rewrite is the owner's choice as a whole.
 func (s *Server) answer(
 	ctx context.Context, deadline time.Time, req *dns.Msg, name string, by Matcher, policy int64,
 ) (*dns.Msg, decision) {
-	return s.answerSafe(ctx, deadline, req, name, by, policy, nil)
+	return s.answerSafe(ctx, deadline, req, name, netip.Addr{}, by, policy, nil)
 }
 
-// answerSafe is answer with the Safe Search of safe, nil for none.
+// answerSafe is answer with the Safe Search of safe, nil for none, and held to what client may ask for: a frozen device
+// its own domains, and in a policy that keeps DNS here no other encrypted resolver. The zero Addr is no client.
 func (s *Server) answerSafe(
-	ctx context.Context, deadline time.Time, req *dns.Msg, name string, by Matcher, policy int64, safe *safeTable,
+	ctx context.Context, deadline time.Time, req *dns.Msg, name string, client netip.Addr, by Matcher, policy int64, safe *safeTable,
 ) (*dns.Msg, decision) {
 	allowed := decision{result: event.Allowed}
 	if privateReverse(name) || s.isLocal(name) {
@@ -531,6 +574,58 @@ func (s *Server) answerSafe(
 	if v.Blocked && !paused {
 		return s.block(req), blockedBy(v, false, false)
 	}
+	// Also after the lists, or a threat would lose its name.
+	held := s.held(client, name, v, policy, safe)
+	refused := held.result != event.Allowed
+	if refused && !paused {
+		if held.frozen {
+			return s.block(req), held
+		}
+		s.blocked.Add(1)
+		return status(req, dns.RcodeNameError), held
+	}
+	m, d := s.answerUnlisted(ctx, deadline, req, name, by, policy, safe, v, paused)
+	d.ownDNS = held.ownDNS && d.result == event.Allowed
+	// What a list would have done comes first, as without the pause; so does a threat found behind the name.
+	if refused && !v.Blocked && d.passed != event.ThreatBlocked {
+		cutTTLs(m)
+		d.passed, d.frozen, d.rule, d.listID = held.result, held.frozen, held.rule, 0
+	}
+	return m, d
+}
+
+// held is the decision on what client may ask for, whatever a pause says: event.Allowed, or why name, whose verdict is
+// v, is refused. ownDNS is set for every resolver's name.
+func (s *Server) held(client netip.Addr, name string, v filter.Verdict, policy int64, safe *safeTable) decision {
+	d := decision{result: event.Allowed}
+	if !client.IsValid() {
+		return d
+	}
+	_, host, known := owndns.Find(name)
+	d.ownDNS = known
+	if ownAllow(v) {
+		return d
+	}
+	// Before the freeze: only NXDOMAIN tells an Apple device to do without its relay.
+	if known && s.keepDNS.Load().of(policy) {
+		d.result, d.rule = event.AdBlocked, host
+		return d
+	}
+	// The profile never learns a name Safe Search redirects, so a freeze would cut the device off from it.
+	if s.opt.Frozen == nil || safe.find(name).Redirect != "" {
+		return d
+	}
+	if domain, refused := s.opt.Frozen(client, name); refused {
+		d.result, d.frozen, d.rule = event.AdBlocked, true, domain
+	}
+	return d
+}
+
+// answerUnlisted is the rest of answerSafe, for a name whose verdict v does not block it, or only without the pause.
+func (s *Server) answerUnlisted(
+	ctx context.Context, deadline time.Time, req *dns.Msg, name string, by Matcher, policy int64, safe *safeTable,
+	v filter.Verdict, paused bool,
+) (*dns.Msg, decision) {
 	found := safe.find(name)
 	if found.Redirect != "" { // also while paused: a redirect is no block
 		return s.redirected(ctx, deadline, req, found.Redirect, v, by, policy, paused)
@@ -563,8 +658,7 @@ func (s *Server) answerSafe(
 			return s.block(req), blockedBy(alias, cached, asked)
 		}
 	}
-	allowed.cached, allowed.upstream = cached, asked
-	return resp, allowed
+	return resp, decision{result: event.Allowed, cached: cached, upstream: asked}
 }
 
 // blockedAlias returns the verdict on the CNAMEs to blocked names, the zero Verdict for none: trackers hide behind a

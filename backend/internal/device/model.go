@@ -17,9 +17,10 @@ type claimant struct {
 	id                  int64
 	firstSeen, lastSeen int64
 	untouched           bool // by the owner: the default policy, no name
-	gainless            bool // a merge with it hands nothing over: the default policy, not muted, nothing declared normal
-	randomMACs          bool // every one of them, if any
-	sameAsOff           bool
+	// gainless: a merge with it hands nothing over: the default policy, not muted, not frozen, nothing declared normal.
+	gainless   bool
+	randomMACs bool // every one of them, if any
+	sameAsOff  bool
 }
 
 // undecided is a new device that may be an older one.
@@ -35,4 +36,12 @@ type unchecked struct {
 	id      int64
 	checked int64    // when its names were last settled or it was asked, 0 for never
 	ips     []string // the most recent first, never empty
+}
+
+// FrozenDomain is a registrable domain a frozen device may still ask for, with everything below it.
+// Table: frozen_domain
+type FrozenDomain struct {
+	Domain  string
+	Source  string // store.FrozenSnapshot or store.FrozenOwner
+	AddedAt time.Time
 }

@@ -60,6 +60,11 @@ type Options struct {
 	// replaces the one before, a policy that is gone is not in it, and is the callee's to keep. It must not change the
 	// Manager. nil: not called.
 	OnSafeSearch func(by map[int64]safesearch.Choice)
+	// OnKeepDNS is told in the same way which policies refuse the names of other encrypted resolvers.
+	OnKeepDNS func(on map[int64]bool)
+	// OnThreats is called when the filter may know threats it did not before: after the download of a threat list and
+	// after every Reload. It must not wait, Reload holds a lock. nil: not called.
+	OnThreats func()
 }
 
 // Manager changes lists, rules and policies. Safe for concurrent use.
@@ -105,6 +110,12 @@ func New(o Options) *Manager {
 	}
 	if o.OnSafeSearch == nil {
 		o.OnSafeSearch = func(map[int64]safesearch.Choice) {}
+	}
+	if o.OnKeepDNS == nil {
+		o.OnKeepDNS = func(map[int64]bool) {}
+	}
+	if o.OnThreats == nil {
+		o.OnThreats = func() {}
 	}
 	return &Manager{opt: o, entries: catalog.Entries}
 }
@@ -301,6 +312,10 @@ func (m *Manager) Updated(s filter.ListState) {
 	if _, err := m.opt.DB.ExecContext(ctx, `UPDATE list SET rules = ?, updated_at = ?, error = ? WHERE id = ?`,
 		s.Rules, at, s.Error, s.ID); err != nil {
 		m.opt.Log.Error("storing a list's state failed", "list", s.ID, logging.Err(err))
+	}
+	// Also when that failed: the filter has the new rules.
+	if s.Error == "" && s.Class == filter.Threat {
+		m.opt.OnThreats()
 	}
 }
 
@@ -664,8 +679,8 @@ func writeRules(ctx context.Context, tx *sql.Tx, policy int64, allow, block []st
 	return nil
 }
 
-// Reload hands the lists in use, the rules and the policies to the filter, and the policies' pauses and safe search on,
-// after every change of them in the database.
+// Reload hands the lists in use, the rules and the policies to the filter, and the policies' pauses, safe search and
+// whether DNS stays here on, after every change of them in the database.
 func (m *Manager) Reload(ctx context.Context) error {
 	m.reload.Lock()
 	defer m.reload.Unlock()
@@ -687,9 +702,11 @@ func (m *Manager) Reload(ctx context.Context) error {
 	}
 	policies := make([]filter.PolicySpec, 0, len(ps))
 	choices := make(map[int64]safesearch.Choice, len(ps))
+	keepDNS := make(map[int64]bool, len(ps))
 	for _, p := range ps {
 		policies = append(policies, filter.PolicySpec{ID: p.ID, Allow: p.Allow, Block: p.Block, Lists: p.Lists})
 		choices[p.ID] = safesearch.Choice{Search: p.SafeSearch, YouTube: p.YouTube}
+		keepDNS[p.ID] = p.KeepDNS
 	}
 	var specs []filter.ListSpec
 	for _, r := range rows {
@@ -704,10 +721,12 @@ func (m *Manager) Reload(ctx context.Context) error {
 	m.opt.Filter.SetPolicies(allow, block, policies)
 	m.opt.Filter.SetLists(specs)
 	m.opt.OnSafeSearch(choices)
+	m.opt.OnKeepDNS(keepDNS)
 	for _, p := range ps {
 		m.opt.OnPolicyPause(p.ID, p.PausedUntil)
 	}
 	m.adopt(ctx)
+	m.opt.OnThreats()
 	return nil
 }
 

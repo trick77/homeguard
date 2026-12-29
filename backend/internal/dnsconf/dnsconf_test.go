@@ -61,6 +61,7 @@ func on(t *testing.T, db *sql.DB, env ...string) *fixture {
 		OnPause:    func(until time.Time) { f.pauses = append(f.pauses, until) },
 		OnRewrites: func(rs []Rewrite) { f.rewrites = append(f.rewrites, rs) },
 		Upstreams:  parseAll(t, env...),
+		Local:      []string{"home.arpa", "int.lab.test"},
 		Probe: func(_ context.Context, u dnsproxy.Upstream) error {
 			f.probed = append(f.probed, u.Address())
 			return f.probeErr

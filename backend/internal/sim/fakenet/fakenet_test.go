@@ -6,6 +6,7 @@ import (
 	"net/netip"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -271,6 +272,23 @@ func TestHandler_lists(t *testing.T) {
 		if !slices.Equal(names, want) {
 			t.Errorf("%s = %v, want %v", path, names, want)
 		}
+	}
+}
+
+func TestHandler_addThreat(t *testing.T) {
+	h := Handler(newWorld(t), nil)
+	ads, threat := serve(h, http.MethodGet, "/ads.txt", ""), serve(h, http.MethodGet, "/threat.txt", "")
+	var wg sync.WaitGroup
+	for range 5 { // while it is served
+		wg.Go(func() { serve(h, http.MethodGet, "/threat.txt", "") })
+	}
+	h.AddThreat("late.example")
+	wg.Wait()
+	if got, want := serve(h, http.MethodGet, "/threat.txt", "").Body.String(), threat.Body.String()+"||late.example^\n"; got != want {
+		t.Errorf("threat list %q, want %q", got, want)
+	}
+	if got := serve(h, http.MethodGet, "/ads.txt", "").Body.String(); got != ads.Body.String() {
+		t.Errorf("the ads list changed: %q", got)
 	}
 }
 

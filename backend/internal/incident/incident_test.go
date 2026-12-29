@@ -1424,6 +1424,75 @@ func TestBehaviourBesideAList(t *testing.T) {
 	f.wantSent(2, 0) // the threat's message does not silence the other
 }
 
+func (f *fixture) decoyHit(client netip.Addr, passed bool) {
+	f.t.Helper()
+	e := event.Event{
+		Time: f.now, Client: client, Name: "www.trap.example", Rule: "trap.example", Decoy: true, Result: event.ThreatBlocked,
+	}
+	if passed {
+		e.Result, e.Passed = event.Allowed, event.ThreatBlocked
+	}
+	f.Record(e)
+	f.process()
+	f.deliver()
+}
+
+func TestDecoy(t *testing.T) {
+	f := newFixture(t)
+	f.channel("a", urlA)
+	want := func(sent int, title, body string) {
+		t.Helper()
+		f.wantSent(sent, 0)
+		if len(f.sent) != sent {
+			t.FailNow()
+		}
+		body = "laptop asked for " + notify.Plain("www.trap.example", 100) + " at " + f.now.Local().Format(timeFormat) +
+			". It is a decoy name: nothing should ever ask for it." + body
+		if m := f.sent[sent-1]; m.Title != title || m.Body != body || m.Severity != notify.High {
+			t.Errorf("message = %+v\nwant %q, %q", m, title, body)
+		}
+	}
+	const passedTitle = "Decoy name asked for, not blocked, on laptop"
+	f.decoyHit(laptop4, false)
+	want(1, "Decoy name asked for on laptop", "")
+	f.now = t0.Add(time.Minute)
+	f.decoyHit(laptop4, true) // "asked for" alone said that it was blocked
+	want(2, passedTitle, " It was not blocked: blocking was paused.")
+	f.count(1, `SELECT count(*) FROM incident`)
+	f.count(1, `SELECT count(*) FROM incident WHERE indicator = 'trap.example' AND kind = 'list' AND origin = 'decoy'
+		AND class = 'threat' AND list_id IS NULL AND asked_at IS NULL AND count = 2 AND passed_at IS NOT NULL`)
+
+	// Muted: counted, not told.
+	f.ok(f.Mute(t.Context(), 2, time.Hour))
+	f.decoyHit(tv, false)
+	f.wantSent(2, 0)
+	f.count(1, `SELECT count(*) FROM incident WHERE device_id = 2 AND origin = 'decoy'`)
+}
+
+// The incident that is open already stays what it was.
+func TestDecoy_onAnOpenIncident(t *testing.T) {
+	f := newFixture(t)
+	f.hit(laptop4, "trap.example")
+	f.decoyHit(laptop4, false)
+	f.count(1, `SELECT count(*) FROM incident WHERE origin = '' AND count = 2`)
+	f.decoyHit(tv, false)
+	f.hit(tv, "trap.example")
+	f.count(1, `SELECT count(*) FROM incident WHERE origin = 'decoy' AND count = 2`)
+}
+
+func TestAllowDecoy(t *testing.T) {
+	f := newFixture(t)
+	f.decoyHit(laptop4, false)
+	if err := f.Allow(t.Context(), 1); !errors.Is(err, ErrDecoy) {
+		t.Errorf("err = %v", err)
+	}
+	f.count(0, `SELECT count(*) FROM rule`)
+	f.count(1, `SELECT count(*) FROM incident WHERE state = 'open'`)
+	if f.rulesChanged != 0 {
+		t.Errorf("RulesChanged called %d times, want 0", f.rulesChanged)
+	}
+}
+
 func TestAllowBehaviour(t *testing.T) {
 	f := newFixture(t)
 	id := f.behaviour(1)

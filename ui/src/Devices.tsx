@@ -1,11 +1,14 @@
-import { type FormEvent, type ReactNode, useRef, useState } from "react";
+import { type FormEvent, type ReactNode, useId, useRef, useState } from "react";
 
 import {
+  allowFrozen,
   declineSameDevice,
   deleteDevice,
   type Device,
   type DeviceMAC,
   errorMessage,
+  freezeDevice,
+  frozenDomains,
   getDevices,
   getMergeTargets,
   getPolicies,
@@ -13,8 +16,10 @@ import {
   type MergeTarget,
   muteDevice,
   type Policy,
+  removeFrozen,
   renameDevice,
   setDevicePolicy,
+  unfreezeDevice,
 } from "./api";
 import {
   counted,
@@ -84,7 +89,7 @@ export function Devices() {
           devices &&
           (devices.length === 0
             ? "No devices asked in the last 7 days."
-            : `${counted(devices.length, "device")}: those that asked in the last 7 days, and those with a name or profile of yours.`)
+            : `${counted(devices.length, "device")}: those that asked in the last 7 days, those with a name or profile of yours, and frozen ones.`)
         }
         sub={!devices && !error && "Loading …"}
       />
@@ -96,7 +101,7 @@ export function Devices() {
                 A device appears here with its first lookup through Homeguard.
               </Empty>
             ) : (
-              <div className="table-scroll">
+              <div className="@container table-scroll">
                 <table className="t cards devices min-[820px]:min-w-[1240px]">
                   <thead>
                     <tr>
@@ -133,7 +138,8 @@ export function Devices() {
                         onMute={(hours) =>
                           void change(() => muteDevice(device.id, hours))
                         }
-                        onRenamed={reload}
+                        change={change}
+                        onChanged={reload}
                         onRemove={() =>
                           change(async () => {
                             await deleteDevice(device.id);
@@ -246,6 +252,232 @@ function ProfileChoice({
   );
 }
 
+/** Holds a device to the domains it knows. */
+function FreezeDevice({
+  device,
+  busy,
+  change,
+  listId,
+  onList,
+}: {
+  device: Device;
+  busy: boolean;
+  /** Resolves to whether it went through. */
+  change: (send: () => Promise<void>) => Promise<boolean>;
+  /** Of the list of its domains, undefined while that is closed. */
+  listId: string | undefined;
+  onList: (open: boolean) => void;
+}) {
+  const group = useRef<HTMLDivElement>(null);
+  const name = deviceLabel(device.name, device.addresses[0]);
+
+  async function send(call: (id: number) => Promise<void>): Promise<boolean> {
+    const done = await change(() => call(device.id));
+    // The button that had the focus goes.
+    if (done) group.current?.focus();
+    return done;
+  }
+
+  return (
+    <div
+      ref={group}
+      role="group"
+      aria-label={`Freeze: ${name}`}
+      tabIndex={-1}
+      // As narrow as what is above it, or other columns are cut off.
+      className="mt-2 flex flex-wrap items-center gap-2 outline-none min-[820px]:max-w-[164px]"
+    >
+      {device.frozenAt === undefined ? (
+        <>
+          <Remove
+            key="freeze"
+            name={name}
+            label="Freeze"
+            question={`Freeze ${name}? The domains it has used so far and everything below them stay reachable, everything else is refused.`}
+            busy={busy || device.freeze !== ""}
+            onRemove={() => send(freezeDevice)}
+          />
+          {device.freeze !== "" && (
+            <span className="text-[13px] text-muted">
+              {device.freeze === "learning"
+                ? "Still learning."
+                : "Its MAC address is not visible here."}
+            </span>
+          )}
+        </>
+      ) : (
+        <>
+          <span className="basis-full text-[13px] text-ink-dim">
+            {device.freeze === "mac"
+              ? "Frozen, not enforced here: its MAC address is not visible."
+              : `Frozen since ${formatDay(device.frozenAt)}`}
+          </span>
+          {/* Into the cell's padding: with hundreds of domains both buttons
+              still fit side by side. */}
+          <div className="flex grow basis-full flex-wrap items-center gap-2 min-[820px]:-mr-3">
+            <Button
+              variant="plain"
+              aria-expanded={listId !== undefined}
+              aria-controls={listId}
+              onClick={() => onList(listId === undefined)}
+            >
+              {counted(device.frozenDomains, "domain")}
+            </Button>
+            <Remove
+              key="unfreeze"
+              name={name}
+              label="Unfreeze"
+              question={`Unfreeze ${name}? Nothing is refused any more, and this list of its domains goes.`}
+              busy={busy}
+              onRemove={async () => {
+                const done = await send(unfreezeDevice);
+                // Frozen again, it starts closed.
+                if (done) onList(false);
+                return done;
+              }}
+            />
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
+/** What a frozen device may ask for, to add to and to take from. */
+function FrozenDomains({
+  id,
+  onChanged,
+}: {
+  id: number;
+  onChanged: () => void;
+}) {
+  const {
+    data: domains,
+    error,
+    reload,
+  } = usePoll((signal) => frozenDomains(id, signal), 60_000);
+  const action = useAction();
+  const [added, setAdded] = useState("");
+
+  async function change(send: () => Promise<void>): Promise<boolean> {
+    const done = await action.run(send);
+    reload();
+    onChanged();
+    return done;
+  }
+
+  async function submit(event: FormEvent) {
+    event.preventDefault();
+    const domain = added.trim();
+    if (domain && (await change(() => allowFrozen(id, domain)))) setAdded("");
+  }
+
+  return (
+    <>
+      {error && <ErrorBox>{errorMessage(error)}</ErrorBox>}
+      {!domains && !error && (
+        <p className="text-[13px] text-muted">Loading …</p>
+      )}
+      {domains?.length === 0 && (
+        <p className="text-[13px] text-muted">
+          None: everything it asks for is refused.
+        </p>
+      )}
+      {domains && domains.length > 0 && (
+        <ul
+          aria-label="Domains it may ask for"
+          className="grid max-h-64 grid-cols-[repeat(auto-fill,minmax(210px,1fr))] gap-x-5 gap-y-1 overflow-y-auto"
+        >
+          {domains.map(({ domain }) => (
+            <FrozenDomainItem
+              key={domain}
+              domain={domain}
+              busy={action.busy}
+              onRemove={() => change(() => removeFrozen(id, domain))}
+            />
+          ))}
+        </ul>
+      )}
+      <form
+        noValidate
+        className="form mt-3 max-w-md"
+        onSubmit={(event) => void submit(event)}
+      >
+        <TextField
+          label="Domain to allow"
+          placeholder="example.com"
+          value={added}
+          onChange={setAdded}
+        />
+        <Button type="submit" variant="primary" disabled={action.busy}>
+          Add
+        </Button>
+        <Problem of={action} />
+      </form>
+    </>
+  );
+}
+
+/** A domain and its ×, then the question on a line of its own. As Remove, which has no room for its word here. */
+function FrozenDomainItem({
+  domain,
+  busy,
+  onRemove,
+}: {
+  domain: string;
+  busy: boolean;
+  /** Resolves to whether it is gone. */
+  onRemove: () => Promise<boolean>;
+}) {
+  const [step, setStep] = useState<"idle" | "asking" | "declined" | "gone">(
+    "idle",
+  );
+  const disabled = busy || step === "gone";
+  if (step === "idle" || step === "declined")
+    return (
+      <li className="flex min-w-0 items-center gap-1">
+        <span className="mono min-w-0 break-all">{domain}</span>
+        <Button
+          variant="plain"
+          className="flex-none border-transparent px-1.5 py-0"
+          aria-label={`Remove ${domain}`}
+          // The button that had the focus is gone.
+          autoFocus={step === "declined"}
+          disabled={disabled}
+          onClick={() => setStep("asking")}
+        >
+          ×
+        </Button>
+      </li>
+    );
+  return (
+    <li className="col-span-full flex flex-wrap items-center gap-2 py-1">
+      <span className="mono break-all">{domain}</span>
+      <span className="text-[13px] text-ink-dim">
+        Remove this domain? It is refused from then on, with everything below
+        it.
+      </span>
+      <Button
+        variant="plain"
+        disabled={disabled}
+        onClick={async () => {
+          if (await onRemove()) setStep("gone");
+        }}
+      >
+        Yes
+      </Button>
+      <Button
+        variant="plain"
+        autoFocus
+        disabled={disabled}
+        onClick={() => setStep("declined")}
+      >
+        No
+      </Button>
+    </li>
+  );
+}
+
 function RenameDevice({
   device,
   onDone,
@@ -300,11 +532,28 @@ function distinctLabel(device: Named, devices: Named[]): string {
     : own;
 }
 
+/** What a merge makes of a frozen device: the state of the one that stays counts, "" when neither is frozen. */
+function frozenOutcome(
+  name: string,
+  frozen: boolean,
+  otherName: string,
+  otherFrozen: boolean,
+): string {
+  if (frozen && otherFrozen)
+    return `${otherName} keeps its own frozen profile; ${name}'s is dropped.`;
+  if (frozen)
+    return `${otherName} is not frozen and stays so; ${name}'s frozen profile is dropped.`;
+  if (otherFrozen)
+    return `${otherName} keeps its own frozen profile, which then counts for ${name} too.`;
+  return "";
+}
+
 /** Asks whether the device is one that was there before. */
 function SameDevice({
   name,
   other,
   lastSeen,
+  frozen,
   busy,
   onMerge,
   onDecline,
@@ -312,6 +561,8 @@ function SameDevice({
   name: string;
   other: string;
   lastSeen: string;
+  /** What a merge makes of a frozen one, "" for nothing. */
+  frozen: string;
   busy: boolean;
   /** Both resolve to whether it went through. */
   onMerge: () => Promise<boolean>;
@@ -327,6 +578,7 @@ function SameDevice({
     <div className="mt-2 flex flex-wrap items-center gap-2">
       <span className="basis-full text-[13px] text-ink-dim">
         Looks like {other}, last seen {formatRelative(lastSeen)}. Same device?
+        {frozen && ` If merged: ${frozen}`}
       </span>
       <Button
         variant="plain"
@@ -375,6 +627,14 @@ function MergeDevice({
   const name = label({ ...device, address: device.addresses[0] ?? "" });
   const otherName = other && label(other);
   const disabled = busy || merged;
+  const frozen =
+    other &&
+    frozenOutcome(
+      name,
+      device.frozenAt !== undefined,
+      label(other),
+      other.frozen,
+    );
 
   /** What becomes of the other one's name: the owner's wins over one that was looked up. */
   function outcome(id: number): string {
@@ -427,8 +687,8 @@ function MergeDevice({
       {other && (
         <>
           <span className="basis-full text-[13px] text-ink-dim">
-            Merge {name} into {otherName}? {outcome(other.id)} This cannot be
-            undone.
+            Merge {name} into {otherName}? {outcome(other.id)}{" "}
+            {frozen && `${frozen} `}This cannot be undone.
           </span>
           <Button
             variant="plain"
@@ -491,7 +751,8 @@ function DeviceRow({
   onMerge,
   onDecline,
   onMute,
-  onRenamed,
+  change,
+  onChanged,
   onRemove,
   children,
 }: {
@@ -503,18 +764,27 @@ function DeviceRow({
   onMerge: (into: number) => Promise<boolean>;
   onDecline: () => Promise<boolean>;
   onMute: (hours: number) => void;
-  onRenamed: () => void;
+  /** Resolves to whether it went through. */
+  change: (send: () => Promise<void>) => Promise<boolean>;
+  /** Without change: its name or its frozen domains. */
+  onChanged: () => void;
   /** Resolves to whether it is gone. */
   onRemove: () => Promise<boolean>;
   /** Below the buttons under the name. */
   children?: ReactNode;
 }) {
+  const [listing, setListing] = useState(false);
+  const detailId = useId();
+  const showsDomains = listing && device.frozenAt !== undefined;
   const [renaming, setRenaming] = useState(false);
   const renameButton = useRef<HTMLButtonElement>(null);
   const [merging, setMerging] = useState(false);
   const mergeButton = useRef<HTMLButtonElement>(null);
   const name = deviceLabel(device.name, device.addresses[0]);
   const { sameAs } = device;
+  // Undefined when it is one the list leaves out.
+  const same = devices.find(({ id }) => id === sameAs?.id);
+  const sameName = sameAs && deviceLabel(sameAs.name, same?.addresses[0]);
   const [latest, ...earlier] = device.macs;
   const more = device.addresses.slice(maxAddresses);
   const maker = [
@@ -527,166 +797,191 @@ function DeviceRow({
     // eslint-disable-next-line react-hooks/purity -- each render asks the clock, so a mute that ran out shows as over
     device.mutedUntil !== null && new Date(device.mutedUntil) > new Date();
   return (
-    // data-label: the column's title, for a card, which has no head.
-    <tr>
-      <td
-        className={`wrap-break-word [grid-area:device] ${device.name ? "" : "text-muted"}`}
-      >
-        {name}
-        {/* The question and the form must not take the width from the other
-            columns. */}
-        <div className="mt-1 min-[820px]:max-w-[164px]">
-          <div className="flex flex-wrap items-center gap-2">
-            <Button
-              ref={renameButton}
-              variant="plain"
-              aria-label={`Rename ${name}`}
-              aria-expanded={renaming}
-              onClick={() => setRenaming(!renaming)}
-            >
-              Rename
-            </Button>
-            <Remove
-              name={name}
-              question="Remove this device? Its incidents, signals, profile and what was learned about it go, the query log stays. If it asks again, it is a new device in the default profile."
-              busy={busy}
-              onRemove={onRemove}
-            />
-            <Button
-              ref={mergeButton}
-              variant="plain"
-              aria-label={`Same device as…: ${name}`}
-              aria-expanded={merging}
-              onClick={() => setMerging(!merging)}
-            >
-              Same device as…
-            </Button>
-          </div>
-          {merging && (
-            <MergeDevice
-              device={device}
-              devices={devices}
-              busy={busy}
-              onMerge={onMerge}
-              onCancel={() => {
-                setMerging(false);
-                // The button that had the focus is gone.
-                mergeButton.current?.focus();
-              }}
-            />
-          )}
-          {sameAs && (
-            <SameDevice
-              key={sameAs.id}
-              name={name}
-              other={deviceLabel(
-                sameAs.name,
-                devices.find(({ id }) => id === sameAs.id)?.addresses[0],
-              )}
-              lastSeen={sameAs.lastSeen}
-              busy={busy}
-              onMerge={() => onMerge(sameAs.id)}
-              onDecline={async () => {
-                const done = await onDecline();
-                // The button that had the focus goes.
-                if (done) renameButton.current?.focus();
-                return done;
-              }}
-            />
-          )}
-          {renaming && (
-            <RenameDevice
-              device={device}
-              onDone={(changed) => {
-                setRenaming(false);
-                // The field that had the focus is gone.
-                renameButton.current?.focus();
-                if (changed) onRenamed();
-              }}
-            />
-          )}
-          {children}
-        </div>
-      </td>
-      <td className="[grid-area:addresses]" data-label="Addresses">
-        {device.addresses.slice(0, maxAddresses).map((address) => (
-          <span key={address} className="mono block leading-[21px]">
-            {address}
-          </span>
-        ))}
-        {more.length > 0 && (
-          <small title={more.join(", ")}>+{more.length} more</small>
-        )}
-      </td>
-      <td className="[grid-area:mac]" data-label="MAC address">
-        {device.mac ? (
-          <span className="mono whitespace-nowrap">{device.mac}</span>
-        ) : (
-          <span className="text-muted">not visible</span>
-        )}
-        {/* A long name must not take the width from the other columns. */}
-        {maker && <small className="max-w-[180px]">{maker}</small>}
-        {latest?.joined === "name" && (
-          <small className="max-w-[180px]">
-            Recognised by its name on {formatDay(latest.firstSeen)}
-          </small>
-        )}
-        {earlier.length > 0 && <EarlierMACs name={name} macs={earlier} />}
-      </td>
-      <td
-        className="whitespace-nowrap [grid-area:first]"
-        data-label="First seen"
-      >
-        {wasSeen(device.firstSeen)
-          ? formatDateTime(device.firstSeen)
-          : "not seen yet"}
-      </td>
-      <td
-        className="whitespace-nowrap [grid-area:last]"
-        data-label="Last lookup"
-        title={
-          wasSeen(device.lastSeen) ? formatDateTime(device.lastSeen) : undefined
-        }
-      >
-        {wasSeen(device.lastSeen)
-          ? formatRelative(device.lastSeen)
-          : "not seen yet"}
-      </td>
-      <td className="num [grid-area:queries]" data-label="Queries">
-        {formatInteger(device.queries)}
-      </td>
-      <td className="num [grid-area:blocked]" data-label="Share blocked">
-        {formatPercent(device.blocked, device.queries)}
-      </td>
-      <td className="whitespace-nowrap [grid-area:behaviour]">
-        <Behaviour device={device} />
-      </td>
-      <td className="[grid-area:incidents]" data-label="Open incidents">
-        {device.openIncidents > 0 ? (
-          <Link to="/incidents">
-            <Pill variant="bad" dot>
-              {formatInteger(device.openIncidents)} open
-            </Pill>
-          </Link>
-        ) : (
-          <span className="text-muted">none</span>
-        )}
-      </td>
-      <td className="[grid-area:notifications]" data-label="Notifications">
-        <Button
-          variant="plain"
-          disabled={busy}
-          aria-label={`${muted ? "Unmute" : "Mute 24 h"}: ${name}`}
-          onClick={() => onMute(muted ? 0 : 24)}
+    <>
+      {/* data-label: the column's title, for a card, which has no head. */}
+      <tr>
+        <td
+          className={`wrap-break-word [grid-area:device] ${device.name ? "" : "text-muted"}`}
         >
-          {muted ? "Unmute" : "Mute 24 h"}
-        </Button>
-        {muted && (
-          <small className="whitespace-nowrap">
-            muted until {formatDateTime(device.mutedUntil!)}
-          </small>
-        )}
-      </td>
-    </tr>
+          {name}
+          {/* The question and the form must not take the width from the other
+            columns. */}
+          <div className="mt-1 min-[820px]:max-w-[164px]">
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                ref={renameButton}
+                variant="plain"
+                aria-label={`Rename ${name}`}
+                aria-expanded={renaming}
+                onClick={() => setRenaming(!renaming)}
+              >
+                Rename
+              </Button>
+              <Remove
+                name={name}
+                question="Remove this device? Its incidents, signals, profile and what was learned about it go, the query log stays. If it asks again, it is a new device in the default profile."
+                busy={busy}
+                onRemove={onRemove}
+              />
+              <Button
+                ref={mergeButton}
+                variant="plain"
+                aria-label={`Same device as…: ${name}`}
+                aria-expanded={merging}
+                onClick={() => setMerging(!merging)}
+              >
+                Same device as…
+              </Button>
+            </div>
+            {merging && (
+              <MergeDevice
+                device={device}
+                devices={devices}
+                busy={busy}
+                onMerge={onMerge}
+                onCancel={() => {
+                  setMerging(false);
+                  // The button that had the focus is gone.
+                  mergeButton.current?.focus();
+                }}
+              />
+            )}
+            {sameAs && sameName && (
+              <SameDevice
+                key={sameAs.id}
+                name={name}
+                other={sameName}
+                lastSeen={sameAs.lastSeen}
+                frozen={frozenOutcome(
+                  name,
+                  device.frozenAt !== undefined,
+                  sameName,
+                  same?.frozenAt !== undefined,
+                )}
+                busy={busy}
+                onMerge={() => onMerge(sameAs.id)}
+                onDecline={async () => {
+                  const done = await onDecline();
+                  // The button that had the focus goes.
+                  if (done) renameButton.current?.focus();
+                  return done;
+                }}
+              />
+            )}
+            {renaming && (
+              <RenameDevice
+                device={device}
+                onDone={(changed) => {
+                  setRenaming(false);
+                  // The field that had the focus is gone.
+                  renameButton.current?.focus();
+                  if (changed) onChanged();
+                }}
+              />
+            )}
+            {children}
+          </div>
+          <FreezeDevice
+            device={device}
+            busy={busy}
+            change={change}
+            listId={showsDomains ? detailId : undefined}
+            onList={setListing}
+          />
+        </td>
+        <td className="[grid-area:addresses]" data-label="Addresses">
+          {device.addresses.slice(0, maxAddresses).map((address) => (
+            <span key={address} className="mono block leading-[21px]">
+              {address}
+            </span>
+          ))}
+          {more.length > 0 && (
+            <small title={more.join(", ")}>+{more.length} more</small>
+          )}
+        </td>
+        <td className="[grid-area:mac]" data-label="MAC address">
+          {device.mac ? (
+            <span className="mono whitespace-nowrap">{device.mac}</span>
+          ) : (
+            <span className="text-muted">not visible</span>
+          )}
+          {/* A long name must not take the width from the other columns. */}
+          {maker && <small className="max-w-[180px]">{maker}</small>}
+          {latest?.joined === "name" && (
+            <small className="max-w-[180px]">
+              Recognised by its name on {formatDay(latest.firstSeen)}
+            </small>
+          )}
+          {earlier.length > 0 && <EarlierMACs name={name} macs={earlier} />}
+        </td>
+        <td
+          className="whitespace-nowrap [grid-area:first]"
+          data-label="First seen"
+        >
+          {wasSeen(device.firstSeen)
+            ? formatDateTime(device.firstSeen)
+            : "not seen yet"}
+        </td>
+        <td
+          className="whitespace-nowrap [grid-area:last]"
+          data-label="Last lookup"
+          title={
+            wasSeen(device.lastSeen)
+              ? formatDateTime(device.lastSeen)
+              : undefined
+          }
+        >
+          {wasSeen(device.lastSeen)
+            ? formatRelative(device.lastSeen)
+            : "not seen yet"}
+        </td>
+        <td className="num [grid-area:queries]" data-label="Queries">
+          {formatInteger(device.queries)}
+        </td>
+        <td className="num [grid-area:blocked]" data-label="Share blocked">
+          {formatPercent(device.blocked, device.queries)}
+        </td>
+        <td className="whitespace-nowrap [grid-area:behaviour]">
+          <Behaviour device={device} />
+        </td>
+        <td className="[grid-area:incidents]" data-label="Open incidents">
+          {device.openIncidents > 0 ? (
+            <Link to="/incidents">
+              <Pill variant="bad" dot>
+                {formatInteger(device.openIncidents)} open
+              </Pill>
+            </Link>
+          ) : (
+            <span className="text-muted">none</span>
+          )}
+        </td>
+        <td className="[grid-area:notifications]" data-label="Notifications">
+          <Button
+            variant="plain"
+            disabled={busy}
+            aria-label={`${muted ? "Unmute" : "Mute 24 h"}: ${name}`}
+            onClick={() => onMute(muted ? 0 : 24)}
+          >
+            {muted ? "Unmute" : "Mute 24 h"}
+          </Button>
+          {muted && (
+            <small className="whitespace-nowrap">
+              muted until {formatDateTime(device.mutedUntil!)}
+            </small>
+          )}
+        </td>
+      </tr>
+      {showsDomains && (
+        <tr id={detailId} className="detail">
+          <td colSpan={10} className="bg-bg">
+            {/* As wide as what shows of the table, not as the table: the list's
+                scroll bar would be out of sight. */}
+            <div className="min-[820px]:sticky min-[820px]:left-[22px] min-[820px]:w-[calc(100cqi-44px)]">
+              <FrozenDomains id={device.id} onChanged={onChanged} />
+            </div>
+          </td>
+        </tr>
+      )}
+    </>
   );
 }

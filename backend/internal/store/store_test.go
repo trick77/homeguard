@@ -4,12 +4,14 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
 	"testing"
+	"testing/fstest"
 
 	"github.com/ncruces/go-sqlite3"
 	"github.com/trick77/ship/kit/migrate"
@@ -166,6 +168,92 @@ func TestOpenOldDatabase(t *testing.T) {
 	}
 }
 
+// openAt opens a database that has only the migrations names.
+func openAt(t *testing.T, path string, names ...string) *Store {
+	t.Helper()
+	files := fstest.MapFS{}
+	for _, name := range names {
+		b, err := fs.ReadFile(migrations(), name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		files[name] = &fstest.MapFile{Data: b}
+	}
+	db, err := sql.Open("sqlite3", dsn(path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	if _, err := migrate.Up(t.Context(), db, files, migrate.Options{Dialect: migrate.SQLite}); err != nil {
+		t.Fatal(err)
+	}
+	return &Store{DB: db}
+}
+
+// 0002 rebuilds signal and normal: every row stays with all its columns, the indexes too. The query log stays as it is,
+// and no id of a deleted query is given again.
+func TestDecoyFreezeBypassMigration(t *testing.T) {
+	path := filepath.Join(t.TempDir(), FileName)
+	old := openAt(t, path, "0001_schema.sql")
+	old.exec(t, addDevice, 1)
+	old.exec(t, addKindIncident, BehaviourIndicator, IncidentKindBehaviour)
+	old.exec(t, `INSERT INTO signal (id, device_id, kind, subject, detail, state, count, first_seen, last_seen, digested_at,
+		closed_at, incident_id, verdict, verdict_at, counted_at, damped) VALUES
+		(3, 1, 'beacon', 'a.example', '{"n":1}', 'escalated', 4, 5, 6, 7, 8, (SELECT id FROM incident), 'unclear', 9, 10, 0),
+		(7, 1, 'new_destination', 'b.example', '{}', 'open', 1, 11, 12, NULL, NULL, NULL, 'likely_harmless', 13, NULL, 1)`)
+	old.exec(t, `INSERT INTO normal (id, device_id, kind, subject, source, created_at, last_seen) VALUES
+		(2, 1, 'beacon', 'a.example', 'learned', 3, 4), (6, 1, 'nx_burst', '', 'owner', 5, 6)`)
+	old.exec(t, `INSERT INTO query (id, ts, device_id, client_ip, name, qtype, result, cached, rcode, list_id, rule,
+		answer_ip, duration_ms, note) VALUES
+		(2, 10, 1, '192.0.2.1', 'a.example', 1, 'allowed', 1, 0, NULL, '', '198.51.100.1', 7, 'safesearch'),
+		(3, 11, NULL, '192.0.2.2', 'b.example', 28, 'ad_blocked', 0, 3, 4, 'example', '', 8, ''),
+		(9, 12, 1, '192.0.2.1', 'c.example', 1, 'allowed', 0, 0, NULL, '', '', 1, '')`)
+	old.exec(t, `DELETE FROM query WHERE id = 9`)
+	queries := []string{
+		`SELECT id, device_id, kind, subject, detail, state, count, first_seen, last_seen, digested_at, closed_at,
+			incident_id, verdict, verdict_at, counted_at, damped FROM signal ORDER BY id`,
+		`SELECT id, device_id, kind, subject, source, created_at, last_seen FROM normal ORDER BY id`,
+		`SELECT id, ts, device_id, client_ip, name, qtype, result, cached, rcode, list_id, rule, answer_ip, duration_ms,
+			note FROM query ORDER BY id`,
+		`SELECT tbl_name, name, sql FROM sqlite_schema WHERE type = 'index' AND tbl_name IN ('signal', 'normal', 'query')
+			ORDER BY name`,
+	}
+	var before [][]string
+	for _, q := range queries {
+		before = append(before, old.rows(t, q))
+	}
+	if err := old.DB.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	st := open(t, path)
+	for i, q := range queries {
+		if got := st.rows(t, q); len(got) == 0 || !slices.Equal(got, before[i]) {
+			t.Errorf("%s\n got %v\nwant %v", q, got, before[i])
+		}
+	}
+	st.exec(t, addQuery, 1, ResultAllowed)
+	for query, want := range map[string][]string{
+		`SELECT max(id) FROM query`:                                 {"[10]"},
+		`SELECT name FROM sqlite_sequence WHERE name LIKE 'query%'`: {"[query]"},
+		`SELECT origin, asked_at FROM incident`:                     {"[ <nil>]"},
+		`SELECT frozen_at FROM device`:                              {"[<nil>]"},
+		`SELECT keep_dns FROM policy`:                               {"[0]"},
+	} {
+		if got := st.rows(t, query); !slices.Equal(got, want) {
+			t.Errorf("%s = %v, want %v", query, got, want)
+		}
+	}
+	const (
+		addDecoy = `INSERT INTO decoy (name, created_at) VALUES ('nas-backup', 1)`
+		keepDNS  = `UPDATE policy SET keep_dns = ?`
+	)
+	st.exec(t, addDecoy)
+	st.refused(t, sqlite3.CONSTRAINT_UNIQUE, addDecoy)
+	st.exec(t, keepDNS, 1)
+	st.refused(t, sqlite3.CONSTRAINT_CHECK, keepDNS, 2)
+}
+
 // A deleted policy takes its domains and the use of its lists along and leaves its devices to the default one.
 func TestDeletePolicy(t *testing.T) {
 	st := fresh(t)
@@ -271,7 +359,8 @@ func TestEnumerations(t *testing.T) {
 	st := fresh(t)
 	st.exec(t, addDevice, 1)
 	st.exec(t, `INSERT INTO channel (id, name, url_enc) VALUES (1, 'c', x'00')`)
-	signalKinds := []string{SignalNewDestination, SignalBeacon, SignalNXBurst, SignalLookupData, SignalYoungDestination}
+	signalKinds := []string{SignalNewDestination, SignalBeacon, SignalNXBurst, SignalLookupData, SignalYoungDestination,
+		SignalFrozen, SignalBypass}
 	verdicts := []string{VerdictLikelyHarmless, VerdictUnclear, VerdictLikelyMalicious}
 	for _, tc := range []struct {
 		query  string
@@ -284,6 +373,11 @@ func TestEnumerations(t *testing.T) {
 		{`INSERT INTO stat_hour (hour, kind, key, count) VALUES (1, ?, '', 1)`, StatKinds},
 		{`INSERT INTO incident (device_id, indicator, kind, class, state, count, first_seen, last_seen)
 			VALUES (1, 'kind ' || ?1, ?1, 'threat', 'open', 1, 1, 1)`, []string{IncidentKindList, IncidentKindBehaviour}},
+		{`INSERT INTO incident (device_id, indicator, origin, class, state, count, first_seen, last_seen)
+			VALUES (1, 'origin ' || ?1, ?1, 'threat', 'open', 1, 1, 1)`,
+			[]string{"", IncidentOriginDecoy, IncidentOriginLookback}},
+		{`INSERT INTO frozen_domain (device_id, domain, source, added_at) VALUES (1, ?1, ?1, 1)`,
+			[]string{FrozenSnapshot, FrozenOwner}},
 		{`INSERT INTO signal (device_id, kind, state, first_seen, last_seen) VALUES (1, ?, 'open', 1, 1)`, signalKinds},
 		{`INSERT INTO signal (device_id, kind, subject, state, first_seen, last_seen)
 			VALUES (1, 'beacon', 'state.example', ?, 1, 1)`,
@@ -347,6 +441,7 @@ func TestDeleteDevice(t *testing.T) {
 		SELECT id, 'incident', 1, '', '', 'pending', 1, 1 FROM incident`)
 	st.exec(t, addQuery, 1, ResultAllowed)
 	st.exec(t, `INSERT INTO device_domain (device_id, domain, first_seen, last_seen) VALUES (1, 'a.example', 1, 1)`)
+	st.exec(t, `INSERT INTO frozen_domain (device_id, domain, source, added_at) VALUES (1, 'a.example', 'snapshot', 1)`)
 	st.exec(t, addSignal, 1, SignalBeacon, "a.example", SignalOpen)
 	st.exec(t, addNormal, 1, SignalBeacon, "a.example", NormalOwner)
 	st.exec(t, `DELETE FROM device WHERE id = 1`)
@@ -355,6 +450,7 @@ func TestDeleteDevice(t *testing.T) {
 		`SELECT count(*) FROM device_mac`:                    0,
 		`SELECT count(*) FROM device_claim`:                  0,
 		`SELECT count(*) FROM device_domain`:                 0,
+		`SELECT count(*) FROM frozen_domain`:                 0,
 		`SELECT count(*) FROM signal`:                        0,
 		`SELECT count(*) FROM normal`:                        0,
 		`SELECT count(*) FROM device_addr`:                   0,

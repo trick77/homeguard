@@ -21,7 +21,9 @@ const signalKinds = `
   its operator under generated names, but also as a broken or misconfigured app does.
 - "lookup_data": the names asked for under a domain carry long random-looking labels, as when data is smuggled out
   through DNS, but also as some security, telemetry and content delivery services do.
-- "young_destination": the domain was registered only recently, as domains used for attacks often are.`
+- "young_destination": the domain was registered only recently, as domains used for attacks often are.
+- "frozen": a frozen device, held to the domains it was frozen with, asked for a domain outside that set and was refused.
+- "bypass": the device looked up the name of a public encrypted DNS resolver or relay and may ask its questions there.`
 
 const verdictPrompt = `You rate one unusual behaviour of a device in a home network, seen in its DNS lookups.
 

@@ -28,6 +28,10 @@ const (
 	Rotate         = "rotate"
 	Guest          = "guest"
 	SafeSearch     = "safe_search"
+	Decoy          = "decoy"
+	Lookback       = "lookback"
+	Freeze         = "freeze"
+	Bypass         = "bypass"
 	Flood          = "flood"
 )
 
@@ -57,6 +61,14 @@ const (
 	minSafeSearchGap = 10 * time.Second
 	maxSafeSearchGap = 2 * time.Minute
 
+	decoyStart  = 20 * time.Second
+	bypassStart = 25 * time.Second
+
+	// Long after the first question of the beacon: its domain has to be in what the TV is frozen to, or it is refused.
+	freezeStart   = 70 * time.Second
+	freezeAfter   = 3 * time.Second // for homeguard to note who asked
+	lookbackStart = 80 * time.Second
+
 	// The flood is over and worked off before the next scenario begins: what is asked meanwhile may get lost with it.
 	floodStart     = 40 * time.Second
 	floodQuestions = 400_000
@@ -68,7 +80,10 @@ const (
 
 // DefaultScenarios returns every scenario but Flood.
 func DefaultScenarios() []string {
-	return []string{Ads, Threat, NewDestination, NXBurst, LookupData, Beacon, Rotate, Guest, SafeSearch}
+	return []string{
+		Ads, Threat, NewDestination, NXBurst, LookupData, Beacon, Rotate, Guest, SafeSearch, Decoy, Lookback, Freeze,
+		Bypass,
+	}
 }
 
 func allScenarios() []string { return append(DefaultScenarios(), Flood) }
@@ -123,6 +138,10 @@ type Options struct {
 	GuestKnown bool
 	// Rotate is how often the scenario Rotate takes the next temporary address; <= 0 means 10 minutes.
 	Rotate time.Duration
+	// Freeze has homeguard freeze a device; nil: nothing to do.
+	Freeze func(d *world.Device) error
+	// ListThreat puts a domain on the threat list and has homeguard load that anew; nil: nothing to do.
+	ListThreat func(domain string) error
 
 	// Logf gets the scenario stages and the counted errors, from several goroutines at once; nil: silent.
 	Logf func(format string, args ...any)
@@ -142,6 +161,9 @@ type runner struct {
 	phoneTemp  atomic.Int64 // index of the phone's current temporary address
 	guestKnown bool
 	rotation   time.Duration
+	freezeIt   func(d *world.Device) error
+	listThreat func(domain string) error
+	earlier    string // the domain of World.Earlier
 	logf       func(format string, args ...any)
 	failures   atomic.Int64
 }
@@ -161,8 +183,9 @@ func Run(ctx context.Context, o Options) error {
 	r := &runner{
 		world: o.World, asker: o.Asker, on: map[string]bool{}, rate: o.Rate, seed: o.Seed,
 		join: o.Join, heard: o.Heard, tempStart: o.TempStart, otherTemp: o.OtherTemp, guestKnown: o.GuestKnown,
-		rotation: o.Rotate, logf: o.Logf,
+		rotation: o.Rotate, freezeIt: o.Freeze, listThreat: o.ListThreat, logf: o.Logf,
 	}
+	_, r.earlier = r.world.Earlier()
 	r.phoneTemp.Store(int64(o.TempStart))
 	if r.rate <= 0 {
 		r.rate = 1
@@ -172,6 +195,12 @@ func Run(ctx context.Context, o Options) error {
 	}
 	if r.heard == nil {
 		r.heard = func(netip.Addr, string) error { return nil }
+	}
+	if r.freezeIt == nil {
+		r.freezeIt = func(*world.Device) error { return nil }
+	}
+	if r.listThreat == nil {
+		r.listThreat = func(string) error { return nil }
 	}
 	if r.rotation <= 0 {
 		r.rotation = defaultRotate
@@ -190,7 +219,8 @@ func Run(ctx context.Context, o Options) error {
 	for name, script := range map[string]func(context.Context){
 		Ads: r.ads, Threat: r.threat, NewDestination: r.newDestination, NXBurst: r.nxBurst,
 		LookupData: r.lookupData, Beacon: r.beacon, Rotate: r.rotate, Guest: r.guest,
-		SafeSearch: r.safeSearch, Flood: r.flood,
+		SafeSearch: r.safeSearch, Decoy: r.decoy, Lookback: r.lookback, Freeze: r.freeze, Bypass: r.bypass,
+		Flood: r.flood,
 	} {
 		if r.on[name] {
 			wg.Go(func() { script(ctx) })
@@ -214,24 +244,18 @@ func (r *runner) threat(ctx context.Context) {
 }
 
 func (r *runner) newDestination(ctx context.Context) {
-	name := r.world.Scenarios.NewDestination
-	s := stage{
-		scenario: NewDestination, from: stable(r.world.Sensor()), start: newDestinationStart,
-		what:   name + " once",
-		expect: "a new_destination signal, no incident",
-	}
 	// Never again: calls in a rhythm would be a beacon after two hours, and two kinds of signals an incident.
-	if pause(ctx, s.start) {
-		r.started(ctx, s)
-		r.ask(ctx, s.from, name, dns.TypeA, false)
-	}
+	r.single(ctx, stage{
+		scenario: NewDestination, from: stable(r.world.Sensor()), start: newDestinationStart,
+		expect: "a new_destination signal, no incident",
+	}, r.world.Scenarios.NewDestination)
 }
 
 func (r *runner) beacon(ctx context.Context) {
 	rng := newRand(r.seed, beaconStream)
 	r.repeat(ctx, stage{
 		scenario: Beacon, from: stable(r.world.TV()), start: beaconStart,
-		expect: "a beacon signal after a good 2 hours",
+		expect: "a beacon signal after a good 2 hours and, with freeze, a behaviour incident",
 	}, r.world.Scenarios.Beacon, func() time.Duration {
 		return beaconGap - beaconJitter + time.Duration(rng.Int64N(int64(2*beaconJitter)+1))
 	})
@@ -362,6 +386,65 @@ func (r *runner) safeSearch(ctx context.Context) {
 	}
 }
 
+// decoy asks for the decoy name once: the setup made it one.
+func (r *runner) decoy(ctx context.Context) {
+	r.single(ctx, stage{
+		scenario: Decoy, from: stable(r.world.Laptop()), start: decoyStart,
+		expect: "a decoy incident and a notification",
+	}, world.Decoy)
+}
+
+// lookback asks nothing: the device did, in the seeded history.
+func (r *runner) lookback(ctx context.Context) {
+	d, domain := r.world.Earlier()
+	if !pause(ctx, lookbackStart) {
+		return
+	}
+	r.log(ctx, "%s: %s asked for %s in the days before, the threat list has it from now on: "+
+		"expect an incident \"before listed\" with that date and one notification, once per database",
+		Lookback, stable(d), domain)
+	if err := r.listThreat(domain); err != nil {
+		r.log(ctx, "%s: stopped, the threat list is as it was: %v", Lookback, err)
+	}
+}
+
+// freeze has the TV frozen, then asks for a domain it never asked for.
+func (r *runner) freeze(ctx context.Context) {
+	tv := r.world.TV()
+	if r.on[SafeSearch] && r.world.Kid() == tv {
+		r.log(ctx, "%s: left out, in a world this small %s has the search engines to ask for", Freeze, tv.Name)
+		return
+	}
+	if !pause(ctx, freezeStart) {
+		return
+	}
+	// The history has no MAC for homeguard to check, only a question brings it. The TV may not have asked one yet.
+	r.ask(ctx, stable(tv), tv.Names[0], dns.TypeA, false)
+	if !pause(ctx, freezeAfter) {
+		return
+	}
+	if err := r.freezeIt(tv); err != nil {
+		r.log(ctx, "%s: stopped, %s is not frozen: %v", Freeze, tv.Name, err)
+		return
+	}
+	r.single(ctx, stage{
+		scenario: Freeze, from: stable(tv),
+		expect: "it refused, for the TV is frozen by now, \"outside frozen profile\" in the query log, and a frozen signal",
+	}, r.world.Scenarios.Frozen)
+}
+
+// bypass asks for encrypted DNS elsewhere from two profiles, one that lets it through and one that does not.
+func (r *runner) bypass(ctx context.Context) {
+	r.single(ctx, stage{
+		scenario: Bypass, from: stable(r.world.Phone()), start: bypassStart,
+		expect: "an answer and a bypass signal, no incident",
+	}, world.PrivateRelay)
+	r.single(ctx, stage{
+		scenario: Bypass, from: stable(r.world.Kid()),
+		expect: "NXDOMAIN, its profile keeps DNS here, and a bypass signal that says refused",
+	}, world.OtherResolver)
+}
+
 func (r *runner) flood(ctx context.Context) {
 	domain := r.world.Scenarios.FloodDomain
 	s := stage{
@@ -437,6 +520,15 @@ func (r *runner) repeat(ctx context.Context, s stage, name string, gap func() ti
 		}
 		r.ask(ctx, s.from, name, dns.TypeA, false)
 		next = next.Add(gap())
+	}
+}
+
+// single asks for one name a single time, s.start from now.
+func (r *runner) single(ctx context.Context, s stage, name string) {
+	s.what = name + " once"
+	if pause(ctx, s.start) {
+		r.started(ctx, s)
+		r.ask(ctx, s.from, name, dns.TypeA, false)
 	}
 }
 

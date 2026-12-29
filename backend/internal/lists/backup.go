@@ -13,7 +13,7 @@ import (
 )
 
 // Backup is what a backup holds of the lists, the own domains and the policies. A nil slice or pointer is a part that is
-// missing in the file, which is a fault: taken for an empty one it would delete what is there.
+// missing in the file, which is a fault unless it says otherwise: taken for an empty one it would delete what is there.
 type Backup struct {
 	Catalogue []CatalogueBackup `json:"catalogue"` // by id
 	Own       []OwnBackup       `json:"own"`
@@ -45,7 +45,8 @@ type PolicyBackup struct {
 	Block      []string  `json:"block"`
 	Lists      []ListRef `json:"lists"`
 	SafeSearch *bool     `json:"safeSearch"`
-	YouTube    *string   `json:"youtube"` // as Policy.YouTube
+	YouTube    *string   `json:"youtube"`           // as Policy.YouTube
+	KeepDNS    *bool     `json:"keepDns,omitempty"` // nil is off, no fault: older files lack it
 }
 
 // UpgradeBackup returns b, from a document of the given version, with what that version did not have filled in. b itself
@@ -141,15 +142,15 @@ func (m *Manager) Backup(ctx context.Context, tx *sql.Tx) (Backup, error) {
 		return Backup{}, err
 	}
 	for name, id := range ids {
-		var safeSearch bool
+		var safeSearch, keepDNS bool
 		var youTube string
-		if err := tx.QueryRowContext(ctx, `SELECT safe_search, youtube FROM policy WHERE id = ?`, id).
-			Scan(&safeSearch, &youTube); err != nil {
-			return Backup{}, fmt.Errorf("read safe search: %w", err)
+		if err := tx.QueryRowContext(ctx, `SELECT safe_search, youtube, keep_dns FROM policy WHERE id = ?`, id).
+			Scan(&safeSearch, &youTube, &keepDNS); err != nil {
+			return Backup{}, fmt.Errorf("read a policy's switches: %w", err)
 		}
 		p := PolicyBackup{
 			Name: name, Default: id == filter.DefaultPolicy, Lists: []ListRef{},
-			SafeSearch: &safeSearch, YouTube: &youTube,
+			SafeSearch: &safeSearch, YouTube: &youTube, KeepDNS: &keepDNS,
 		}
 		p.Allow, p.Block = domains[id].both()
 		for _, u := range used {
@@ -485,8 +486,8 @@ func restorePolicies(ctx context.Context, tx *sql.Tx, ps []PolicyBackup, out *Re
 			}
 			out.Policies[p.Name] = id
 		}
-		if _, err := tx.ExecContext(ctx, `UPDATE policy SET safe_search = ?, youtube = ? WHERE id = ?`,
-			p.SafeSearch, p.YouTube, id); err != nil {
+		if _, err := tx.ExecContext(ctx, `UPDATE policy SET safe_search = ?, youtube = ?, keep_dns = coalesce(?, 0) WHERE id = ?`,
+			p.SafeSearch, p.YouTube, p.KeepDNS, id); err != nil {
 			return err
 		}
 	}
@@ -541,7 +542,7 @@ func restoreUses(
 	return syncEnabled(ctx, tx)
 }
 
-// AfterRestore brings the filter, the policies' pauses and their safe search in step once the transaction of RestoreTx is committed.
+// AfterRestore brings the filter and what Reload hands on in step once the transaction of RestoreTx is committed.
 func (m *Manager) AfterRestore(ctx context.Context, r Restored) error {
 	err := m.Reload(ctx)
 	for _, id := range r.removedPolicies { // as in RemovePolicy

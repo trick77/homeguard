@@ -403,6 +403,62 @@ test("the actions come first in the detail, the lookups last", async () => {
   expect(notifications!.compareDocumentPosition(lookups!) & after).toBeTruthy();
 });
 
+test.each([
+  [false, "decoy"],
+  [true, "decoy, not blocked"],
+])("a decoy name, passed: %s", async (passed, label) => {
+  stubBackend([
+    incident({
+      origin: "decoy",
+      indicator: "nas-backup",
+      listName: "",
+      passed,
+    }),
+  ]);
+  render(<Incidents />);
+  expect(await screen.findByText(label)).toHaveClass("bad");
+  await press("Details");
+  const lookups = await screen.findByRole("heading", { name: "Lookups" });
+  expect(lookups.parentElement).toHaveTextContent(
+    "nas-backup is one of your decoy names: nothing should ever ask for it.",
+  );
+  expect(
+    screen.getByRole("button", { name: "Mark as resolved" }),
+  ).toBeInTheDocument();
+  expect(
+    screen.queryByRole("button", { name: "Allow name" }),
+  ).not.toBeInTheDocument();
+});
+
+test.each([
+  [false, 1, "before listed", ""],
+  [false, 2, "before listed", " Asked for again since, 1 time."],
+  [true, 3, "not blocked", " Asked for again since, 2 times."],
+])(
+  "a name asked for before it was listed, passed: %s, count: %s",
+  async (passed, count, label, again) => {
+    stubBackend([
+      incident({
+        origin: "lookback",
+        // Another year, so the text does not depend on today.
+        askedAt: new Date(2020, 10, 3, 8, 5).toISOString(),
+        passed,
+        count,
+      }),
+    ]);
+    render(<Incidents />);
+    expect(await screen.findByText(label)).toHaveClass("bad");
+    await press("Details");
+    const sentence = await screen.findByText(/^Asked for last on/);
+    expect(sentence.textContent).toBe(
+      `Asked for last on 3 Nov 2020 08:05, before the list knew the name. It was not blocked then.${again}`,
+    );
+    expect(
+      screen.getByRole("button", { name: "Allow name" }),
+    ).toBeInTheDocument();
+  },
+);
+
 test("an incident that got through a pause does not pass for blocked", async () => {
   stubBackend([incident({ passed: true })]);
   render(<Incidents />);
@@ -451,6 +507,25 @@ function stubBehaviour() {
   ];
   return backend;
 }
+
+test("names the provider of a resolver among an incident's signals", async () => {
+  const backend = stubBehaviour();
+  backend.signals = [
+    {
+      ...backend.signals[0]!,
+      kind: "bypass",
+      subject: "private-relay",
+      subjectName: "iCloud Private Relay",
+      reason: "Its traffic may go past this server.",
+    },
+  ];
+  render(<Incidents />);
+  await press("Details");
+  expect(await screen.findByText("iCloud Private Relay")).not.toHaveClass(
+    "mono",
+  );
+  expect(screen.queryByText("private-relay")).not.toBeInTheDocument();
+});
 
 test("a signal of an incident can be marked as normal", async () => {
   const backend = stubBehaviour();

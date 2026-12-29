@@ -222,6 +222,41 @@ func TestSetPolicySafeSearch(t *testing.T) {
 	f.wantSafe(choices{1: {Search: true}})
 }
 
+// wantKept wants the DNS of exactly these policies on or off, handed on and in Policies.
+func (f *fixture) wantKept(want map[int64]bool) {
+	f.t.Helper()
+	got := make(map[int64]bool)
+	for _, p := range f.policies() {
+		got[p.ID] = p.KeepDNS
+	}
+	if !maps.Equal(f.keep, want) || !maps.Equal(got, want) {
+		f.t.Errorf("handed on %v, policies have %v, want %v", f.keep, got, want)
+	}
+}
+
+func TestSetPolicyKeepDNS(t *testing.T) {
+	f := newFixture(t)
+	f.start()
+	f.wantKept(map[int64]bool{1: false})
+	f.ok(f.SetPolicyKeepDNS(t.Context(), 1, true))
+	f.wantKept(map[int64]bool{1: true})
+	kids := f.addPolicy("kids") // starts as the default one
+	if !kids.KeepDNS {
+		t.Errorf("a new policy = %+v", kids)
+	}
+	f.ok(f.SetPolicyKeepDNS(t.Context(), 1, false))
+	f.wantKept(map[int64]bool{1: false, kids.ID: true})
+	if err := f.SetPolicyKeepDNS(t.Context(), 99, true); !errors.Is(err, ErrPolicyNotFound) {
+		t.Errorf("an unknown policy: %v", err)
+	}
+
+	again := newFixtureOn(t, f.st)
+	again.start()
+	again.wantKept(map[int64]bool{1: false, kids.ID: true})
+	f.ok(f.RemovePolicy(t.Context(), kids.ID))
+	f.wantKept(map[int64]bool{1: false})
+}
+
 func TestRemovePolicy(t *testing.T) {
 	f := newFixture(t, ads)
 	f.start()

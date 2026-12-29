@@ -1,6 +1,10 @@
 package incident
 
-import "time"
+import (
+	"time"
+
+	"github.com/trick77/homeguard/internal/store"
+)
 
 // Channel is one place notifications go to. Its URL holds credentials and never leaves the package.
 // Table: channel
@@ -28,11 +32,16 @@ type delivery struct {
 // heldIncident is an incident whose notification waited for the device's window.
 // Table: incident
 type heldIncident struct {
-	id          int64
-	indicator   string
-	first, last int64
-	passed      bool // since it was last told
+	id                int64
+	indicator, origin string
+	count             int64
+	first, last       int64
+	asked             int64 // before a list knew the name, 0 for never
+	passed            bool  // since it was last told
 }
+
+// earlier says whether all there is to tell is that a list knows the name by now: a live hit since counts on it.
+func (h heldIncident) earlier() bool { return h.origin == store.IncidentOriginLookback && h.count == 1 }
 
 // staleList is a list that stopped updating.
 // Table: list

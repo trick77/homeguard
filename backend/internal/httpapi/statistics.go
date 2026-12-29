@@ -64,14 +64,19 @@ type nameCount struct {
 }
 
 type listCount struct {
-	ID    int64        `json:"id"`   // 0: the owner's own rules, safeSearchList: Safe Search
+	ID    int64        `json:"id"`   // 0: the owner's own rules, negative: see noList
 	Name  string       `json:"name"` // "" for those and for a removed list
 	Class filter.Class `json:"class"`
 	Count int64        `json:"count"`
 }
 
-// safeSearchList is store.StatSafeSearchID in the API: that one is too large for a number in JavaScript.
-const safeSearchList = -1
+// noList maps the ids that stand for no list to those in the API: the stored ones are too large for a number in
+// JavaScript.
+var noList = map[int64]int64{
+	store.StatSafeSearchID: -1,
+	store.StatFrozenID:     -2,
+	store.StatOwnDNSID:     -3,
+}
 
 type upstreamStatsBody struct {
 	upstreamBody
@@ -172,8 +177,8 @@ func (a api) statistics(w http.ResponseWriter, r *http.Request) error {
 			class = filter.Threat
 		}
 		id := l.ListID
-		if id == store.StatSafeSearchID {
-			id = safeSearchList
+		if shown, ok := noList[id]; ok {
+			id = shown
 		}
 		b.Lists = append(b.Lists, listCount{ID: id, Name: names[id], Class: class, Count: l.Count})
 	}

@@ -61,6 +61,8 @@ type Options struct {
 	Wake func()
 	// Registered asks the registry when a domain was registered; nil: never asked.
 	Registered func(ctx context.Context, domain string) (at time.Time, known bool, err error)
+	// AllowFrozen lets a frozen device ask for a domain from now on; nil: no device is ever frozen.
+	AllowFrozen func(ctx context.Context, deviceID int64, domain string) error
 
 	// The model. Nil, each on its own: there is none, and everything works without it. Any error means no answer now.
 
@@ -163,11 +165,9 @@ func (e *Engine) wake() {
 }
 
 // Record queues e for the worker. It never blocks: with a full buffer the event is dropped and counted. Blocked
-// queries are none of the engine's business.
+// queries are none of the engine's business, but for those a frozen device was refused, and those for another resolver.
 func (e *Engine) Record(ev event.Event) {
-	// Passed: a name a list would have blocked must neither become normal for the device nor count as a new destination.
-	// Rewritten: the owner's own answer. SafeSearch: homeguard's.
-	if ev.Result != event.Allowed || ev.Passed != "" || ev.Rewritten || ev.SafeSearch {
+	if !ev.Frozen && !ev.OwnDNS && !teaches(ev) {
 		return
 	}
 	select {
@@ -175,6 +175,12 @@ func (e *Engine) Record(ev event.Event) {
 	default:
 		e.drop(1)
 	}
+}
+
+// teaches says whether an event tells what the device usually does. Passed: a name a list would have blocked must neither
+// become normal for the device nor count as a new destination. Rewritten: the owner's own answer. SafeSearch: homeguard's.
+func teaches(ev event.Event) bool {
+	return ev.Result == event.Allowed && ev.Passed == "" && !ev.Rewritten && !ev.SafeSearch
 }
 
 // Dropped returns how many events were lost to a full buffer or a failed write within the last hour, and when the last

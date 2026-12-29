@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/trick77/homeguard/internal/behaviour"
 	"github.com/trick77/homeguard/internal/sim/world"
 )
 
@@ -48,7 +49,7 @@ func (r *runner) play(ctx context.Context, d *world.Device, index int) {
 		from := source{d.Name, r.address(d, choice)}
 		for _, q := range step.Questions {
 			tcp := choice.Float64() < tcpShare
-			if !r.wanted(q, choice) {
+			if !r.wanted(d, q, choice) {
 				continue
 			}
 			at := start.Add(q.After)
@@ -61,14 +62,21 @@ func (r *runner) play(ctx context.Context, d *world.Device, index int) {
 	}
 }
 
-// wanted says whether a question of the mix is asked in this run.
-func (r *runner) wanted(q world.Question, choice *rand.Rand) bool {
+// wanted says whether a question of the mix of d is asked in this run.
+func (r *runner) wanted(d *world.Device, q world.Question, choice *rand.Rand) bool {
 	switch q.Kind {
 	case world.Ad:
 		return r.on[Ads]
 	case world.NX:
+		// Every mistyped domain of a frozen device would be a signal of its own, beside the one to expect.
+		if r.on[Freeze] && d == r.world.TV() {
+			return false
+		}
 		// The mix keeps missing domains below the detector's limit at rate 1, faster they would be a burst.
 		return r.rate <= 1 || choice.Float64() < 1/r.rate
+	case world.Everyday:
+		// Asked for only before this run: once the list has it, a live question would be blocked and counted.
+		return !r.on[Lookback] || !behaviour.Under(q.Name, []string{r.earlier})
 	default:
 		return true
 	}

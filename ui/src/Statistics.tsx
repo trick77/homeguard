@@ -401,6 +401,8 @@ function MostAsked({
 function listName({ id, name }: StatisticsList): ReactNode {
   if (id === 0) return "Own rules";
   if (id === -1) return "Safe Search";
+  if (id === -2) return "Frozen devices";
+  if (id === -3) return "DNS stays here";
   return name || <span className="text-muted">removed list</span>;
 }
 

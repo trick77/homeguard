@@ -557,7 +557,9 @@ type fakeAPI struct {
 	unready       int // so many health checks fail
 	loadAfter     int // a list is loaded once it was asked for so often
 	refuseChannel bool
+	refuseDecoy   bool
 	password      string
+	decoys        []map[string]string
 	lists         []map[string]any
 	channels      []map[string]string
 	behaviour     map[string]any
@@ -610,6 +612,18 @@ func (a *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		b := body[map[string]any](r)
 		b["enabled"], b["rules"], b["updatedAt"], b["error"] = true, 0, nil, ""
 		a.lists = append(a.lists, b)
+		b["id"] = len(a.lists)
+		w.WriteHeader(http.StatusCreated)
+	case "POST /api/v1/lists/1/refresh", "POST /api/v1/lists/2/refresh":
+		w.WriteHeader(http.StatusNoContent)
+	case "GET /api/v1/decoys":
+		httpx.WriteJSON(w, http.StatusOK, map[string]any{"decoys": a.decoys})
+	case "POST /api/v1/decoys":
+		if a.refuseDecoy {
+			httpx.WriteError(w, http.StatusBadRequest, "a rewrite answers it")
+			return
+		}
+		a.decoys = append(a.decoys, body[map[string]string](r))
 		w.WriteHeader(http.StatusCreated)
 	case "GET /api/v1/channels":
 		httpx.WriteJSON(w, http.StatusOK, map[string]any{"channels": a.channels})
@@ -638,7 +652,7 @@ func (a *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			devices = append(devices, map[string]any{"id": 8, "name": kidDevice})
 		}
 		httpx.WriteJSON(w, http.StatusOK, map[string]any{"devices": devices})
-	case "PUT /api/v1/policies/5", "PUT /api/v1/devices/8/policy":
+	case "PUT /api/v1/policies/5", "PUT /api/v1/devices/8/policy", "PUT /api/v1/devices/8/freeze":
 		b, _ := io.ReadAll(r.Body)
 		a.puts = append(a.puts, r.URL.Path+" "+string(b))
 		w.WriteHeader(http.StatusNoContent)
@@ -692,10 +706,13 @@ func TestSetUp_idempotent(t *testing.T) {
 	a := &fakeAPI{unready: 3, loadAfter: 5}
 	s := startAPI(t, a)
 	for pass, posts := range []map[string]int{
-		{"/api/v1/auth/setup": 1, "/api/v1/lists": 2, "/api/v1/channels": 1, "/api/v1/policies": 1},
 		{
 			"/api/v1/auth/setup": 1, "/api/v1/lists": 2, "/api/v1/channels": 1, "/api/v1/policies": 1,
-			"/api/v1/auth/login": 1,
+			"/api/v1/decoys": 1,
+		},
+		{
+			"/api/v1/auth/setup": 1, "/api/v1/lists": 2, "/api/v1/channels": 1, "/api/v1/policies": 1,
+			"/api/v1/decoys": 1, "/api/v1/auth/login": 1,
 		},
 	} {
 		if out, err := setUp(t, s, "simulator-password"); err != nil || out != "" {
@@ -728,7 +745,7 @@ func TestSetUp_idempotent(t *testing.T) {
 
 func TestSetUp_kids(t *testing.T) {
 	const (
-		safe   = `/api/v1/policies/5 {"safeSearch":true,"youtube":"moderate"}`
+		safe   = `/api/v1/policies/5 {"keepDns":true,"safeSearch":true,"youtube":"moderate"}`
 		device = `/api/v1/devices/8/policy {"policy":5}`
 	)
 	a := &fakeAPI{}
@@ -754,8 +771,65 @@ func TestSetUp_kids(t *testing.T) {
 
 func TestSummary_kids(t *testing.T) {
 	w := newWorld(t)
-	if got, want := summary(parse(t), w), "\nProfile:    Kids with Safe Search, for "+w.Kid().Name+".lan\n"; !strings.Contains(got, want) {
+	want := "\nProfile:    Kids with Safe Search and \"DNS stays here\", for " + w.Kid().Name + ".lan\n"
+	if got := summary(parse(t), w); !strings.Contains(got, want) {
 		t.Errorf("summary %q lacks %q", got, want)
+	}
+}
+
+func TestSetUp_decoyRefused(t *testing.T) {
+	a := &fakeAPI{refuseDecoy: true}
+	out, err := setUp(t, startAPI(t, a), "simulator-password")
+	if err != nil || !strings.HasPrefix(out, "no decoy name: ") || !strings.Contains(out, "a rewrite answers it") {
+		t.Errorf("%v, printed %q", err, out)
+	}
+	if len(a.puts) != 2 {
+		t.Errorf("the setup did not go on: %q", a.puts)
+	}
+}
+
+// signedIn returns a client of s after the setup.
+func signedIn(t *testing.T, s *httptest.Server) *client {
+	t.Helper()
+	c, err := newClient(s.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(c.http.CloseIdleConnections)
+	c.healthPoll, c.listPoll = time.Millisecond, time.Millisecond
+	if err := c.setUpWhenReady(waittest.Context(t), "simulator-password", listServer, kidDevice, t.Logf); err != nil {
+		t.Fatal(err)
+	}
+	return c
+}
+
+func TestClient_freeze(t *testing.T) {
+	a := &fakeAPI{}
+	c := signedIn(t, startAPI(t, a))
+	if err := c.freeze(waittest.Context(t), kidDevice); err != nil {
+		t.Error(err)
+	}
+	if got := a.puts[len(a.puts)-1]; got != "/api/v1/devices/8/freeze " {
+		t.Errorf("last put %q, want the freeze", got)
+	}
+	if err := c.freeze(waittest.Context(t), "nobody.lan"); err == nil {
+		t.Error("froze a device that is not there")
+	}
+}
+
+func TestClient_refreshList(t *testing.T) {
+	a := &fakeAPI{}
+	c := signedIn(t, startAPI(t, a))
+	url := listsAt(strings.TrimSuffix(listServer, "/")).ThreatURL
+	if err := c.refreshList(waittest.Context(t), url); err != nil {
+		t.Error(err)
+	}
+	i := slices.IndexFunc(a.lists, func(l map[string]any) bool { return l["url"] == url })
+	if path := fmt.Sprintf("/api/v1/lists/%v/refresh", a.lists[i]["id"]); a.posts[path] != 1 {
+		t.Errorf("posts %v, want one of %s", a.posts, path)
+	}
+	if err := c.refreshList(waittest.Context(t), "http://other.example/"); err == nil {
+		t.Error("refreshed a list that is not there")
 	}
 }
 

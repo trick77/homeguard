@@ -160,7 +160,20 @@ function alarm({
     Date.parse(b.lastSeen) > Date.parse(a.lastSeen) ? b : a,
   );
   const device = deviceLabel(latest.deviceName, latest.deviceIp);
-  const threats = open - behaviour === 1 ? "a known threat" : "known threats";
+  const names = open - behaviour;
+  // Only when none of those cut off could be a known threat.
+  const only = (wanted: Incident["origin"]) =>
+    names > 0 &&
+    incidents.filter(({ origin }) => origin === wanted).length === names;
+  const one = names === 1;
+  const threats = one ? "a known threat" : "known threats";
+  let asked: string | undefined;
+  if (only("decoy"))
+    asked = one ? "asked for a decoy name" : "asked for decoy names";
+  else if (only("lookback"))
+    asked = one
+      ? "asked for a name that is now on a threat list"
+      : "asked for names that are now on a threat list";
   const many = `${formatInteger(devices)} devices`;
   let title: string;
   if (devices === 1)
@@ -168,8 +181,9 @@ function alarm({
     title =
       behaviour === open
         ? `${device} shows several unusual signals.`
-        : `${device} is asking for ${threats}.`;
-  else if (behaviour === 0) title = `${many} are asking for ${threats}.`;
+        : `${device} ${asked ?? `is asking for ${threats}`}.`;
+  else if (behaviour === 0)
+    title = `${many} ${asked ?? `are asking for ${threats}`}.`;
   else if (behaviour === open) title = `${many} show several unusual signals.`;
   else title = `${many} need attention.`;
   return {

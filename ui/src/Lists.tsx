@@ -7,9 +7,12 @@ import {
 } from "react";
 
 import {
+  addDecoy,
   addList,
   addRewrite,
   type BlockList,
+  type Decoy,
+  decoys,
   deleteList,
   deleteRewrite,
   type DomainLookup,
@@ -24,6 +27,7 @@ import {
   type Policy,
   putRules,
   refreshList,
+  removeDecoy,
   renameList,
   type Rewrite,
   type Rules,
@@ -191,6 +195,12 @@ export function Lists() {
         lead="Answer a name yourself. *.name covers everything below it."
       >
         <Rewrites />
+      </Section>
+      <Section
+        title="Decoy names"
+        lead="Names nothing should ever ask for. A device that does opens an incident at once."
+      >
+        <Decoys />
       </Section>
       <Section title="Check a name" lead="See what happens to a domain.">
         <CheckName policies={policies} />
@@ -977,6 +987,106 @@ function AddRewrite({ onDone }: { onDone: () => void }) {
   );
 }
 
+function Decoys() {
+  const { data, error, reload } = usePoll(decoys, pollEvery);
+  return (
+    <div className="grid gap-4">
+      {error && <ErrorBox>{errorMessage(error)}</ErrorBox>}
+      {!data && !error && <p className="text-muted">Loading …</p>}
+      {data && (
+        <Panel>
+          {data.length ? (
+            <div className="table-scroll">
+              <table className="t">
+                <thead>
+                  <tr>
+                    <th>Name</th>
+                    <th aria-label="Remove" />
+                  </tr>
+                </thead>
+                <tbody>
+                  {data.map((decoy) => (
+                    <DecoyRow key={decoy.id} decoy={decoy} reload={reload} />
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          ) : (
+            <Empty>No decoy name yet.</Empty>
+          )}
+        </Panel>
+      )}
+      <AddDecoy onDone={reload} />
+    </div>
+  );
+}
+
+function DecoyRow({
+  decoy: { id, name },
+  reload,
+}: {
+  decoy: Decoy;
+  reload: () => void;
+}) {
+  const action = useAction();
+  return (
+    <tr>
+      <td>
+        <span className="name">{name}</span>
+      </td>
+      <td className="text-right">
+        <Remove
+          name={name}
+          question="Remove this decoy name?"
+          busy={action.busy}
+          onRemove={async () => {
+            const done = await action.run(() => removeDecoy(id));
+            if (done) reload();
+            return done;
+          }}
+        />
+        <Problem of={action} />
+      </td>
+    </tr>
+  );
+}
+
+function AddDecoy({ onDone }: { onDone: () => void }) {
+  const action = useAction();
+  const [text, setText] = useState("");
+
+  async function submit(event: FormEvent) {
+    event.preventDefault();
+    const name = text.trim();
+    if (!name) return action.fail("Enter a name.");
+    if (!(await action.run(() => addDecoy(name)))) return;
+    setText("");
+    onDone();
+  }
+
+  return (
+    <Panel padded>
+      <form
+        noValidate
+        className="form"
+        onSubmit={(event) => void submit(event)}
+      >
+        <TextField
+          label="Name"
+          value={text}
+          onChange={setText}
+          placeholder="nas-backup.home.example"
+        />
+        <Button type="submit" disabled={action.busy}>
+          Add decoy name
+        </Button>
+      </form>
+      <Problem of={action} />
+      <p className="note">Each entry covers everything below it too.</p>
+    </Panel>
+  );
+}
+
 function CheckName({ policies }: { policies: Policy[] }) {
   const action = useAction();
   const [text, setText] = useState("");
@@ -1040,11 +1150,14 @@ function CheckName({ policies }: { policies: Policy[] }) {
             <span className="name min-w-0">
               {verdict(result, policy !== undefined)}
             </span>
-            {!result.rewrite.length && result.blocked && result.class && (
-              <Pill variant={result.class === "threat" ? "bad" : "muted"}>
-                {classNames[result.class]}
-              </Pill>
-            )}
+            {!result.decoy &&
+              !result.rewrite.length &&
+              result.blocked &&
+              result.class && (
+                <Pill variant={result.class === "threat" ? "bad" : "muted"}>
+                  {classNames[result.class]}
+                </Pill>
+              )}
           </p>
         )}
       </div>
@@ -1063,9 +1176,13 @@ function verdict(
     rewrite,
     rewriteTarget,
     safeSearch,
+    decoy,
+    keepDns,
+    keepDnsName,
   }: DomainLookup,
   ofProfile: boolean,
 ): string {
+  if (decoy) return `A decoy name (${decoy}): asking for it opens an incident.`;
   // The backend calls the owner's own rules "block".
   const by = (from: string) => (from === "block" ? "your own domains" : from);
   if (rewrite.length) {
@@ -1076,6 +1193,8 @@ function verdict(
       : `${rewritten}, which is not blocked.`;
   }
   if (blocked) return `${domain} is blocked by ${by(source)} (rule ${rule})`;
+  if (keepDns)
+    return `Refused by this profile's "DNS stays here": ${keepDns} is ${keepDnsName}'s encrypted DNS.`;
   if (safeSearch)
     return safeSearch.action === "redirect"
       ? `${domain} is answered with ${safeSearch.provider}'s Safe Search address (${safeSearch.target}).`
