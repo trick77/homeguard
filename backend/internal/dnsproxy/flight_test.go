@@ -205,6 +205,80 @@ func TestFlight_endsBetweenMissAndJoin(t *testing.T) {
 	}
 }
 
+// The first packet to the upstream is lost, the client asks again.
+func TestFlight_retryAsksAgain(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		up := newManual()
+		s := newTestServer(up, nil)
+		first := asking(s, query("a.example."))
+		lost := up.next(t)
+		time.Sleep(joinable)
+		retry := asking(s, query("a.example."))
+		c := up.next(t)
+		wantJoined(t, s, 1) // the old one is not in the table any more
+		c.answer("192.0.2.2")
+		wantAnswer(t, "retry", waittest.Recv(t, "the retry's answer", retry), "192.0.2.2 60")
+		wantJoined(t, s)
+		if len(first) != 0 {
+			t.Error("the first query ended with the retry")
+		}
+		wantAnswer(t, "cached", ask(s, query("a.example.")), "192.0.2.2 60")
+
+		lost.answer("192.0.2.1")
+		wantAnswer(t, "first", waittest.Recv(t, "the first answer", first), "192.0.2.1 60")
+		wantAnswer(t, "cached later", ask(s, query("a.example.")), "192.0.2.1 60")
+		up.wantIdle(t)
+		wantJoined(t, s)
+	})
+}
+
+func TestFlight_joinedWhileYoung(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		up := newManual()
+		s := newTestServer(up, nil)
+		first := asking(s, query("a.example."))
+		c := up.next(t)
+		time.Sleep(joinable - time.Nanosecond)
+		second := asking(s, query("a.example."))
+		wantJoined(t, s, 2)
+		up.wantIdle(t)
+		c.answer("192.0.2.1")
+		wantAnswer(t, "first", waittest.Recv(t, "the first answer", first), "192.0.2.1 60")
+		wantAnswer(t, "second", waittest.Recv(t, "the second answer", second), "192.0.2.1 60")
+		wantJoined(t, s)
+	})
+}
+
+// A replaced flight ends before its successor, which has to stay in the table.
+func TestFlight_replacedLeavesItsSuccessor(t *testing.T) {
+	for _, fails := range []bool{false, true} {
+		synctest.Test(t, func(t *testing.T) {
+			up := newManual()
+			s := newTestServer(up, nil)
+			first := asking(s, query("a.example."))
+			old := up.next(t)
+			time.Sleep(joinable)
+			second := asking(s, query("a.example."))
+			c := up.next(t)
+			if fails {
+				old.fail()
+				wantServfail(t, "first", waittest.Recv(t, "the first query to fail", first))
+			} else {
+				old.records <- []string{"a.example. 0 IN A 192.0.2.1"} // not cached: the third query needs the flight
+				wantAnswer(t, "first", waittest.Recv(t, "the first answer", first), "192.0.2.1 0")
+			}
+			wantJoined(t, s, 1)
+			third := asking(s, query("a.example."))
+			wantJoined(t, s, 2)
+			up.wantIdle(t)
+			c.answer("192.0.2.2")
+			wantAnswer(t, "second", waittest.Recv(t, "the second answer", second), "192.0.2.2 60")
+			wantAnswer(t, "third", waittest.Recv(t, "the third answer", third), "192.0.2.2 60")
+			wantJoined(t, s)
+		})
+	}
+}
+
 func TestFlight_onlyTheSameQuestion(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		up := newManual()
@@ -375,7 +449,7 @@ func TestFlight_goesOnAfterATimeout(t *testing.T) {
 		arrived := time.Now()
 		first := from(slow)
 		up.next(t)
-		time.Sleep(time.Second)
+		time.Sleep(joinable / 2)
 		second := from(quick)
 		wantJoined(t, s, 2)
 		wantServfail(t, "slow", waittest.Recv(t, "the slow query to give up", first))
