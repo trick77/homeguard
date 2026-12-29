@@ -23,7 +23,8 @@ Filtering DNS proxy for a home network. Go backend (`backend/`), React UI (`ui/`
 - Incidents never depend on the query log: it drops under load, an incident must not.
 - "No anomalies detected." never while detection is blind (no threat list, list never loaded, entries dropped): then "Detection is limited."
 - Model is not optional, no switch: without it, failing or over budget, DNS and signals go on unrated and it is "Detection is limited."
-- Model only damps, only `new_destination` and `beacon`, never on a young domain: names are the attacker's text, one could talk itself harmless. Never opens or raises anything, never makes a figure: text with a digit is dropped.
+- Threat notifications are bundled per device: the first at once, further names within 10 minutes as one message. A page with dozens of listed hosts sent dozens of pushes, which trains the owner to ignore them too. A hit a pause let through still goes out at once.
+- Model only damps, only `new_destination` and `beacon`, only on a domain whose registration date is known and old: names are the attacker's text, one could talk itself harmless, and a registry never knows a name below a private suffix (owner's decision; unknown age never damps, so without the registry lookup nothing is damped). Never opens or raises anything, never makes a figure: text with a digit is dropped.
 - Every choice is spelled out in the prompt, in the schema's enum alone models mix them up. Names go in as JSON data only.
 - Model never on the query path. A signal waits at most 2 minutes for its verdict, then it counts; a late verdict only shows.
 - Verdicts through chat with a schema, not llmwire's `Decide` (owner's decision).
