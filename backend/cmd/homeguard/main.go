@@ -132,6 +132,7 @@ func serve(log *slog.Logger) (err error) {
 // app is everything serve runs.
 type app struct {
 	proxy      *dnsproxy.Server
+	incidents  *incident.Tracker
 	background []func(context.Context)
 	statistics func(context.Context) // the collector, which outlives proxy
 	handler    http.Handler
@@ -163,6 +164,10 @@ func wire(ctx context.Context, cfg config.Config, st *store.Store, log *slog.Log
 		Matcher: f, Policy: func(client netip.Addr) int64 { return devices.Policy(client) },
 		Recorder: event.Func(func(e event.Event) { recorder.Record(e) }), Log: log,
 	})
+	// The notification library takes no dialer, it dials with the default resolver. The host's resolver is often this
+	// server: a channel's host would be filtered by the default policy and logged as a device's query, and a list
+	// naming it would silence the alarms.
+	net.DefaultResolver = proxy.Resolver()
 	// The hosts of the lists and the models are looked up through the proxy itself, which needs the filter first.
 	t := http.DefaultTransport.(*http.Transport).Clone()
 	t.DialContext = (&net.Dialer{Timeout: 10 * time.Second, Resolver: proxy.Resolver()}).DialContext
@@ -223,7 +228,7 @@ func wire(ctx context.Context, cfg config.Config, st *store.Store, log *slog.Log
 		return nil, err
 	}
 	return &app{
-		proxy: proxy,
+		proxy: proxy, incidents: tracker,
 		background: []func(context.Context){
 			f.Run, devices.Run, queries.Run, tracker.Run, engine.Run, models.Run, addresses.Run, prober.Run,
 		},
