@@ -443,8 +443,8 @@ func TestRestore_invalid(t *testing.T) {
 		change func(d *Document)
 		want   string // names the entry
 	}{
-		{func(d *Document) { d.Version = 1 }, "version 1 is unknown, this server reads version 2"},
-		{func(d *Document) { d.Version = 3 }, "version 3"},
+		{func(d *Document) { d.Version = 0 }, "version 0 is unknown, this server reads versions 1 to 2"},
+		{func(d *Document) { d.Version = 3 }, "version 3 is unknown, this server reads versions 1 to 2"},
 		{func(d *Document) { d.Lists = nil }, "lists"},
 		{func(d *Document) { d.Lists.Catalogue[1].Enabled = nil }, "catalogue list 2"},
 		{func(d *Document) { d.Lists.Own[0].URL = "ftp://s3cret.example/s3cret" }, `own list 1`},
@@ -486,6 +486,33 @@ func TestRestore_invalid(t *testing.T) {
 		}
 	}
 	to.restore(valid) // or the cases prove nothing
+}
+
+// A document of version 1 knows no safe search: its profiles get it off, also where it is on here.
+func TestRestore_version1(t *testing.T) {
+	from := newInstance(t, key)
+	from.furnish()
+	d := carried(t, from.export())
+	d.Version = 1
+	for n := range d.Lists.Policies {
+		d.Lists.Policies[n].SafeSearch, d.Lists.Policies[n].YouTube = nil, nil
+	}
+
+	to := newInstance(t, key)
+	to.furnish()
+	to.restore(d)
+
+	want := carried(t, from.export())
+	for n := range want.Lists.Policies {
+		want.Lists.Policies[n].SafeSearch = new(false)
+		want.Lists.Policies[n].YouTube = new(safesearch.YouTubeOff)
+	}
+	to.same(want)
+	for id, c := range to.safe {
+		if c != (safesearch.Choice{}) {
+			t.Errorf("safe search handed on for policy %d = %+v, want it off", id, c)
+		}
+	}
 }
 
 // A fault that shows only while writing takes the sections written before it back.
