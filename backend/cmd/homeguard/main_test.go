@@ -179,7 +179,7 @@ func TestNotification_resolvesThroughTheProxyUnseen(t *testing.T) {
 	var wg sync.WaitGroup
 	t.Cleanup(func() { cancel(); wg.Wait() })
 	host := &fakeHost{addrs: map[string]string{pushHost + ".": "192.0.2.1", lanHost + ".": "192.0.2.2"}}
-	a, err := wire(ctx, cfg, st, slog.New(slog.DiscardHandler), host)
+	a, err := wire(ctx, cfg, st, slog.New(slog.DiscardHandler), nil, host)
 	if err != nil {
 		t.Fatal(err)
 	}

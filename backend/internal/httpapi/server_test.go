@@ -29,6 +29,7 @@ import (
 	"github.com/trick77/homeguard/internal/incident"
 	"github.com/trick77/homeguard/internal/lists"
 	"github.com/trick77/homeguard/internal/llm"
+	"github.com/trick77/homeguard/internal/logring"
 	"github.com/trick77/homeguard/internal/safesearch"
 	"github.com/trick77/homeguard/internal/store"
 )
@@ -49,6 +50,7 @@ type fixture struct {
 	session *http.Cookie
 	bearer  string // the Authorization header of every call, "" for none
 	log     *bytes.Buffer
+	logs    *logring.Ring // the same lines
 
 	now     time.Time // t0 unless a test moves it
 	dropped uint64
@@ -118,10 +120,10 @@ func newTokenFixture(t *testing.T, apiToken string) *fixture {
 	}
 	t.Cleanup(func() { _ = st.Close() })
 	f := &fixture{
-		t: t, st: st, log: &bytes.Buffer{}, now: t0,
+		t: t, st: st, log: &bytes.Buffer{}, logs: logring.New(logring.Size), now: t0,
 		model: llm.State{Status: llm.StatusOK, TextStatus: llm.StatusOK},
 	}
-	log := slog.New(slog.NewTextHandler(f.log, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	log := slog.New(logring.Wrap(slog.NewTextHandler(f.log, &slog.HandlerOptions{Level: slog.LevelDebug}), f.logs))
 	now := func() time.Time { return f.now }
 	f.filter = filter.New(filter.Options{
 		Dir: t.TempDir(), Refresh: time.Hour, Client: http.DefaultClient, Log: slog.New(slog.DiscardHandler),
@@ -180,7 +182,7 @@ func newTokenFixture(t *testing.T, apiToken string) *fixture {
 	})
 	f.ok(err)
 	f.h = New(Options{
-		Log: log, Dist: fstest.MapFS{"index.html": {Data: []byte("INDEX")}}, DB: st.DB, Auth: auth,
+		Log: log, Logs: f.logs, Dist: fstest.MapFS{"index.html": {Data: []byte("INDEX")}}, DB: st.DB, Auth: auth,
 		Filter: f.filter, Lists: f.lists, Devices: f.devices, Incidents: tracker, Behaviour: f.engine,
 		DNSConf: conf, Proxy: f.proxy,
 		Backup: backup.New(backup.Options{
@@ -329,6 +331,7 @@ var dataRoutes = []struct {
 	{"PUT", "behaviour", `{"sensitivity":"low","digestHour":0,"rdap":false,"weeklySummary":false}`, 200},
 	{"GET", "model", "", 200},
 	{"GET", "queries", "", 200},
+	{"GET", "logs", "", 200},
 	{"GET", "devices", "", 200},
 	{"GET", "devices/merge-targets", "", 200},
 	{"POST", "devices/1/mute", `{"hours":1}`, 204},
@@ -610,7 +613,7 @@ func TestEmptyArrays(t *testing.T) {
 		"rules": {"allow", "block"}, "signals": {"signals", "reasons"}, "normals": {"normals"},
 		"dns": {"rateLimitExempt"}, "rewrites": {"rewrites"}, "lookup?domain=x.example": {"rewrite"},
 		"devices/merge-targets": {"devices"}, "dns/cache?search=x": {"entries"},
-		"statistics": {"types", "codes", "topNames", "lists"},
+		"statistics": {"types", "codes", "topNames", "lists"}, "logs?q=no-such-line": {"logs"},
 	} {
 		b := get[map[string]json.RawMessage](f, path)
 		for _, k := range keys {
