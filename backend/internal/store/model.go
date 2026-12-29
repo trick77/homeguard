@@ -2,7 +2,8 @@ package store
 
 import "math"
 
-// The enumerations below are repeated in the migrations' CHECK constraints: a new value needs a migration too.
+// The enumerations below are repeated in the schema's CHECK constraints, but for the columns of query: a new value
+// needs a migration too.
 
 // Classes of a blocklist, and of the incidents it raises.
 const (
