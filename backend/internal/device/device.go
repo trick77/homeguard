@@ -405,6 +405,8 @@ func merge(ctx context.Context, tx *sql.Tx, from, to int64, joined string) error
 			notified_at = nullif(max(coalesce(incident.notified_at, 0), coalesce(f.notified_at, 0)), 0),
 			notified_passed = iif(coalesce(f.notified_at, 0) > coalesce(incident.notified_at, 0),
 				f.notified_passed, incident.notified_passed),
+			notified_with = iif(coalesce(f.notified_at, 0) > coalesce(incident.notified_at, 0),
+				f.notified_with, incident.notified_with),
 			held = max(incident.held, f.held), -- or its notification would never go out
 			explanation = coalesce(incident.explanation, f.explanation)
 			FROM incident f WHERE incident.device_id = ?2 AND incident.state = 'open'
@@ -412,6 +414,10 @@ func merge(ctx context.Context, tx *sql.Tx, from, to int64, joined string) error
 		// A notification still on its way would go down with its incident.
 		`UPDATE delivery SET incident_id = t.id FROM incident f JOIN incident t ON t.indicator = f.indicator
 			WHERE delivery.incident_id = f.id AND f.device_id = ?1 AND f.state = 'open'
+			AND t.device_id = ?2 AND t.state = 'open'`,
+		// The others it told of go with it.
+		`UPDATE incident SET notified_with = t.id FROM incident f JOIN incident t ON t.indicator = f.indicator
+			WHERE incident.notified_with = f.id AND f.device_id = ?1 AND f.state = 'open'
 			AND t.device_id = ?2 AND t.state = 'open'`,
 		// The signals behind it would lose their incident.
 		`UPDATE signal SET incident_id = t.id FROM incident f JOIN incident t ON t.indicator = f.indicator

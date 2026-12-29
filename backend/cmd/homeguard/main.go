@@ -96,7 +96,7 @@ func serve(log *slog.Logger) (err error) {
 		}
 	}()
 
-	a, err := wire(ctx, cfg, st, log)
+	a, err := wire(ctx, cfg, st, log, net.DefaultResolver)
 	if err != nil {
 		return err
 	}
@@ -138,7 +138,10 @@ type app struct {
 	handler    http.Handler
 }
 
-func wire(ctx context.Context, cfg config.Config, st *store.Store, log *slog.Logger) (*app, error) {
+// wire builds the app and replaces net.DefaultResolver; host is the host's own.
+func wire(
+	ctx context.Context, cfg config.Config, st *store.Store, log *slog.Logger, host hostResolver,
+) (*app, error) {
 	// Filter and manager need each other, as do the manager and the proxy, the proxy and the devices, whose names and
 	// policies the two ask each other for, the proxy and the recorders, and the devices and the engine. The closures are
 	// first called by manager.Start and the goroutines serve starts, when all of it is set.
@@ -164,10 +167,8 @@ func wire(ctx context.Context, cfg config.Config, st *store.Store, log *slog.Log
 		Matcher: f, Policy: func(client netip.Addr) int64 { return devices.Policy(client) },
 		Recorder: event.Func(func(e event.Event) { recorder.Record(e) }), Log: log,
 	})
-	// The notification library takes no dialer, it dials with the default resolver. The host's resolver is often this
-	// server: a channel's host would be filtered by the default policy and logged as a device's query, and a list
-	// naming it would silence the alarms.
-	net.DefaultResolver = proxy.Resolver()
+	// The notification library takes no dialer, it dials with the default resolver.
+	net.DefaultResolver = processResolver(proxy, host)
 	// The hosts of the lists and the models are looked up through the proxy itself, which needs the filter first.
 	t := http.DefaultTransport.(*http.Transport).Clone()
 	t.DialContext = (&net.Dialer{Timeout: 10 * time.Second, Resolver: proxy.Resolver()}).DialContext

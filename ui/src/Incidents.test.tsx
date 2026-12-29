@@ -74,6 +74,8 @@ function stubBackend(incidents: Incident[]) {
     lookups: [] as IncidentDetail["lookups"],
     signals: [] as IncidentDetail["signals"],
     explanation: null as IncidentDetail["explanation"],
+    held: false,
+    bundled: false,
     failing: false,
     keySet: false,
     /** The addresses of each call to look some up. */
@@ -111,6 +113,8 @@ function stubBackend(incidents: Incident[]) {
             lookups,
             signals,
             explanation: backend.explanation,
+            held: backend.held,
+            bundled: backend.bundled,
           });
         case "GET addrinfo":
           return Response.json({
@@ -555,6 +559,43 @@ test("a muted device is the reason that nothing was reported", async () => {
     await screen.findByText("Not reported: the device is muted."),
   ).toBeInTheDocument();
   expect(screen.queryByText(/No channel was notified/)).not.toBeInTheDocument();
+});
+
+test("a held incident waits for the device's others", async () => {
+  const backend = stubBackend([incident()]);
+  backend.held = true;
+  render(<Incidents />);
+  await press("Details");
+  expect(
+    await screen.findByText(
+      "Waiting to be reported together with this device's other threats.",
+    ),
+  ).toBeInTheDocument();
+  expect(screen.queryByText(/No channel was notified/)).not.toBeInTheDocument();
+  expect(screen.queryByText(/^Reported together/)).not.toBeInTheDocument();
+});
+
+test("a bundled incident shows the deliveries of the message about all", async () => {
+  const backend = stubBackend([incident()]);
+  backend.bundled = true;
+  backend.deliveries = [
+    {
+      channel: "Phone",
+      state: "sent",
+      attempts: 1,
+      error: "",
+      at: new Date().toISOString(),
+    },
+  ];
+  render(<Incidents />);
+  await press("Details");
+  expect(
+    await screen.findByText(
+      "Reported together with other threats on this device.",
+    ),
+  ).toBeInTheDocument();
+  expect(screen.getByText("Phone")).toBeInTheDocument();
+  expect(screen.getByText("sent")).toHaveClass("ok");
 });
 
 test("without a delivery the detail points to the settings", async () => {

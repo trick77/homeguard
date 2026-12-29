@@ -278,9 +278,11 @@ Go types:
 | `passed_at` | INTEGER | yes |  |  |
 | `notified_passed` | INTEGER | no | `0` |  |
 | `held` | INTEGER | no | `0` |  |
+| `notified_with` | INTEGER | yes |  |  |
 
 Foreign keys:
 
+- `notified_with` → `incident` (`id`), on delete SET NULL
 - `device_id` → `device` (`id`), on delete CASCADE
 
 Indexes:
@@ -781,6 +783,7 @@ erDiagram
         INTEGER passed_at
         INTEGER notified_passed
         INTEGER held
+        INTEGER notified_with FK
     }
     list {
         INTEGER id PK
@@ -906,6 +909,7 @@ erDiagram
     device_claim }o--|| device : "device_id"
     device_domain }o--|| device : "device_id"
     device_mac }o--|| device : "device_id"
+    incident }o--o| incident : "notified_with"
     incident }o--|| device : "device_id"
     normal }o--|| device : "device_id"
     policy_list }o--|| list : "list_id"

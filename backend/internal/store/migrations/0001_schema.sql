@@ -223,7 +223,10 @@ CREATE TABLE incident (
     -- 1: the last notification said "not blocked"; one that said "blocked" must not silence the first hit that passes.
     notified_passed INTEGER NOT NULL DEFAULT 0 CHECK (notified_passed IN (0, 1)),
     -- 1: a notification for it waits for the device's window.
-    held            INTEGER NOT NULL DEFAULT 0 CHECK (held IN (0, 1))
+    held            INTEGER NOT NULL DEFAULT 0 CHECK (held IN (0, 1)),
+    -- The incident whose deliveries, those created at notified_at, told of this one too: one message about several. NULL
+    -- when its own did, or none. A foreign key, as the id of a deleted incident is given out again.
+    notified_with   INTEGER REFERENCES incident (id) ON DELETE SET NULL
 ) STRICT;
 CREATE UNIQUE INDEX incident_open ON incident (device_id, indicator) WHERE state = 'open';
 CREATE INDEX incident_state ON incident (state);

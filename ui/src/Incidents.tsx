@@ -331,7 +331,16 @@ function Detail({ id, onChanged }: { id: number; onChanged: () => void }) {
               </Button>
             </div>
             <Block title="Notifications">
-              <Deliveries deliveries={data.deliveries} muted={data.muted} />
+              <Deliveries
+                deliveries={data.deliveries}
+                muted={data.muted}
+                held={data.held}
+              />
+              {data.bundled && data.deliveries.length > 0 && (
+                <p className="mt-2 text-xs text-muted">
+                  Reported together with other threats on this device.
+                </p>
+              )}
             </Block>
           </div>
           {data.kind === "behaviour" ? (
@@ -465,19 +474,28 @@ function Lookups({
 function Deliveries({
   deliveries,
   muted,
+  held,
 }: {
   deliveries: Delivery[];
   /** The device is muted now; whether it was back then is not known. */
   muted: boolean;
+  held: boolean;
 }) {
-  if (deliveries.length === 0)
-    return muted ? (
-      <p className="text-muted">Not reported: the device is muted.</p>
-    ) : (
+  if (deliveries.length === 0) {
+    if (muted)
+      return <p className="text-muted">Not reported: the device is muted.</p>;
+    if (held)
+      return (
+        <p className="text-muted">
+          Waiting to be reported together with this device&apos;s other threats.
+        </p>
+      );
+    return (
       <p className="text-muted">
         No channel was notified. <Link to="/settings">Set up channels</Link>
       </p>
     );
+  }
   return (
     <ul className="grid gap-2">
       {deliveries.map((delivery, index) => (

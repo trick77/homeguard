@@ -6,6 +6,7 @@ import (
 	"context"
 	"database/sql"
 	"embed"
+	"errors"
 	"fmt"
 	"io/fs"
 
@@ -45,7 +46,9 @@ func Open(ctx context.Context, path string) (*Store, error) {
 	if err != nil {
 		return nil, fmt.Errorf("open sqlite: %w", err)
 	}
-	_, err = migrate.Up(ctx, mdb, migrations(), migrate.Options{Dialect: migrate.SQLite})
+	if err = refuseOld(ctx, mdb); err == nil {
+		_, err = migrate.Up(ctx, mdb, migrations(), migrate.Options{Dialect: migrate.SQLite})
+	}
 	_ = mdb.Close()
 	if err != nil {
 		return nil, fmt.Errorf("migrate: %w", err)
@@ -59,6 +62,27 @@ func Open(ctx context.Context, path string) (*Store, error) {
 		return nil, fmt.Errorf("ping sqlite: %w", err)
 	}
 	return &Store{DB: db}, nil
+}
+
+// errOld says what to do: there is no way from the migrations of then to the one of today.
+var errOld = errors.New("this database was written by version 0.8.0 or older and cannot be upgraded: " +
+	"export a backup with that version, start with an empty data directory and restore it")
+
+// refuseOld returns errOld for a database with the history that ended with 0.8.0. The migration would fail on it too,
+// but only with the name of a table that exists.
+func refuseOld(ctx context.Context, db *sql.DB) error {
+	var found bool
+	if err := db.QueryRowContext(ctx, migrate.SQLite.TableExists, migrate.Table).Scan(&found); err != nil || !found {
+		return err
+	}
+	if err := db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM `+migrate.Table+` WHERE name = '0001_init.sql')`).
+		Scan(&found); err != nil {
+		return err
+	}
+	if found {
+		return errOld
+	}
+	return nil
 }
 
 // Close closes the pool.

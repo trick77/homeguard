@@ -2,11 +2,14 @@ package main
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -23,10 +26,37 @@ import (
 const (
 	pushHost    = "push.test"
 	controlHost = "control.test"
+	emptyHost   = "empty.test"
+	brokenHost  = "broken.test"
+	lanHost     = "nas.test"
 )
 
+// fakeHost is a host's resolver that remembers what it was asked for.
+type fakeHost struct {
+	addrs map[string]string // by name with its final dot
+
+	mu    sync.Mutex
+	asked []string
+}
+
+func (h *fakeHost) LookupNetIP(_ context.Context, network, name string) ([]netip.Addr, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.asked = append(h.asked, name)
+	if a, err := netip.ParseAddr(h.addrs[name]); err == nil && a.Is4() == (network == "ip4") {
+		return []netip.Addr{a}, nil
+	}
+	return nil, &net.DNSError{Err: "no such host", Name: name, IsNotFound: true}
+}
+
+func (h *fakeHost) askedFor(name string) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return slices.Contains(h.asked, name)
+}
+
 // startUpstream serves plain DNS on a free port. It knows pushHost and controlHost, both 127.0.0.1, and counts the
-// questions for pushHost.
+// questions for pushHost. emptyHost exists without an address, brokenHost fails.
 func startUpstream(t *testing.T) (addr string, asked *atomic.Int64) {
 	t.Helper()
 	asked = new(atomic.Int64)
@@ -45,6 +75,9 @@ func startUpstream(t *testing.T) (addr string, asked *atomic.Int64) {
 					A:   net.IPv4(127, 0, 0, 1),
 				})
 			}
+		case emptyHost:
+		case brokenHost:
+			m.Rcode = dns.RcodeServerFailure
 		default:
 			m.Rcode = dns.RcodeNameError
 		}
@@ -73,6 +106,45 @@ func startUpstream(t *testing.T) (addr string, asked *atomic.Int64) {
 	}
 	t.Cleanup(func() { _ = pc.Close(); _ = l.Close() })
 	return pc.LocalAddr().String(), asked
+}
+
+func TestProcessResolver(t *testing.T) {
+	addr, _ := startUpstream(t)
+	up, err := dnsproxy.ParseUpstream(addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	proxy := dnsproxy.New(dnsproxy.Options{CacheSize: 100, Log: slog.New(slog.DiscardHandler)})
+	proxy.SetUpstreams([]dnsproxy.Upstream{up})
+	t.Cleanup(func() { proxy.SetUpstreams(nil) }) // closes its connections
+	for _, tc := range []struct {
+		name, host string // host: the address the host's resolver has, "" for none
+		want       string // "" for not found
+		asked      bool   // the host's resolver
+	}{
+		{pushHost, "192.0.2.1", "127.0.0.1", false}, // though the upstream has no IPv6 address for it
+		{lanHost, "192.0.2.2", "192.0.2.2", true},
+		{lanHost, "2001:db8::2", "2001:db8::2", true},
+		{emptyHost, "192.0.2.3", "192.0.2.3", true},
+		{brokenHost, "192.0.2.4", "192.0.2.4", true},
+		{"unknown.test", "", "", true},
+		{"blocked.test", "0.0.0.0", "", true}, // a filter behind the host's resolver, dialled it would be this host
+	} {
+		t.Run(tc.name+" "+tc.host, func(t *testing.T) {
+			host := &fakeHost{addrs: map[string]string{tc.name + ".": tc.host}}
+			got, err := processResolver(proxy, host).LookupHost(waittest.Context(t), tc.name+".")
+			if tc.want == "" {
+				if dnsErr, ok := errors.AsType[*net.DNSError](err); !ok || !dnsErr.IsNotFound {
+					t.Errorf("lookup = %v, %v, want not found", got, err)
+				}
+			} else if err != nil || !slices.Equal(got, []string{tc.want}) {
+				t.Errorf("lookup = %v, %v, want %s", got, err, tc.want)
+			}
+			if asked := host.askedFor(tc.name + "."); asked != tc.asked {
+				t.Errorf("the host's resolver was asked: %v, want %v", asked, tc.asked)
+			}
+		})
+	}
 }
 
 func TestNotification_resolvesThroughTheProxyUnseen(t *testing.T) {
@@ -106,7 +178,8 @@ func TestNotification_resolvesThroughTheProxyUnseen(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	var wg sync.WaitGroup
 	t.Cleanup(func() { cancel(); wg.Wait() })
-	a, err := wire(ctx, cfg, st, slog.New(slog.DiscardHandler))
+	host := &fakeHost{addrs: map[string]string{pushHost + ".": "192.0.2.1", lanHost + ".": "192.0.2.2"}}
+	a, err := wire(ctx, cfg, st, slog.New(slog.DiscardHandler), host)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -143,6 +216,13 @@ func TestNotification_resolvesThroughTheProxyUnseen(t *testing.T) {
 	}
 	if asked.Load() == 0 {
 		t.Errorf("the upstream was never asked for %s", pushHost)
+	}
+	if host.askedFor(pushHost + ".") {
+		t.Errorf("the host's resolver was asked for %s, which the upstream knows", pushHost)
+	}
+	// Only the host knows this one.
+	if got, err := net.DefaultResolver.LookupHost(guard, lanHost); err != nil || !slices.Equal(got, []string{"192.0.2.2"}) {
+		t.Errorf("%s = %v, %v, want the host's address", lanHost, got, err)
 	}
 
 	// The log is written in order, so once a client's query is in it, one the notification caused would be too.
