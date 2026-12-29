@@ -388,28 +388,36 @@ func firstAddr(m *dns.Msg) netip.Addr {
 
 // Resolver looks names up as the server does, but blocks none: a blocklist that blocks its own host would never get
 // its correction. In memory, so it needs neither the listener nor the host's resolver, which often is this server.
-func (s *Server) Resolver() *net.Resolver {
+func (s *Server) Resolver() *net.Resolver { return NewResolver(s.AnswerUnfiltered) }
+
+// AnswerUnfiltered is the answer to req as Resolver gets it. The end of ctx cuts a query off early.
+func (s *Server) AnswerUnfiltered(ctx context.Context, req *dns.Msg) *dns.Msg {
+	// Without Safe Search, whatever the default policy says. Not reported: no client asked.
+	m, _ := s.resolve(ctx, time.Now().Add(queryTimeout), req, blockNothing{}, filter.DefaultPolicy, nil)
+	return finish(req, m)
+}
+
+// NewResolver returns a resolver whose questions answer answers, in memory.
+func NewResolver(answer func(ctx context.Context, req *dns.Msg) *dns.Msg) *net.Resolver {
 	return &net.Resolver{
 		PreferGo: true,
 		Dial: func(ctx context.Context, _, _ string) (net.Conn, error) {
 			client, server := net.Pipe()
-			go s.answerUnfiltered(ctx, &dns.Conn{Conn: server})
+			go serveStream(ctx, &dns.Conn{Conn: server}, answer)
 			return client, nil
 		},
 	}
 }
 
-// answerUnfiltered serves c, DNS over a stream, until the other end closes it. The end of ctx cuts a query off early.
-func (s *Server) answerUnfiltered(ctx context.Context, c *dns.Conn) {
+// serveStream serves c, DNS over a stream, until the other end closes it.
+func serveStream(ctx context.Context, c *dns.Conn, answer func(context.Context, *dns.Msg) *dns.Msg) {
 	defer func() { _ = c.Close() }()
 	for {
 		req, err := c.ReadMsg()
 		if err != nil {
 			return
 		}
-		// Without Safe Search, whatever the default policy says. Not reported: no client asked.
-		m, _ := s.resolve(ctx, time.Now().Add(queryTimeout), req, blockNothing{}, filter.DefaultPolicy, nil)
-		if err := c.WriteMsg(finish(req, m)); err != nil {
+		if err := c.WriteMsg(answer(ctx, req)); err != nil {
 			return
 		}
 	}

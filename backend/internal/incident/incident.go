@@ -358,8 +358,8 @@ func trackHit(ctx context.Context, tx *sql.Tx, h hit, now time.Time, message fun
 	if err != nil || queued == 0 {
 		return id, 0, err
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE incident SET notified_at = ?, notified_passed = ?, held = 0 WHERE id = ?`,
-		now.UnixMilli(), h.passed, id); err != nil {
+	if _, err := tx.ExecContext(ctx, `UPDATE incident SET notified_at = ?, notified_passed = ?, notified_with = NULL,
+		held = 0 WHERE id = ?`, now.UnixMilli(), h.passed, id); err != nil {
 		return id, 0, err
 	}
 	if list {
@@ -450,9 +450,10 @@ func flushDevice(ctx context.Context, tx *sql.Tx, deviceID int64, now time.Time)
 		}
 	}
 	if queued > 0 {
-		if _, err := tx.ExecContext(ctx, `UPDATE incident SET notified_at = ?, notified_passed = `+letThroughSinceTold+`
-			WHERE device_id = ? AND state = ? AND kind = ? AND held = 1`,
-			now.UnixMilli(), deviceID, store.IncidentOpen, store.IncidentKindList); err != nil {
+		// notified_with: the deliveries are the newest one's, nullif leaves that one without.
+		if _, err := tx.ExecContext(ctx, `UPDATE incident SET notified_at = ?, notified_passed = `+letThroughSinceTold+`,
+			notified_with = nullif(?, id) WHERE device_id = ? AND state = ? AND kind = ? AND held = 1`,
+			now.UnixMilli(), held[0].id, deviceID, store.IncidentOpen, store.IncidentKindList); err != nil {
 			return 0, err
 		}
 		if err := stampDevice(ctx, tx, deviceID, now, anyPassed(held)); err != nil {
@@ -615,8 +616,25 @@ func (t *Tracker) Resolve(ctx context.Context, id int64) error {
 			WHERE id = ?`, store.IncidentResolved, t.opt.Now().UnixMilli(), id)); err != nil {
 			return err
 		}
-		return dropDeliveries(ctx, tx, "incident resolved", id, nil, nil)
+		return dropDealtWith(ctx, tx, "incident resolved", id, nil)
 	})
+}
+
+// dropDealtWith is dropDeliveries for the incidents the owner dealt with, by id or indicator. A pending message about
+// several takes the word of the others along: still open, they are held again, and the next message tells of them. Not
+// when a channel had it already.
+func dropDealtWith(ctx context.Context, tx *sql.Tx, why string, id, indicator any) error {
+	if _, err := tx.ExecContext(ctx, `UPDATE incident SET held = 1, notified_with = NULL, notified_at = NULL,
+			notified_passed = 0
+		WHERE state = ?1 AND notified_with IN (SELECT id FROM incident WHERE id = ?2 OR indicator = ?3)
+		AND EXISTS (SELECT 1 FROM delivery d WHERE d.incident_id = incident.notified_with
+			AND d.created_at = incident.notified_at AND d.state = ?4)
+		AND NOT EXISTS (SELECT 1 FROM delivery d WHERE d.incident_id = incident.notified_with
+			AND d.created_at = incident.notified_at AND d.state = ?5)`,
+		store.IncidentOpen, id, indicator, store.DeliveryPending, store.DeliverySent); err != nil {
+		return err
+	}
+	return dropDeliveries(ctx, tx, why, id, indicator, nil)
 }
 
 // dropDeliveries gives up the pending deliveries of the incidents with this id, indicator or device, nil matches none:
@@ -652,7 +670,7 @@ func (t *Tracker) Allow(ctx context.Context, id int64) error {
 			store.IncidentResolved, t.opt.Now().UnixMilli(), indicator, store.IncidentOpen); err != nil {
 			return err
 		}
-		return dropDeliveries(ctx, tx, "name allowed", nil, indicator, nil)
+		return dropDealtWith(ctx, tx, "name allowed", nil, indicator)
 	})
 	if err == nil && t.opt.RulesChanged != nil {
 		t.opt.RulesChanged()

@@ -848,6 +848,81 @@ func TestHeldWithoutChannel(t *testing.T) {
 	f.count(1, `SELECT count(*) FROM device WHERE id = 1 AND threat_notified_at = ?`, t0.UnixMilli())
 }
 
+// The message about several hangs on the newest of them. Dealing with that one must not silence the others.
+func TestBundleOutlivesItsNewest(t *testing.T) {
+	const bundled = `SELECT count(*) FROM incident WHERE notified_with = 4 AND notified_at = ?`
+	acts := map[string]func(*fixture) error{
+		"resolve": func(f *fixture) error { return f.Resolve(f.t.Context(), 4) },
+		"allow":   func(f *fixture) error { return f.Allow(f.t.Context(), 4) },
+	}
+	// bundle leaves incident 1 told and 2 to 4 in one message, whose sending to b fails, and to a when down says so.
+	bundle := func(t *testing.T, down bool) *fixture {
+		f := newFixture(t)
+		f.channel("a", urlA)
+		f.channel("b", urlB)
+		for _, name := range []string{"a.example", "b.example", "c.example", "d.example"} {
+			f.hit(laptop4, name)
+		}
+		f.fail[urlB] = errors.New("down")
+		if down {
+			f.fail[urlA] = errors.New("down")
+		}
+		f.flushAt(bundleWindow)
+		f.count(2, bundled, f.now.UnixMilli())
+		f.count(2, `SELECT count(*) FROM incident WHERE notified_with IS NULL AND notified_at IS NOT NULL`)
+		return f
+	}
+	for name, act := range acts {
+		t.Run(name+" while pending", func(t *testing.T) {
+			f := bundle(t, true)
+			f.wantSent(1, 1)
+			f.ok(act(f))
+			f.count(2, held+` AND id IN (2, 3) AND notified_with IS NULL AND notified_at IS NULL`)
+			f.count(2, held)
+			clear(f.fail)
+			f.flushAt(2*bundleWindow - time.Second) // the window of the message that was dropped stays
+			f.wantSent(1, 1)
+			f.flushAt(2 * bundleWindow)
+			f.wantSent(2, 2)
+			f.wantLast(4, "2 more threats blocked on laptop", "laptop asked for "+plain("c.example")+" and "+
+				plain("b.example")+" on a threat list since "+clock(0)+". They were blocked.")
+			f.count(0, held)
+		})
+		t.Run(name+" once sent to a channel", func(t *testing.T) {
+			f := bundle(t, false)
+			f.wantSent(2, 1)
+			f.ok(act(f))
+			f.count(0, held)
+			f.count(2, bundled, f.now.UnixMilli())
+			clear(f.fail)
+			f.flushAt(2 * bundleWindow)
+			f.wantSent(2, 1)
+		})
+	}
+
+	t.Run("resolve another one", func(t *testing.T) {
+		f := bundle(t, true)
+		f.ok(f.Resolve(t.Context(), 2))
+		f.count(0, held)
+		f.count(2, `SELECT count(*) FROM delivery WHERE incident_id = 4 AND state = 'pending'`)
+	})
+	// Its own message was sent, the one about several was not: only that one counts.
+	t.Run("newest told before", func(t *testing.T) {
+		f := bundle(t, true)
+		f.exec(`INSERT INTO delivery (incident_id, kind, channel_id, title, body, state, created_at, next_at)
+			VALUES (4, 'incident', 1, '', '', 'sent', 1, 1)`)
+		f.ok(f.Resolve(t.Context(), 4))
+		f.count(2, held)
+	})
+	t.Run("told again on its own", func(t *testing.T) {
+		f := bundle(t, false)
+		f.now = t0.Add(bundleWindow + renotifyAfter)
+		f.hit(laptop4, "b.example")
+		f.count(1, `SELECT count(*) FROM incident WHERE id = 2 AND notified_with IS NULL AND notified_at = ?`,
+			f.now.UnixMilli())
+	})
+}
+
 func TestDevicesDoNotShareAWindow(t *testing.T) {
 	f := newFixture(t)
 	f.channel("a", urlA)

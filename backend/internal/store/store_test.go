@@ -159,8 +159,10 @@ func TestOpenOldDatabase(t *testing.T) {
 		_ = st.Close()
 		t.Fatal("opened a database of an older build")
 	}
-	if !strings.Contains(err.Error(), "table device already exists") {
-		t.Errorf("err = %v, want the existing table named", err)
+	for _, want := range []string{"written by version 0.8.0 or older", "export a backup", "empty data directory"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("err = %v, want it to say %q", err, want)
+		}
 	}
 }
 

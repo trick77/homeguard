@@ -479,6 +479,28 @@ func TestMergeKeepsHeldNotifications(t *testing.T) {
 	}
 }
 
+// What was told in one message with others still points to the incident that has the deliveries.
+func TestMergeKeepsBundles(t *testing.T) {
+	f := newFixture(t)
+	f.macs[ip1], f.macs[ip2] = macA, macB
+	known, ghost := f.resolve(ip1, t0), f.resolve(ip2, t0)
+	f.exec(`INSERT INTO incident (id, device_id, indicator, class, state, count, first_seen, last_seen, notified_at,
+			notified_with) VALUES
+		(1, ?1, 'newest.example', 'threat', 'open', 1, 1, 1, 10, NULL),
+		(2, ?1, 'shared.example', 'threat', 'open', 1, 1, 1, 10, 1),
+		(3, ?1, 'later.example', 'threat', 'open', 1, 1, 1, 30, NULL),
+		(4, ?2, 'newest.example', 'threat', 'open', 1, 1, 1, 20, NULL),
+		(5, ?2, 'shared.example', 'threat', 'open', 1, 1, 1, 20, 4),
+		(6, ?2, 'later.example', 'threat', 'open', 1, 1, 1, 20, 4),
+		(7, ?2, 'own.example', 'threat', 'open', 1, 1, 1, 20, 4)`, known, ghost)
+	f.merge(ghost, known, JoinedOwner)
+	const want = "1 20 -, 2 20 1, 3 30 -, 7 20 1"
+	if got := query[string](f, `SELECT group_concat(id || ' ' || notified_at || ' ' || coalesce(notified_with, '-'), ', '
+		ORDER BY id) FROM incident`); got != want {
+		t.Errorf("incidents = %s, want %s", got, want)
+	}
+}
+
 func TestMergedIsTold(t *testing.T) {
 	f := newFixture(t)
 	var told [][2]int64

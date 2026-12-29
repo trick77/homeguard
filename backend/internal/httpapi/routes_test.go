@@ -65,6 +65,39 @@ func TestIncidents(t *testing.T) {
 	}
 }
 
+func TestIncident_reportedWithOthers(t *testing.T) {
+	f := signedIn(t)
+	f.household()
+	f.exec(`INSERT INTO incident (id, device_id, indicator, class, state, count, first_seen, last_seen, notified_at,
+			notified_with, held) VALUES
+		(11, 1, 'newest.example', 'threat', 'open', 1, 1, 1, 20, NULL, 0),
+		(12, 1, 'bundled.example', 'threat', 'open', 1, 1, 1, 20, 11, 0),
+		(13, 1, 'held.example', 'threat', 'open', 1, 1, 1, NULL, NULL, 1),
+		(14, 1, 'closed.example', 'threat', 'resolved', 1, 1, 1, NULL, NULL, 1)`)
+	f.exec(`INSERT INTO channel (id, name, url_enc) VALUES (1, 'phone', x'00'), (2, 'mail', x'00')`)
+	f.exec(`INSERT INTO delivery (incident_id, kind, channel_id, title, body, state, created_at, next_at) VALUES
+		(11, 'incident', 1, '', '', 'failed', 10, 10), (12, 'incident', 1, '', '', 'failed', 5, 5),
+		(11, 'incident', 1, '', '', 'sent', 20, 20), (11, 'incident', 2, '', '', 'pending', 20, 20)`)
+	for id, want := range map[int]struct {
+		held, bundled bool
+		deliveries    string
+	}{
+		11: {false, false, "mail pending, phone sent, phone failed"},
+		12: {false, true, "mail pending, phone sent, phone failed"}, // the failed one is its own
+		13: {true, false, ""},
+		14: {false, false, ""}, // closed before its message went out: it waits for none
+	} {
+		d := get[incidentAnswer](f, fmt.Sprintf("incidents/%d", id))
+		ds := []string{}
+		for _, x := range d.Deliveries {
+			ds = append(ds, x.Channel+" "+x.State)
+		}
+		if got := strings.Join(ds, ", "); d.Held != want.held || d.Bundled != want.bundled || got != want.deliveries {
+			t.Errorf("incident %d: held %v, bundled %v, deliveries %q, want %+v", id, d.Held, d.Bundled, got, want)
+		}
+	}
+}
+
 func TestIncidents_passed(t *testing.T) {
 	f := signedIn(t)
 	f.household()

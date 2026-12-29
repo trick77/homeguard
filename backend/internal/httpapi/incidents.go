@@ -96,9 +96,10 @@ func (a api) incident(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	if err := a.DB.QueryRowContext(ctx, `SELECT explanation FROM incident WHERE id = ?`, id).
-		Scan(&b.Explanation); err != nil {
-		return fmt.Errorf("read an incident's explanation: %w", err)
+	var held, bundled bool
+	if err := a.DB.QueryRowContext(ctx, `SELECT explanation, held = 1 AND state = ?, notified_with IS NOT NULL
+		FROM incident WHERE id = ?`, store.IncidentOpen, id).Scan(&b.Explanation, &held, &bundled); err != nil {
+		return fmt.Errorf("read an incident's details: %w", err)
 	}
 	b.Deliveries, err = selectAll(ctx, a.DB, func(rows *sql.Rows) (deliveryBody, error) {
 		var (
@@ -108,12 +109,20 @@ func (a api) incident(w http.ResponseWriter, r *http.Request) error {
 		err := rows.Scan(&d.Channel, &d.State, &d.Attempts, &d.Error, &at)
 		d.At = nullTime(at)
 		return d, err
-	}, `SELECT c.name, d.state, d.attempts, d.error, d.sent_at FROM delivery d JOIN channel c ON c.id = d.channel_id
-		WHERE d.incident_id = ? ORDER BY d.id DESC LIMIT ?`, id, maxDeliveries)
+	}, `SELECT c.name, d.state, d.attempts, d.error, d.sent_at FROM incident i JOIN delivery d ON d.incident_id = i.id
+			OR (d.incident_id = i.notified_with AND d.created_at = i.notified_at) -- not that one's earlier messages
+		JOIN channel c ON c.id = d.channel_id WHERE i.id = ? ORDER BY d.id DESC LIMIT ?`, id, maxDeliveries)
 	if err != nil {
 		return fmt.Errorf("read an incident's deliveries: %w", err)
 	}
-	return ok(w, b)
+	return ok(w, incidentAnswer{incidentDetail: b, Held: held, Bundled: bundled})
+}
+
+// incidentAnswer is an incident's detail and how it was reported, which only the detail shows.
+type incidentAnswer struct {
+	incidentDetail
+	Held    bool `json:"held"`    // waits to be reported together with the device's other threats
+	Bundled bool `json:"bundled"` // was reported together with them
 }
 
 // lookupsStatement goes by id, the order of writing: the index query_device delivers it without a sort.

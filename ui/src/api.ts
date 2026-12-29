@@ -214,6 +214,10 @@ export interface IncidentDetail extends Incident {
   /** What a behaviour incident could mean, written by a model. */
   explanation: string | null;
   deliveries: Delivery[];
+  /** Waits to be reported together with the device's other threats. */
+  held: boolean;
+  /** Was reported together with them, the deliveries are of that message too. */
+  bundled: boolean;
 }
 
 export type SignalKind =
