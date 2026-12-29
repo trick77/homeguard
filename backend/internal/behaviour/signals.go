@@ -597,7 +597,8 @@ func (e *Engine) storedAge(ctx context.Context, domain string) (reg registration
 	return reg, true, nil
 }
 
-// raiseYoung raises young_destination next to the open signals about a domain, if it is young.
+// raiseYoung raises young_destination next to the open signals about a domain, if it is young. If not, those that waited
+// for its date to be damped are.
 func (e *Engine) raiseYoung(ctx context.Context, domain string, registered time.Time) error {
 	raised, lifted, err := e.young(ctx, domain, registered)
 	for _, s := range raised {
@@ -609,7 +610,7 @@ func (e *Engine) raiseYoung(ctx context.Context, domain string, registered time.
 	return err
 }
 
-// young returns the signals it raised and those that count because of it, also next to an error.
+// young returns the signals it raised and those that count because of it, also next to an error; none for an old domain.
 func (e *Engine) young(ctx context.Context, domain string, registered time.Time) (raised, lifted []signal, err error) {
 	e.mu.Lock() // no action closes a signal in between
 	defer e.mu.Unlock()
@@ -619,7 +620,7 @@ func (e *Engine) young(ctx context.Context, domain string, registered time.Time)
 	}
 	now := e.opt.Now()
 	if !Young(registered, now, For(settings.Sensitivity)) {
-		return nil, nil, nil
+		return nil, nil, e.dampWaiting(ctx, domain)
 	}
 	devices, err := e.devicesWithoutAge(ctx, domain)
 	if err != nil {
