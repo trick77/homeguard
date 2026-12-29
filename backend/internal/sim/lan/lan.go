@@ -24,11 +24,6 @@ type Host struct {
 	MAC  string
 }
 
-// LAN is the network Setup made. Its methods are safe for concurrent use.
-type LAN struct {
-	routers []netip.Prefix // never changes
-}
-
 // Inside reports whether this process is the one Reexec started.
 func Inside() bool { return os.Getenv(insideEnv) != "" }
 
