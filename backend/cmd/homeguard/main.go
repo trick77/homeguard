@@ -35,6 +35,7 @@ import (
 	"github.com/trick77/homeguard/internal/incident"
 	"github.com/trick77/homeguard/internal/lists"
 	"github.com/trick77/homeguard/internal/llm"
+	"github.com/trick77/homeguard/internal/logring"
 	"github.com/trick77/homeguard/internal/mdnsname"
 	"github.com/trick77/homeguard/internal/neigh"
 	"github.com/trick77/homeguard/internal/oui"
@@ -61,7 +62,11 @@ func main() {
 	// A bad BACKEND_LOG_LEVEL fails boot instead of logging at info.
 	log, err := logging.Setup(logging.Options{Level: os.Getenv("BACKEND_LOG_LEVEL"), LevelVar: "BACKEND_LOG_LEVEL"})
 	if err == nil {
-		err = serve(log)
+		// Setup's own logger goes no further: the ring would miss its lines.
+		ring := logring.New(logring.Size)
+		log = slog.New(logring.Wrap(log.Handler(), ring))
+		slog.SetDefault(log)
+		err = serve(log, ring)
 	}
 	if err != nil {
 		slog.Error("fatal", logging.Err(err))
@@ -69,7 +74,7 @@ func main() {
 	}
 }
 
-func serve(log *slog.Logger) (err error) {
+func serve(log *slog.Logger, ring *logring.Ring) (err error) {
 	cfg, err := config.Load(os.Getenv)
 	if err != nil {
 		return err
@@ -96,7 +101,7 @@ func serve(log *slog.Logger) (err error) {
 		}
 	}()
 
-	a, err := wire(ctx, cfg, st, log, net.DefaultResolver)
+	a, err := wire(ctx, cfg, st, log, ring, net.DefaultResolver)
 	if err != nil {
 		return err
 	}
@@ -140,7 +145,7 @@ type app struct {
 
 // wire builds the app and replaces net.DefaultResolver; host is the host's own.
 func wire(
-	ctx context.Context, cfg config.Config, st *store.Store, log *slog.Logger, host hostResolver,
+	ctx context.Context, cfg config.Config, st *store.Store, log *slog.Logger, ring *logring.Ring, host hostResolver,
 ) (*app, error) {
 	// Filter and manager need each other, as do the manager and the proxy, the proxy and the devices, whose names and
 	// policies the two ask each other for, the proxy and the recorders, and the devices and the engine. The closures are
@@ -238,7 +243,7 @@ func wire(
 			Log: log, Dist: web.Dist(), DB: st.DB, Auth: signIn, Filter: f, Lists: manager, Devices: devices,
 			Incidents: tracker, Behaviour: engine, DNSConf: conf, Proxy: proxy, DNSSEC: prober.State, DNS: proxy.Stats,
 			Dropped: queries.Dropped, Model: models.State, AddrInfo: addresses, Version: version.String(),
-			StartedAt: time.Now(),
+			StartedAt: time.Now(), Logs: ring,
 			Backup: backup.New(backup.Options{
 				DB: st.DB, Log: log, Lists: manager, DNSConf: conf, Devices: devices, Behaviour: engine, Incidents: tracker,
 			}),

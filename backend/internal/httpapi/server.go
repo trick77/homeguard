@@ -25,6 +25,7 @@ import (
 	"github.com/trick77/homeguard/internal/incident"
 	"github.com/trick77/homeguard/internal/lists"
 	"github.com/trick77/homeguard/internal/llm"
+	"github.com/trick77/homeguard/internal/logring"
 	"github.com/trick77/homeguard/web"
 )
 
@@ -45,7 +46,8 @@ const (
 // Options is what the API reports on and changes.
 type Options struct {
 	Log       *slog.Logger
-	Dist      fs.FS // the built UI
+	Logs      *logring.Ring // what Log and the others wrote; nil: nothing to show
+	Dist      fs.FS         // the built UI
 	DB        *sql.DB
 	Auth      *authn.Auth
 	Filter    *filter.Filter
@@ -135,6 +137,7 @@ func (a api) patterns() map[string]handler {
 		"PUT /api/v1/behaviour":               a.setBehaviour,
 		"GET /api/v1/model":                   a.model,
 		"GET /api/v1/queries":                 a.queries,
+		"GET /api/v1/logs":                    a.logs,
 		"GET /api/v1/devices":                 a.devices,
 		"GET /api/v1/devices/merge-targets":   a.mergeTargets,
 		"POST /api/v1/devices/{id}/mute":      a.muteDevice,
