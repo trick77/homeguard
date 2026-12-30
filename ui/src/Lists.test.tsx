@@ -339,8 +339,9 @@ const type = (field: HTMLElement, value: string) =>
   fireEvent.change(field, { target: { value } });
 const press = (name: string) =>
   fireEvent.click(screen.getByRole("button", { name }));
-const title = (name: string | RegExp) =>
-  screen.findByRole("heading", { level: 1, name });
+/** The status line that starts with title. */
+const line = async (title: string) =>
+  (await screen.findByText(title)).closest<HTMLElement>(".status-line")!;
 const section = (name: string) =>
   within(screen.getByRole("region", { name })).getAllByRole("listitem");
 const region = (name: string) => within(screen.getByRole("region", { name }));
@@ -393,9 +394,17 @@ test("with no list on, one button enables the recommended ones", async () => {
     list(3, { recommended: true, class: "ads" }),
   ]);
   render(<Lists />);
-  expect(await title("No list is on.")).toBeInTheDocument();
+  const none = await line("No list is on");
+  expect(none).toHaveTextContent(
+    "Nothing is blocked and no threat can be detected",
+  );
+  expect(none.querySelector(".dot")).toHaveClass("warn");
+  expect(
+    screen.getByRole("heading", { level: 1, name: "Lists" }),
+  ).toBeInTheDocument();
   press("Enable recommended lists");
   expect(await screen.findByText(/^2 lists on/)).toBeInTheDocument();
+  expect(screen.queryByText("No list is on")).not.toBeInTheDocument();
   expect(backend.sent("PUT lists/1")).toEqual([{ enabled: true }]);
   expect(backend.sent("PUT lists/2")).toEqual([]);
   expect(backend.sent("PUT lists/3")).toEqual([{ enabled: true }]);
@@ -408,7 +417,7 @@ test("says so when only some recommended lists went on", async () => {
   ]);
   backend.failing.add("PUT lists/2");
   render(<Lists />);
-  await title("No list is on.");
+  await line("No list is on");
   press("Enable recommended lists");
   expect(await screen.findByText(/^1 list on/)).toBeInTheDocument();
   expect(screen.getByRole("alert")).toHaveTextContent("PUT lists/2 failed");
@@ -423,7 +432,7 @@ test("a switch moves at once and stays", async () => {
   fireEvent.click(toggle);
   expect(toggle).toBeChecked();
   // The server has not answered: the lists it sent still say off.
-  expect(screen.getByText("No list is on.")).toBeInTheDocument();
+  expect(screen.getByText("No list is on")).toBeInTheDocument();
   open();
   expect(await screen.findByText(/^1 list on/)).toBeInTheDocument();
   expect(toggle).toBeChecked();
@@ -468,7 +477,7 @@ test("a failed download names the copy that stays", async () => {
 test("adds a list by URL", async () => {
   const backend = stubBackend([list(1)]);
   render(<Lists />);
-  await title("No list is on.");
+  await line("No list is on");
   const url = screen.getByLabelText("URL");
   type(url, "ftp://my.example/list.txt");
   press("Add list");
@@ -507,7 +516,9 @@ test("exceptions have their own section and block nothing by themselves", async 
     list(2, { name: "Known good", class: "allow", enabled: true }),
   ]);
   render(<Lists />);
-  expect(await title("Only exceptions are on.")).toBeInTheDocument();
+  expect(await line("Only exceptions are on")).toHaveTextContent(
+    "Nothing is blocked and no threat can be detected",
+  );
   expect(
     screen.getByRole("button", { name: "Enable recommended lists" }),
   ).toBeInTheDocument();
@@ -531,7 +542,7 @@ const file = (text: string, size = text.length) =>
 test("adds a pasted list of exceptions with a name", async () => {
   const backend = stubBackend([list(1)]);
   render(<Lists />);
-  await title("No list is on.");
+  await line("No list is on");
   press("Add list");
   expect(screen.getByRole("alert")).toHaveTextContent("http://");
   press("Paste or upload");
@@ -567,7 +578,7 @@ test("adds a pasted list of exceptions with a name", async () => {
 test("reads a chosen file into the field, unless it is too large", async () => {
   stubBackend([list(1)]);
   render(<Lists />);
-  await title("No list is on.");
+  await line("No list is on");
   press("Paste or upload");
   const picker = screen.getByLabelText("Choose file");
   const field = screen.getByLabelText(pasteLabel);
@@ -588,7 +599,7 @@ test("renames an own list, empty for the derived name", async () => {
     list(2, { catalogId: null, name, url: `https://${name}` }),
   ]);
   render(<Lists />);
-  await title("No list is on.");
+  await line("No list is on");
   expect(
     screen.queryByRole("button", { name: "Rename List 1" }),
   ).not.toBeInTheDocument();
@@ -633,7 +644,7 @@ test("edits the content of a pasted list", async () => {
     list(2, { catalogId: null, name: "Mine", url: "", pasted: true }),
   ]);
   render(<Lists />);
-  await title("No list is on.");
+  await line("No list is on");
   backend.failing.add("GET lists/2/content");
   press("Edit Mine");
   expect(await screen.findByRole("alert")).toHaveTextContent("content failed");
@@ -837,7 +848,7 @@ test("removes an own list after asking, never one of the catalogue", async () =>
     list(2, { catalogId: null, name, url: `https://${name}` }),
   ]);
   render(<Lists />);
-  await title("No list is on.");
+  await line("No list is on");
   expect(
     screen.queryByRole("button", { name: "Remove List 1" }),
   ).not.toBeInTheDocument();

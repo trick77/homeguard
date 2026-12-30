@@ -120,28 +120,31 @@ test("old data does not read as calm while nothing answers", async () => {
   vi.useFakeTimers({ toFake: ["Date"], now: new Date(2026, 11, 27, 14, 32) });
   stubBackend([]);
   render(<Signals />);
-  await screen.findByText("Nothing looks unusual.");
+  expect(
+    (await line("Nothing looks unusual")).querySelector(".dot"),
+  ).toHaveClass("ok");
   const answer = vi.mocked(fetch).getMockImplementation()!;
 
   vi.setSystemTime(new Date(2026, 11, 27, 14, 40));
   vi.mocked(fetch).mockRejectedValue(new TypeError("Failed to fetch"));
   act(() => announceSignalsChanged()); // asks at once
-  const head = await screen.findByRole("heading", {
-    level: 1,
-    name: "Homeguard is not answering.",
-  });
-  expect(head.querySelector(".dot")).toHaveClass("warn");
-  expect(
-    screen.getByText("Last answer at 14:32. What is shown may be out of date."),
-  ).toBeInTheDocument();
-  expect(screen.queryByText("Nothing looks unusual.")).not.toBeInTheDocument();
+  const outage = await line("Homeguard is not answering");
+  expect(outage.querySelector(".dot")).toHaveClass("warn");
+  expect(outage).toHaveTextContent(
+    "Last answer at 14:32. What is shown may be out of date",
+  );
+  expect(screen.queryByText("Nothing looks unusual")).not.toBeInTheDocument();
   expect(screen.queryByRole("alert")).not.toBeInTheDocument();
 
   vi.mocked(fetch).mockImplementation(answer);
   act(() => announceSignalsChanged());
-  expect(await screen.findByText("Nothing looks unusual.")).toBeInTheDocument();
+  expect(await screen.findByText("Nothing looks unusual")).toBeInTheDocument();
   expect(screen.queryByText(/^Last answer at/)).not.toBeInTheDocument();
 });
+
+/** The status line that starts with title. */
+const line = async (title: string) =>
+  (await screen.findByText(title)).closest<HTMLElement>(".status-line")!;
 
 const press = async (name: string) =>
   fireEvent.click(await screen.findByRole("button", { name }));
@@ -162,7 +165,7 @@ test("lists the open signals", async () => {
   ]);
   render(<Signals />);
   expect(screen.getByText("Loading …")).toBeInTheDocument();
-  expect(await screen.findByText("2 things look unusual.")).toBeInTheDocument();
+  expect(await screen.findByText("2 things look unusual")).toBeInTheDocument();
 
   const first = within(screen.getByRole("row", { name: /garden-camera/ }));
   expect(first.getByText("Regular contact")).toHaveClass("warn");
@@ -235,7 +238,7 @@ test("the filter asks for its signals, closed ones say how they ended", async ()
     signal({ id: 5, deviceName: "lamp", state: "expired" }),
   ]);
   render(<Signals />);
-  await screen.findByText("1 thing looks unusual.");
+  await screen.findByText("1 thing looks unusual");
   expect(screen.queryByText("tv")).not.toBeInTheDocument();
 
   await press("Closed");
@@ -288,7 +291,7 @@ test("a linked device without signals is not said of all", async () => {
   stubBackend([signal()]);
   render(<Signals />);
   expect(
-    await screen.findByText("Nothing looks unusual on this device."),
+    await screen.findByText("Nothing looks unusual on this device"),
   ).toBeInTheDocument();
   expect(screen.getByText(/^Only one device/)).toBeInTheDocument();
 });
@@ -296,7 +299,7 @@ test("a linked device without signals is not said of all", async () => {
 test("empty lists say so", async () => {
   stubBackend([]);
   render(<Signals />);
-  expect(await screen.findByText("Nothing looks unusual.")).toBeInTheDocument();
+  expect(await screen.findByText("Nothing looks unusual")).toBeInTheDocument();
   expect(screen.getByText("No open signals.")).toBeInTheDocument();
   expect(
     await screen.findByText("Nothing is marked as normal."),
@@ -311,18 +314,16 @@ test("those that are cut off may be damped, the count says so", async () => {
   stubBackend([signal()]).cutOff = 1_300;
   render(<Signals />);
   expect(
-    await screen.findByText("At least 1 thing looks unusual."),
+    await screen.findByText("At least 1 thing looks unusual"),
   ).toBeInTheDocument();
   expect(screen.getByText("Showing the latest 1.")).toBeInTheDocument();
 });
 
 test("nothing is said of those that are cut off when the rest is damped", async () => {
   stubBackend([damped()]).cutOff = 1_300;
-  render(<Signals />);
+  const { container } = render(<Signals />);
   expect(await screen.findByText("1 rated likely harmless")).toBeVisible();
-  expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent(
-    /^Signals$/,
-  );
+  expect(container.querySelector(".status-line")).toBeNull();
 });
 
 test("each signal shows its verdict, closed ones too", async () => {
@@ -340,7 +341,7 @@ test("each signal shows its verdict, closed ones too", async () => {
     }),
   ]);
   render(<Signals />);
-  await screen.findByText("4 things look unusual.");
+  await screen.findByText("4 things look unusual");
   const row = (device: string) =>
     screen.getByRole("row", { name: RegExp(`^${device}`) });
   expect(within(row("tv")).getByText("Unclear")).toHaveClass("warn");
@@ -362,7 +363,7 @@ test("a damped signal steps back, does not count and keeps its actions", async (
     damped({ id: 3, deviceName: "nas" }),
   ]);
   render(<Signals />);
-  await screen.findByText("1 thing looks unusual.");
+  await screen.findByText("1 thing looks unusual");
   expect(screen.getByText("2 rated likely harmless")).toBeInTheDocument();
   expect(screen.getByRole("row", { name: /^tv/ })).not.toHaveClass("damped");
   const row = screen.getByRole("row", { name: /^garden-camera/ });
@@ -377,7 +378,7 @@ test("a damped signal steps back, does not count and keeps its actions", async (
 test("with only damped signals nothing looks unusual", async () => {
   stubBackend([damped()]);
   render(<Signals />);
-  await screen.findByText("Nothing looks unusual.");
+  await screen.findByText("Nothing looks unusual");
   expect(screen.getByText("1 rated likely harmless")).toBeInTheDocument();
 });
 
@@ -385,18 +386,46 @@ test("limited detection is said instead of nothing unusual", async () => {
   const backend = stubBackend([damped()]);
   backend.reasons = ["no threat list is on", "The model did not answer."];
   const { unmount } = render(<Signals />);
-  await screen.findByRole("heading", { name: "Detection is limited." });
-  expect(
-    screen.getByText("No threat list is on. The model did not answer."),
-  ).toBeInTheDocument();
+  const limited = await line("Detection is limited");
+  expect(limited.querySelector(".dot")).toHaveClass("warn");
+  expect(limited).toHaveTextContent(
+    /No threat list is on\. The model did not answer$/,
+  );
+  expect(screen.queryByText(/^Nothing looks unusual/)).not.toBeInTheDocument();
+  expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent(
+    /^Signals$/,
+  );
   expect(screen.getByText("1 rated likely harmless")).toBeInTheDocument();
   unmount();
 
-  // What is open comes first.
+  // What is open comes first, but does not hide it.
   backend.signals = [signal()];
   render(<Signals />);
-  await screen.findByText("1 thing looks unusual.");
-  expect(screen.queryByText("Detection is limited.")).not.toBeInTheDocument();
+  const unusual = await line("1 thing looks unusual");
+  expect(unusual.querySelector(".dot")).toHaveClass("warn");
+  expect(unusual.nextSibling).toBe(await line("Detection is limited"));
+});
+
+test("limited for want of a model, a link leads to it", async () => {
+  stubBackend([]).reasons = ["No model is set up, signals are not rated"];
+  render(<Signals />);
+  await line("Detection is limited");
+  expect(screen.getByRole("link", { name: "Set up a model" })).toHaveAttribute(
+    "href",
+    "/settings?tab=detection",
+  );
+});
+
+test("an outage does not hide that detection was limited", async () => {
+  stubBackend([]).reasons = ["no threat list is on"];
+  render(<Signals />);
+  await line("Detection is limited");
+  vi.mocked(fetch).mockRejectedValue(new TypeError("Failed to fetch"));
+  act(() => announceSignalsChanged());
+  await line("Homeguard is not answering");
+  expect(await line("Detection is limited")).toHaveTextContent(
+    "No threat list is on",
+  );
 });
 
 test.each([

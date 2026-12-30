@@ -149,3 +149,14 @@ export function formatTimeClass(ms: number | null): string {
     ? `> ${formatDuration(longestClass)}`
     : `≤ ${formatDuration(ms)}`;
 }
+
+/** formatTimeClass for a tile: 20 → "≤ 20", "ms" */
+export function timeClassMeasure(ms: number | null): Measure {
+  const [, value, unit] = /^(.*) (\S+)$/.exec(formatTimeClass(ms)) ?? [];
+  return value ? { value, unit } : { value: formatTimeClass(ms) };
+}
+
+/** As it starts a line and ends without a full stop: "no list." → "No list" */
+export function withoutStop(text: string): string {
+  return (text.charAt(0).toUpperCase() + text.slice(1)).replace(/\.$/, "");
+}

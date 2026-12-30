@@ -17,28 +17,20 @@ export type State = "ok" | "warn" | "bad";
 const classes = (...names: (string | false | undefined)[]) =>
   names.filter(Boolean).join(" ");
 
-/**
- * With a state the title is a message and shows. Without one it is the page's
- * name, which the menu shows already: for screen readers only.
- */
+/** The title is for screen readers only: the menu shows it already. */
 export function PageHead({
   title,
   lead,
   sub,
-  state,
 }: {
   title: ReactNode;
   /** What the page counts, ahead of sub. */
   lead?: ReactNode;
   sub?: ReactNode;
-  state?: State;
 }) {
   return (
     <header className="page-head">
-      <h1 className={state ? undefined : "sr-only"}>
-        {state && <span className={`dot ${state}`} aria-hidden="true" />}
-        {title}
-      </h1>
+      <h1 className="sr-only">{title}</h1>
       {(lead || sub) && (
         <p>
           {lead && <strong>{lead}</strong>} {sub}
@@ -304,18 +296,18 @@ export function usePoll<T>(
 }
 
 /**
- * The page head while a poll fails and what shows is its old data, which must
+ * The status line while a poll fails and what shows is its old data, which must
  * not read as calm. undefined while it answers, and before its first answer.
  */
 export function notAnswering({
   error,
   at,
 }: Pick<Poll<unknown>, "error" | "at">):
-  { title: string; sub: string; state: State } | undefined {
+  { title: string; detail: string; state: State } | undefined {
   if (!error || !at) return undefined;
   return {
-    title: "Homeguard is not answering.",
-    sub: `Last answer at ${formatUntil(at.toISOString())}. What is shown may be out of date.`,
+    title: "Homeguard is not answering",
+    detail: `Last answer at ${formatUntil(at.toISOString())}. What is shown may be out of date`,
     state: "warn",
   };
 }

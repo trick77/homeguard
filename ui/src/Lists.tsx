@@ -35,6 +35,7 @@ import {
   setListEnabled,
   setPolicyList,
 } from "./api";
+import { StatusLine } from "./figures";
 import {
   formatCompact,
   formatDateTime,
@@ -147,14 +148,20 @@ export function Lists() {
           sub="Lists catch known threats and ads. Ads are blocked silently, threats open an incident."
         />
       ) : (
-        <PageHead
-          title={on.length ? "Only exceptions are on." : "No list is on."}
-          state="warn"
-          sub="Nothing is blocked and no threat can be detected."
-        />
+        <>
+          <PageHead title="Lists" />
+          <div className="status">
+            <StatusLine
+              state="warn"
+              title={on.length ? "Only exceptions are on" : "No list is on"}
+            >
+              Nothing is blocked and no threat can be detected
+            </StatusLine>
+          </div>
+        </>
       )}
       {lists && !blocking && recommended.length > 0 && (
-        <Panel padded className="mt-7">
+        <Panel padded className="mt-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <p>Start with the recommended lists.</p>
             <Button

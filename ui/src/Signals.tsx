@@ -14,6 +14,7 @@ import {
   type SignalPage,
   type SignalState,
 } from "./api";
+import { LimitedBy, StatusLine } from "./figures";
 import {
   counted,
   deviceLabel,
@@ -35,6 +36,7 @@ import {
   Remove,
   Section,
   Seg,
+  type State,
   useAction,
   usePoll,
   useSignalsChanged,
@@ -95,50 +97,35 @@ function useLinkedDevice(): number | undefined {
 const explained =
   "A signal is behaviour that does not fit a device. A signal by itself blocks nothing; several signals on one device open an incident.";
 
-function headline(
-  filter: SignalFilter,
+/** How many there are, where it is no state: the open ones have a line. */
+function lead(filter: SignalFilter, total: number): string | undefined {
+  if (filter === "open" || total === 0) return undefined;
+  return `${counted(total, filter === "closed" ? "closed signal" : "signal")}.`;
+}
+
+/** What the open signals come to, if that can be told. */
+function verdict(
   { signals, total, reasons }: SignalPage,
   ofDevice: boolean,
-): { title: string; lead?: string; sub: string; state?: "warn" } {
-  const title = "Signals";
-  if (filter !== "open") {
-    const noun = filter === "closed" ? "closed signal" : "signal";
-    return {
-      title,
-      lead: total === 0 ? undefined : `${counted(total, noun)}.`,
-      sub: explained,
-    };
-  }
+): { state: State; title: string } | undefined {
   // The total counts damped ones too, so of those left out nothing is known.
   const cutOff = signals.length < total;
   const unusual = signals.filter((signal) => !signal.damped).length;
   if (unusual > 0) {
     const things = counted(unusual, "thing looks", "things look");
     return {
-      title,
-      lead: `${cutOff ? "At least " : ""}${things} unusual.`,
-      sub: explained,
+      state: "warn",
+      title: `${cutOff ? "At least " : ""}${things} unusual`,
     };
   }
-  if (reasons.length > 0)
-    return {
-      title: "Detection is limited.",
-      sub: reasons.map(asSentence).join(" "),
-      state: "warn",
-    };
-  if (cutOff) return { title, sub: explained };
+  // Blind in part, nobody knows whether nothing is unusual.
+  if (cutOff || reasons.length > 0) return undefined;
   return {
-    title,
-    lead: ofDevice
-      ? "Nothing looks unusual on this device."
-      : "Nothing looks unusual.",
-    sub: explained,
+    state: "ok",
+    title: ofDevice
+      ? "Nothing looks unusual on this device"
+      : "Nothing looks unusual",
   };
-}
-
-function asSentence(text: string): string {
-  const start = text.charAt(0).toUpperCase() + text.slice(1);
-  return /[.!?]$/.test(start) ? start : `${start}.`;
 }
 
 export function Signals() {
@@ -157,22 +144,38 @@ export function Signals() {
     signals?.filter((signal) => signal.damped && signal.state === "open")
       .length ?? 0;
   const outage = notAnswering({ error, at });
-  // The headline says it already, for the normals too.
+  // The status line says it already, for the normals too.
   const problem = outage ? undefined : (error ?? normals.error);
+  const open = filter === "open" ? data : undefined;
+  const now = outage ?? (open && verdict(open, device !== undefined));
+  const limited = open !== undefined && open.reasons.length > 0;
 
   return (
     <>
       {problem && <ErrorBox>{errorMessage(problem)}</ErrorBox>}
       <PageHead
-        {...(outage ??
-          (data
-            ? headline(filter, data, device !== undefined)
-            : { title: "Signals", sub: error ? explained : "Loading …" }))}
+        title="Signals"
+        lead={data && lead(filter, data.total)}
+        sub={data || error ? explained : "Loading …"}
       />
-      {damped > 0 && (
-        <p className="mt-2 text-muted">
-          {formatInteger(damped)} rated likely harmless
-        </p>
+      {(now || limited || damped > 0) && (
+        <div className="status">
+          {now && (
+            <StatusLine state={now.state} title={now.title}>
+              {outage?.detail}
+            </StatusLine>
+          )}
+          {limited && (
+            <StatusLine state="warn" title="Detection is limited">
+              <LimitedBy reasons={open.reasons} />
+            </StatusLine>
+          )}
+          {damped > 0 && (
+            <p className="text-muted">
+              {formatInteger(damped)} rated likely harmless
+            </p>
+          )}
+        </div>
       )}
       <div className="filters">
         <Seg
