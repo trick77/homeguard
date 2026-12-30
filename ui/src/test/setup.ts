@@ -5,3 +5,9 @@ import { configure } from "@testing-library/react";
 
 // A hang guard: findBy* and waitFor must not fail because a loaded machine is slow.
 configure({ asyncUtilTimeout: 30_000 });
+
+// jsdom loads neither pictures nor fonts: both are there at once.
+HTMLImageElement.prototype.decode = () => Promise.resolve();
+Object.defineProperty(document, "fonts", {
+  value: { load: () => Promise.resolve([]) },
+});

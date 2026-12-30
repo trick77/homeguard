@@ -297,9 +297,6 @@ body {
     background: color-mix(in srgb, var(--color-panel) 92%, transparent);
     box-shadow: 0 24px 60px -18px rgb(0 0 0 / 0.6);
     backdrop-filter: blur(12px);
-    @media (prefers-reduced-motion: no-preference) {
-      animation: gate-rise 0.18s ease-out;
-    }
   }
   .gate-brand {
     display: flex;
@@ -332,10 +329,17 @@ body {
     background: var(--color-accent-fill);
     font-weight: 500;
   }
-  @keyframes gate-rise {
+  /* Only a slow answer is worth a word, a quick one would make it flicker. */
+  .gate-wait {
+    display: grid;
+    place-items: center;
+    min-height: 100dvh;
+    color: var(--color-muted);
+    animation: gate-wait 1s step-end;
+  }
+  @keyframes gate-wait {
     from {
-      opacity: 0;
-      transform: translateY(4px);
+      visibility: hidden;
     }
   }
   /* What a button opens below itself, at its right edge. */

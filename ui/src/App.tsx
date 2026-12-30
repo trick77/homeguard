@@ -22,6 +22,7 @@ import {
   resumeBlocking,
   setOnUnauthorized,
 } from "./api";
+import { Cover } from "./Cover";
 import { Devices } from "./Devices";
 import { counted, formatUntil } from "./format";
 import { Incidents } from "./Incidents";
@@ -85,16 +86,15 @@ export function App() {
       </>
     );
   return (
-    <main className="gate">
+    <Cover waiting={!auth && !error}>
       {unreachable}
-      {!auth && !error && <p className="text-muted">Loading</p>}
       {auth &&
         (auth.setup ? (
           <Login onDone={reload} />
         ) : (
           <SetPassword onDone={reload} />
         ))}
-    </main>
+    </Cover>
   );
 }
 

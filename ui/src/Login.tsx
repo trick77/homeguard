@@ -1,5 +1,6 @@
 import { type FormEvent, type ReactNode, useState } from "react";
 
+import icon from "../icons/icon.svg";
 import { ApiError, errorMessage, logIn, setUpPassword } from "./api";
 import { Button, ErrorBox } from "./ui";
 
@@ -113,7 +114,7 @@ function Gate({
       className="gate-card"
     >
       <p className="gate-brand">
-        <img src="/icon.svg" alt="" width="22" height="22" />
+        <img src={icon} alt="" width="22" height="22" />
         Homeguard
       </p>
       <div>
