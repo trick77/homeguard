@@ -14,6 +14,7 @@ const device = (change: Partial<Device>): Device => ({
   id: 1,
   name: "garden-camera",
   nameOwner: false,
+  autoName: "",
   mac: "02:00:00:00:00:52",
   macs: [],
   sameAs: null,
@@ -513,6 +514,26 @@ test("renames a device, empty for the automatic name", async () => {
     'PUT devices/1/name {"name":"Terrace"}',
     'PUT devices/1/name {"name":""}',
   ]);
+});
+
+test("a renamed device still shows its automatic name", async () => {
+  stubBackend([
+    device({ name: "Terrace", nameOwner: true, autoName: "cam-7.lan" }),
+    device({ id: 2, name: "nas.lan", nameOwner: true, autoName: "nas.lan" }),
+  ]);
+  render(<Devices />);
+  expect(await unfoldButton("Terrace")).toHaveTextContent(
+    "Terrace cam-7.lan, 192.168.1.52",
+  );
+  // The same one is not said twice.
+  expect(await unfoldButton("nas.lan")).toHaveTextContent(
+    /^nas\.lan 192\.168\.1\.52$/,
+  );
+  await unfold("Terrace");
+  press("Rename Terrace");
+  expect(
+    screen.getByText("The automatic name is cam-7.lan."),
+  ).toBeInTheDocument();
 });
 
 test("removes a device after asking, and says that its incidents and signals went", async () => {

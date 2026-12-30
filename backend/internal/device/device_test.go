@@ -557,28 +557,35 @@ func TestMergeKeepsTheKind(t *testing.T) {
 func TestMergeKeepsTheOwnersName(t *testing.T) {
 	const looked, owners = false, true
 	for _, tc := range []struct {
-		name              string
-		known, ghost      string
-		knownBy, ghostBy  bool
-		wantName, wantOwn string
+		name                string
+		known, ghost        string
+		knownBy, ghostBy    bool
+		knownAuto           string // an owner's name stands for it
+		wantName, wantOwner string
+		wantAuto            string
 	}{
-		{"neither", "a", "b", looked, looked, "a", "0"},
-		{"known", "a", "b", owners, looked, "a", "1"},
-		{"ghost", "a", "b", looked, owners, "b", "1"},
-		{"both", "a", "b", owners, owners, "a", "1"},
+		{"neither", "a", "b", looked, looked, "", "a", "0", ""},
+		{"known", "a", "b", owners, looked, "k", "a", "1", "k"},
+		{"known without an automatic one", "a", "b", owners, looked, "", "a", "1", "b"},
+		{"ghost", "a", "b", looked, owners, "", "b", "1", "a"},
+		{"ghost, the known one nameless", "", "b", looked, owners, "", "b", "1", "g"},
+		{"both", "a", "b", owners, owners, "k", "a", "1", "k"},
+		{"both, one without an automatic one", "a", "b", owners, owners, "", "a", "1", "g"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newFixture(t)
 			f.macs[ip1] = macA
 			known, ghost := f.resolve(ip1, t0), f.resolve(ip2, t0)
-			f.exec(`UPDATE device SET name = ?, name_owner = ? WHERE id = ?`, tc.known, tc.knownBy, known)
-			f.exec(`UPDATE device SET name = ?, name_owner = ? WHERE id = ?`, tc.ghost, tc.ghostBy, ghost)
+			f.exec(`UPDATE device SET name = ?, name_owner = ?, auto_name = ? WHERE id = ?`,
+				tc.known, tc.knownBy, tc.knownAuto, known)
+			f.exec(`UPDATE device SET name = ?1, name_owner = ?2, auto_name = iif(?2, 'g', '') WHERE id = ?3`,
+				tc.ghost, tc.ghostBy, ghost)
 			f.macs[ip2] = macA
 			f.resolve(ip2, t0)
 			f.wantDevices(1)
-			if got, want := query[string](f, `SELECT name || ' ' || name_owner FROM device`),
-				tc.wantName+" "+tc.wantOwn; got != want {
-				t.Errorf("name, name_owner = %q, want %q", got, want)
+			if got, want := query[string](f, `SELECT name || ' ' || name_owner || ' ' || auto_name FROM device`),
+				tc.wantName+" "+tc.wantOwner+" "+tc.wantAuto; got != want {
+				t.Errorf("name, name_owner, auto_name = %q, want %q", got, want)
 			}
 		})
 	}
@@ -1416,8 +1423,9 @@ func TestRename(t *testing.T) {
 	want("Living room")
 
 	during = func() {}
+	rename("Kitchen") // the one that was looked up stays behind it
 	rename("")
-	want("")
+	want("tv.example")
 	round(t0, 3)
 	want("tv.example")
 	rename("") // nothing to give back, but looked up again
@@ -1497,7 +1505,7 @@ func TestNameDue_ownersNameStays(t *testing.T) {
 			t.Errorf("after %s: seen_at = %d", step.at, got)
 		}
 	}
-	if got := query[string](f, `SELECT name || name_owner FROM device`); got != "Living room1" {
+	if got := query[string](f, `SELECT name || name_owner || auto_name FROM device`); got != "Living room1tv-7.lan" {
 		t.Errorf("name = %q", got)
 	}
 }

@@ -14,6 +14,7 @@ type deviceBody struct {
 	ID            int64        `json:"id"`
 	Name          string       `json:"name"`      // "" for none
 	NameOwner     bool         `json:"nameOwner"` // the owner chose it, no reverse lookup did
+	AutoName      string       `json:"autoName"`  // the looked up one the owner's stands for, "" for none
 	MAC           string       `json:"mac"`       // the last seen one, "" for unknown
 	Vendor        string       `json:"vendor"`    // of the MAC, "" for unknown
 	RandomMAC     bool         `json:"randomMac"` // made up by the device, so it has no vendor

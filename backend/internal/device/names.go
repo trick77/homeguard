@@ -111,8 +111,8 @@ func (n *naming) wakeUp() {
 	}
 }
 
-// Rename gives a device the owner's own name, which no lookup overwrites. "" takes it back: the device has no name
-// until the next round of lookups.
+// Rename gives a device the owner's own name, which no lookup overwrites. "" takes it back: the device has the name that
+// was looked up again, if there is one, and is asked in the next round.
 func (d *Devices) Rename(ctx context.Context, id int64, name string) error {
 	name = strings.TrimSpace(name)
 	if utf8.RuneCountInString(name) > maxNameRunes {
@@ -121,8 +121,9 @@ func (d *Devices) Rename(ctx context.Context, id int64, name string) error {
 	if strings.ContainsFunc(name, unicode.IsControl) {
 		return fmt.Errorf("%w: the name has a control character", ErrInvalid)
 	}
-	// "" leaves a name that was looked up alone.
-	res, err := d.opt.DB.ExecContext(ctx, `UPDATE device SET name = iif(?1 = '' AND name_owner = 0, name, ?1),
+	res, err := d.opt.DB.ExecContext(ctx, `UPDATE device SET
+		name = iif(?1 <> '', ?1, iif(name_owner = 1, auto_name, name)),
+		auto_name = iif(?1 = '', '', iif(name_owner = 1, auto_name, name)),
 		name_owner = ?1 <> '', name_checked_at = iif(?1 = '', NULL, name_checked_at) WHERE id = ?2`, name, id)
 	if err != nil {
 		return fmt.Errorf("rename device: %w", err)
@@ -387,6 +388,7 @@ func (d *Devices) storeNames(
 	settled := complete && keyed
 	// The owner may have named the device during the lookup, too.
 	if _, err := tx.ExecContext(ctx, `UPDATE device SET name = iif(name_owner = 0 AND ?1 <> '', ?1, name),
+		auto_name = iif(name_owner = 1 AND ?1 <> '', ?1, auto_name),
 		name_checked_at = iif(?2, ?3, name_checked_at) WHERE id = ?4`, name, settled, now.UnixMilli(), id); err != nil {
 		return nil, err
 	}
