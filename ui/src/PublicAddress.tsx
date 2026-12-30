@@ -10,7 +10,9 @@ const isV6 = ({ address }: OwnAddress) => address.includes(":");
 
 /** Every device has an IPv6 address of its own, only Homeguard's is checked. */
 const whose = (own: OwnAddress) =>
-  isV6(own) ? "Homeguard's IPv6 address" : "Your public IPv4 address";
+  isV6(own) ? "Homeguard's IPv6 address" : "your public IPv4 address";
+
+const capital = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
 
 const isListed = ({ threat, feedCount }: OwnAddress) =>
   feedCount > 0 || threat === "suspicious" || threat === "malicious";
@@ -20,41 +22,43 @@ function finding(listed: OwnAddress[]): string {
   if (!first || second) return "Your public addresses have a bad reputation";
   // Rated without being on a list, as an open proxy is.
   return first.feedCount > 0
-    ? `${whose(first)} is on ${counted(first.feedCount, "threat list")}`
-    : `${whose(first)} is rated ${first.threat}`;
+    ? `${capital(whose(first))} is on ${counted(first.feedCount, "threat list")}`
+    : `${capital(whose(first))} is rated ${first.threat}`;
+}
+
+/** Why there is no result. */
+function unchecked({ keySet, addresses }: PublicAddressState): string {
+  if (!keySet)
+    return "Your public address is not checked against threat lists.";
+  return addresses.length > 0
+    ? "One of your public addresses could not be checked against threat lists lately."
+    : "Your public address could not be checked against threat lists lately.";
 }
 
 /** What the internet's threat lists say about the home itself. */
-export function PublicAddress({
-  state: { keySet, failing, addresses, checkedAt },
-}: {
-  state: PublicAddressState;
-}) {
+export function PublicAddress({ state }: { state: PublicAddressState }) {
+  const { keySet, failing, addresses, checkedAt } = state;
   const id = useId();
   const [open, setOpen] = useState(false);
-  if (!keySet || failing)
+  const listed = addresses.filter(isListed);
+  // What was found counts, also while another address could not be checked.
+  if (listed.length === 0 && (!keySet || failing))
     return (
       <p className="own-address-off">
-        {keySet
-          ? "Your public address could not be checked against threat lists lately."
-          : "Your public address is not checked against threat lists."}{" "}
+        {unchecked(state)}{" "}
         <Link to="/settings?tab=detection">
           {keySet ? "Check the API key" : "Add an API key"}
         </Link>
       </p>
     );
-  const [first] = addresses;
   // The first check is still running.
-  if (!first || !checkedAt) return null;
+  if (addresses.length === 0 || !checkedAt) return null;
 
-  const listed = addresses.filter(isListed);
-  const fine = listed.length === 0;
-  const detail = (
+  const detail = (shown: OwnAddress[]) => (
     <>
-      {(fine ? addresses : listed).map((own) => (
-        <span key={own.address} className="own-address">
-          {own.address}
-          {fine && addresses.length > 1 && isV6(own) && " (Homeguard's)"}
+      {shown.map(({ address }) => (
+        <span key={address} className="own-address">
+          {address}
         </span>
       ))}
       <span className="whitespace-nowrap" title={formatDateTime(checkedAt)}>
@@ -62,19 +66,34 @@ export function PublicAddress({
       </span>
     </>
   );
-  if (fine)
+  if (listed.length === 0) {
+    const clean = addresses.filter(({ threat }) => threat === "clean");
+    // No evidence is not safe. The rule for IPv6: hardly any list has it.
+    const unknown = addresses.filter(({ threat }) => threat !== "clean");
+    const nothing = unknown.length > 0 && (
+      <>Nothing is known about {unknown.map(whose).join(" and ")}</>
+    );
+    const [first, second] = clean;
+    if (!first)
+      return (
+        <p className="own-address-off">
+          {nothing} {detail(unknown)}
+        </p>
+      );
     return (
       <StatusLine
         state="ok"
         title={
-          addresses.length > 1
+          second
             ? "Your public addresses are on no threat list"
-            : `${whose(first)} is on no threat list`
+            : `${capital(whose(first))} is on no threat list`
         }
       >
-        {detail}
+        {detail(clean)}
+        {nothing && <>. {nothing}</>}
       </StatusLine>
     );
+  }
   return (
     <div>
       <StatusLine
@@ -91,7 +110,7 @@ export function PublicAddress({
           </Button>
         }
       >
-        {detail}
+        {detail(listed)}
       </StatusLine>
       {open && (
         <div id={id} className="own-address-help">

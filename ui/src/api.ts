@@ -29,7 +29,7 @@ export interface OwnAddress {
 export interface PublicAddressState {
   /** Without a key nothing can be checked. */
   keySet: boolean;
-  /** A check ended and there is nothing recent to show. */
+  /** A check ended and addresses is not all there should be. */
   failing: boolean;
   /** IPv4 before IPv6; a home without one has only the other. IPv6 is Homeguard's own. */
   addresses: OwnAddress[];

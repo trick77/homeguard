@@ -193,6 +193,29 @@ func TestAddressServicesFail(t *testing.T) {
 	})
 }
 
+// One address must not look like all of them.
+func TestIPv4Missing(t *testing.T) {
+	w := newWorld()
+	w.answers = map[string]string{"ipv6.o11.net": v6}
+	running(t, w, func(t *testing.T, c *Checker) {
+		want(t, c, "at the start", true, v6)
+		w.change(func() { w.answers["ipv4.o11.net"] = v4 })
+		time.Sleep(retryAfter)
+		want(t, c, "back within the hour", false, v4, v6)
+	})
+}
+
+func TestIPv6Gone(t *testing.T) {
+	w := newWorld()
+	running(t, w, func(t *testing.T, c *Checker) {
+		w.change(func() { delete(w.answers, "ipv6.o11.net") })
+		time.Sleep(checkEvery)
+		want(t, c, "a day old", false, v4, v6)
+		time.Sleep(checkEvery + time.Second)
+		want(t, c, "the home has none anymore", false, v4)
+	})
+}
+
 func TestGatewayFails(t *testing.T) {
 	w := newWorld()
 	running(t, w, func(t *testing.T, c *Checker) {
@@ -202,7 +225,7 @@ func TestGatewayFails(t *testing.T) {
 		})
 		time.Sleep(checkEvery)
 		// What is known is about an address that is somebody else's now.
-		want(t, c, "new address, not rated", false, v6)
+		want(t, c, "new address, not rated", true, v6)
 		time.Sleep(checkEvery + time.Second)
 		want(t, c, "too old", true)
 		w.change(func() { w.down = false })
