@@ -254,6 +254,35 @@ func TestDecoyFreezeBypassMigration(t *testing.T) {
 	st.refused(t, sqlite3.CONSTRAINT_CHECK, keepDNS, 2)
 }
 
+// 0003 adds what a policy blocks: one from before blocks nothing, and its new rows go with it.
+func TestServicesMigration(t *testing.T) {
+	path := filepath.Join(t.TempDir(), FileName)
+	old := openAt(t, path, "0001_schema.sql", "0002_decoy_freeze_bypass.sql")
+	old.exec(t, `INSERT INTO policy (id, name) VALUES (2, 'Kids')`)
+	if err := old.DB.Close(); err != nil {
+		t.Fatal(err)
+	}
+	st := open(t, path)
+	const (
+		addService = `INSERT INTO policy_service (policy_id, service) VALUES (?, 'tiktok')`
+		addFree    = `INSERT INTO policy_free_time (policy_id, weekday, from_min, to_min) VALUES (2, ?, ?, ?)`
+		rows       = `SELECT (SELECT count(*) FROM policy_service), (SELECT count(*) FROM policy_free_time)`
+	)
+	if got := st.rows(t, rows); !slices.Equal(got, []string{"[0 0]"}) {
+		t.Errorf("rows = %v", got)
+	}
+	st.exec(t, addService, 2)
+	st.refused(t, sqlite3.CONSTRAINT_FOREIGNKEY, addService, 3)
+	st.exec(t, addFree, 1, 1350, 1440)
+	for _, bad := range [][]any{{0, 1, 2}, {8, 1, 2}, {1, 1440, 1}, {1, 1, 1441}, {1, 5, 5}} {
+		st.refused(t, sqlite3.CONSTRAINT_CHECK, addFree, bad...)
+	}
+	st.exec(t, `DELETE FROM policy WHERE id = 2`)
+	if got := st.rows(t, rows); !slices.Equal(got, []string{"[0 0]"}) {
+		t.Errorf("rows after the policy = %v", got)
+	}
+}
+
 // A deleted policy takes its domains and the use of its lists along and leaves its devices to the default one.
 func TestDeletePolicy(t *testing.T) {
 	st := fresh(t)
