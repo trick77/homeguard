@@ -121,6 +121,7 @@ const (
 	SignalYoungDestination = "young_destination"
 	SignalFrozen           = "frozen"
 	SignalBypass           = "bypass"
+	SignalVPN              = "vpn"
 )
 
 // States of a signal.

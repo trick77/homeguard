@@ -414,7 +414,7 @@ Indexes:
 
 Checks:
 
-- `CHECK (kind IN ('new_destination', 'beacon', 'nx_burst', 'lookup_data', 'young_destination', 'frozen', 'bypass'))`
+- `CHECK (kind IN ('new_destination', 'beacon', 'nx_burst', 'lookup_data', 'young_destination', 'frozen', 'bypass', 'vpn'))`
 - `CHECK (source IN ('learned', 'owner'))`
 
 ## policy
@@ -644,7 +644,7 @@ Indexes:
 
 Checks:
 
-- `CHECK (kind IN ('new_destination', 'beacon', 'nx_burst', 'lookup_data', 'young_destination', 'frozen', 'bypass'))`
+- `CHECK (kind IN ('new_destination', 'beacon', 'nx_burst', 'lookup_data', 'young_destination', 'frozen', 'bypass', 'vpn'))`
 - `CHECK (state IN ('open', 'dismissed', 'normal', 'escalated', 'expired'))`
 - `CHECK (verdict IN ('likely_harmless', 'unclear', 'likely_malicious'))`
 - `CHECK (damped IN (0, 1))`

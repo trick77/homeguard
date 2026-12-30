@@ -247,9 +247,9 @@ func Young(registered, now time.Time, t Thresholds) bool {
 }
 
 // Escalates says whether the signals of one device within EscalationWindow, one kind per signal, add up to an incident.
-// Unusual behaviour towards a freshly registered domain does at every level, a bypass counts at none.
+// Unusual behaviour towards a freshly registered domain does at every level, a bypass or a VPN counts at none.
 func Escalates(kinds []string, t Thresholds) bool {
-	kinds = slices.DeleteFunc(slices.Clone(kinds), func(k string) bool { return k == store.SignalBypass })
+	kinds = slices.DeleteFunc(slices.Clone(kinds), aboutSight)
 	if slices.Contains(kinds, store.SignalYoungDestination) {
 		return true
 	}

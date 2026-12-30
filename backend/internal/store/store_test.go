@@ -326,6 +326,42 @@ func TestAutoNameMigration(t *testing.T) {
 	}
 }
 
+// 0006 rebuilds signal and normal: every column of a row survives, and one open signal of a kind stays the limit.
+func TestVPNSignalMigration(t *testing.T) {
+	path := filepath.Join(t.TempDir(), FileName)
+	old := openAt(t, path, "0001_schema.sql", "0002_decoy_freeze_bypass.sql", "0003_services.sql",
+		"0004_relay_no_signal.sql", "0005_device_auto_name.sql")
+	const (
+		signals = `SELECT * FROM signal ORDER BY id`
+		normals = `SELECT * FROM normal ORDER BY id`
+		addVPN  = `INSERT INTO signal (device_id, kind, subject, state, first_seen, last_seen)
+			VALUES (1, 'vpn', 'nordvpn', 'open', 1, 1)`
+	)
+	old.exec(t, addDevice, 1)
+	old.exec(t, addIncident, 1, "x", ClassThreat, IncidentOpen)
+	old.exec(t, `INSERT INTO signal (id, device_id, kind, subject, detail, state, count, first_seen, last_seen,
+		digested_at, closed_at, incident_id, verdict, verdict_at, counted_at, damped) VALUES
+		(3, 1, 'beacon', 'a.example', '{"count":4}', 'escalated', 5, 6, 7, 8, 9, (SELECT max(id) FROM incident),
+			'unclear', 10, 11, 1),
+		(4, 1, 'bypass', 'google', '{}', 'open', 1, 2, 3, NULL, NULL, NULL, NULL, NULL, NULL, 0)`)
+	old.exec(t, `INSERT INTO normal (id, device_id, kind, subject, source, created_at, last_seen) VALUES
+		(5, 1, 'bypass', 'quad9', 'owner', 6, 7), (6, 1, 'beacon', 'b.example', 'learned', 8, 9)`)
+	wantSignals, wantNormals := old.rows(t, signals), old.rows(t, normals)
+	if err := old.DB.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	st := open(t, path)
+	if got := st.rows(t, signals); len(got) != 2 || !slices.Equal(got, wantSignals) {
+		t.Errorf("signals = %v, want %v", got, wantSignals)
+	}
+	if got := st.rows(t, normals); len(got) != 2 || !slices.Equal(got, wantNormals) {
+		t.Errorf("normals = %v, want %v", got, wantNormals)
+	}
+	st.exec(t, addVPN)
+	st.refused(t, sqlite3.CONSTRAINT_UNIQUE, addVPN)
+}
+
 // A deleted policy takes its domains and the use of its lists along and leaves its devices to the default one.
 func TestDeletePolicy(t *testing.T) {
 	st := fresh(t)
@@ -432,7 +468,7 @@ func TestEnumerations(t *testing.T) {
 	st.exec(t, addDevice, 1)
 	st.exec(t, `INSERT INTO channel (id, name, url_enc) VALUES (1, 'c', x'00')`)
 	signalKinds := []string{SignalNewDestination, SignalBeacon, SignalNXBurst, SignalLookupData, SignalYoungDestination,
-		SignalFrozen, SignalBypass}
+		SignalFrozen, SignalBypass, SignalVPN}
 	verdicts := []string{VerdictLikelyHarmless, VerdictUnclear, VerdictLikelyMalicious}
 	for _, tc := range []struct {
 		query  string

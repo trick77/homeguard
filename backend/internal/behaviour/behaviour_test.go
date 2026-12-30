@@ -1673,6 +1673,80 @@ func TestBypass_reason(t *testing.T) {
 	}
 }
 
+func TestVPN(t *testing.T) {
+	inBubble(t, func(t *testing.T, r *rig) {
+		r.start()
+		now := time.Now()
+		// Also while it learns, once for each provider; a website or a sibling of the app's host says nothing.
+		r.record(query(3, "api.nordvpn.com", now), query(3, "api.nordvpn.com", now.Add(time.Second)),
+			query(3, "serverlist.piaservers.net", now), query(3, "api.privateinternetaccess.com", now),
+			query(3, "www.nordvpn.com", now), query(3, "mail.proton.me", now))
+		r.wantSignals(3, "vpn nordvpn open 1", "vpn pia open 1")
+		r.want(0, `SELECT count(*) FROM normal`)
+
+		// Also when a list blocks it, which teaches nothing.
+		blocked := query(1, "vpn-api.proton.me", now)
+		blocked.Result, blocked.Rule = event.AdBlocked, "proton.me"
+		r.record(blocked)
+		r.wantSignals(1, "vpn proton open 1")
+		r.must(r.e.Flush(t.Context()))
+		r.want(0, `SELECT count(*) FROM device_domain WHERE device_id = 1 AND domain = 'proton.me'`)
+
+		toHour(8)
+		if sent := r.sent.all(); len(sent) != 1 || !strings.Contains(sent[0].body,
+			"device 1: Looks up Proton VPN's app servers: it may use this VPN, and then its lookups go past this server.") {
+			t.Errorf("digests = %q", sent)
+		}
+		if got := r.names.all(); len(got) != 0 {
+			t.Errorf("age asked of %q", got)
+		}
+	})
+}
+
+func TestVPN_neverEscalatesNorIsRated(t *testing.T) {
+	inBubble(t, func(t *testing.T, r *rig) {
+		r.opt.Registered = nil
+		var asked notes[string]
+		r.opt.Verdict = func(_ context.Context, in VerdictInput) (string, error) {
+			asked.add(in.Kind)
+			return store.VerdictUnclear, nil
+		}
+		vpn := func(name string) event.Event {
+			ev := query(1, name, time.Now())
+			ev.Result = event.AdBlocked // else its domain is a new destination too
+			return ev
+		}
+		r.start()
+		r.record(vpn("api.nordvpn.com"), vpn("api.surfshark.com"), vpn("api.mullvad.net"))
+		r.record(burst(1, time.Now())...)
+		if got := r.opened.all(); len(got) != 0 {
+			t.Errorf("incidents = %q", got)
+		}
+		// Nor does it join one that others open.
+		r.record(lookups(1, "a.com", time.Now())...)
+		r.want(1, `SELECT count(*) FROM incident`)
+		r.want(3, `SELECT count(*) FROM signal WHERE kind = 'vpn' AND state = 'open' AND counted_at IS NOT NULL`)
+		// The backlog leaves it out as well.
+		r.stop()
+		r.start()
+		if got := asked.all(); len(got) == 0 || slices.Contains(got, store.SignalVPN) {
+			t.Errorf("rated %q", got)
+		}
+	})
+}
+
+func TestVPN_normal(t *testing.T) {
+	inBubble(t, func(t *testing.T, r *rig) {
+		r.opt.Registered = nil
+		r.start()
+		now := time.Now()
+		r.record(query(3, "api.nordvpn.com", now))
+		r.must(r.e.MarkNormal(t.Context(), r.signalID(store.SignalVPN)))
+		r.record(query(3, "api.nordvpn.com", now.Add(2*time.Hour)), query(3, "api.surfshark.com", now))
+		r.wantSignals(3, "vpn nordvpn normal 1", "vpn surfshark open 1")
+	})
+}
+
 func TestMarkNormal_allowsAFrozenDevice(t *testing.T) {
 	inBubble(t, func(t *testing.T, r *rig) {
 		r.opt.Registered = nil

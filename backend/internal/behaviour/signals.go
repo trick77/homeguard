@@ -16,7 +16,12 @@ import (
 
 	"github.com/trick77/homeguard/internal/owndns"
 	"github.com/trick77/homeguard/internal/store"
+	"github.com/trick77/homeguard/internal/vpnapi"
 )
+
+// aboutSight says whether signals of this kind are about what can be seen of a device, not about danger: they are
+// raised while it learns too, are never rated, look up no domain and join no incident. Their subject is a provider's id.
+func aboutSight(kind string) bool { return kind == store.SignalBypass || kind == store.SignalVPN }
 
 const (
 	candidateBuffer = 256
@@ -100,6 +105,12 @@ func reason(kind, subject, raw string, clean func(string) string) string {
 		return fmt.Sprintf("Asked for %s, outside its frozen profile, and was refused.", subject)
 	case store.SignalBypass:
 		return bypassReason(subject, d.Refused)
+	case store.SignalVPN:
+		name := subject
+		if p, ok := vpnapi.ByID(subject); ok {
+			name = p.Name
+		}
+		return fmt.Sprintf("Looks up %s's app servers: it may use this VPN, and then its lookups go past this server.", name)
 	}
 	return "Behaved unusually."
 }
@@ -151,9 +162,9 @@ func learn(ctx context.Context, db interface {
 // what every query would repeat comes through hitHourly.
 func (e *Engine) hit(ctx context.Context, p *profile, kind, subject string, d detail, at time.Time) (*signal, error) {
 	key, ts := normalKey{kind, subject}, at.UnixMilli()
-	// What a frozen device was refused is no habit; one that a backup restored may still be learning. Nor is a bypass:
-	// whoever asks elsewhere is not seen here, however long it has done so.
-	if p.learning() && kind != store.SignalFrozen && kind != store.SignalBypass {
+	// What a frozen device was refused is no habit; one that a backup restored may still be learning. Nor is a bypass or
+	// a VPN: whoever asks elsewhere is not seen here, however long it has done so.
+	if p.learning() && kind != store.SignalFrozen && !aboutSight(kind) {
 		if err := learn(ctx, e.opt.DB, p.id, key, habit{ts, ts}); err != nil {
 			return nil, err
 		}
@@ -193,9 +204,9 @@ func (e *Engine) hit(ctx context.Context, p *profile, kind, subject string, d de
 			return nil, err
 		}
 	}
-	// Without a model there is nothing to wait for, a young domain is never damped, and a bypass is never rated.
+	// Without a model there is nothing to wait for, a young domain is never damped, and a bypass or a VPN is never rated.
 	counted := sql.NullInt64{Int64: e.opt.Now().UnixMilli(),
-		Valid: e.opt.Verdict == nil || kind == store.SignalYoungDestination || kind == store.SignalBypass}
+		Valid: e.opt.Verdict == nil || kind == store.SignalYoungDestination || aboutSight(kind)}
 	s, err = scanSignal(e.opt.DB.QueryRowContext(ctx, `INSERT INTO signal
 		(device_id, kind, subject, detail, state, first_seen, last_seen, counted_at)
 		SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?6, ?7 WHERE EXISTS (SELECT 1 FROM device WHERE id = ?1)
@@ -225,7 +236,7 @@ func (e *Engine) dismissedLately(ctx context.Context, device int64, key normalKe
 
 // follow does what a signal entails, a new or a repeated one. Failures are logged: the signal itself is stored.
 func (e *Engine) follow(ctx context.Context, s signal) {
-	if s.kind == store.SignalBypass {
+	if aboutSight(s.kind) {
 		return // the digest tells of it: it has no domain to look up, and joins no incident
 	}
 	if s.count == 1 && s.kind != store.SignalNXBurst && s.kind != store.SignalYoungDestination {
@@ -295,12 +306,12 @@ func (e *Engine) queueUnknownAges(ctx context.Context) error {
 func (e *Engine) unknownAges(ctx context.Context) ([]string, error) {
 	return selectAll(ctx, e.opt.DB, func(rows *sql.Rows) (d string, err error) { return d, rows.Scan(&d) },
 		`SELECT s.subject FROM signal s LEFT JOIN domain_age a ON a.domain = s.subject
-		WHERE s.state = ? AND s.kind NOT IN (?, ?, ?) AND (a.domain IS NULL OR abs(? - a.checked_at) >=
+		WHERE s.state = ? AND s.kind NOT IN (?, ?, ?, ?) AND (a.domain IS NULL OR abs(? - a.checked_at) >=
 			CASE WHEN a.registered_at IS NOT NULL THEN ? WHEN a.failures <= 0 THEN ? WHEN a.failures = 1 THEN ?
 				WHEN a.failures = 2 THEN ? WHEN a.failures = 3 THEN ? ELSE ? END)
 		GROUP BY s.subject ORDER BY min(s.first_seen) LIMIT ?`,
-		store.SignalOpen, store.SignalNXBurst, store.SignalYoungDestination, store.SignalBypass, e.opt.Now().UnixMilli(),
-		ageStandsFor.Milliseconds(), askAgainAfter(0).Milliseconds(), askAgainAfter(1).Milliseconds(),
+		store.SignalOpen, store.SignalNXBurst, store.SignalYoungDestination, store.SignalBypass, store.SignalVPN,
+		e.opt.Now().UnixMilli(), ageStandsFor.Milliseconds(), askAgainAfter(0).Milliseconds(), askAgainAfter(1).Milliseconds(),
 		askAgainAfter(2).Milliseconds(), askAgainAfter(3).Milliseconds(), askAgainAfter(4).Milliseconds(),
 		candidateBuffer)
 }
@@ -408,7 +419,7 @@ func incidentText(ctx context.Context, tx *sql.Tx, picked []signal) (string, err
 }
 
 // pick returns the signals that go into an incident because of s, none when they do not add up, and whether one is open.
-// A bypass never does: it is about what can be seen, not about danger.
+// A bypass or a VPN never does: it is about what can be seen, not about danger.
 func pick(ctx context.Context, tx *sql.Tx, s signal, th Thresholds) (picked []signal, ongoing bool, err error) {
 	var inside bool // s is part of the open one
 	if err := tx.QueryRowContext(ctx, `SELECT count(*) > 0,
@@ -419,7 +430,7 @@ func pick(ctx context.Context, tx *sql.Tx, s signal, th Thresholds) (picked []si
 	}
 	open, err := selectAll(ctx, tx, func(rows *sql.Rows) (signal, error) { return scanSignal(rows) },
 		`SELECT `+signalColumns+` FROM signal WHERE device_id = ? AND state = ? AND counted_at IS NOT NULL AND damped = 0
-		AND kind <> ? ORDER BY first_seen, id`, s.deviceID, store.SignalOpen, store.SignalBypass)
+		AND kind NOT IN (?, ?) ORDER BY first_seen, id`, s.deviceID, store.SignalOpen, store.SignalBypass, store.SignalVPN)
 	if err != nil {
 		return nil, false, fmt.Errorf("read open signals: %w", err)
 	}
@@ -597,9 +608,10 @@ func (e *Engine) wantsAge(ctx context.Context, domain string) (bool, error) {
 // Read anew each time: devices are merged and signals closed while a registry answers.
 func (e *Engine) devicesWithoutAge(ctx context.Context, domain string) ([]int64, error) {
 	rows, err := e.opt.DB.QueryContext(ctx, `SELECT DISTINCT s.device_id FROM signal s
-		WHERE s.subject = ?1 AND s.state = ?2 AND s.kind NOT IN (?3, ?4, ?5) AND NOT EXISTS (SELECT 1 FROM signal y
+		WHERE s.subject = ?1 AND s.state = ?2 AND s.kind NOT IN (?3, ?4, ?5, ?6) AND NOT EXISTS (SELECT 1 FROM signal y
 			WHERE y.device_id = s.device_id AND y.kind = ?4 AND y.subject = ?1 AND y.last_seen >= s.first_seen)
-		ORDER BY s.device_id`, domain, store.SignalOpen, store.SignalNXBurst, store.SignalYoungDestination, store.SignalBypass)
+		ORDER BY s.device_id`, domain, store.SignalOpen, store.SignalNXBurst, store.SignalYoungDestination, store.SignalBypass,
+		store.SignalVPN)
 	if err != nil {
 		return nil, err
 	}

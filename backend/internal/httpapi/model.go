@@ -118,7 +118,7 @@ type signalBody struct {
 	DeviceName   string     `json:"deviceName"`
 	DeviceIP     string     `json:"deviceIp"`
 	Kind         string     `json:"kind"`
-	Subject      string     `json:"subject"`     // the domain, "" for a burst of names that do not exist, for bypass an id
+	Subject      string     `json:"subject"`     // the domain, "" for nx_burst, an id for bypass and vpn
 	SubjectName  string     `json:"subjectName"` // what to show for such an id, "" for the other kinds
 	Reason       string     `json:"reason"`
 	State        string     `json:"state"`

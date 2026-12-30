@@ -395,6 +395,7 @@ func TestEscalates(t *testing.T) {
 		{[]string{"beacon", "nx_burst", "lookup_data"}, []Level{Low, Normal, High}},
 		{[]string{"beacon", "bypass", "bypass"}, nil},
 		{[]string{"bypass", "beacon", "nx_burst"}, []Level{Normal, High}},
+		{[]string{"beacon", "vpn", "bypass"}, nil},
 	} {
 		for _, level := range []Level{Low, Normal, High} {
 			if got := Escalates(c.kinds, For(level)); got != slices.Contains(c.want, level) {

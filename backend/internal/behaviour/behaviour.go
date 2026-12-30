@@ -16,6 +16,7 @@ import (
 
 	"github.com/trick77/homeguard/internal/event"
 	"github.com/trick77/homeguard/internal/store"
+	"github.com/trick77/homeguard/internal/vpnapi"
 )
 
 const (
@@ -165,10 +166,13 @@ func (e *Engine) wake() {
 }
 
 // Record queues e for the worker. It never blocks: with a full buffer the event is dropped and counted. Blocked
-// queries are none of the engine's business, but for those a frozen device was refused, and those for another resolver.
+// queries are none of the engine's business, but for those a frozen device was refused, and those for another resolver or
+// of a VPN's app.
 func (e *Engine) Record(ev event.Event) {
 	if !ev.Frozen && !ev.OwnDNS && !teaches(ev) {
-		return
+		if _, vpn := vpnapi.Find(ev.Name); !vpn {
+			return
+		}
 	}
 	select {
 	case e.ch <- ev:
