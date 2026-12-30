@@ -93,6 +93,33 @@ test("shows the command, then how to redirect what did not arrive", async () => 
   expect(backend.starts).toBe(2);
 });
 
+test("copies the command, or leaves it selected", async () => {
+  stubBackend(check());
+  let allowed = true;
+  const copied: string[] = [];
+  // jsdom has none.
+  document.execCommand = vi.fn(() => {
+    if (allowed) copied.push(String(getSelection()));
+    return allowed;
+  });
+  render(<RedirectCheck />);
+  await start();
+  const command = screen.getByText(/^nslookup/).textContent;
+  const button = screen.getByRole("button", { name: "Copy command" });
+  fireEvent.click(button);
+  expect(document.execCommand).toHaveBeenCalledWith("copy");
+  expect(copied).toEqual([command]);
+  expect(screen.getByText("Copied.")).toBeInTheDocument();
+  await pass(2_000);
+  expect(screen.queryByText("Copied.")).not.toBeInTheDocument();
+
+  allowed = false;
+  getSelection()?.removeAllRanges();
+  fireEvent.click(button);
+  expect(screen.getByText(/The browser did not copy it/)).toBeVisible();
+  expect(String(getSelection())).toBe(command);
+});
+
 test("shows what arrives while the command runs", async () => {
   const backend = stubBackend(check({ ipv4: "redirected" }));
   render(<RedirectCheck />);
