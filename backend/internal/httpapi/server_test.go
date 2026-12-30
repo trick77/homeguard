@@ -31,6 +31,7 @@ import (
 	"github.com/trick77/homeguard/internal/llm"
 	"github.com/trick77/homeguard/internal/logring"
 	"github.com/trick77/homeguard/internal/safesearch"
+	"github.com/trick77/homeguard/internal/services"
 	"github.com/trick77/homeguard/internal/store"
 	"github.com/trick77/homeguard/internal/update"
 )
@@ -143,6 +144,7 @@ func newTokenFixture(t *testing.T, apiToken string) *fixture {
 			}
 			f.proxy.SetSafeSearch(out)
 		},
+		OnServices: func(by map[int64]services.Choice) { f.proxy.SetServices(by) },
 	})
 	f.ok(f.lists.Start(t.Context()))
 	f.devices = device.New(device.Options{
@@ -384,6 +386,7 @@ var dataRoutes = []struct {
 	{"POST", "addrinfo/lookup", `{"addresses":["192.168.1.1"]}`, 200},
 	{"DELETE", "addrinfo", "", 204},
 	{"GET", "safesearch", "", 200},
+	{"GET", "services", "", 200},
 	{"GET", "policies", "", 200},
 	{"POST", "policies", `{"name":"Kids"}`, 201},
 	{"PUT", "policies/2", `{"name":"Children","allow":[],"block":["games.example"]}`, 204},
@@ -838,6 +841,10 @@ func TestBadInput(t *testing.T) {
 		{"PUT", "policies/99", `{"safeSearch":true}`, 404},
 		{"PUT", "policies/99", `{"youtube":"strict"}`, 404},
 		{"PUT", "policies/99", `{"keepDns":true}`, 404},
+		{"PUT", "policies/99", `{"services":[]}`, 404},
+		{"PUT", "policies/1", `{"services":["nosuch"]}`, 400},
+		{"PUT", "policies/1", `{"freeTimes":[{"weekday":1,"from":"9:00","to":"10:00"}]}`, 400},
+		{"PUT", "policies/1", `{"freeTimes":[{"weekday":0,"from":"09:00","to":"10:00"}]}`, 400},
 		{"PUT", "policies/99", `{"allow":[],"block":[]}`, 404},
 		{"PUT", "policies/x", `{"name":"x"}`, 404},
 		{"DELETE", "policies/1", "", 409},

@@ -76,6 +76,7 @@ var noList = map[int64]int64{
 	store.StatSafeSearchID: -1,
 	store.StatFrozenID:     -2,
 	store.StatOwnDNSID:     -3,
+	store.StatServiceID:    -4,
 }
 
 type upstreamStatsBody struct {
