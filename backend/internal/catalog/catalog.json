@@ -16,6 +16,14 @@
     "recommended": true
   },
   {
+    "id": "oisd-nsfw",
+    "name": "oisd nsfw",
+    "description": "Blocks adult sites; a large list, meant for the profiles of children.",
+    "class": "ads",
+    "url": "https://nsfw.oisd.nl",
+    "recommended": false
+  },
+  {
     "id": "stevenblack-hosts",
     "name": "StevenBlack Unified Hosts",
     "description": "Blocks ad, tracking and some malware hosts merged from several curated hosts files.",
