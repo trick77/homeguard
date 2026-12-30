@@ -149,6 +149,7 @@ Go types:
 | `threat_notified_at` | INTEGER | yes |  |  |
 | `threat_notified_passed` | INTEGER | no | `0` |  |
 | `frozen_at` | INTEGER | yes |  |  |
+| `auto_name` | TEXT | no | `''` |  |
 
 Foreign keys:
 
@@ -823,6 +824,7 @@ erDiagram
         INTEGER threat_notified_at
         INTEGER threat_notified_passed
         INTEGER frozen_at
+        TEXT auto_name
     }
     device_addr {
         TEXT ip PK

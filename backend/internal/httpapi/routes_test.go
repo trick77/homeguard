@@ -328,24 +328,25 @@ func TestDevices(t *testing.T) {
 func TestDevices_rename(t *testing.T) {
 	f := signedIn(t)
 	f.household()
-	want := func(name string, owner bool) {
+	want := func(name string, owner bool, auto string) {
 		t.Helper()
-		if d := get[devicesBody](f, "devices").Devices[0]; d.Name != name || d.NameOwner != owner {
-			t.Errorf("name = %q, the owner's %v, want %q, %v", d.Name, d.NameOwner, name, owner)
+		if d := get[devicesBody](f, "devices").Devices[0]; d.Name != name || d.NameOwner != owner || d.AutoName != auto {
+			t.Errorf("name = %q, the owner's %v, automatic %q, want %q, %v, %q",
+				d.Name, d.NameOwner, d.AutoName, name, owner, auto)
 		}
 	}
-	want("laptop", false)
+	want("laptop", false, "")
 	f.call("PUT", "devices/1/name", `{"name":" Anna's laptop "}`, 204)
-	want("Anna's laptop", true)
+	want("Anna's laptop", true, "laptop")
 	if d := get[incidentDetail](f, "incidents/1"); d.DeviceName != "Anna's laptop" {
 		t.Errorf("the incident names %q", d.DeviceName)
 	}
 	for _, body := range []string{`{}`, `{"name":"a\u0000b"}`, fmt.Sprintf(`{"name":%q}`, strings.Repeat("x", 81))} {
 		f.call("PUT", "devices/1/name", body, 400)
 	}
-	want("Anna's laptop", true)
+	want("Anna's laptop", true, "laptop")
 	f.call("PUT", "devices/1/name", `{"name":""}`, 204)
-	want("", false)
+	want("laptop", false, "")
 	f.call("PUT", "devices/99/name", `{"name":"x"}`, 404)
 	f.call("PUT", "devices/x/name", `{"name":"x"}`, 404)
 }

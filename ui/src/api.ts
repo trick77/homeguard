@@ -482,6 +482,8 @@ export interface Device {
   name: string;
   /** The owner gave the name; otherwise it was looked up. */
   nameOwner: boolean;
+  /** The looked up one the owner's stands for, "" for none. */
+  autoName: string;
   /** The last seen one, "" when unknown. */
   mac: string;
   /** All of them, the last seen one first. */

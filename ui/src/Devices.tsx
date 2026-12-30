@@ -527,8 +527,9 @@ function RenameDevice({
       <SaveOrCancel busy={action.busy} onCancel={() => onDone(false)} />
       {device.nameOwner && (
         <small className="basis-full">
-          Homeguard looks the automatic name up within about 2 minutes, if the
-          network knows one.
+          {device.autoName
+            ? `The automatic name is ${device.autoName}.`
+            : "Homeguard looks the automatic name up within about 2 minutes, if the network knows one."}
         </small>
       )}
       <Problem of={action} />
@@ -795,6 +796,7 @@ function DeviceRow(props: DetailsProps) {
     device.addresses.find((each) => !each.includes(":")) ?? device.addresses[0];
   const { sameAs } = device;
   const about = [
+    device.autoName !== name && device.autoName,
     device.randomMac ? "Private address" : device.vendor,
     deviceKindLabel(device.kind),
     address !== name && address,

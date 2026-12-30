@@ -308,6 +308,24 @@ func TestRelayNoSignalMigration(t *testing.T) {
 	}
 }
 
+// 0005 has the devices the owner named asked again, and no other.
+func TestAutoNameMigration(t *testing.T) {
+	path := filepath.Join(t.TempDir(), FileName)
+	old := openAt(t, path, "0001_schema.sql", "0002_decoy_freeze_bypass.sql", "0003_services.sql",
+		"0004_relay_no_signal.sql")
+	old.exec(t, `INSERT INTO device (id, name, name_owner, name_checked_at, first_seen, last_seen) VALUES
+		(1, 'tv.lan', 0, 5, 1, 1), (2, 'Mine', 1, 5, 1, 1)`)
+	if err := old.DB.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	st := open(t, path)
+	got := st.rows(t, `SELECT id, name, auto_name = '', coalesce(name_checked_at, 0) FROM device ORDER BY id`)
+	if want := []string{"[1 tv.lan 1 5]", "[2 Mine 1 0]"}; !slices.Equal(got, want) {
+		t.Errorf("devices = %v, want %v", got, want)
+	}
+}
+
 // A deleted policy takes its domains and the use of its lists along and leaves its devices to the default one.
 func TestDeletePolicy(t *testing.T) {
 	st := fresh(t)

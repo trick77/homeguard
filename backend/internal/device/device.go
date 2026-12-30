@@ -475,6 +475,9 @@ func merge(ctx context.Context, tx *sql.Tx, from, to int64, joined string) error
 			kind = iif(device.kind = '', f.kind, device.kind),
 			kind_at = iif(device.kind = '', f.kind_at, device.kind_at),
 			name = iif(device.name_owner = 0 AND f.name_owner = 1, f.name, device.name),
+			auto_name = iif(max(device.name_owner, f.name_owner) = 0, '', coalesce(
+				nullif(iif(device.name_owner = 1, device.auto_name, device.name), ''),
+				iif(f.name_owner = 1, f.auto_name, f.name))),
 			name_owner = max(device.name_owner, f.name_owner),
 			same_as_off = max(device.same_as_off, f.same_as_off),
 			threat_notified_at = nullif(max(coalesce(device.threat_notified_at, 0), coalesce(f.threat_notified_at, 0)), 0),

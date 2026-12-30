@@ -116,6 +116,23 @@ func TestRestore_othersFallToTheDefault(t *testing.T) {
 	}
 }
 
+// The name that was looked up here stays behind the owner's one, and shows again without it.
+func TestRestore_keepsTheAutomaticName(t *testing.T) {
+	f := restoreFixture(t)
+	id := f.resolve(ip1, t0)
+	f.exec(`UPDATE device SET name = 'tv.lan' WHERE id = ?`, id)
+	for _, step := range []struct {
+		name  string
+		owner bool
+		want  string
+	}{{"TV", true, "TV tv.lan"}, {"Telly", true, "Telly tv.lan"}, {"", false, "tv.lan "}} {
+		f.restore(Backup{Addresses: []string{ip1.String()}, Name: step.name, NameOwner: step.owner, Policy: "Kids"})
+		if got := query[string](f, `SELECT name || ' ' || auto_name FROM device`); got != step.want {
+			t.Errorf("%q restored: name, auto_name = %q, want %q", step.name, got, step.want)
+		}
+	}
+}
+
 // Two addresses that were two devices where the backup was made can be one here.
 func TestRestore_twoAreOne(t *testing.T) {
 	f := restoreFixture(t)

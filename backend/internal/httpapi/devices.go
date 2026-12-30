@@ -60,7 +60,7 @@ func (a api) devices(w http.ResponseWriter, r *http.Request) error {
 		)
 		if err := rows.Scan(&d.ID, &d.Name, &d.MAC, &d.Kind, &first, &last, &d.Queries, &d.Blocked, &muted,
 			&learned, &d.Learning.ActiveDays, &d.OpenIncidents, &d.OpenSignals, &addresses, &d.Policy,
-			&d.NameOwner, &macs, &sameID, &sameName, &sameAt, &frozen,
+			&d.NameOwner, &d.AutoName, &macs, &sameID, &sameName, &sameAt, &frozen,
 			&d.FrozenDomains); err != nil {
 			return d, err
 		}
@@ -96,7 +96,7 @@ func (a api) devices(w http.ResponseWriter, r *http.Request) error {
 			(SELECT count(*) FROM signal s WHERE s.device_id = d.id AND s.state = ?5 AND `+signalCounts+`) AS open_signals,
 			(SELECT json_group_array(ip) FROM
 				(SELECT ip FROM device_addr WHERE device_id = d.id ORDER BY last_seen DESC, ip LIMIT ?2)),
-			coalesce(d.policy_id, ?6), d.name_owner,
+			coalesce(d.policy_id, ?6), d.name_owner, d.auto_name,
 			(SELECT json_group_array(json_object('mac', mac, 'first', first_seen, 'last', last_seen, 'joined', joined)) FROM
 				(SELECT * FROM device_mac WHERE device_id = d.id ORDER BY last_seen DESC, mac = d.mac DESC, mac)),
 			o.id, o.name, o.last_seen,

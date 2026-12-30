@@ -242,7 +242,9 @@ func (d *Devices) RestoreTx(
 			return nil, fmt.Errorf("restore devices: %w", err)
 		}
 		// As Rename: "" leaves a name that was looked up alone, and one that is not the owner's is looked up again.
-		if _, err := tx.ExecContext(ctx, `UPDATE device SET name = iif(?1 = '' AND name_owner = 0, name, ?1),
+		if _, err := tx.ExecContext(ctx, `UPDATE device SET
+			name = iif(?1 <> '', ?1, iif(name_owner = 1, auto_name, name)),
+			auto_name = iif(?2, iif(name_owner = 1, auto_name, name), ''),
 			name_owner = ?2, name_checked_at = iif(?2, name_checked_at, NULL), policy_id = nullif(?3, ?4) WHERE id = ?5`,
 			b.Name, b.NameOwner, policies[b.Policy], filter.DefaultPolicy, id); err != nil {
 			return nil, fmt.Errorf("restore devices: %w", err)
