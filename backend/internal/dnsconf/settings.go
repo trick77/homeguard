@@ -17,6 +17,7 @@ const (
 
 	keyRateLimitExempt = "rate_limit_exempt" // comma-separated prefixes
 	keyCacheOptimistic = "cache_optimistic"
+	keyRebind          = "rebind_protection"
 )
 
 // number is a setting stored as a whole number.
@@ -65,6 +66,9 @@ type Settings struct {
 	CacheOptimistic bool
 	KeepQueries     time.Duration // of the query log, whole days
 	KeepHistory     time.Duration // of hourly counters and closed signals, whole days
+	// RebindProtection refuses public names that lead into the home network. Off unless the owner switches it on: a home
+	// may have public names of its own for addresses inside.
+	RebindProtection bool
 }
 
 func (c *Conf) defaults() Settings {
@@ -169,11 +173,15 @@ func (c *Conf) Settings(ctx context.Context) (Settings, error) {
 		c.warn(cacheMinTTL.key, stored[cacheMinTTL.key])
 		s.CacheMinTTL = c.defaults().CacheMinTTL
 	}
-	if value, ok := stored[keyCacheOptimistic]; ok {
+	for key, to := range map[string]*bool{keyCacheOptimistic: &s.CacheOptimistic, keyRebind: &s.RebindProtection} {
+		value, ok := stored[key]
+		if !ok {
+			continue
+		}
 		if on, err := strconv.ParseBool(value); err == nil {
-			s.CacheOptimistic = on
+			*to = on
 		} else {
-			c.warn(keyCacheOptimistic, value)
+			c.warn(key, value)
 		}
 	}
 	if value := stored[keyRateLimitExempt]; value != "" {
@@ -188,9 +196,9 @@ func (c *Conf) Settings(ctx context.Context) (Settings, error) {
 
 // stored returns the settings in the database by key.
 func (c *Conf) stored(ctx context.Context) (map[string]string, error) {
-	rows, err := c.opt.DB.QueryContext(ctx, `SELECT key, value FROM setting WHERE key IN (?, ?, ?, ?, ?, ?, ?, ?)`,
+	rows, err := c.opt.DB.QueryContext(ctx, `SELECT key, value FROM setting WHERE key IN (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		rateLimit.key, keyRateLimitExempt, cacheSize.key, cacheMinTTL.key, cacheMaxTTL.key, keyCacheOptimistic,
-		keepQueries.key, keepHistory.key)
+		keepQueries.key, keepHistory.key, keyRebind)
 	if err != nil {
 		return nil, fmt.Errorf("read DNS settings: %w", err)
 	}
@@ -229,6 +237,7 @@ func (c *Conf) SetSettings(ctx context.Context, s Settings) error {
 			{keyCacheOptimistic, strconv.FormatBool(s.CacheOptimistic)},
 			{keepQueries.key, strconv.Itoa(int(s.KeepQueries / day))},
 			{keepHistory.key, strconv.Itoa(int(s.KeepHistory / day))},
+			{keyRebind, strconv.FormatBool(s.RebindProtection)},
 		} {
 			if err := setSetting(ctx, tx, kv[0], kv[1]); err != nil {
 				return err

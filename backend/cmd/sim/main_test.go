@@ -563,6 +563,7 @@ type fakeAPI struct {
 	lists         []map[string]any
 	channels      []map[string]string
 	behaviour     map[string]any
+	dns           map[string]any   // the last body of its PUT
 	policies      []map[string]any // beside the default one
 	noKid         bool             // the kid's device is not known
 	puts          []string         // path and body, only of the policies and devices
@@ -639,6 +640,13 @@ func (a *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		fallthrough
 	case "GET /api/v1/behaviour":
 		httpx.WriteJSON(w, http.StatusOK, a.behaviour)
+	case "PUT /api/v1/dns":
+		a.dns = body[map[string]any](r)
+		httpx.WriteJSON(w, http.StatusOK, a.dns)
+	case "GET /api/v1/dns":
+		httpx.WriteJSON(w, http.StatusOK, map[string]any{
+			"rateLimit": 20, "rebindProtection": false, "queryRows": 3, "cacheEntries": 4,
+		})
 	case "GET /api/v1/policies":
 		all := append([]map[string]any{{"id": 1, "name": "Default"}}, a.policies...)
 		httpx.WriteJSON(w, http.StatusOK, map[string]any{"policies": all})
@@ -741,6 +749,9 @@ func TestSetUp_idempotent(t *testing.T) {
 		"sensitivity": "high", "digestHour": 7.0, "rdap": false, "weeklySummary": true,
 	}); !maps.Equal(a.behaviour, want) {
 		t.Errorf("behaviour %v, want %v", a.behaviour, want)
+	}
+	if want := (map[string]any{"rateLimit": 20.0, "rebindProtection": true}); !maps.Equal(a.dns, want) {
+		t.Errorf("DNS settings %v, want %v", a.dns, want)
 	}
 }
 

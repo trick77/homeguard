@@ -593,8 +593,9 @@ function DnsForm({ stored, dns }: { stored: Dns; dns: DnsState }) {
       cacheMinTtl: String(stored.cacheMinTtl),
       cacheMaxTtl: String(stored.cacheMaxTtl),
       cacheOptimistic: stored.cacheOptimistic,
+      rebindProtection: stored.rebindProtection,
     },
-    ({ rateLimitExempt, cacheOptimistic, ...texts }) => {
+    ({ rateLimitExempt, cacheOptimistic, rebindProtection, ...texts }) => {
       const numbers = readNumbers(texts, [
         "rateLimit",
         "cacheSize",
@@ -607,7 +608,12 @@ function DnsForm({ stored, dns }: { stored: Dns; dns: DnsState }) {
       const exempt = rateLimitExempt.split(/[\s,]+/).filter(Boolean);
       if (exempt.length > maxExempt)
         return `At most ${maxExempt} addresses or networks can be exempt.`;
-      return { ...numbers, rateLimitExempt: exempt, cacheOptimistic };
+      return {
+        ...numbers,
+        rateLimitExempt: exempt,
+        cacheOptimistic,
+        rebindProtection,
+      };
     },
   );
 
@@ -676,6 +682,27 @@ function DnsForm({ stored, dns }: { stored: Dns; dns: DnsState }) {
               checked={form.cacheOptimistic}
               onChange={(event) =>
                 edit({ cacheOptimistic: event.target.checked })
+              }
+            />
+          </li>
+          <li>
+            <div className="min-w-0 flex-[1_1_220px]">
+              <label htmlFor="rebind-protection">
+                Refuse public names that point into the home
+              </label>
+              <p className="text-[13px] text-muted">
+                Keeps a web page from reaching the router or a NAS through a
+                browser. A public domain of your own for a device at home then
+                has to be allowed under Lists.
+              </p>
+            </div>
+            <input
+              id="rebind-protection"
+              type="checkbox"
+              className="size-[18px] accent-accent"
+              checked={form.rebindProtection}
+              onChange={(event) =>
+                edit({ rebindProtection: event.target.checked })
               }
             />
           </li>

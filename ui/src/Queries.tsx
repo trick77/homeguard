@@ -321,6 +321,11 @@ const refusedLabels: Partial<
     label: "device banned",
     title: "The device is banned: every name it asks for is refused.",
   },
+  rebind: {
+    label: "points into the home",
+    title:
+      "A public name with an address in the home network. If that is yours, allow the domain under Lists.",
+  },
 };
 
 export function ResultPill({

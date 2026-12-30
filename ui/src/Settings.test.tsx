@@ -105,6 +105,7 @@ function stubBackend(channels: Channel[]) {
       cacheOptimistic: true,
       keepQueriesDays: 30,
       keepHistoryDays: 90,
+      rebindProtection: false,
     } as DnsSettings,
     queryRows: 1_234_567,
     cache: [] as CacheEntry[],
@@ -697,6 +698,11 @@ test("saves the DNS settings with the retention as it is on the server", async (
   fireEvent.click(
     dns.getByLabelText("Serve expired answers while refreshing them"),
   );
+  const rebind = dns.getByLabelText(
+    "Refuse public names that point into the home",
+  );
+  expect(rebind).not.toBeChecked();
+  fireEvent.click(rebind);
   // Changed elsewhere since this page asked.
   backend.dns = { ...backend.dns, keepQueriesDays: 14 };
   dns.save();
@@ -711,6 +717,7 @@ test("saves the DNS settings with the retention as it is on the server", async (
       cacheOptimistic: false,
       keepQueriesDays: 14,
       keepHistoryDays: 90,
+      rebindProtection: true,
     },
   ]);
   expect(dns.getByLabelText("Rate limit per client")).toHaveValue("50");

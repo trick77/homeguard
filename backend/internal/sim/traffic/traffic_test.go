@@ -298,6 +298,7 @@ func TestRun_scenarios(t *testing.T) {
 			world.VPN:           {at: 28 * time.Second, from: w.Laptop().V4},
 
 			world.BlockedService: {at: 35 * time.Second, from: w.Kid().V4},
+			world.Rebind:         {at: 37 * time.Second, from: w.Laptop().V4},
 			s.Frozen:             {at: 73 * time.Second, from: w.TV().V4},
 		} {
 			want.name, want.qtype = name, dns.TypeA
@@ -357,7 +358,7 @@ func TestRun_scenarios(t *testing.T) {
 		}
 		for scenario, want := range map[string]int{
 			Ads: 1, Threat: 1, NewDestination: 1, NXBurst: 2, LookupData: 2, Beacon: 1, Rotate: 15, Guest: 1,
-			SafeSearch: 1, Decoy: 1, Lookback: 1, Freeze: 1, Ban: 1, Bypass: 2, Service: 1, VPN: 1, Flood: 0,
+			SafeSearch: 1, Decoy: 1, Lookback: 1, Freeze: 1, Ban: 1, Bypass: 2, Service: 1, VPN: 1, Rebind: 1, Flood: 0,
 			"failed": 0,
 		} {
 			if got := rec.logged(scenario + ":"); len(got) != want {
@@ -871,7 +872,7 @@ func TestRun_refusesBadOptions(t *testing.T) {
 func TestParseScenarios(t *testing.T) {
 	byDefault := []string{
 		Ads, Threat, NewDestination, NXBurst, LookupData, Beacon, Rotate, Guest, SafeSearch, Decoy, Lookback, Freeze,
-		Ban, Bypass, Service, VPN,
+		Ban, Bypass, Service, VPN, Rebind,
 	}
 	for in, want := range map[string][]string{
 		"":                      byDefault,

@@ -163,6 +163,9 @@ func addrs(w *world.World, name string) (v4, v6 netip.Addr, ok bool) {
 	if !w.Exists(name) {
 		return netip.Addr{}, netip.Addr{}, false
 	}
+	if name == world.Rebind {
+		return world.Router4, netip.Addr{}, true
+	}
 	return world.Addr4(name), world.Addr6(name), true
 }
 

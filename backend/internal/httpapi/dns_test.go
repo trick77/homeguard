@@ -16,7 +16,8 @@ import (
 
 // dnsJSON is a good body for PUT dns.
 const dnsJSON = `{"rateLimit":50,"rateLimitExempt":["192.168.1.7","10.1.2.3/8","fd00::1"],"cacheSize":500,
-	"cacheMinTtl":60,"cacheMaxTtl":3600,"cacheOptimistic":false,"keepQueriesDays":7,"keepHistoryDays":30}`
+	"cacheMinTtl":60,"cacheMaxTtl":3600,"cacheOptimistic":false,"keepQueriesDays":7,"keepHistoryDays":30,
+	"rebindProtection":true}`
 
 func TestPause(t *testing.T) {
 	f := signedIn(t)
@@ -56,7 +57,8 @@ func TestDNSSettings(t *testing.T) {
 		}
 	}
 	want("dns", `{"rateLimit":50,"rateLimitExempt":[],"cacheSize":10000,"cacheMinTtl":0,"cacheMaxTtl":86400,
-		"cacheOptimistic":true,"keepQueriesDays":30,"keepHistoryDays":90,"queryRows":0,"cacheEntries":0}`)
+		"cacheOptimistic":true,"keepQueriesDays":30,"keepHistoryDays":90,"rebindProtection":false,"queryRows":0,
+		"cacheEntries":0}`)
 	f.dns.CacheEntries = 7
 
 	for range 5 {
@@ -65,7 +67,7 @@ func TestDNSSettings(t *testing.T) {
 	f.exec(`DELETE FROM query WHERE id <= 2`) // pruned
 	const stored = `{"rateLimit":50,"rateLimitExempt":["192.168.1.7","10.0.0.0/8","fd00::1"],"cacheSize":500,
 		"cacheMinTtl":60,"cacheMaxTtl":3600,"cacheOptimistic":false,"keepQueriesDays":7,"keepHistoryDays":30,"queryRows":3,
-		"cacheEntries":7}`
+		"rebindProtection":true,"cacheEntries":7}`
 	answer := f.call("PUT", "dns", dnsJSON, 200).Body.String()
 	want("dns", stored)
 	want("dns", answer)
@@ -74,7 +76,7 @@ func TestDNSSettings(t *testing.T) {
 		RateLimitExempt: []netip.Prefix{
 			netip.MustParsePrefix("192.168.1.7/32"), netip.MustParsePrefix("10.0.0.0/8"), netip.MustParsePrefix("fd00::1/128"),
 		},
-		KeepQueries: 7 * day, KeepHistory: 30 * day,
+		KeepQueries: 7 * day, KeepHistory: 30 * day, RebindProtection: true,
 	}) {
 		t.Errorf("handed on = %+v", f.conf)
 	}
@@ -91,7 +93,7 @@ func TestDNSSettings(t *testing.T) {
 	}
 	for _, key := range []string{
 		"rateLimit", "rateLimitExempt", "cacheSize", "cacheMinTtl", "cacheMaxTtl", "cacheOptimistic", "keepQueriesDays",
-		"keepHistoryDays",
+		"keepHistoryDays", "rebindProtection",
 	} {
 		if got := put(key, nil); !strings.Contains(got, key) {
 			t.Errorf("without %s: %s", key, got)
