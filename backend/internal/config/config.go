@@ -18,6 +18,9 @@ import (
 // DefaultAddr is where the API and the UI listen.
 const DefaultAddr = ":3080"
 
+// DefaultDataDir holds the database unless BACKEND_DATA_DIR names another directory.
+const DefaultDataDir = "./data"
+
 // Config is the server's configuration.
 type Config struct {
 	Addr      string              // API and UI
@@ -54,7 +57,7 @@ func Load(lookup func(string) string) (Config, error) {
 	c := Config{
 		Addr:      r.String("BACKEND_ADDR", DefaultAddr),
 		DNSAddrs:  dnsAddrs(r),
-		DataDir:   r.String("BACKEND_DATA_DIR", "./data"),
+		DataDir:   r.String("BACKEND_DATA_DIR", DefaultDataDir),
 		CacheSize: r.Int("BACKEND_CACHE_SIZE", 10_000),
 		Refresh:   r.Duration("BACKEND_BLOCKLIST_REFRESH", 24*time.Hour),
 		Secret:    r.String("BACKEND_SECRET_KEY", ""),

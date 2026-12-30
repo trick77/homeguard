@@ -2,6 +2,7 @@ package authn
 
 import (
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -357,6 +358,24 @@ func TestPassword(t *testing.T) {
 		a.post(t, "login", pw(next), nil, http.StatusNoContent)
 	}
 	restarted.post(t, "setup", pw(pass), nil, http.StatusConflict)
+}
+
+func TestReset(t *testing.T) {
+	t.Parallel()
+	st := openStore(t)
+	if err := Reset(t.Context(), st); !errors.Is(err, ErrNoPassword) {
+		t.Errorf("without a password: %v, want ErrNoPassword", err)
+	}
+	old := cookie(t, newApp(t, st, false).post(t, "setup", pw(pass), nil, http.StatusNoContent))
+	if err := Reset(t.Context(), st); err != nil {
+		t.Fatal(err)
+	}
+	a := newApp(t, st, false) // the restart
+	a.wantState(t, old, false, false)
+	a.post(t, "login", pw(pass), nil, http.StatusUnauthorized)
+	// Even the same password again: the sessions of before stay out.
+	a.guarded(t, cookie(t, a.post(t, "setup", pw(pass), nil, http.StatusNoContent)), http.StatusOK)
+	a.guarded(t, old, http.StatusUnauthorized)
 }
 
 // The bubble's clock stands still while a login computes, so the production spacing gives exact counts. The database

@@ -111,4 +111,6 @@ Then move Unbound back to port 53, or the network has no DNS.
   channels.
 - Logs go to syslog, tag `homeguard`: System > Log Files > General. A wrong value in the env file shows there, the
   service tries again every second.
+- Password forgotten? This removes it, then open the UI at once, whoever comes first sets the new one:
+  `env BACKEND_DATA_DIR=/var/db/homeguard homeguard reset-password && service homeguard restart`
 - Devices are recognised by their MAC: the router sees ARP and NDP.
