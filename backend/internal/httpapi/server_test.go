@@ -34,6 +34,7 @@ import (
 	"github.com/trick77/homeguard/internal/redirect"
 	"github.com/trick77/homeguard/internal/safesearch"
 	"github.com/trick77/homeguard/internal/services"
+	"github.com/trick77/homeguard/internal/silent"
 	"github.com/trick77/homeguard/internal/store"
 	"github.com/trick77/homeguard/internal/update"
 )
@@ -203,7 +204,7 @@ func newTokenFixture(t *testing.T, apiToken string) *fixture {
 	f.h = New(Options{
 		Log: log, Logs: f.logs, Dist: fstest.MapFS{"index.html": {Data: []byte("INDEX")}}, DB: st.DB, Auth: auth,
 		Filter: f.filter, Lists: f.lists, Devices: f.devices, Incidents: tracker, Behaviour: f.engine,
-		DNSConf: conf, Proxy: f.proxy,
+		DNSConf: conf, Proxy: f.proxy, Silent: silent.New(silent.Options{DB: st.DB, Log: log, Now: now}),
 		Backup: backup.New(backup.Options{
 			DB: st.DB, Log: log, Lists: f.lists, DNSConf: conf, Devices: f.devices, Behaviour: f.engine,
 			Incidents: tracker, Updates: f.updates,
@@ -412,6 +413,9 @@ var dataRoutes = []struct {
 	{"DELETE", "devices/1/ban", "", 204},
 	{"POST", "devices/2/merge", `{"into":1}`, 204},
 	{"DELETE", "devices/1", "", 204},
+	{"GET", "silent-devices", "", 200},
+	{"PUT", "silent-devices/02:00:00:00:00:0a/expected", "", 404},
+	{"DELETE", "silent-devices/02:00:00:00:00:0a/expected", "", 404},
 	{"GET", "update", "", 200},
 	{"PUT", "update", `{"enabled":false}`, 204},
 	{"GET", "upstreams", "", 200},

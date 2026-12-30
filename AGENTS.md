@@ -60,6 +60,8 @@ Filtering DNS proxy for a home network. Go backend (`backend/`), React UI (`ui/`
 - Upstreams live in the database, the env seeds the first start only (owner's decision). DNSSEC state is shown, not enforced.
 - Redirect check is a command on a LAN device: the host's own packets skip the LAN rule, Chromium blocks port 53 for WebRTC.
 - Testing against a public upstream: a home firewall may redirect port 53 to its own filter. An allowed name answered 0.0.0.0 with a TTL other than 10 is that filter's work, not ours.
+- "Online but not asking" tells something only on the gateway: elsewhere the neighbour table holds just who talks to the host. Never a push, a signal or "Detection is limited": printers and switches never ask, rightly.
+- Online is by the last sign of life, not by the table's entry: Linux keeps stale ones for ever, FreeBSD an IPv6 one for a day. Only interfaces somebody asks from count, else the provider's side and containers show up.
 - Update check only shows, never installs, never notifies: the package manager or compose owns the binary, and a push is for threats. On by default (owner's decision), GitHub sees the address once a day.
 - On OPNsense it runs as root: FreeBSD lets only root bind below 1024 (owner's decision, as is usual there); the container stays unprivileged.
 - FreeBSD never ran in CI: no runner action above the star bar. The package is checked on the box, `docs/opnsense.md`.

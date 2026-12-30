@@ -465,7 +465,7 @@ func TestLANHosts(t *testing.T) {
 	for _, h := range lanHosts(w) {
 		macs[h.Addr] = h.MAC
 	}
-	want := map[netip.Addr]string{}
+	want := map[netip.Addr]string{world.Silent.V4: world.Silent.MAC}
 	for _, d := range w.Devices {
 		want[d.V4] = d.MAC
 		if d.V6.IsValid() {

@@ -28,6 +28,7 @@ import (
 	"github.com/trick77/homeguard/internal/logring"
 	"github.com/trick77/homeguard/internal/ownaddr"
 	"github.com/trick77/homeguard/internal/redirect"
+	"github.com/trick77/homeguard/internal/silent"
 	"github.com/trick77/homeguard/internal/update"
 	"github.com/trick77/homeguard/web"
 )
@@ -56,6 +57,7 @@ type Options struct {
 	Filter    *filter.Filter
 	Lists     *lists.Manager
 	Devices   *device.Devices
+	Silent    *silent.Watcher
 	Incidents *incident.Tracker
 	Behaviour *behaviour.Engine
 	DNSConf   *dnsconf.Conf
@@ -219,6 +221,10 @@ func (a api) patterns() map[string]handler {
 		"GET /api/v1/devices/{id}/frozen":             a.frozenDomains,
 		"PUT /api/v1/devices/{id}/frozen/{domain}":    a.allowFrozen,
 		"DELETE /api/v1/devices/{id}/frozen/{domain}": a.removeFrozen,
+
+		"GET /api/v1/silent-devices":                   a.silentDevices,
+		"PUT /api/v1/silent-devices/{mac}/expected":    a.expectSilent,
+		"DELETE /api/v1/silent-devices/{mac}/expected": a.unexpectSilent,
 	}
 }
 
@@ -254,7 +260,7 @@ func (h handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, http.StatusBadRequest, err.Error())
 	case errors.Is(err, lists.ErrNotFound), errors.Is(err, incident.ErrNotFound), errors.Is(err, behaviour.ErrNotFound),
 		errors.Is(err, dnsconf.ErrNotFound), errors.Is(err, lists.ErrPolicyNotFound), errors.Is(err, device.ErrNotFound),
-		errors.Is(err, redirect.ErrNotFound), errors.Is(err, sql.ErrNoRows):
+		errors.Is(err, redirect.ErrNotFound), errors.Is(err, silent.ErrNotFound), errors.Is(err, sql.ErrNoRows):
 		httpx.WriteError(w, http.StatusNotFound, "not found")
 	case errors.Is(err, lists.ErrExists):
 		httpx.WriteError(w, http.StatusConflict, lists.ErrExists.Error())

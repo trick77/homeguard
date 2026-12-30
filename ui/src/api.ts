@@ -533,6 +533,23 @@ export interface Device {
   macVisible: boolean;
 }
 
+/** Somebody online who does not ask Homeguard. */
+export interface SilentDevice {
+  mac: string;
+  address: string;
+  /** "" for none. */
+  name: string;
+  /** Of the MAC; "" when unknown. */
+  vendor: string;
+  /** The device made its MAC up, so it has no vendor. */
+  randomMac: boolean;
+  /** null: never. */
+  askedAt: string | null;
+  lastSeen: string;
+  /** The owner says that it need not ask. */
+  expected: boolean;
+}
+
 export interface BlockList {
   id: number;
   /** null: added by the owner. */
@@ -1095,6 +1112,17 @@ export const getDevices = (signal?: AbortSignal) =>
   request<{ devices: Device[] }>("devices", { signal }).then(
     (body) => body.devices,
   );
+
+/** Those the owner expects come last. */
+export const getSilentDevices = (signal?: AbortSignal) =>
+  request<{ devices: SilentDevice[] }>("silent-devices", { signal }).then(
+    (body) => body.devices,
+  );
+
+export const expectSilent = (mac: string, expected: boolean) =>
+  request<void>(`silent-devices/${encodeURIComponent(mac)}/expected`, {
+    method: expected ? "PUT" : "DELETE",
+  });
 
 /** Every device, also those getDevices leaves out, the last seen one first. */
 export const getMergeTargets = (signal?: AbortSignal) =>

@@ -287,7 +287,25 @@ func lanHosts(w *world.World) []lan.Host {
 			hosts = append(hosts, lan.Host{Addr: addr, MAC: d.MAC})
 		}
 	}
-	return hosts
+	return append(hosts, lan.Host{Addr: world.Silent.V4, MAC: world.Silent.MAC})
+}
+
+// keepOnline has the router hear from world.Silent until ctx ends: nothing else does, and an old entry of the neighbour
+// table does not count as online.
+func keepOnline(ctx context.Context, network *lan.LAN, fail func(error)) {
+	tick := time.NewTicker(time.Minute)
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+		}
+		if err := network.AddNeighbour(ctx, world.Silent.V4, world.Silent.MAC); err != nil && ctx.Err() == nil {
+			fail(err)
+			return
+		}
+	}
 }
 
 func simulate(ctx context.Context, cfg config, out *printer, stderr io.Writer) error {
@@ -351,6 +369,7 @@ func simulate(ctx context.Context, cfg config, out *printer, stderr io.Writer) e
 	// Ends when the caller's does, and with a cause when one of the servers does.
 	ctx, fail := context.WithCancelCause(ctx)
 	defer fail(nil)
+	go keepOnline(ctx, network, fail)
 	lists := fakenet.Handler(w, func(message string) { out.printf("notification received: %s", message) })
 	srv := &http.Server{Handler: lists, ReadHeaderTimeout: readHeaderTimeout}
 	go func() {
