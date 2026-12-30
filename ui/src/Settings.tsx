@@ -102,10 +102,10 @@ const addressShapes = [
 ];
 
 const tabs = [
-  { value: "notifications", label: "Notifications" },
-  { value: "detection", label: "Detection" },
   { value: "dns", label: "DNS" },
+  { value: "detection", label: "Detection" },
   { value: "system", label: "System" },
+  { value: "notifications", label: "Notifications" },
 ] as const;
 
 type Tab = (typeof tabs)[number]["value"];

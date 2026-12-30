@@ -301,7 +301,7 @@ test("a channel shows how its last message went", async () => {
     channel(3),
     channel(4, { enabled: false, lastResult: "failed", lastError: "old" }),
   ]);
-  render(<Settings />);
+  renderTab("notifications");
   expect(await row("Channel 1")).toHaveTextContent("works");
   expect(await row("Channel 1")).toHaveTextContent("Last message 2 hours ago");
   expect(await row("Channel 1")).toHaveTextContent("ntfy");
@@ -314,7 +314,7 @@ test("a channel shows how its last message went", async () => {
 
 test("says when unusual behaviour is reported", async () => {
   stubBackend([]);
-  render(<Settings />);
+  renderTab("notifications");
   await screen.findByText(/^No channel yet\./);
   for (const text of [
     "Threats and unusual behaviour are reported to every channel that is on. Ads are never reported.",
@@ -326,7 +326,7 @@ test("says when unusual behaviour is reported", async () => {
 
 test("adds a channel and never shows its address again", async () => {
   const backend = stubBackend([]);
-  const { container } = render(<Settings />);
+  const { container } = renderTab("notifications");
   expect(await screen.findByText(/^No channel yet\./)).toBeInTheDocument();
   press("Add channel");
   expect(screen.getByRole("alert")).toHaveTextContent("Enter a name");
@@ -351,7 +351,7 @@ test("adds a channel and never shows its address again", async () => {
 
 test("a test message says whether it went out", async () => {
   const backend = stubBackend([channel(1)]);
-  render(<Settings />);
+  renderTab("notifications");
   const inRow = within(await row("Channel 1"));
   const send = inRow.getByRole("button", { name: "Send test message" });
   fireEvent.click(send);
@@ -377,7 +377,7 @@ test("a test message says whether it went out", async () => {
 
 test("switches a channel off, and back when that fails", async () => {
   const backend = stubBackend([channel(1)]);
-  render(<Settings />);
+  renderTab("notifications");
   const inRow = within(await row("Channel 1"));
   const toggle = inRow.getByRole("switch");
   fireEvent.click(toggle);
@@ -397,7 +397,7 @@ test("switches a channel off, and back when that fails", async () => {
 
 test("removes a channel after asking", async () => {
   const backend = stubBackend([channel(1)]);
-  render(<Settings />);
+  renderTab("notifications");
   await row("Channel 1");
   press("Remove Channel 1");
   expect(screen.getByText("Remove this channel?")).toBeInTheDocument();
@@ -825,16 +825,23 @@ test("an edit in one tab outlives a save in another", async () => {
     expect(backend.sent(call)).toEqual([]);
 });
 
-test("without a known tab in the address the channels are open", async () => {
+test("without a known tab in the address the DNS settings are open", async () => {
   const backend = stubBackend([]);
   renderTab("nonsense");
-  expect(screen.getByRole("button", { name: "Notifications" })).toHaveAttribute(
+  const tabs = within(screen.getByRole("group", { name: "Settings" }));
+  expect(tabs.getAllByRole("button").map((tab) => tab.textContent)).toEqual([
+    "DNS",
+    "Detection",
+    "System",
+    "Notifications",
+  ]);
+  expect(tabs.getByRole("button", { name: "DNS" })).toHaveAttribute(
     "aria-pressed",
     "true",
   );
-  await screen.findByText(/^No channel yet\./);
-  expect(sections()).toEqual(["Notification channels", "What is reported"]);
-  expect(backend.sent("GET behaviour")).toEqual([]);
+  await screen.findByLabelText("Cache size");
+  expect(sections()).toEqual(["DNS", "Redirect"]);
+  expect(backend.sent("GET channels")).toEqual([]);
 });
 
 test("the open tab is in the address, back and forward switch it", async () => {
@@ -1477,7 +1484,7 @@ test("refuses a file that is no JSON without sending it", async () => {
 test("keeps the last channels while the backend is away", async () => {
   vi.useFakeTimers();
   const backend = stubBackend([channel(1)]);
-  render(<Settings />);
+  renderTab("notifications");
   expect(screen.getAllByText("Loading …")).not.toHaveLength(0);
   await act(() => vi.advanceTimersByTimeAsync(0));
   backend.failing.add("GET channels");

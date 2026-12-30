@@ -513,7 +513,8 @@ function Deliveries({
       );
     return (
       <p className="text-muted">
-        No channel was notified. <Link to="/settings">Set up channels</Link>
+        No channel was notified.{" "}
+        <Link to="/settings?tab=notifications">Set up channels</Link>
       </p>
     );
   }

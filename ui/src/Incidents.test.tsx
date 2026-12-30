@@ -682,7 +682,7 @@ test("without a delivery the detail points to the settings", async () => {
   ).toBeInTheDocument();
   expect(screen.getByRole("link", { name: "Set up channels" })).toHaveAttribute(
     "href",
-    "/settings",
+    "/settings?tab=notifications",
   );
 });
 
