@@ -1,6 +1,9 @@
 package device
 
-import "time"
+import (
+	"net/netip"
+	"time"
+)
 
 // entry is what the database is known to hold for an address.
 // Table: device
@@ -11,13 +14,25 @@ type entry struct {
 	policy  int64 // as looked up; Devices.policies is what counts later
 }
 
+// known is what policies and frozen hold of a device: its policy, its frozen domains, whether it is banned and all it
+// is recognised by.
+// Table: device
+type known struct {
+	policy int64
+	frozen map[string]struct{} // nil: it is not frozen
+	banned bool
+	macs   []string
+	ips    []netip.Addr
+}
+
 // claimant is a device that reported a certain name.
 // Table: device
 type claimant struct {
 	id                  int64
 	firstSeen, lastSeen int64
 	untouched           bool // by the owner: the default policy, no name
-	// gainless: a merge with it hands nothing over: the default policy, not muted, not frozen, nothing declared normal.
+	// gainless: a merge with it hands nothing over: the default policy, not muted, frozen or banned, nothing declared
+	// normal.
 	gainless   bool
 	randomMACs bool // every one of them, if any
 	sameAsOff  bool

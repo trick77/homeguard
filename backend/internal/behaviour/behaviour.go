@@ -167,8 +167,11 @@ func (e *Engine) wake() {
 
 // Record queues e for the worker. It never blocks: with a full buffer the event is dropped and counted. Blocked
 // queries are none of the engine's business, but for those a frozen device was refused, and those for another resolver or
-// of a VPN's app.
+// of a VPN's app. A banned device raises nothing: the owner has already decided about it.
 func (e *Engine) Record(ev event.Event) {
+	if ev.Banned {
+		return
+	}
 	if !ev.Frozen && !ev.OwnDNS && !teaches(ev) {
 		if _, vpn := vpnapi.Find(ev.Name); !vpn {
 			return

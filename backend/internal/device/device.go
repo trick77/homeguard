@@ -159,9 +159,9 @@ func (d *Devices) noteAsked(id int64, at time.Time) {
 	d.asked[id] = at
 }
 
-// Merge makes device from part of device to, which keeps its id, its policy, whether and to what it is frozen and,
-// unless only from has one the owner chose, its name. joined says who found them to be one: JoinedName or JoinedOwner.
-// It writes to the database: never call it inside a transaction.
+// Merge makes device from part of device to, which keeps its id, its policy, whether it is banned, whether and to what
+// it is frozen and, unless only from has one the owner chose, its name. joined says who found them to be one: JoinedName
+// or JoinedOwner. It writes to the database: never call it inside a transaction.
 func (d *Devices) Merge(ctx context.Context, from, to int64, joined string) error {
 	if from == to {
 		return fmt.Errorf("%w: a device cannot be merged with itself", ErrInvalid)
@@ -184,7 +184,7 @@ func (d *Devices) Merge(ctx context.Context, from, to int64, joined string) erro
 func (d *Devices) afterMerge(m merged, into int64) {
 	// Before from is forgotten: a query in between must not find its MACs in the default policy.
 	d.policies.set(m.to, m.known.policy, m.known.macs, m.known.ips...)
-	d.frozen.set(m.to, m.known.frozen, m.known.macs)
+	d.frozen.set(m.to, m.known.frozen, m.known.banned, m.known.macs)
 	d.noteAsked(m.to, d.asked[m.from])
 	d.forget(m.from)
 	d.uncache(m.to)
@@ -391,8 +391,8 @@ func (d *Devices) lookup(ctx context.Context, ip netip.Addr, mac string, at time
 }
 
 // merge moves all that is known of device from to device to and deletes it, with its frozen domains. to keeps its
-// policy and whether it is frozen, whatever from had, and its name unless only that of from is the owner's. The MACs of
-// from are noted as joined.
+// policy and whether it is frozen or banned, whatever from had, and its name unless only that of from is the owner's.
+// The MACs of from are noted as joined.
 func merge(ctx context.Context, tx *sql.Tx, from, to int64, joined string) error {
 	if _, err := tx.ExecContext(ctx, `UPDATE device_mac SET device_id = ?, joined = ? WHERE device_id = ?`,
 		to, joined, from); err != nil {

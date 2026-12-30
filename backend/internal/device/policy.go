@@ -98,7 +98,7 @@ func (d *Devices) Policy(ip netip.Addr) int64 {
 	return a.policy
 }
 
-// Load reads the devices' policies and which are frozen from the database, before the first query.
+// Load reads the devices' policies and which are frozen or banned from the database, before the first query.
 func (d *Devices) Load(ctx context.Context) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -190,25 +190,16 @@ func (d *Devices) storePolicy(ctx context.Context, id, policy int64) (known, err
 	return k, tx.Commit()
 }
 
-// known is what policies and frozen hold of a device: its policy, its frozen domains and all it is recognised by.
-type known struct {
-	policy int64
-	frozen map[string]struct{} // nil: it is not frozen
-	macs   []string
-	ips    []netip.Addr
-}
-
 func (d *Devices) known(ctx context.Context, tx *sql.Tx, id int64) (known, error) {
-	var policy int64
-	if err := tx.QueryRowContext(ctx, `SELECT coalesce(policy_id, ?) FROM device WHERE id = ?`, filter.DefaultPolicy, id).
-		Scan(&policy); err != nil {
+	var k known
+	if err := tx.QueryRowContext(ctx, `SELECT coalesce(policy_id, ?), banned_at IS NOT NULL FROM device WHERE id = ?`,
+		filter.DefaultPolicy, id).Scan(&k.policy, &k.banned); err != nil {
 		return known{}, err
 	}
-	domains, err := frozenDomains(ctx, tx, id)
-	if err != nil {
+	var err error
+	if k.frozen, err = frozenDomains(ctx, tx, id); err != nil {
 		return known{}, err
 	}
-	k := known{policy: policy, frozen: domains}
 	rows, err := tx.QueryContext(ctx, `SELECT mac, '' FROM device_mac WHERE device_id = ?1
 		UNION ALL SELECT '', ip FROM device_addr WHERE device_id = ?1`, id)
 	if err != nil {

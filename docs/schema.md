@@ -119,6 +119,7 @@ Go types:
 - `behaviour.learningRow` (internal/behaviour): learningRow is how far a device's profile is, as stored.
 - `device.claimant` (internal/device): claimant is a device that reported a certain name.
 - `device.entry` (internal/device): entry is what the database is known to hold for an address.
+- `device.known` (internal/device): known is what policies and frozen hold of a device: its policy, its frozen domains, whether it is banned and all it is recognised by.
 - `device.unchecked` (internal/device): unchecked is a device to ask about.
 - `httpapi.deviceBody` (internal/httpapi): deviceBody is a device as the API lists it.
 - `httpapi.learningBody` (internal/httpapi): learningBody is how far a device's profile is.
@@ -150,6 +151,7 @@ Go types:
 | `threat_notified_passed` | INTEGER | no | `0` |  |
 | `frozen_at` | INTEGER | yes |  |  |
 | `auto_name` | TEXT | no | `''` |  |
+| `banned_at` | INTEGER | yes |  |  |
 
 Foreign keys:
 
@@ -825,6 +827,7 @@ erDiagram
         INTEGER threat_notified_passed
         INTEGER frozen_at
         TEXT auto_name
+        INTEGER banned_at
     }
     device_addr {
         TEXT ip PK

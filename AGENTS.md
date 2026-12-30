@@ -39,6 +39,7 @@ Filtering DNS proxy for a home network. Go backend (`backend/`), React UI (`ui/`
 - Freeze is a snapshot of registrable domains, everything below one stays reachable: CDN and update hosts change. Price: a shared parent domain stays open.
 - Freeze is enforced by MAC only, never by IP: an address moves to another device (owner's decision). MAC not visible → not enforced. Frozen devices never merge by themselves: a device's own reported name must not lift or move a block.
 - A pause lifts freeze and "DNS stays here", unlike Safe Search (owner's decision).
+- A ban refuses a device every name, by MAC only like freeze (by address it would miss IPv6, those change daily). Neither a pause nor the owner's allow or rewrite lifts it: they are about names, the ban is about the device. A threat it asks for still opens an incident and notifies (owner's decisions). Never answered REFUSED: clients would turn to their second resolver. Gap, accepted: an address the neighbour table does not hold yet (new IPv6 one, device just woken) gets real answers for about 2 seconds, and the client keeps them for their TTL.
 - A dismissed `frozen` signal stays quiet for 7 days: the device keeps retrying, the owner said keep refusing.
 - `bypass` never escalates and is raised while learning too: it says something about visibility, not danger.
 - Private Relay raises no `bypass`: Apple devices look up its names with the relay switched off too, the lookup proves nothing (seen on every one in the owner's home). "DNS stays here" still refuses them.

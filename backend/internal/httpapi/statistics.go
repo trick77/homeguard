@@ -78,6 +78,7 @@ var noList = map[int64]int64{
 	store.StatFrozenID:     -2,
 	store.StatOwnDNSID:     -3,
 	store.StatServiceID:    -4,
+	store.StatBannedID:     -6,
 }
 
 // unusedLists is the id of the lists switched off or removed since, summed up per class: without them the rows would

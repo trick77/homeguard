@@ -215,6 +215,7 @@ func wire(
 		Local: cfg.Local, Clients: cfg.Clients, CacheSize: cfg.CacheSize,
 		Matcher: f, Policy: func(client netip.Addr) int64 { return devices.Policy(client) },
 		Frozen:   func(client netip.Addr, name string) (string, bool) { return devices.Refused(client, name) },
+		Banned:   func(client netip.Addr) bool { return devices.Banned(client) },
 		Check:    redirects.Asked,
 		Recorder: event.Func(func(e event.Event) { recorder.Record(e) }), Log: log,
 	})
