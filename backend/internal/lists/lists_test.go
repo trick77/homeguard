@@ -26,7 +26,7 @@ import (
 
 var (
 	ads    = catalog.Entry{ID: "a", Name: "Ads", Description: "ads", Class: filter.Ads, URL: "https://a.example/a.txt"}
-	threat = catalog.Entry{ID: "t", Name: "Bad", Class: filter.Threat, URL: "https://t.example/t.txt", Recommended: true}
+	threat = catalog.Entry{ID: "t", Name: "Bad", Class: filter.Threat, URL: "https://t.example/t.txt"}
 )
 
 type fixture struct {
@@ -147,6 +147,22 @@ func TestStart_syncsCatalogue(t *testing.T) {
 	ls := f.lists()
 	if ls[0].Name != "Ads" || ls[1].CatalogID != "" || ls[1].Name != "t.example/new.txt" {
 		t.Errorf("lists = %+v", ls)
+	}
+}
+
+func TestLists_recommendedFirst(t *testing.T) {
+	second := catalog.Entry{ID: "s", Name: "Second", Class: filter.Ads, URL: "https://s.example/s.txt", Recommended: true}
+	third := catalog.Entry{ID: "h", Name: "Third", Class: filter.Threat, URL: "https://h.example/h.txt", Recommended: true}
+	f := newFixture(t, ads, second, threat, third)
+	f.start()
+	_, err := f.Add(t.Context(), NewList{Content: "own.example", Name: "Own", Class: filter.Ads})
+	f.ok(err)
+	var got []string
+	for _, l := range f.lists() {
+		got = append(got, l.Name)
+	}
+	if want := []string{"Second", "Third", "Ads", "Bad", "Own"}; !slices.Equal(got, want) {
+		t.Errorf("lists = %q, want %q", got, want)
 	}
 }
 
@@ -679,9 +695,9 @@ func TestBuiltInCatalogue(t *testing.T) {
 	if len(ls) != len(catalog.Entries()) {
 		t.Fatalf("%d lists", len(ls))
 	}
-	for i, e := range catalog.Entries() {
-		if ls[i].CatalogID != e.ID || ls[i].Enabled {
-			t.Errorf("list %d = %+v", i, ls[i])
+	for _, e := range catalog.Entries() {
+		if !slices.ContainsFunc(ls, func(l List) bool { return l.CatalogID == e.ID && !l.Enabled }) {
+			t.Errorf("%s is missing or on: %+v", e.ID, ls)
 		}
 	}
 }
