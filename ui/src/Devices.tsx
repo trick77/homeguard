@@ -9,6 +9,7 @@ import {
 
 import {
   allowFrozen,
+  banDevice,
   declineSameDevice,
   deleteDevice,
   type Device,
@@ -26,6 +27,7 @@ import {
   removeFrozen,
   renameDevice,
   setDevicePolicy,
+  unbanDevice,
   unfreezeDevice,
 } from "./api";
 import {
@@ -101,7 +103,7 @@ export function Devices() {
         sub={
           devices
             ? devices.length > 0 &&
-              "seen in the last 7 days, with a name or profile of yours, or frozen."
+              "seen in the last 7 days, with a name or profile of yours, frozen or banned."
             : !error && "Loading …"
         }
       />
@@ -359,6 +361,69 @@ function FreezeDevice({
   );
 }
 
+/** Has a device refused every name. */
+function BanDevice({
+  device,
+  busy,
+  change,
+}: {
+  device: Device;
+  busy: boolean;
+  /** Resolves to whether it went through. */
+  change: (send: () => Promise<void>) => Promise<boolean>;
+}) {
+  const group = useRef<HTMLDivElement>(null);
+  const name = deviceLabel(device.name, device.addresses[0]);
+
+  async function send(call: (id: number) => Promise<void>): Promise<boolean> {
+    const done = await change(() => call(device.id));
+    // The button that had the focus goes.
+    if (done) group.current?.focus();
+    return done;
+  }
+
+  return (
+    <div
+      ref={group}
+      role="group"
+      aria-label={`Ban: ${name}`}
+      tabIndex={-1}
+      className="flex flex-wrap items-center gap-x-2.5 gap-y-1 outline-none"
+    >
+      {device.bannedAt !== undefined ? (
+        <>
+          <span>
+            {device.macVisible
+              ? `Banned since ${formatDay(device.bannedAt)}`
+              : "Banned, not enforced here: its MAC address is not visible."}
+          </span>
+          <Remove
+            key="unban"
+            name={name}
+            label="Unban"
+            question={`Unban ${name}? It can look up names again.`}
+            busy={busy}
+            onRemove={() => send(unbanDevice)}
+          />
+        </>
+      ) : device.macVisible ? (
+        <Remove
+          key="ban"
+          name={name}
+          label="Ban"
+          question={`Ban ${name}? Every DNS lookup is refused, also while blocking is paused. Connections that need no DNS go on.`}
+          busy={busy}
+          onRemove={() => send(banDevice)}
+        />
+      ) : (
+        <span className="text-muted">
+          Not possible: its MAC address is not visible here.
+        </span>
+      )}
+    </div>
+  );
+}
+
 /** What a frozen device may ask for, to add to and to take from. */
 function FrozenDomains({
   id,
@@ -549,7 +614,47 @@ function distinctLabel(device: Named, devices: Named[]): string {
     : own;
 }
 
-/** What a merge makes of a frozen device: the state of the one that stays counts, "" when neither is frozen. */
+/** What of a device a merge drops or hands on. */
+interface Held {
+  frozen: boolean;
+  banned: boolean;
+}
+
+const heldOf = (device: Device | undefined): Held => ({
+  frozen: device?.frozenAt !== undefined,
+  banned: device?.bannedAt !== undefined,
+});
+
+/** What a merge makes of banned and frozen devices: the state of the one that stays counts, "" for nothing. */
+const heldOutcome = (
+  name: string,
+  held: Held,
+  otherName: string,
+  other: Held,
+): string =>
+  [
+    banOutcome(name, held.banned, otherName, other.banned),
+    frozenOutcome(name, held.frozen, otherName, other.frozen),
+  ]
+    .filter(Boolean)
+    .join(" ");
+
+/** "" when neither is banned. */
+function banOutcome(
+  name: string,
+  banned: boolean,
+  otherName: string,
+  otherBanned: boolean,
+): string {
+  if (banned && otherBanned) return `${otherName} stays banned.`;
+  if (banned)
+    return `${otherName} is not banned and stays so; the ban of ${name} ends.`;
+  if (otherBanned)
+    return `${otherName} stays banned, which then counts for ${name} too.`;
+  return "";
+}
+
+/** "" when neither is frozen. */
 function frozenOutcome(
   name: string,
   frozen: boolean,
@@ -570,7 +675,7 @@ function SameDevice({
   name,
   other,
   lastSeen,
-  frozen,
+  held,
   busy,
   onMerge,
   onDecline,
@@ -578,8 +683,8 @@ function SameDevice({
   name: string;
   other: string;
   lastSeen: string;
-  /** What a merge makes of a frozen one, "" for nothing. */
-  frozen: string;
+  /** What a merge makes of a banned or frozen one, "" for nothing. */
+  held: string;
   busy: boolean;
   /** Both resolve to whether it went through. */
   onMerge: () => Promise<boolean>;
@@ -595,7 +700,7 @@ function SameDevice({
     <div className="mb-4 flex flex-wrap items-center gap-2 rounded-ui border border-elevated-border bg-panel px-3.5 py-2.5">
       <span className="mr-2 text-ink-dim">
         Looks like {other}, last seen {formatRelative(lastSeen)}. Same device?
-        {frozen && ` If merged: ${frozen}`}
+        {held && ` If merged: ${held}`}
       </span>
       <Button
         variant="plain"
@@ -644,14 +749,7 @@ function MergeDevice({
   const name = label({ ...device, address: device.addresses[0] ?? "" });
   const otherName = other && label(other);
   const disabled = busy || merged;
-  const frozen =
-    other &&
-    frozenOutcome(
-      name,
-      device.frozenAt !== undefined,
-      label(other),
-      other.frozen,
-    );
+  const held = other && heldOutcome(name, heldOf(device), label(other), other);
 
   /** What becomes of the other one's name: the owner's wins over one that was looked up. */
   function outcome(id: number): string {
@@ -705,7 +803,7 @@ function MergeDevice({
         <>
           <span className="basis-full text-[13px] text-ink-dim">
             Merge {name} into {otherName}? {outcome(other.id)}{" "}
-            {frozen && `${frozen} `}This cannot be undone.
+            {held && `${held} `}This cannot be undone.
           </span>
           <Button
             variant="plain"
@@ -833,6 +931,12 @@ function DeviceRow(props: DetailsProps) {
                   {name}
                 </span>{" "}
                 {/* The spaces part the words when the button is read out. */}
+                {device.bannedAt !== undefined &&
+                  (device.macVisible ? (
+                    <Pill>Banned</Pill>
+                  ) : (
+                    <Pill variant="warn">Banned, not enforced</Pill>
+                  ))}{" "}
                 {device.frozenAt !== undefined &&
                   (device.freeze === "mac" ? (
                     <Pill variant="warn">Frozen, not enforced</Pill>
@@ -952,12 +1056,7 @@ function DeviceDetails({
           name={name}
           other={sameName}
           lastSeen={sameAs.lastSeen}
-          frozen={frozenOutcome(
-            name,
-            device.frozenAt !== undefined,
-            sameName,
-            same?.frozenAt !== undefined,
-          )}
+          held={heldOutcome(name, heldOf(device), sameName, heldOf(same))}
           busy={busy}
           onMerge={() => onMerge(sameAs.id)}
           onDecline={async () => {
@@ -1017,6 +1116,9 @@ function DeviceDetails({
               listId={showsDomains ? domainsId : undefined}
               onList={setListing}
             />
+          </Fact>
+          <Fact label="Ban">
+            <BanDevice device={device} busy={busy} change={change} />
           </Fact>
         </dl>
       </div>

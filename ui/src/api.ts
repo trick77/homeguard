@@ -7,7 +7,8 @@ export type ListClass = "ads" | "threat" | "allow";
  * address of a search engine, or blocked as one that has none. decoy: one of the
  * owner's decoy names. frozen: refused, outside what the frozen device may ask
  * for. bypass: refused, the name of another encrypted resolver or relay.
- * service: refused, of a service the profile blocks.
+ * service: refused, of a service the profile blocks. banned: refused, as is all
+ * the device asks for.
  */
 export type QueryNote =
   | ""
@@ -17,7 +18,8 @@ export type QueryNote =
   | "decoy"
   | "frozen"
   | "bypass"
-  | "service";
+  | "service"
+  | "banned";
 
 export interface OwnAddress {
   address: string;
@@ -467,6 +469,7 @@ export interface MergeTarget {
   /** 1970 for one that was restored and not seen yet. */
   lastSeen: string;
   frozen: boolean;
+  banned: boolean;
 }
 
 /** What a frozen device may ask for, with everything below it. */
@@ -522,6 +525,10 @@ export interface Device {
    * not visible here. Of a frozen one "mac" says that nothing is refused here.
    */
   freeze: "" | "learning" | "mac";
+  /** Missing while it is not banned. */
+  bannedAt?: string;
+  /** Only then it can be banned, and only then a ban is enforced. */
+  macVisible: boolean;
 }
 
 export interface BlockList {
@@ -651,7 +658,7 @@ export interface StatisticsList {
   /**
    * 0: the owner's own rules, -1: Safe Search, -2: frozen devices, -3: "DNS
    * stays here", -4: blocked services, -5: all lists switched off or removed
-   * since.
+   * since, -6: banned devices.
    */
   id: number;
   /** "" for those. */
@@ -1121,6 +1128,13 @@ export const freezeDevice = (id: number) =>
 /** Its frozen domains are forgotten. */
 export const unfreezeDevice = (id: number) =>
   request<void>(`devices/${id}/freeze`, { method: "DELETE" });
+
+/** From now on it is refused every name. */
+export const banDevice = (id: number) =>
+  request<void>(`devices/${id}/ban`, { method: "PUT" });
+
+export const unbanDevice = (id: number) =>
+  request<void>(`devices/${id}/ban`, { method: "DELETE" });
 
 export const frozenDomains = (id: number, signal?: AbortSignal) =>
   request<{ domains: FrozenDomain[] }>(`devices/${id}/frozen`, {

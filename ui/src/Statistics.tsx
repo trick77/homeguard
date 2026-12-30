@@ -505,6 +505,7 @@ function listName({ id, name }: StatisticsList): string {
   if (id === -3) return "DNS stays here";
   if (id === -4) return "Blocked services";
   if (id === -5) return "Lists no longer in use";
+  if (id === -6) return "Banned devices";
   return name;
 }
 
