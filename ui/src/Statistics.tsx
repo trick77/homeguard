@@ -504,7 +504,8 @@ function listName({ id, name }: StatisticsList): string {
   if (id === -2) return "Frozen devices";
   if (id === -3) return "DNS stays here";
   if (id === -4) return "Blocked services";
-  return name || "removed list";
+  if (id === -5) return "Lists no longer in use";
+  return name;
 }
 
 function BlocksPerList({

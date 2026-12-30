@@ -72,7 +72,7 @@ const full: StatisticsData = {
     { id: 3, name: "Tracking servers", class: "ads", count: 200 },
     { id: 0, name: "", class: "ads", count: 12 },
     { id: 0, name: "", class: "threat", count: 2 },
-    { id: 9, name: "", class: "threat", count: 1 },
+    { id: -5, name: "", class: "threat", count: 1 },
   ],
   upstreams: [
     {
@@ -258,7 +258,7 @@ test("types and codes with share and count", async () => {
   ]);
 });
 
-test("names, and lists that are removed or the owner's own", async () => {
+test("names, and lists no longer in use or the owner's own", async () => {
   show();
   expect(rows(await region("Most asked names"))).toEqual([
     "www.example.com 1,842 Hide",
@@ -267,10 +267,10 @@ test("names, and lists that are removed or the owner's own", async () => {
     "Tracking servers 200 93%",
     "Own rules 12 5.6%",
     "Own rules (threats) 2 0.9%",
-    "removed list (threats) 1 0.5%",
+    "Lists no longer in use (threats) 1 0.5%",
   ]);
   expect(barOf("Own rules")).toHaveClass("bg-s1");
-  expect(barOf("removed list (threats)")).toHaveClass("bg-danger");
+  expect(barOf("Lists no longer in use (threats)")).toHaveClass("bg-danger");
 });
 
 /** A server that keeps the hidden names; the calls that change them. */
