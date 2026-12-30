@@ -6,7 +6,6 @@ Filtering DNS proxy for a home network. Go backend (`backend/`), React UI (`ui/`
 
 - Commit subjects + PR titles: Go style `area: what` (`dnsproxy: …`, `filter: …`, `ui: …`, `repo: …`), gated by ship; release notes list them by area.
 - Fresh clone: `make hooks` before the first push (no Makefile: `go run github.com/trick77/ship@master hooks`; check, conform and init install it too); without the pre-push hook a push skips the gate.
-- No README on purpose.
 - Database: read `docs/schema.md` first (generated, its header has the command).
 - Never name comparable software (other DNS filters) in code, docs, UI or commits. Resolvers, blocklists and routers may be named.
 - Stored names (database file, cookie, setting keys) never carry the product's name: a rename would lose data and sessions.
