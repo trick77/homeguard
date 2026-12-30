@@ -17,6 +17,7 @@ import (
 	"github.com/miekg/dns"
 
 	"github.com/trick77/homeguard/internal/behaviour"
+	"github.com/trick77/homeguard/internal/device"
 	"github.com/trick77/homeguard/internal/filter"
 	"github.com/trick77/homeguard/internal/sim/world"
 	"github.com/trick77/homeguard/internal/store"
@@ -211,6 +212,12 @@ func insertDevice(ctx context.Context, tx *sql.Tx, index int, d *world.Device, q
 	if _, err := tx.ExecContext(ctx, `INSERT INTO device (id, mac, name, first_seen, last_seen, queries, blocked)
 		VALUES (?, ?, ?, ?, ?, ?, ?)`, deviceID(index), d.MAC, d.Name+"."+world.LocalDomain, first, last, len(queries),
 		blocked); err != nil {
+		return err
+	}
+	// Without it the device's profile would not hold for its first question: the neighbour table knows the MAC, and then
+	// that alone decides.
+	if _, err := tx.ExecContext(ctx, `INSERT INTO device_mac (mac, device_id, first_seen, last_seen, joined)
+		VALUES (?, ?, ?, ?, ?)`, d.MAC, deviceID(index), first, last, device.JoinedSeen); err != nil {
 		return err
 	}
 	// An Apple device keeps its stable IPv6 address to itself but for the first moment.

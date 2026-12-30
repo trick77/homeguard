@@ -211,6 +211,7 @@ func TestWrite_deterministic(t *testing.T) {
 		`SELECT * FROM list ORDER BY id`,
 		`SELECT * FROM device ORDER BY id`,
 		`SELECT * FROM device_addr ORDER BY ip`,
+		`SELECT * FROM device_mac ORDER BY mac`,
 		`SELECT * FROM query ORDER BY id`,
 		`SELECT * FROM query_hour ORDER BY hour, result, cached`,
 		`SELECT * FROM stat_hour ORDER BY hour, kind, key`,
@@ -359,6 +360,8 @@ func TestWrite_usedDatabase(t *testing.T) {
 	for name, stmt := range map[string]string{
 		"backfilled": `INSERT INTO setting (key, value) VALUES ('behaviour_backfilled', '1')`,
 		"device":     `INSERT INTO device (name, first_seen, last_seen) VALUES ('old', 1, 1)`,
+		// Lists and a device are written by then: nothing of them may stay.
+		"fails halfway": `CREATE TRIGGER stop BEFORE INSERT ON device_mac BEGIN SELECT RAISE(ABORT, 'stop'); END`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), store.FileName)
@@ -373,7 +376,7 @@ func TestWrite_usedDatabase(t *testing.T) {
 			}
 			before := state()
 			if err := Write(t.Context(), path, newWorld(t, fewDevices), now, testLists); err == nil {
-				t.Error("no error for a database in use")
+				t.Error("no error")
 			}
 			if after := state(); !slices.Equal(after, before) {
 				t.Errorf("the database changed from %v to %v", before, after)
@@ -647,6 +650,19 @@ func TestWrite_livePath(t *testing.T) {
 		t.Helper()
 		if n := count(t, db, `SELECT count(*) FROM device`); n != int64(len(w.All())) {
 			t.Errorf("%d devices, want the %d seeded ones", n, len(w.All()))
+		}
+	}
+	// A profile holds before the device asks for the first time, also at an address nobody has seen.
+	if _, err := db.ExecContext(t.Context(), `INSERT INTO policy (id, name) VALUES (2, 'Kids')`); err != nil {
+		t.Fatal(err)
+	}
+	phone := w.Phone()
+	if err := devices.SetPolicy(t.Context(), int64(deviceID(slices.Index(w.All(), phone))), 2); err != nil {
+		t.Fatal(err)
+	}
+	for _, addr := range []netip.Addr{phone.V4, phone.Temp(TodayTemp + 1)} {
+		if got := devices.Policy(addr); got != 2 {
+			t.Errorf("%s at %s has policy %d before its first question, want 2", phone.Name, addr, got)
 		}
 	}
 	// The next temporary address is not in the database: the MAC tells whose it is.
