@@ -80,7 +80,7 @@ func TestSignals_subjectName(t *testing.T) {
 	f.household()
 	f.exec(`INSERT INTO signal (id, device_id, kind, subject, state, first_seen, last_seen) VALUES
 		(1, 1, 'bypass', 'private-relay', 'open', 4, 4), (2, 1, 'bypass', 'nobody', 'open', 3, 3),
-		(3, 1, 'beacon', 'google', 'open', 2, 2)`)
+		(3, 1, 'beacon', 'google', 'open', 2, 2), (4, 1, 'vpn', 'nordvpn', 'open', 1, 1)`)
 	f.exec(`INSERT INTO normal (id, device_id, kind, subject, source, created_at, last_seen) VALUES
 		(1, 1, 'bypass', 'google', 'owner', 2, 2), (2, 1, 'beacon', 'google', 'owner', 1, 1)`)
 	var got []string
@@ -90,7 +90,7 @@ func TestSignals_subjectName(t *testing.T) {
 	for _, n := range get[normalsBody](f, "normals").Normals {
 		got = append(got, n.SubjectName)
 	}
-	if want := []string{"iCloud Private Relay", "", "", "Google", ""}; !slices.Equal(got, want) {
+	if want := []string{"iCloud Private Relay", "", "", "NordVPN", "Google", ""}; !slices.Equal(got, want) {
 		t.Errorf("names = %q, want %q", got, want)
 	}
 }

@@ -14,6 +14,7 @@ import (
 	"github.com/trick77/homeguard/internal/event"
 	"github.com/trick77/homeguard/internal/owndns"
 	"github.com/trick77/homeguard/internal/store"
+	"github.com/trick77/homeguard/internal/vpnapi"
 )
 
 const (
@@ -165,6 +166,12 @@ func (e *Engine) observe(ctx context.Context, id int64, ev event.Event, domain s
 			if err := o.hitHourly(ctx, store.SignalBypass, provider.ID, detail{Refused: refused}); err != nil {
 				return o.raised, err
 			}
+		}
+	}
+	// Also when it was blocked: the app is there, and it may know a way around.
+	if provider, ok := vpnapi.Find(ev.Name); ok {
+		if err := o.hitHourly(ctx, store.SignalVPN, provider.ID, detail{}); err != nil {
+			return o.raised, err
 		}
 	}
 	if ev.Frozen && ev.Passed == "" {

@@ -284,10 +284,11 @@ func (t tries) keep(ids []int64) {
 // to count, then those behind after.
 func (e *Engine) backlog(ctx context.Context, after int64) ([]int64, error) {
 	return selectAll(ctx, e.opt.DB, func(rows *sql.Rows) (id int64, err error) { return id, rows.Scan(&id) },
-		`SELECT id FROM signal s WHERE verdict IS NULL AND kind NOT IN (?, ?) AND (state = ? OR state = ?
+		`SELECT id FROM signal s WHERE verdict IS NULL AND kind NOT IN (?, ?, ?) AND (state = ? OR state = ?
 			AND EXISTS (SELECT 1 FROM incident i WHERE i.id = s.incident_id AND i.state = ?))
 		ORDER BY counted_at IS NOT NULL, id <= ?, id`,
-		store.SignalYoungDestination, store.SignalBypass, store.SignalOpen, store.SignalEscalated, store.IncidentOpen, after)
+		store.SignalYoungDestination, store.SignalBypass, store.SignalVPN, store.SignalOpen, store.SignalEscalated,
+		store.IncidentOpen, after)
 }
 
 // rate asks the model about one signal. It is false when that led to no verdict; the signal then counts at once.

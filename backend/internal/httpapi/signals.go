@@ -13,6 +13,7 @@ import (
 	"github.com/trick77/homeguard/internal/behaviour"
 	"github.com/trick77/homeguard/internal/owndns"
 	"github.com/trick77/homeguard/internal/store"
+	"github.com/trick77/homeguard/internal/vpnapi"
 )
 
 const (
@@ -26,7 +27,7 @@ const signalCounts = `s.counted_at IS NOT NULL AND s.damped = 0`
 // signalKinds is what the signals can be filtered by.
 var signalKinds = []string{
 	store.SignalNewDestination, store.SignalBeacon, store.SignalNXBurst, store.SignalLookupData,
-	store.SignalYoungDestination, store.SignalFrozen, store.SignalBypass,
+	store.SignalYoungDestination, store.SignalFrozen, store.SignalBypass, store.SignalVPN,
 }
 
 // readSignals returns at most limit signals that match cond, latest first.
@@ -56,11 +57,15 @@ func (a api) readSignals(ctx context.Context, limit int, cond string, args ...an
 
 // subjectName returns what to show for a subject that is an id, "" for one that is a domain.
 func subjectName(kind, subject string) string {
-	if kind != store.SignalBypass {
-		return ""
+	switch kind {
+	case store.SignalBypass:
+		p, _ := owndns.ByID(subject)
+		return p.Name
+	case store.SignalVPN:
+		p, _ := vpnapi.ByID(subject)
+		return p.Name
 	}
-	p, _ := owndns.ByID(subject)
-	return p.Name
+	return ""
 }
 
 type signalsBody struct {

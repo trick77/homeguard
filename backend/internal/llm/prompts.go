@@ -23,7 +23,8 @@ const signalKinds = `
   through DNS, but also as some security, telemetry and content delivery services do.
 - "young_destination": the domain was registered only recently, as domains used for attacks often are.
 - "frozen": a frozen device, held to the domains it was frozen with, asked for a domain outside that set and was refused.
-- "bypass": the device looked up the name of a public encrypted DNS resolver or relay and may ask its questions there.`
+- "bypass": the device looked up the name of a public encrypted DNS resolver or relay and may ask its questions there.
+- "vpn": the device looked up a name that the app of a known VPN service talks to and may use that VPN.`
 
 const verdictPrompt = `You rate one unusual behaviour of a device in a home network, seen in its DNS lookups.
 
