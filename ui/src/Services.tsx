@@ -1,4 +1,4 @@
-import { type FormEvent, useState } from "react";
+import { type FormEvent, Fragment, useId, useRef, useState } from "react";
 
 import {
   ApiError,
@@ -100,53 +100,165 @@ function status({ services, servicesFreeUntil, pausedUntil }: Policy): string {
     : count;
 }
 
-/** The row of a profile; its editor opens below. */
-export function ServicesRow({
+const dayMinutes = 24 * 60;
+
+/** "22:30" → 1350 */
+function minutesOf(time: string): number {
+  const [hours, minutes] = time.split(":").map(Number);
+  return hours! * 60 + minutes!;
+}
+
+/** The free times as parts of a day, from Monday on: one can go past midnight. */
+function freeByDay(times: FreeTime[]): { from: number; to: number }[][] {
+  const days = weekdays.map((): { from: number; to: number }[] => []);
+  for (const { weekday, ...time } of times) {
+    const [from, to] = [minutesOf(time.from), minutesOf(time.to)];
+    if (to > from) days[weekday - 1]!.push({ from, to });
+    else {
+      days[weekday - 1]!.push({ from, to: dayMinutes });
+      if (to > 0) days[weekday % 7]!.push({ from: 0, to });
+    }
+  }
+  return days;
+}
+
+const share = (minutes: number) => `${(minutes / dayMinutes) * 100}%`;
+
+/** The free times of a week, drawn; the text beside it says the same. */
+function FreeWeek({
+  times,
+  now,
+}: {
+  times: FreeTime[];
+  /** By the server's clock, as the free times; undefined until it is there. */
+  now: string | undefined;
+}) {
+  // The date as it is written, in no time zone: the browser's is not asked.
+  const today =
+    now && (new Date(`${now.slice(0, 10)}T00:00Z`).getUTCDay() || 7);
+  const clock = now?.slice(11, 16);
+  return (
+    <div aria-hidden className="week">
+      {freeByDay(times).map((free, index) => {
+        const { day, short } = weekdays[index]!;
+        return (
+          <Fragment key={day}>
+            <span className={day === today ? "text-ink" : undefined}>
+              {short}
+            </span>
+            <div className="week-day" data-day={short}>
+              {free.map(({ from, to }) => (
+                <i
+                  key={from}
+                  style={{ left: share(from), width: share(to - from) }}
+                />
+              ))}
+              {day === today && clock && (
+                <b style={{ left: share(minutesOf(clock)) }} />
+              )}
+            </div>
+          </Fragment>
+        );
+      })}
+      <div className="week-hours">
+        {["00:00", "06:00", "12:00", "18:00", "24:00"].map((hour) => (
+          <span key={hour}>{hour}</span>
+        ))}
+      </div>
+      <div className="week-key">
+        <span>
+          <i className="bg-ink-dim" />
+          Free
+        </span>
+        <span>
+          <i className="bg-active" />
+          Blocked
+        </span>
+        {clock && (
+          <span>
+            <i className="now" />
+            Now, {clock}
+          </span>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/** Of a profile; the editor takes the place of what is chosen. */
+export function ServicesGroup({
   policy,
   catalogue,
   onDone,
+  onLateProblem,
 }: {
   policy: Policy;
   /** undefined until it is there. */
   catalogue: ServiceCatalogue | undefined;
   onDone: () => void;
+  /** See useAction. */
+  onLateProblem: (problem: string) => void;
 }) {
   const [editing, setEditing] = useState(false);
+  const button = useRef<HTMLButtonElement>(null);
   const { name, services, freeTimes } = policy;
+  const chosen = catalogue?.services.filter(({ id }) => services.includes(id));
   return (
-    <li>
-      <div className="min-w-0 flex-[1_1_220px]">
-        <p>Services</p>
-        <p className="text-[13px] text-muted">
-          Blocks apps and sites like TikTok or Netflix, except in the free
-          times.
-        </p>
-        {services.length > 0 && freeTimes.length > 0 && (
-          <p className="text-[13px] text-muted">Free: {describe(freeTimes)}</p>
-        )}
-      </div>
-      <span className="flex flex-wrap items-center gap-x-3 gap-y-1">
-        <span className="text-[13px] text-muted">{status(policy)}</span>
+    <div className="part">
+      <div className="part-head">
+        <h3>Services</h3>
+        <span className="part-text">{status(policy)}</span>
         <Button
+          ref={button}
           aria-label={`Services of ${name}`}
           aria-expanded={editing}
           disabled={!catalogue}
           onClick={() => setEditing(!editing)}
         >
-          Choose
+          {services.length ? "Change" : "Choose"}
         </Button>
-      </span>
-      {editing && catalogue && (
+      </div>
+      {editing && catalogue ? (
         <EditServices
           policy={policy}
           catalogue={catalogue}
           onDone={(changed) => {
             setEditing(false);
+            // The button that had the focus is gone.
+            button.current?.focus();
             if (changed) onDone();
           }}
+          onLateProblem={onLateProblem}
         />
+      ) : (
+        <>
+          {services.length === 0 && (
+            <p className="part-text">
+              Blocks apps and sites like TikTok or Netflix, except in the free
+              times.
+            </p>
+          )}
+          {chosen && chosen.length > 0 && (
+            <ul
+              aria-label="Blocked services"
+              className="mt-3 flex flex-wrap gap-1.5"
+            >
+              {chosen.map((service) => (
+                <li key={service.id} className="pill">
+                  {service.name}
+                </li>
+              ))}
+            </ul>
+          )}
+          {services.length > 0 && freeTimes.length > 0 && (
+            <>
+              <p className="part-text mt-3">Free: {describe(freeTimes)}</p>
+              <FreeWeek times={freeTimes} now={catalogue?.now} />
+            </>
+          )}
+        </>
       )}
-    </li>
+    </div>
   );
 }
 
@@ -154,12 +266,15 @@ function EditServices({
   policy,
   catalogue,
   onDone,
+  onLateProblem,
 }: {
   policy: Policy;
   catalogue: ServiceCatalogue;
   onDone: (changed: boolean) => void;
+  /** See useAction. */
+  onLateProblem: (problem: string) => void;
 }) {
-  const action = useAction();
+  const action = useAction(onLateProblem);
   const [opened] = useState(() => ({
     services: policy.services,
     spans: toSpans(policy.freeTimes),
@@ -220,7 +335,7 @@ function EditServices({
     <form
       noValidate
       aria-label={`Services of ${policy.name}`}
-      className="grid min-w-0 basis-full gap-5 border-t border-border-soft pt-4"
+      className="services-editor"
       onSubmit={(event) => void submit(event)}
     >
       <div
@@ -246,36 +361,20 @@ function EditServices({
           blocked below.
         </p>
       )}
-      {groups.map(({ group, title, services }) => {
-        const all = services.every(({ id }) => chosen.has(id));
-        return (
-          <div key={group} role="group" aria-label={title}>
-            <p className="mb-2 flex items-center gap-3 text-[13px] text-muted">
-              {title}
-              <Button
-                variant="plain"
-                aria-label={`${all ? "Clear" : "Choose all"}: ${title}`}
-                onClick={() => set(services, !all)}
-              >
-                {all ? "Clear" : "All"}
-              </Button>
-            </p>
-            <div className="flex flex-wrap gap-1.5">
-              {services.map((service) => (
-                <button
-                  key={service.id}
-                  type="button"
-                  className="choice"
-                  aria-pressed={chosen.has(service.id)}
-                  onClick={() => set([service], !chosen.has(service.id))}
-                >
-                  {service.name}
-                </button>
-              ))}
-            </div>
-          </div>
-        );
-      })}
+      {groups.length > 0 && (
+        <div className="service-groups">
+          {groups.map(({ group, title, services }) => (
+            <GroupOfServices
+              key={group}
+              title={title}
+              services={services}
+              chosen={chosen}
+              searching={wanted !== ""}
+              set={set}
+            />
+          ))}
+        </div>
+      )}
       <FreeTimes spans={spans} now={catalogue.now} onChange={setSpans} />
       <p className="max-w-[90ch] text-[13px] text-muted">
         A free time never lifts the lists or a threat. When it ends, what is
@@ -288,6 +387,69 @@ function EditServices({
         <Problem of={action} />
       </div>
     </form>
+  );
+}
+
+/** Closed at first, there are well over a hundred services; a search opens it. */
+function GroupOfServices({
+  title,
+  services,
+  chosen,
+  searching,
+  set,
+}: {
+  title: string;
+  /** Those the search leaves. */
+  services: Service[];
+  chosen: Set<string>;
+  searching: boolean;
+  set: (services: Service[], on: boolean) => void;
+}) {
+  const [unfolded, setUnfolded] = useState(false);
+  const listId = useId();
+  const open = unfolded || searching;
+  const on = services.filter(({ id }) => chosen.has(id)).length;
+  const all = on === services.length;
+  return (
+    <div role="group" aria-label={title}>
+      <div className="flex items-center gap-3">
+        <button
+          type="button"
+          className="unfold"
+          aria-expanded={open}
+          aria-controls={open ? listId : undefined}
+          disabled={searching}
+          onClick={() => setUnfolded(!unfolded)}
+        >
+          <span>{title}</span>{" "}
+          <span className={on ? "text-ink-dim" : "text-muted"}>
+            {on} of {services.length}
+          </span>
+        </button>
+        <Button
+          variant="plain"
+          aria-label={`${all ? "Clear" : "Choose all"}: ${title}`}
+          onClick={() => set(services, !all)}
+        >
+          {all ? "Clear" : "All"}
+        </Button>
+      </div>
+      {open && (
+        <div id={listId} className="flex flex-wrap gap-1.5 pt-1 pb-3">
+          {services.map((service) => (
+            <button
+              key={service.id}
+              type="button"
+              className="choice"
+              aria-pressed={chosen.has(service.id)}
+              onClick={() => set([service], !chosen.has(service.id))}
+            >
+              {service.name}
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
   );
 }
 

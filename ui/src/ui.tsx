@@ -6,6 +6,7 @@ import {
   useEffect,
   useEffectEvent,
   useId,
+  useRef,
   useState,
 } from "react";
 
@@ -515,9 +516,19 @@ export interface Action {
 }
 
 /** One call at a time and what went wrong with the last one. */
-export function useAction(): Action {
+export function useAction(
+  /** Told of a problem that comes when what would show it is gone. */
+  onLateProblem?: (problem: string) => void,
+): Action {
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string>();
+  const mounted = useRef(false);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
   return {
     busy,
     problem,
@@ -529,7 +540,9 @@ export function useAction(): Action {
         await fn();
         return true;
       } catch (error) {
-        setProblem(errorMessage(error));
+        const message = errorMessage(error);
+        if (mounted.current) setProblem(message);
+        else onLateProblem?.(message);
         return false;
       } finally {
         setBusy(false);
