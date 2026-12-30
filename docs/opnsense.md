@@ -60,6 +60,43 @@ name is known, one without a name again at growing intervals, from 2 minutes up 
 rule for it, the traffic comes from the router itself. A rule that blocks it on an interface only costs the Bonjour name
 there: devices are then recognised by the router's own names or merged by hand in the UI.
 
+## Redirecting queries for other resolvers
+
+Some devices ask a resolver of their own choice, whatever DHCP tells them. A rule on the router sends those queries to
+homeguard. Settings > DNS > Redirect in homeguard checks whether that works, from a computer in the home network.
+
+With homeguard on the router: Firewall > NAT > Destination NAT, add a rule, save, Apply.
+
+| Field | Value |
+| --- | --- |
+| Interface | the home network's, for example LAN |
+| Version | IPv4 |
+| Protocol | TCP/UDP |
+| Invert Destination | on |
+| Destination Address | This Firewall |
+| Destination Port | 53 |
+| Redirect Target IP | the router's own address in that network, for example 192.168.1.1 |
+| Redirect Target Port | 53 |
+| Firewall rule | Pass |
+
+- One rule per network, each with the router's address there. One rule for several networks sends all of them to one
+  address, and with `BACKEND_DNS_ADDR=:53` the answer may leave with another (see [Notes](#notes)): the device drops it.
+  The check then says that no answer gets back.
+- IPv6 needs a second rule with Version IPv6 and an IPv6 address of the router in that network that stays, not one from
+  a prefix the provider changes.
+- "This Firewall", inverted, leaves queries for the router itself alone.
+- The router's own queries never pass the rule, homeguard reaches its upstreams as before.
+
+With homeguard on another machine in the home network two things are added, or DNS stops working:
+
+- Invert Source on, Source Address the machine's address. Otherwise the queries homeguard sends to an unencrypted
+  upstream come back to it, a loop.
+- A rule under Firewall > NAT > Source NAT for the redirected queries: the same interface, destination the machine's
+  address and port 53, translated to the router's address there. Otherwise the machine answers the device directly, with
+  an address the device did not ask. The price: homeguard sees the router instead of the device for every such query.
+
+A redirect does not catch encrypted DNS. "DNS stays here" in a profile refuses the known resolvers by name.
+
 ## Replacing another DNS service
 
 For a router where another service holds port 53 and Unbound, on a port of its own, resolves for it. Unbound stays as it

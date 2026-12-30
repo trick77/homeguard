@@ -55,6 +55,7 @@ Filtering DNS proxy for a home network. Go backend (`backend/`), React UI (`ui/`
 - An answer in a free time never outlives it (TTL cut), else the clients' caches prolong it. Open connections go on: DNS cannot cut them.
 - Upstreams by IP only: resolving their names would need the DNS they provide. Blocklist downloads resolve through homeguard itself, unfiltered: the host's resolver is often homeguard, and a list blocking its own host would never get its fix.
 - Upstreams live in the database, the env seeds the first start only (owner's decision). DNSSEC state is shown, not enforced.
+- Redirect check is a command on a LAN device: the host's own packets skip the LAN rule, Chromium blocks port 53 for WebRTC.
 - Testing against a public upstream: a home firewall may redirect port 53 to its own filter. An allowed name answered 0.0.0.0 with a TTL other than 10 is that filter's work, not ours.
 - Update check only shows, never installs, never notifies: the package manager or compose owns the binary, and a push is for threats. On by default (owner's decision), GitHub sees the address once a day.
 - On OPNsense it runs as root: FreeBSD lets only root bind below 1024 (owner's decision, as is usual there); the container stays unprivileged.
