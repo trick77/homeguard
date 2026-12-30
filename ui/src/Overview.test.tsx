@@ -146,6 +146,7 @@ const calm: OverviewData = {
   dropped: 0,
   lastThreatAt: minutesAgo(12 * day),
   version: "0.2.0",
+  newVersion: "",
   startedAt: minutesAgo(3 * day),
 };
 
@@ -715,6 +716,21 @@ test("lists devices, names and upstreams", async () => {
   );
   expect(screen.queryByText(/entries dropped/)).not.toBeInTheDocument();
   expect(screen.getByText(/^Version 0\.2\.0, started/)).toBeInTheDocument();
+});
+
+test("names a newer version, and only then", async () => {
+  const { unmount } = show({ newVersion: "0.3.0" });
+  expect(
+    await screen.findByText(/Homeguard 0\.3\.0 is available\./),
+  ).toBeInTheDocument();
+  expect(screen.getByRole("link", { name: "How to update" })).toHaveAttribute(
+    "href",
+    "/settings?tab=system",
+  );
+  unmount();
+  show();
+  await screen.findByText(/^Version 0\.2\.0, started/);
+  expect(screen.queryByText(/is available/)).not.toBeInTheDocument();
 });
 
 test("last week in figures, Monday to Sunday", async () => {

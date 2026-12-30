@@ -18,6 +18,7 @@ import type {
   DnsUpstream,
   ModelState,
   RestoreReport,
+  UpdateState,
 } from "./api";
 import { Settings } from "./Settings";
 
@@ -84,6 +85,16 @@ function stubBackend(channels: Channel[]) {
       lastError: "",
       quotaResetAt: null,
     } as AddrInfoState,
+    update: {
+      version: "0.1.0",
+      supported: true,
+      enabled: true,
+      latest: "0.1.0",
+      notesUrl: "https://github.com/trick77/homeguard/releases/tag/0.1.0",
+      available: false,
+      checkedAt: new Date().toISOString(),
+      lastError: "",
+    } as UpdateState,
     dns: {
       rateLimit: 20,
       rateLimitExempt: ["192.168.1.7"],
@@ -224,6 +235,15 @@ function stubBackend(channels: Channel[]) {
             ...backend.addrInfo,
             keySet: false,
             status: "off",
+          };
+          return none();
+        case "GET update":
+          return Response.json(backend.update);
+        case "PUT update":
+          backend.update = {
+            ...backend.update,
+            enabled: body.enabled,
+            available: false,
           };
           return none();
         case "POST backup":
@@ -820,7 +840,7 @@ test("the open tab is in the address, back and forward switch it", async () => {
   expect(window.location.pathname + window.location.search).toBe(
     "/settings?tab=system",
   );
-  const system = ["Password", "Retention", "Backup"];
+  const system = ["Updates", "Password", "Retention", "Backup"];
   expect(sections()).toEqual(system);
   press("Detection");
   expect(sections()).toEqual(["Behaviour", "Model", "Address details"]);
@@ -1245,6 +1265,60 @@ test("changes the password", async () => {
   });
   for (const label of ["Current password", /^New/, "Repeat new password"])
     expect(screen.getByLabelText(label)).toHaveValue("");
+});
+
+const updates = () => within(screen.getByRole("region", { name: "Updates" }));
+
+test("a newer release comes with its notes and how to install it", async () => {
+  const backend = stubBackend([]);
+  backend.update = {
+    ...backend.update,
+    latest: "0.2.0",
+    notesUrl: "https://github.com/trick77/homeguard/releases/tag/0.2.0",
+    available: true,
+  };
+  renderTab("system");
+  expect(
+    await screen.findByText("Homeguard 0.2.0 is available"),
+  ).toBeInTheDocument();
+  expect(updates().getByText(/^Version 0\.1\.0 is running/)).toBeVisible();
+  expect(
+    updates().getByRole("link", { name: "Release notes" }),
+  ).toHaveAttribute("href", backend.update.notesUrl);
+  expect(updates().getByText(/docker compose pull/)).toBeInTheDocument();
+  expect(updates().queryByText("Up to date")).not.toBeInTheDocument();
+
+  fireEvent.click(updates().getByRole("switch", { name: "Check for updates" }));
+  expect(await updates().findByText("Homeguard 0.1.0")).toBeInTheDocument();
+  expect(backend.sent("PUT update")).toEqual([{ enabled: false }]);
+  expect(updates().queryByText("How to update")).not.toBeInTheDocument();
+  expect(updates().queryByText("Up to date")).not.toBeInTheDocument();
+});
+
+test("says up to date only after a check that went well", async () => {
+  const backend = stubBackend([]);
+  const { unmount } = renderTab("system");
+  expect(await screen.findByText("Up to date")).toBeInTheDocument();
+  unmount();
+
+  backend.update.lastError = "GitHub answered with status 403";
+  const failed = renderTab("system");
+  expect(
+    await screen.findByText(
+      "The last check failed: GitHub answered with status 403.",
+    ),
+  ).toBeInTheDocument();
+  expect(screen.queryByText("Up to date")).not.toBeInTheDocument();
+  failed.unmount();
+
+  backend.update = { ...backend.update, version: "dev", supported: false };
+  renderTab("system");
+  expect(
+    await screen.findByText(/^Version dev is not a release/),
+  ).toBeInTheDocument();
+  expect(
+    screen.queryByRole("switch", { name: "Check for updates" }),
+  ).not.toBeInTheDocument();
 });
 
 const backupSection = () =>

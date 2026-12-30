@@ -32,6 +32,7 @@ import (
 	"github.com/trick77/homeguard/internal/logring"
 	"github.com/trick77/homeguard/internal/safesearch"
 	"github.com/trick77/homeguard/internal/store"
+	"github.com/trick77/homeguard/internal/update"
 )
 
 // t0 is half past an hour.
@@ -62,7 +63,8 @@ type fixture struct {
 	model    llm.State          // answering unless a test changes it
 	sendErr  error
 	gateway  fakeGateway
-	bodies   bytes.Buffer // every answer so far
+	updates  *update.Checker // asks only in a test that runs it
+	bodies   bytes.Buffer    // every answer so far
 
 	probeErr error                      // of a new upstream
 	dnssec   map[string]dnsproxy.DNSSEC // by full address, probed at t0
@@ -188,13 +190,16 @@ func newTokenFixture(t *testing.T, apiToken string) *fixture {
 		HTTP: &http.Client{Transport: &f.gateway},
 	})
 	f.ok(err)
+	f.updates = update.New(update.Options{
+		DB: st.DB, Log: log, Version: "0.1.0", HTTP: &http.Client{Transport: newRelease{}},
+	})
 	f.h = New(Options{
 		Log: log, Logs: f.logs, Dist: fstest.MapFS{"index.html": {Data: []byte("INDEX")}}, DB: st.DB, Auth: auth,
 		Filter: f.filter, Lists: f.lists, Devices: f.devices, Incidents: tracker, Behaviour: f.engine,
 		DNSConf: conf, Proxy: f.proxy,
 		Backup: backup.New(backup.Options{
 			DB: st.DB, Log: log, Lists: f.lists, DNSConf: conf, Devices: f.devices, Behaviour: f.engine,
-			Incidents: tracker,
+			Incidents: tracker, Updates: f.updates,
 		}),
 		DNSSEC: func(address string) (dnsproxy.DNSSEC, time.Time) {
 			if s, ok := f.dnssec[address]; ok {
@@ -205,6 +210,7 @@ func newTokenFixture(t *testing.T, apiToken string) *fixture {
 		DNS: func() dnsproxy.Stats { return f.dns }, Activity: func() dnsproxy.Activity { return f.activity },
 		Dropped: func() (uint64, time.Time) { return f.dropped, t0 },
 		Model:   func(context.Context) (llm.State, error) { return f.model, nil }, AddrInfo: addresses,
+		Update:  f.updates,
 		Version: "v1", StartedAt: t0.Add(-time.Hour), Now: now,
 	})
 	return f
@@ -393,6 +399,8 @@ var dataRoutes = []struct {
 	{"DELETE", "devices/1/freeze", "", 204},
 	{"POST", "devices/2/merge", `{"into":1}`, 204},
 	{"DELETE", "devices/1", "", 204},
+	{"GET", "update", "", 200},
+	{"PUT", "update", `{"enabled":false}`, 204},
 	{"GET", "upstreams", "", 200},
 	{"POST", "upstreams", `{"address":"tls://192.0.2.3"}`, 201},
 	{"PUT", "upstreams/order", `{"ids":[3,1,2]}`, 204},

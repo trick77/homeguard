@@ -46,6 +46,7 @@ import (
 	"github.com/trick77/homeguard/internal/safesearch"
 	"github.com/trick77/homeguard/internal/stats"
 	"github.com/trick77/homeguard/internal/store"
+	"github.com/trick77/homeguard/internal/update"
 	"github.com/trick77/homeguard/web"
 )
 
@@ -274,20 +275,22 @@ func wire(
 	if err != nil {
 		return nil, err
 	}
+	updates := update.New(update.Options{DB: st.DB, HTTP: client, Version: version.String(), Log: log})
 	return &app{
 		proxy: proxy, incidents: tracker,
 		background: []func(context.Context){
 			f.Run, devices.Run, queries.Run, tracker.Run, engine.Run, models.Run, addresses.Run, prober.Run,
-			earlier.Run,
+			earlier.Run, updates.Run,
 		},
 		statistics: stats.New(stats.Options{DB: st.DB, Take: proxy.TakeCounters, Log: log}).Run,
 		handler: httpapi.New(httpapi.Options{
 			Log: log, Dist: web.Dist(), DB: st.DB, Auth: login, Filter: f, Lists: manager, Devices: devices,
 			Incidents: tracker, Behaviour: engine, DNSConf: conf, Proxy: proxy, DNSSEC: prober.State, DNS: proxy.Stats,
-			Dropped: queries.Dropped, Model: models.State, AddrInfo: addresses, Version: version.String(),
-			StartedAt: time.Now(), Logs: ring, Activity: proxy.Activity,
+			Dropped: queries.Dropped, Model: models.State, AddrInfo: addresses, Update: updates,
+			Version: version.String(), StartedAt: time.Now(), Logs: ring, Activity: proxy.Activity,
 			Backup: backup.New(backup.Options{
 				DB: st.DB, Log: log, Lists: manager, DNSConf: conf, Devices: devices, Behaviour: engine, Incidents: tracker,
+				Updates: updates,
 			}),
 		}),
 	}, nil

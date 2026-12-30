@@ -100,12 +100,20 @@ type overviewBody struct {
 	Dropped           uint64         `json:"dropped"`
 	LastThreatAt      *time.Time     `json:"lastThreatAt"`
 	Version           string         `json:"version"`
+	NewVersion        string         `json:"newVersion"` // "" for none known
 	StartedAt         time.Time      `json:"startedAt"`
 }
 
 func (a api) overview(w http.ResponseWriter, r *http.Request) error {
 	ctx, now := r.Context(), a.Now()
 	b := overviewBody{Upstreams: []upstreamBody{}, Version: a.Version, StartedAt: a.StartedAt.UTC()}
+	newer, err := a.Update.State(ctx)
+	if err != nil {
+		return err
+	}
+	if newer.Available {
+		b.NewVersion = newer.Latest
+	}
 	ups, err := a.DNSConf.Upstreams(ctx)
 	if err != nil {
 		return err

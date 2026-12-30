@@ -26,6 +26,7 @@ import (
 	"github.com/trick77/homeguard/internal/lists"
 	"github.com/trick77/homeguard/internal/llm"
 	"github.com/trick77/homeguard/internal/logring"
+	"github.com/trick77/homeguard/internal/update"
 	"github.com/trick77/homeguard/web"
 )
 
@@ -67,6 +68,7 @@ type Options struct {
 	// Model is llm.Service's State; nil: no model is set up.
 	Model     func(ctx context.Context) (llm.State, error)
 	AddrInfo  *addrinfo.Service
+	Update    *update.Checker
 	Version   string
 	StartedAt time.Time
 	Now       func() time.Time // nil for time.Now
@@ -188,6 +190,8 @@ func (a api) patterns() map[string]handler {
 		"PUT /api/v1/addrinfo":                a.setAddrInfoKey,
 		"DELETE /api/v1/addrinfo":             a.removeAddrInfoKey,
 		"POST /api/v1/addrinfo/lookup":        a.lookupAddresses,
+		"GET /api/v1/update":                  a.update,
+		"PUT /api/v1/update":                  a.setUpdate,
 		"GET /api/v1/upstreams":               a.upstreams,
 		"POST /api/v1/upstreams":              a.addUpstream,
 		"PUT /api/v1/upstreams/order":         a.orderUpstreams,
