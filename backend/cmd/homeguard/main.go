@@ -41,6 +41,7 @@ import (
 	"github.com/trick77/homeguard/internal/mdnsname"
 	"github.com/trick77/homeguard/internal/neigh"
 	"github.com/trick77/homeguard/internal/oui"
+	"github.com/trick77/homeguard/internal/ownaddr"
 	"github.com/trick77/homeguard/internal/querylog"
 	"github.com/trick77/homeguard/internal/rdap"
 	"github.com/trick77/homeguard/internal/safesearch"
@@ -273,22 +274,25 @@ func wire(
 	if err != nil {
 		return nil, err
 	}
-	addresses, err := newAddrInfo(cfg, st, log, t)
+	var own *ownaddr.Checker
+	addresses, err := newAddrInfo(cfg, st, log, t, func() { own.Wake() })
 	if err != nil {
 		return nil, err
 	}
+	own = ownaddr.New(ownaddr.Options{HTTP: client, Gateway: addresses, Log: log})
 	updates := update.New(update.Options{DB: st.DB, HTTP: client, Version: version.String(), Log: log})
 	return &app{
 		proxy: proxy, incidents: tracker,
 		background: []func(context.Context){
 			f.Run, devices.Run, queries.Run, tracker.Run, engine.Run, models.Run, addresses.Run, prober.Run,
-			earlier.Run, updates.Run,
+			earlier.Run, updates.Run, own.Run,
 		},
 		statistics: stats.New(stats.Options{DB: st.DB, Take: proxy.TakeCounters, Log: log}).Run,
 		handler: httpapi.New(httpapi.Options{
 			Log: log, Dist: web.Dist(), DB: st.DB, Auth: login, Filter: f, Lists: manager, Devices: devices,
 			Incidents: tracker, Behaviour: engine, DNSConf: conf, Proxy: proxy, DNSSEC: prober.State, DNS: proxy.Stats,
-			Dropped: queries.Dropped, Model: models.State, AddrInfo: addresses, Update: updates,
+			Dropped: queries.Dropped, Model: models.State, AddrInfo: addresses, OwnAddr: own.State,
+			Update:  updates,
 			Version: version.String(), StartedAt: time.Now(), Logs: ring, Activity: proxy.Activity,
 			Backup: backup.New(backup.Options{
 				DB: st.DB, Log: log, Lists: manager, DNSConf: conf, Devices: devices, Behaviour: engine, Incidents: tracker,
@@ -309,9 +313,12 @@ func safeSearch(by map[int64]safesearch.Choice) map[int64]dnsproxy.SafeSearch {
 }
 
 // newAddrInfo reaches the address gateway through t.
-func newAddrInfo(cfg config.Config, st *store.Store, log *slog.Logger, t http.RoundTripper) (*addrinfo.Service, error) {
+func newAddrInfo(
+	cfg config.Config, st *store.Store, log *slog.Logger, t http.RoundTripper, keyChanged func(),
+) (*addrinfo.Service, error) {
 	return addrinfo.New(addrinfo.Options{
 		DB: st.DB, Log: log, URL: cfg.AddrInfoURL, Key: auth.DeriveKey(cfg.Secret, "addr-info-key"),
+		KeyChanged: keyChanged,
 		HTTP: &http.Client{
 			Transport: t, Timeout: addrInfoTimeout,
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },

@@ -67,6 +67,8 @@ type Options struct {
 	Key []byte
 	Log *slog.Logger
 	Now func() time.Time // nil for time.Now
+	// KeyChanged is told of every new or removed key; nil: nobody is.
+	KeyChanged func()
 }
 
 // State is whether the gateway can be asked.
@@ -195,13 +197,17 @@ func (s *Service) RemoveKey(ctx context.Context) error {
 
 func (s *Service) changeKey(ctx context.Context, what, query string, args ...any) error {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	// A caller that goes away must not leave a new key with the old one's state.
 	if _, err := s.opt.DB.ExecContext(context.WithoutCancel(ctx), query, args...); err != nil {
+		s.mu.Unlock()
 		return fmt.Errorf("%s: %w", what, err)
 	}
 	s.gen++
 	s.cond = condition{}
+	s.mu.Unlock()
+	if s.opt.KeyChanged != nil {
+		s.opt.KeyChanged()
+	}
 	return nil
 }
 
@@ -209,6 +215,11 @@ func (s *Service) changeKey(ctx context.Context, what, query string, args ...any
 // that is possible; when not, stale details are returned as they are. Addresses that are not public or none at all are
 // left out. ErrInvalid for none or more than MaxAddresses; a failing gateway is no error, the State tells.
 func (s *Service) Lookup(ctx context.Context, addrs []string) ([]Info, State, error) {
+	return s.LookupWithin(ctx, addrs, freshFor)
+}
+
+// LookupWithin is Lookup for a caller to whom details older than maxAge are stale.
+func (s *Service) LookupWithin(ctx context.Context, addrs []string, maxAge time.Duration) ([]Info, State, error) {
 	if len(addrs) == 0 || len(addrs) > MaxAddresses {
 		return nil, State{}, fmt.Errorf("%w: a lookup takes 1 to %d addresses", ErrInvalid, MaxAddresses)
 	}
@@ -222,7 +233,7 @@ func (s *Service) Lookup(ctx context.Context, addrs []string) ([]Info, State, er
 			wanted = append(wanted, c)
 		}
 	}
-	if err := s.refresh(ctx, wanted); err != nil {
+	if err := s.refresh(ctx, wanted, maxAge); err != nil {
 		return nil, State{}, err
 	}
 	known, err := s.cached(ctx, wanted)
@@ -242,9 +253,9 @@ func (s *Service) Lookup(ctx context.Context, addrs []string) ([]Info, State, er
 	return out, st, nil
 }
 
-// refresh asks the gateway for those of addrs that are missing in the cache or stale.
-func (s *Service) refresh(ctx context.Context, addrs []string) error {
-	due, err := s.due(ctx, addrs)
+// refresh asks the gateway for those of addrs that are missing in the cache or older than maxAge.
+func (s *Service) refresh(ctx context.Context, addrs []string, maxAge time.Duration) error {
+	due, err := s.due(ctx, addrs, maxAge)
 	if err != nil || len(due) == 0 {
 		return err
 	}
@@ -255,7 +266,7 @@ func (s *Service) refresh(ctx context.Context, addrs []string) error {
 		return ctx.Err()
 	}
 	// Again: the call that was waited for may have answered it.
-	if due, err = s.due(ctx, addrs); err != nil || len(due) == 0 {
+	if due, err = s.due(ctx, addrs, maxAge); err != nil || len(due) == 0 {
 		return err
 	}
 	key, gen, err := s.permit(ctx)
@@ -272,13 +283,13 @@ func (s *Service) refresh(ctx context.Context, addrs []string) error {
 	return s.store(ctx, infos)
 }
 
-// due returns those of addrs that are not fresh in the cache.
-func (s *Service) due(ctx context.Context, addrs []string) ([]string, error) {
+// due returns those of addrs that the cache has nothing about younger than maxAge.
+func (s *Service) due(ctx context.Context, addrs []string, maxAge time.Duration) ([]string, error) {
 	known, err := s.cached(ctx, addrs)
 	if err != nil {
 		return nil, err
 	}
-	oldest := s.opt.Now().Add(-freshFor)
+	oldest := s.opt.Now().Add(-maxAge)
 	var due []string
 	for _, addr := range addrs {
 		if i, ok := known[addr]; !ok || i.CheckedAt.Before(oldest) {

@@ -96,6 +96,7 @@ type overviewBody struct {
 	TopDevices        []topDevice    `json:"topDevices"`
 	TopBlocked        []topBlocked   `json:"topBlocked"`
 	Upstreams         []upstreamBody `json:"upstreams"`
+	PublicAddress     publicAddrBody `json:"publicAddress"`
 	Lists             listCounts     `json:"lists"`
 	Dropped           uint64         `json:"dropped"`
 	LastThreatAt      *time.Time     `json:"lastThreatAt"`
@@ -113,6 +114,9 @@ func (a api) overview(w http.ResponseWriter, r *http.Request) error {
 	}
 	if newer.Available {
 		b.NewVersion = newer.Latest
+	}
+	if b.PublicAddress, err = a.publicAddress(ctx); err != nil {
+		return err
 	}
 	ups, err := a.DNSConf.Upstreams(ctx)
 	if err != nil {
