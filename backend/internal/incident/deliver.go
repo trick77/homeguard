@@ -13,6 +13,7 @@ import (
 	"github.com/trick77/ship/kit/logging"
 	"github.com/trick77/toolkit/notify"
 
+	"github.com/trick77/homeguard/internal/detectiontest"
 	"github.com/trick77/homeguard/internal/store"
 )
 
@@ -109,6 +110,14 @@ func (t *Tracker) deliverNext(ctx context.Context, now time.Time) (bool, error) 
 	if err != nil {
 		return false, fmt.Errorf("read due delivery: %w", err)
 	}
+	if d.kind == store.DeliveryTest && now.Sub(time.UnixMilli(d.created)) >= detectiontest.Keep {
+		// Left over from before a restart: by now it would only puzzle.
+		if _, err := t.opt.DB.ExecContext(ctx, `UPDATE delivery SET state = ?, error = 'not sent in time'
+			WHERE id = ? AND channel_id = ? AND created_at = ?`, store.DeliveryFailed, d.id, d.channelID, d.created); err != nil {
+			return false, fmt.Errorf("give up a detection test's message: %w", err)
+		}
+		return true, nil
+	}
 	severity := notify.High
 	if d.kind == store.DeliveryStaleList || d.kind == store.DeliveryDigest {
 		severity = notify.Normal
@@ -140,7 +149,8 @@ func (t *Tracker) saveOutcome(ctx context.Context) error {
 				store.DeliverySent, at, d.id, d.channelID, d.created)
 		} else {
 			state := store.DeliveryPending
-			if o.at.Sub(time.UnixMilli(d.created)) >= giveUpAfter {
+			// Whoever tests waits for the result.
+			if d.kind == store.DeliveryTest || o.at.Sub(time.UnixMilli(d.created)) >= giveUpAfter {
 				state = store.DeliveryFailed
 			}
 			// Only a pending one: the channel may have been switched off during the send.

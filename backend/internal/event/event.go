@@ -64,6 +64,9 @@ type Event struct {
 	// Result is then AdBlocked, or during a pause Allowed with Passed
 	// AdBlocked. Rule is that address.
 	Rebind bool
+	// Test is set when the name is that of a detection test: it goes the way of
+	// a threat to the owner's channels, but opens no incident.
+	Test bool
 	// Cached is set when the upstream's answer came from the cache. It is a
 	// trait and not a Result: a cached answer can be allowed or blocked.
 	Cached bool

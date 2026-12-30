@@ -81,6 +81,7 @@ Indexes:
 Go types:
 
 - `httpapi.deliveryBody` (internal/httpapi): deliveryBody is what became of an incident's notification on one channel.
+- `incident.TestDelivery` (internal/incident): TestDelivery is what became of a detection test's message on one channel.
 - `incident.delivery` (internal/incident): delivery is one message to one channel.
 
 | Column | Type | Null | Default | PK |
@@ -109,7 +110,7 @@ Indexes:
 
 Checks:
 
-- `CHECK (kind IN ('incident', 'stale_list', 'digest'))`
+- `CHECK (kind IN ('incident', 'stale_list', 'digest', 'test'))`
 - `CHECK (state IN ('pending', 'sent', 'failed'))`
 
 ## device

@@ -1090,6 +1090,40 @@ export const startRedirectCheck = () =>
 export const getRedirectCheck = (id: string, signal?: AbortSignal) =>
   request<RedirectCheck>(`redirect-check/${id}`, { signal });
 
+/**
+ * How far the test's query came. arrived: without an answer so far. missed:
+ * answered, but not taken for a threat. passed: a threat, let through by a pause.
+ */
+export type DetectionState =
+  "waiting" | "refused" | "arrived" | "missed" | "blocked" | "passed";
+
+export interface DetectionTest {
+  id: string;
+  /** To ask for. */
+  name: string;
+  state: DetectionState;
+  /** The messages are on their way: only then device, muted and channels hold. */
+  reported: boolean;
+  /** Dropped before that. The next query tries again. */
+  lost: boolean;
+  device: string;
+  /** A real threat on the device would not be told. */
+  muted: boolean;
+  /** Those that are on. */
+  channels: {
+    name: string;
+    state: "pending" | "sent" | "failed";
+    error: string;
+  }[];
+}
+
+export const startDetectionTest = () =>
+  request<DetectionTest>("detection-test", { method: "POST" });
+
+/** Fails once the test is over, 15 minutes after its start. */
+export const getDetectionTest = (id: string, signal?: AbortSignal) =>
+  request<DetectionTest>(`detection-test/${id}`, { signal });
+
 /** Per call. */
 export const maxLookupAddresses = 25;
 
