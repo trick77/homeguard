@@ -445,6 +445,10 @@ Checks:
 
 ## policy_free_time
 
+Go types:
+
+- `lists.policyFreeTime` (internal/lists): policyFreeTime is a time a policy lets its services through.
+
 | Column | Type | Null | Default | PK |
 | --- | --- | --- | --- | --- |
 | `policy_id` | INTEGER | no |  | 1 |
@@ -483,6 +487,10 @@ Indexes:
 - `policy_list_list` (`list_id`)
 
 ## policy_service
+
+Go types:
+
+- `lists.policyService` (internal/lists): policyService is a service a policy blocks.
 
 | Column | Type | Null | Default | PK |
 | --- | --- | --- | --- | --- |

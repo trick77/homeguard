@@ -78,7 +78,7 @@ func TestBackup(t *testing.T) {
 
 	// From here on every answer is one that must not hold a key.
 	f.bodies.Reset()
-	const nothing = `{"skippedChannels":[],"skippedLists":[],"skippedDevices":[],"notReloaded":[]}`
+	const nothing = `{"skippedChannels":[],"skippedLists":[],"skippedServices":[],"skippedDevices":[],"notReloaded":[]}`
 	if got := strings.TrimSpace(f.call("POST", "backup", backupJSON, 200).Body.String()); got != nothing {
 		t.Errorf("report = %s, want %s", got, nothing)
 	}

@@ -13,6 +13,7 @@ import (
 	"github.com/trick77/homeguard/internal/catalog"
 	"github.com/trick77/homeguard/internal/filter"
 	"github.com/trick77/homeguard/internal/safesearch"
+	"github.com/trick77/homeguard/internal/services"
 )
 
 var t0 = time.UnixMilli(1_800_000_000_000)
@@ -67,7 +68,8 @@ func TestPolicies(t *testing.T) {
 	f := newFixture(t)
 	f.start()
 	f.ok(f.SetRules(t.Context(), []string{"global.example"}, nil))
-	want := Policy{ID: 1, Name: "Default", Allow: []string{}, Block: []string{}, Lists: []int64{}}
+	want := Policy{ID: 1, Name: "Default", Allow: []string{}, Block: []string{}, Lists: []int64{},
+		Services: []string{}, FreeTimes: services.Schedule{}}
 	if got := f.policies(); !reflect.DeepEqual(got, []Policy{want}) {
 		t.Errorf("policies = %+v, want %+v", got, want)
 	}
@@ -79,7 +81,7 @@ func TestPolicies(t *testing.T) {
 	f.ok(err)
 	kids := f.addPolicy(" kids ")
 	want = Policy{ID: 2, Name: "kids", Allow: []string{"both.example", "good.example"}, Block: []string{},
-		Lists: []int64{list.ID}}
+		Lists: []int64{list.ID}, Services: []string{}, FreeTimes: services.Schedule{}}
 	if !reflect.DeepEqual(kids, want) {
 		t.Errorf("a new policy = %+v, want a copy without the pause: %+v", kids, want)
 	}
