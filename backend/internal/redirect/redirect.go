@@ -7,6 +7,7 @@ package redirect
 import (
 	"crypto/rand"
 	"errors"
+	"net/netip"
 	"strings"
 	"sync"
 	"time"
@@ -20,6 +21,9 @@ const (
 	keep = 15 * time.Minute
 	// maxChecks at once, the oldest one gives way.
 	maxChecks = 16
+	// repeatWithin is longer than the command's nslookup waits before it asks again. Some use the same few ids in every
+	// run, so the same id later on is another run.
+	repeatWithin = 10 * time.Second
 )
 
 // ErrNotFound is a check that is over or never was.
@@ -29,11 +33,24 @@ var ErrNotFound = errors.New("check not found")
 type Arrival string
 
 const (
-	Missing    Arrival = "missing"
+	// Missing did not arrive, or not yet while the check is not finished.
+	Missing Arrival = "missing"
+	// Redirected arrived.
 	Redirected Arrival = "redirected"
-	// Unanswered arrived more than once: the device asks again because no answer gets back to it.
+	// Unanswered arrived and was repeated: the device asks again because no answer gets back to it.
 	Unanswered Arrival = "unanswered"
+	// Refused arrived from an address this server does not answer.
+	Refused Arrival = "refused"
 )
+
+// Query is one that arrived here.
+type Query struct {
+	Name   string // normalized
+	Qtype  uint16
+	ID     uint16 // the message's
+	Client netip.Addr
+	Served bool // false: it is refused
+}
 
 // Names are what the command asks for: IPv4 and IPv6 a foreign resolver by such an address, Direct the usual one.
 type Names struct {
@@ -56,22 +73,39 @@ type question struct {
 	qtype uint16
 }
 
+// asked is the last arrival of a question.
+type asked struct {
+	Query
+	at       time.Time
+	repeated bool
+}
+
 type check struct {
 	names   Names
 	started time.Time
-	asked   map[question]int
+	asked   map[question]asked
+}
+
+// note keeps only the last arrival: the owner may run the command again, elsewhere or with a better rule. A repetition
+// has the id of the query before it, another run has its own.
+func (c *check) note(q Query, now time.Time) {
+	k := question{q.Name, q.Qtype}
+	last, known := c.asked[k]
+	c.asked[k] = asked{q, now, known && last.Query == q && now.Sub(last.at) < repeatWithin}
 }
 
 func (c *check) arrival(name string) Arrival {
 	a := Missing
-	for q, n := range c.asked {
-		if q.name != name {
-			continue
+	for q, last := range c.asked {
+		switch {
+		case q.name != name:
+		case !last.Served:
+			return Refused
+		case last.repeated:
+			a = Unanswered
+		case a == Missing:
+			a = Redirected
 		}
-		if n > 1 {
-			return Unanswered
-		}
-		a = Redirected
 	}
 	return a
 }
@@ -110,7 +144,7 @@ func (c *Checker) Start() Check {
 	under := "." + id + "." + zone
 	c.checks[id] = &check{
 		names:   Names{IPv4: "ipv4" + under, IPv6: "ipv6" + under, Direct: "direct" + under},
-		started: c.now(), asked: map[question]int{},
+		started: c.now(), asked: map[question]asked{},
 	}
 	return c.state(id)
 }
@@ -126,21 +160,21 @@ func (c *Checker) Get(id string) (Check, error) {
 	return c.state(id), nil
 }
 
-// Asked notes a query for a normalized name and reports whether the name belongs to a check, also one that is over: such
-// a name exists nowhere. Called on every query, so any other name costs no lock.
-func (c *Checker) Asked(name string, qtype uint16) bool {
-	rest, ok := strings.CutSuffix(name, "."+zone)
+// Asked notes a query and reports whether its name belongs to a check, also one that is over: such a name exists nowhere.
+// Called on every query, so any other name costs no lock.
+func (c *Checker) Asked(q Query) bool {
+	rest, ok := strings.CutSuffix(q.Name, "."+zone)
 	if !ok {
-		return name == zone
+		return q.Name == zone
 	}
 	_, id, _ := strings.Cut(rest, ".")
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.drop()
 	if ch := c.checks[id]; ch != nil {
-		switch name {
+		switch q.Name {
 		case ch.names.IPv4, ch.names.IPv6, ch.names.Direct: // no other: anybody could fill the map
-			ch.asked[question{name, qtype}]++
+			ch.note(q, c.now())
 		}
 	}
 	return true

@@ -1022,10 +1022,10 @@ export const setUpdateCheck = (enabled: boolean) =>
   request<void>("update", { method: "PUT", body: { enabled } });
 
 /**
- * What became of a query for a foreign resolver. unanswered: it came here more
- * than once, so no answer gets back to the device.
+ * What became of a query for a foreign resolver. unanswered: it came here again,
+ * so no answer gets back to the device. refused: its address is not served.
  */
-export type Arrival = "missing" | "redirected" | "unanswered";
+export type Arrival = "missing" | "redirected" | "unanswered" | "refused";
 
 export interface RedirectCheck {
   id: string;

@@ -62,7 +62,7 @@ test("shows the command, then how to redirect what did not arrive", async () => 
   await start();
   expect(
     screen.getByText(
-      "nslookup v4.example. 1.1.1.1; nslookup v6.example. 2606:4700:4700::1111; nslookup direct.example.",
+      "nslookup -retry=3 -timeout=2 v4.example. 1.1.1.1; nslookup -retry=3 -timeout=2 v6.example. 2606:4700:4700::1111; nslookup -retry=3 -timeout=2 direct.example.",
     ),
   ).toBeInTheDocument();
   expect(screen.queryByText("Not redirected")).not.toBeInTheDocument();
@@ -110,6 +110,15 @@ test("shows what arrives while the command runs", async () => {
   );
   // Of the rule for what is missing only.
   expect(screen.getByText("IPv6", { selector: "dd" })).toBeInTheDocument();
+});
+
+test("a refused address is no missing redirect", async () => {
+  stubBackend(check({ ipv4: "redirected", ipv6: "refused", finished: true }));
+  render(<RedirectCheck />);
+  await start();
+  expect(result("IPv6").getByText("Refused")).toBeInTheDocument();
+  expect(result("IPv6").getByText(/BACKEND_CLIENTS/)).toBeInTheDocument();
+  expect(screen.queryByText("Invert Destination")).not.toBeInTheDocument();
 });
 
 test("says why a check does not start, or is over", async () => {

@@ -24,15 +24,21 @@ const guide =
   "https://github.com/trick77/homeguard/blob/master/docs/opnsense.md#redirecting-queries-for-other-resolvers";
 
 /**
+ * A query without an answer is asked again, by which the server knows it.
+ * Windows does not repeat by itself.
+ */
+const options = "-retry=3 -timeout=2";
+
+/**
  * One line for a POSIX shell and PowerShell. The usual resolver comes last: its
  * query proves that the others were sent. The dot at the end keeps the device's
  * search domain out.
  */
 const commandOf = ({ names }: Check) =>
   [
-    `nslookup ${names.ipv4}. 1.1.1.1`,
-    `nslookup ${names.ipv6}. 2606:4700:4700::1111`,
-    `nslookup ${names.direct}.`,
+    `nslookup ${options} ${names.ipv4}. 1.1.1.1`,
+    `nslookup ${options} ${names.ipv6}. 2606:4700:4700::1111`,
+    `nslookup ${options} ${names.direct}.`,
   ].join("; ");
 
 /** Whether the router sends queries for other resolvers here. */
@@ -139,6 +145,11 @@ const results: Record<
     variant: "warn",
     label: "No answer gets back",
     text: "The query arrived here, but more than once: the device seems to get no answer. The guide says why that happens.",
+  },
+  refused: {
+    variant: "warn",
+    label: "Refused",
+    text: "The redirect works, but Homeguard does not answer this device's address. Add the network's prefix to BACKEND_CLIENTS and restart Homeguard.",
   },
   missing: {
     variant: "warn",

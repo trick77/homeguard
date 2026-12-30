@@ -19,6 +19,7 @@ import (
 	"github.com/trick77/homeguard/internal/event"
 	"github.com/trick77/homeguard/internal/filter"
 	"github.com/trick77/homeguard/internal/owndns"
+	"github.com/trick77/homeguard/internal/redirect"
 )
 
 const (
@@ -52,9 +53,9 @@ type Options struct {
 	// Frozen reports whether a client is a frozen device and a normalized name outside what it may ask for, and the
 	// domain that would have to be added. From memory only, like Policy; nil: never.
 	Frozen func(client netip.Addr, name string) (domain string, refused bool)
-	// Check takes a normalized name and reports whether it belongs to the redirect check: answered with NXDOMAIN, neither
-	// counted nor reported. The owner asks for it, it says nothing about the device. nil: never.
-	Check    func(name string, qtype uint16) bool
+	// Check gets every query, those of clients not served too, and reports whether it belongs to the redirect check:
+	// answered with NXDOMAIN, neither counted nor reported. The owner asks, it says nothing about the device. nil: never.
+	Check    func(redirect.Query) bool
 	Recorder event.Recorder // gets every other query of a served client; nil: nothing is reported
 	Log      *slog.Logger
 	Now      func() time.Time // for the pause, the rate limit, the cache and Activity; nil: time.Now
@@ -336,7 +337,11 @@ func (s *Server) Run(ctx context.Context, sk Sockets) error {
 func (s *Server) ServeDNS(w dns.ResponseWriter, req *dns.Msg) {
 	arrived := time.Now()
 	client, ok := clientAddr(w.RemoteAddr())
-	if !ok || !s.served(client) {
+	served := ok && s.served(client)
+	checking := s.opt.Check != nil && len(req.Question) == 1 && s.opt.Check(redirect.Query{
+		Name: filter.Normalize(req.Question[0].Name), Qtype: req.Question[0].Qtype, ID: req.Id, Client: client, Served: served,
+	})
+	if !served {
 		// An open resolver is an amplifier for attacks on others.
 		_ = w.WriteMsg(new(dns.Msg).SetRcode(req, dns.RcodeRefused))
 		return
@@ -344,8 +349,7 @@ func (s *Server) ServeDNS(w dns.ResponseWriter, req *dns.Msg) {
 	if !s.limit.allow(client) {
 		return // an answer, even a refusal, would keep a client that asks in a loop going
 	}
-	if s.opt.Check != nil && len(req.Question) == 1 &&
-		s.opt.Check(filter.Normalize(req.Question[0].Name), req.Question[0].Qtype) {
+	if checking {
 		_ = w.WriteMsg(finish(req, status(req, dns.RcodeNameError)))
 		return
 	}

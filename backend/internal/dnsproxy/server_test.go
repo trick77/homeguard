@@ -20,6 +20,7 @@ import (
 
 	"github.com/trick77/homeguard/internal/event"
 	"github.com/trick77/homeguard/internal/filter"
+	"github.com/trick77/homeguard/internal/redirect"
 )
 
 type matcher map[string]filter.Verdict
@@ -515,25 +516,35 @@ func TestReport_source(t *testing.T) {
 func TestCheck_answeredHereAndNotReported(t *testing.T) {
 	up := &fake{fn: reply(dns.RcodeSuccess)}
 	events, report := reportTo()
-	var asked []string
+	var asked []redirect.Query
 	s := newTestServer(up, nil, report, func(o *Options) {
-		o.Check = func(name string, qtype uint16) bool {
-			asked = append(asked, name+" "+dns.TypeToString[qtype])
-			return name == "check.example"
+		o.Check = func(q redirect.Query) bool {
+			asked = append(asked, q)
+			return q.Name == "check.example"
 		}
 	})
-	if m := ask(s, query("Check.example.")); m.Rcode != dns.RcodeNameError {
+	q := query("Check.example.")
+	if m := ask(s, q); m.Rcode != dns.RcodeNameError {
 		t.Errorf("answer = %v", m)
+	}
+	r := &recorder{addr: udp("2001:db8::9")}
+	if s.ServeDNS(r, q); r.msg.Rcode != dns.RcodeRefused {
+		t.Errorf("answer to a client not served = %v", r.msg)
 	}
 	if up.calls != 0 || s.Stats().Queries != 0 {
 		t.Errorf("%d upstream calls, %d queries counted", up.calls, s.Stats().Queries)
 	}
+	want := redirect.Query{
+		Name: "check.example", Qtype: dns.TypeA, ID: q.Id, Client: netip.MustParseAddr("192.168.1.20"), Served: true,
+	}
+	refused := want
+	refused.Client, refused.Served = netip.MustParseAddr("2001:db8::9"), false
+	if !slices.Equal(asked, []redirect.Query{want, refused}) {
+		t.Errorf("asked = %+v, want %+v and %+v", asked, want, refused)
+	}
 	ask(s, query("other.example."))
 	if got := nextEvent(t, events); got.Name != "other.example" { // the check's own would have come first
 		t.Errorf("event = %+v", got)
-	}
-	if want := []string{"check.example A", "other.example A"}; !slices.Equal(asked, want) {
-		t.Errorf("asked = %q, want %q", asked, want)
 	}
 }
 
