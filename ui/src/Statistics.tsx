@@ -1,8 +1,10 @@
-import type { ReactNode } from "react";
+import { useState, type FormEvent, type ReactNode } from "react";
 
 import {
   errorMessage,
   getStatistics,
+  hideName,
+  showName,
   type Statistics as StatisticsData,
   type StatisticsBucket,
   type StatisticsList,
@@ -21,7 +23,19 @@ import {
   timeClassMeasure,
 } from "./format";
 import { navigate, useQueryParam } from "./router";
-import { ErrorBox, PageHead, Panel, Pill, Section, Seg, usePoll } from "./ui";
+import {
+  Button,
+  ErrorBox,
+  PageHead,
+  Panel,
+  Pill,
+  Problem,
+  Section,
+  Seg,
+  TextField,
+  useAction,
+  usePoll,
+} from "./ui";
 
 const ranges: readonly { value: StatisticsRange; label: string }[] = [
   { value: "24h", label: "24 hours" },
@@ -33,7 +47,7 @@ export function Statistics() {
   const wanted = useQueryParam("range");
   const { value: range, label: span } =
     ranges.find(({ value }) => value === wanted) ?? ranges[0]!;
-  const { data, error } = usePoll(
+  const { data, error, reload } = usePoll(
     (signal) => getStatistics(range, signal),
     // The long ranges read many rows and hardly change.
     range === "24h" ? 5_000 : 60_000,
@@ -55,7 +69,7 @@ export function Statistics() {
           {data ? <Totals data={data} /> : !error && "Loading …"}
         </p>
       </div>
-      {data && <Sections data={data} span={span} />}
+      {data && <Sections data={data} span={span} reload={reload} />}
     </>
   );
 }
@@ -67,7 +81,15 @@ function Totals({ data: { types, lists } }: { data: StatisticsData }) {
   return `${counted(sum(types), "query", "queries")}, ${formatInteger(sum(lists))} blocked.`;
 }
 
-function Sections({ data, span }: { data: StatisticsData; span: string }) {
+function Sections({
+  data,
+  span,
+  reload,
+}: {
+  data: StatisticsData;
+  span: string;
+  reload: () => void;
+}) {
   const first = data.buckets[0]?.start;
   /** Says that a source has nothing from the range's beginning. */
   const late = (since: string | null) =>
@@ -103,6 +125,8 @@ function Sections({ data, span }: { data: StatisticsData; span: string }) {
         />
         <MostAsked
           names={data.topNames}
+          hidden={data.hiddenNames}
+          reload={reload}
           span={span}
           late={late(data.since.names)}
         />
@@ -342,13 +366,23 @@ function Shares({
 
 function MostAsked({
   names,
+  hidden,
+  reload,
   span,
   late,
 }: {
   names: StatisticsData["topNames"];
+  hidden: string[];
+  reload: () => void;
   span: string;
   late: string | undefined;
 }) {
+  const action = useAction();
+  async function change(fn: () => Promise<void>) {
+    const done = await action.run(fn);
+    if (done) reload();
+    return done;
+  }
   return (
     <Section
       title="Most asked names"
@@ -356,7 +390,9 @@ function MostAsked({
       more={late && <More late={late} />}
     >
       {names.length === 0 ? (
-        <Nothing>No names yet.</Nothing>
+        <Nothing>
+          {hidden.length > 0 ? "No names but hidden ones." : "No names yet."}
+        </Nothing>
       ) : (
         <BarList
           items={names.map(({ name, count }) => ({
@@ -364,10 +400,101 @@ function MostAsked({
             name,
             count,
             parts: [{ value: count, color: "other" }],
+            // The root's name is empty, and everything is below it.
+            action: name && (
+              <Button
+                variant="plain"
+                aria-label={`Hide ${name}`}
+                disabled={action.busy}
+                onClick={() => void change(() => hideName(name))}
+              >
+                Hide
+              </Button>
+            ),
           }))}
         />
       )}
+      <Problem of={action} />
+      <HiddenNames hidden={hidden} busy={action.busy} change={change} />
     </Section>
+  );
+}
+
+/** The names left out of the most asked ones, folded away. */
+function HiddenNames({
+  hidden,
+  busy,
+  change,
+}: {
+  hidden: string[];
+  busy: boolean;
+  /** Resolves to whether fn went through. */
+  change: (fn: () => Promise<void>) => Promise<boolean>;
+}) {
+  const [open, setOpen] = useState(false);
+  const [text, setText] = useState("");
+
+  async function submit(event: FormEvent) {
+    event.preventDefault();
+    const name = text.trim();
+    if (name && (await change(() => hideName(name)))) setText("");
+  }
+
+  return (
+    <div className="mt-3">
+      <Button
+        variant="plain"
+        aria-expanded={open}
+        onClick={() => setOpen(!open)}
+      >
+        {hidden.length > 0
+          ? `${counted(hidden.length, "name", "names")} hidden`
+          : "Hide a domain"}
+      </Button>
+      {open && (
+        <div className="mt-3">
+          {hidden.length > 0 && (
+            <ul aria-label="Hidden names" className="mb-4 text-sm">
+              {hidden.map((name) => (
+                <li
+                  key={name}
+                  className="flex items-baseline justify-between gap-3 py-1"
+                >
+                  <span className="min-w-0 wrap-anywhere">{name}</span>
+                  <Button
+                    variant="plain"
+                    aria-label={`Show ${name} again`}
+                    disabled={busy}
+                    onClick={() => void change(() => showName(name))}
+                  >
+                    Show again
+                  </Button>
+                </li>
+              ))}
+            </ul>
+          )}
+          <form
+            noValidate
+            className="form"
+            onSubmit={(event) => void submit(event)}
+          >
+            <TextField
+              label="Domain"
+              value={text}
+              onChange={setText}
+              placeholder="noise.example"
+            />
+            <Button type="submit" disabled={busy}>
+              Hide
+            </Button>
+          </form>
+          <p className="note">
+            Covers everything below it too. Only this list leaves the names out:
+            they still count, and the query log has them.
+          </p>
+        </div>
+      )}
+    </div>
   );
 }
 

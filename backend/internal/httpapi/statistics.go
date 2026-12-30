@@ -105,6 +105,7 @@ type statisticsBody struct {
 	Types        []typeCount         `json:"types"`
 	Codes        []codeCount         `json:"codes"`
 	TopNames     []nameCount         `json:"topNames"`
+	HiddenNames  []string            `json:"hiddenNames"` // left out of topNames, with everything below them
 	Lists        []listCount         `json:"lists"`
 	Upstreams    []upstreamStatsBody `json:"upstreams"`
 	RateLimit    rateLimitBody       `json:"rateLimit"`
@@ -125,7 +126,11 @@ func (a api) statistics(w http.ResponseWriter, r *http.Request) error {
 		}
 	}
 	until := a.Now().UTC().Truncate(time.Hour).Add(time.Hour) // the current hour included
-	rep, err := stats.Read(r.Context(), a.DB, until.Add(-span), until)
+	hidden, err := a.DNSConf.HiddenNames(r.Context())
+	if err != nil {
+		return err
+	}
+	rep, err := stats.Read(r.Context(), a.DB, until.Add(-span), until, hidden)
 	if err != nil {
 		return fmt.Errorf("read the statistics: %w", err)
 	}
@@ -152,6 +157,7 @@ func (a api) statistics(w http.ResponseWriter, r *http.Request) error {
 		Types:        []typeCount{},
 		Codes:        []codeCount{},
 		TopNames:     make([]nameCount, 0, len(rep.Names)),
+		HiddenNames:  hidden,
 		Lists:        make([]listCount, 0, len(rep.Lists)),
 		Upstreams:    upstreamStats(ups, rep.Upstreams),
 		RateLimit:    rateLimitBody{Dropped: rep.Limited},
@@ -186,6 +192,14 @@ func (a api) statistics(w http.ResponseWriter, r *http.Request) error {
 		b.RateLimit.Top = &clientCount{Address: t.Address, Count: t.Count}
 	}
 	return ok(w, b)
+}
+
+func (a api) hideName(w http.ResponseWriter, r *http.Request) error {
+	return done(w, a.DNSConf.HideName(r.Context(), r.PathValue("name")))
+}
+
+func (a api) showName(w http.ResponseWriter, r *http.Request) error {
+	return done(w, a.DNSConf.ShowName(r.Context(), r.PathValue("name")))
 }
 
 // topCounts names the first statisticsTop of cs, which are the most frequent, and sums up the rest.

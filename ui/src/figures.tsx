@@ -168,6 +168,8 @@ export interface BarListItem {
   share?: string;
   /** The bar's, one or two; the longest bar of the list fills the line. */
   parts: { value: number; color: keyof typeof partColors }[];
+  /** A button at the end of the line. */
+  action?: ReactNode;
 }
 
 /** Names with a count, a share and a thin bar. */
@@ -180,12 +182,13 @@ export function BarList({ items }: { items: BarListItem[] }) {
   );
   return (
     <ul className="bar-list">
-      {items.map(({ key, name, count, share, parts }) => (
+      {items.map(({ key, name, count, share, parts, action }) => (
         <li key={key}>
           <div className="line">
             <span className="name">{name}</span>{" "}
             <span className="count">{formatInteger(count)}</span>{" "}
             {share !== undefined && <span className="share">{share}</span>}
+            {action}
           </div>
           <div className="track" aria-hidden="true">
             {parts

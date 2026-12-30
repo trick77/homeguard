@@ -719,6 +719,10 @@ body {
     width: 54px;
     color: var(--color-muted);
   }
+  .bar-list .btn {
+    /* A line with a button is no higher than one without. */
+    margin-block: -4px;
+  }
   .bar-list .track {
     display: flex;
     gap: 2px;
