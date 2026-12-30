@@ -44,6 +44,7 @@ export function Login({ onDone }: { onDone: () => void }) {
   return (
     <Gate
       title="Log in"
+      lead="Use the password of this Homeguard."
       action="Log in"
       check={() => (password ? undefined : "Enter the password.")}
       send={() => logIn(password)}
@@ -79,7 +80,7 @@ function Gate({
   children,
 }: {
   title: string;
-  lead?: string;
+  lead: string;
   action: string;
   check: () => string | undefined;
   send: () => Promise<void>;
@@ -109,12 +110,15 @@ function Gate({
     <form
       noValidate
       onSubmit={(event) => void submit(event)}
-      className="panel mx-auto mt-[12vh] grid w-full max-w-sm gap-4 p-6"
+      className="gate-card"
     >
-      <p className="wordmark">Homeguard</p>
-      <div className="grid gap-1">
-        <h1 className="text-lg font-semibold">{title}</h1>
-        {lead && <p className="text-sm text-muted">{lead}</p>}
+      <p className="gate-brand">
+        <img src="/icon.svg" alt="" width="22" height="22" />
+        Homeguard
+      </p>
+      <div>
+        <h1>{title}</h1>
+        <p className="lead">{lead}</p>
       </div>
       {children}
       {problem && <ErrorBox>{problem}</ErrorBox>}

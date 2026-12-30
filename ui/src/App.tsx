@@ -85,7 +85,7 @@ export function App() {
       </>
     );
   return (
-    <main className="page">
+    <main className="gate">
       {unreachable}
       {!auth && !error && <p className="text-muted">Loading</p>}
       {auth &&
