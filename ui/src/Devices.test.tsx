@@ -33,6 +33,7 @@ const device = (change: Partial<Device>): Device => ({
   policy: 1,
   frozenDomains: 0,
   freeze: "",
+  macVisible: true,
   ...change,
 });
 
@@ -102,12 +103,13 @@ function stubBackend(devices: Device[], policies = [policy(1, "Default")]) {
         if (backend.targetsFail)
           return Response.json({ error: "internal error" }, { status: 500 });
         const listed = backend.devices.map(
-          ({ id, name, addresses, lastSeen, frozenAt }) => ({
+          ({ id, name, addresses, lastSeen, frozenAt, bannedAt }) => ({
             id,
             name,
             address: addresses[0] ?? "",
             lastSeen,
             frozen: frozenAt !== undefined,
+            banned: bannedAt !== undefined,
           }),
         );
         return Response.json({ devices: [...listed, ...backend.unlisted] });
@@ -161,6 +163,17 @@ function stubBackend(devices: Device[], policies = [policy(1, "Default")]) {
           device.id === Number(id)
             ? { ...device, frozenAt, frozenDomains: backend.frozen.length }
             : device,
+        );
+        return new Response(null, { status: 204 });
+      }
+      const ban = /^(PUT|DELETE) devices\/(\d+)\/ban$/.exec(call);
+      if (ban) {
+        if (backend.refusal)
+          return Response.json({ error: backend.refusal }, { status: 409 });
+        const bannedAt =
+          ban[1] === "PUT" ? new Date(2026, 11, 3, 9).toISOString() : undefined;
+        backend.devices = backend.devices.map((device) =>
+          device.id === Number(ban[2]) ? { ...device, bannedAt } : device,
         );
         return new Response(null, { status: 204 });
       }
@@ -673,6 +686,7 @@ test("merges two devices by hand, after asking", async () => {
       address: "192.168.1.5",
       lastSeen: daysAgo(21),
       frozen: false,
+      banned: false,
     },
     {
       id: 6,
@@ -680,6 +694,7 @@ test("merges two devices by hand, after asking", async () => {
       address: "",
       lastSeen: "1970-01-01T00:00:00Z",
       frozen: false,
+      banned: false,
     },
   ];
   let answer!: () => void;
@@ -764,6 +779,7 @@ test("says so when the name given by the owner replaces one that was looked up",
       address: "",
       lastSeen: daysAgo(21),
       frozen: false,
+      banned: false,
     },
   ];
   render(<Devices />);
@@ -1005,7 +1021,14 @@ test("a merge says which frozen profile stays", async () => {
     }),
   ]);
   backend.unlisted = [
-    { id: 3, name: "plug", address: "", lastSeen: daysAgo(21), frozen: true },
+    {
+      id: 3,
+      name: "plug",
+      address: "",
+      lastSeen: daysAgo(21),
+      frozen: true,
+      banned: false,
+    },
   ];
   render(<Devices />);
   await unfold("tv");
@@ -1030,6 +1053,94 @@ test("a merge says which frozen profile stays", async () => {
   );
   expect(await asked("tv", "3")).toBe(
     "Merge tv into plug? plug keeps its name and profile. plug keeps its own frozen profile, which then counts for tv too. This cannot be undone.",
+  );
+});
+
+const banOf = async (name: string) =>
+  within((await unfold(name)).getByRole("group", { name: `Ban: ${name}` }));
+
+test("says where a device cannot be banned, and where a ban is not enforced", async () => {
+  stubBackend([
+    device({ id: 1, name: "nas", macVisible: false }),
+    device({
+      id: 2,
+      name: "plug",
+      macVisible: false,
+      bannedAt: new Date().toISOString(),
+    }),
+  ]);
+  render(<Devices />);
+  const nas = await banOf("nas");
+  expect(nas.queryByRole("button")).not.toBeInTheDocument();
+  expect(
+    nas.getByText("Not possible: its MAC address is not visible here."),
+  ).toBeInTheDocument();
+  const plug = await banOf("plug");
+  expect(plug.getByRole("button", { name: "Unban" })).toBeEnabled();
+  expect(screen.getByText("Banned, not enforced")).toHaveClass("pill", "warn");
+});
+
+test("bans a device after asking, also while it is learning, and lifts the ban", async () => {
+  const backend = stubBackend([device({ freeze: "learning" })]);
+  render(<Devices />);
+  const camera = await banOf("garden-camera");
+  const click = (name: string) =>
+    fireEvent.click(camera.getByRole("button", { name }));
+  click("Ban");
+  expect(
+    camera.getByText(
+      "Ban garden-camera? Every DNS lookup is refused, also while blocking is paused. Connections that need no DNS go on.",
+    ),
+  ).toBeVisible();
+  click("No");
+  expect(backend.calls).toEqual([]);
+  click("Ban");
+  backend.refusal = "its MAC address is not visible here";
+  click("Yes");
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "its MAC address is not visible here",
+  );
+  backend.refusal = "";
+  click("Yes");
+  expect(await camera.findByText(/^Banned since 3 Dec/)).toBeVisible();
+  expect(screen.getByText("Banned")).toHaveClass("pill");
+  expect(screen.getByRole("group", { name: /^Ban/ })).toHaveFocus();
+  click("Unban");
+  click("Yes");
+  expect(await camera.findByRole("button", { name: "Ban" })).toBeEnabled();
+  expect(screen.queryByText("Banned")).not.toBeInTheDocument();
+  expect(backend.calls).toEqual([
+    "PUT devices/1/ban",
+    "PUT devices/1/ban",
+    "DELETE devices/1/ban",
+  ]);
+});
+
+test("a merge says whose ban stays", async () => {
+  const bannedAt = new Date().toISOString();
+  stubBackend([
+    device({ id: 1, name: "old", bannedAt }),
+    device({
+      id: 2,
+      name: "new",
+      sameAs: { id: 1, name: "old", lastSeen: daysAgo(3) },
+    }),
+    device({
+      id: 3,
+      name: "gone",
+      bannedAt,
+      sameAs: { id: 4, name: "free", lastSeen: daysAgo(3) },
+    }),
+    device({ id: 4, name: "free" }),
+  ]);
+  render(<Devices />);
+  await unfold("new");
+  await unfold("gone");
+  expect(await screen.findByText(/^Looks like old/)).toHaveTextContent(
+    "If merged: old stays banned, which then counts for new too.",
+  );
+  expect(screen.getByText(/^Looks like free/)).toHaveTextContent(
+    "If merged: free is not banned and stays so; the ban of gone ends.",
   );
 });
 

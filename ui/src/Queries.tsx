@@ -317,6 +317,10 @@ const refusedLabels: Partial<
     label: "service blocked",
     title: "Of a service the device's profile blocks.",
   },
+  banned: {
+    label: "device banned",
+    title: "The device is banned: every name it asks for is refused.",
+  },
 };
 
 export function ResultPill({
