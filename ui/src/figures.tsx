@@ -29,9 +29,12 @@ export function StatTile({
   threat = false,
   spark = [],
   wide = false,
+  to,
   children,
 }: {
   label: string;
+  /** The page behind the figure, if not this one: the whole tile leads there. */
+  to?: string;
   value: string;
   unit?: string;
   /** The figure is an estimate. */
@@ -51,7 +54,9 @@ export function StatTile({
       role="group"
       aria-label={label}
     >
-      <div className="tile-label">{label}</div>
+      <div className="tile-label">
+        {to ? <Link to={to}>{label}</Link> : label}
+      </div>
       <div className="tile-row">
         <div className={threat ? "tile-value text-danger-ink" : "tile-value"}>
           {about && <small>about </small>}

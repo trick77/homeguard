@@ -308,12 +308,6 @@ test("degraded names its reasons", async () => {
   noLine("No anomalies detected");
   expect(within(limited).queryByRole("link")).not.toBeInTheDocument();
   expect(screen.getByText("Other checks fine")).toBeInTheDocument();
-  expect(
-    screen.getByText("4 of 5 lists up to date, 1 download failed."),
-  ).toBeInTheDocument();
-  expect(
-    screen.getByText("312 log entries dropped in the last hour."),
-  ).toBeInTheDocument();
   expect(await tile("Running for")).toHaveTextContent(
     "312 log entries dropped",
   );
@@ -695,7 +689,7 @@ test("a phone has six tiles", async () => {
   ]);
 });
 
-test("lists devices, names and upstreams", async () => {
+test("lists devices and names", async () => {
   show();
   const row = async (name: string) =>
     (await screen.findByText(name, { selector: ".bar-list *" })).closest("li")!;
@@ -708,14 +702,81 @@ test("lists devices, names and upstreams", async () => {
   const threat = await row("update-node7.invalid (threat)");
   expect(threat.querySelector(".text-danger-ink")).toBeInTheDocument();
   expect(threat.querySelector("i")).toHaveClass("bg-danger");
-  expect(screen.getByText("192.0.2.53:853").parentElement).toHaveTextContent(
-    "encrypted",
+});
+
+test("the last line names the version and says whether the upstream answers", async () => {
+  const upstream = (
+    state: "ok" | "warn",
+    text: string,
+  ): Partial<OverviewData> => ({
+    checks: [...calm.checks, { id: "upstream", state, text }],
+  });
+  const foot = async () =>
+    (await screen.findByText(/^Version 0\.2\.0, started/)).closest("footer")!;
+  const { unmount } = show(upstream("ok", "Upstream: answering"));
+  expect(await foot()).toHaveTextContent(
+    /^An upstream is answering 192\.0\.2\.53:853, encrypted; 198\.51\.100\.53:53, not encrypted/,
   );
-  expect(screen.getByText("198.51.100.53:53").parentElement).toHaveTextContent(
-    "not encrypted",
+  expect((await foot()).querySelector(".dot")).toHaveClass("ok");
+
+  // Old data must not claim it.
+  vi.mocked(fetch).mockRejectedValue(new TypeError("Failed to fetch"));
+  act(() => announcePauseChanged());
+  await line("Homeguard is not answering");
+  expect(await foot()).toHaveTextContent(/^Upstream 192/);
+  expect((await foot()).querySelector(".dot")).toBeNull();
+  unmount();
+
+  const alone = show({
+    ...upstream("ok", "Upstream: answering"),
+    upstreams: calm.upstreams.slice(0, 1),
+  });
+  expect(await foot()).toHaveTextContent(/^Upstream answering 192/);
+  alone.unmount();
+
+  // No failure either where nothing was asked.
+  const idle = show({
+    ...upstream("ok", "Upstream: answering"),
+    engine: { ...engine, upstreamHours: [20, null, null] },
+  });
+  expect(await foot()).toHaveTextContent(/^Upstream not asked lately 192/);
+  expect((await foot()).querySelector(".dot")).toBeNull();
+  idle.unmount();
+
+  show(
+    upstream(
+      "warn",
+      "Upstream: 12 queries got no answer in the last 10 minutes",
+    ),
   );
-  expect(screen.queryByText(/entries dropped/)).not.toBeInTheDocument();
-  expect(screen.getByText(/^Version 0\.2\.0, started/)).toBeInTheDocument();
+  expect(await foot()).toHaveTextContent(
+    /^Upstream: 12 queries got no answer in the last 10 minutes 192/,
+  );
+  expect((await foot()).querySelector(".dot")).toHaveClass("warn");
+});
+
+test("every tile leads to the page behind its figure", async () => {
+  const { container } = show();
+  await tile("Queries");
+  expect(
+    [...container.querySelectorAll(".tile a")].map((link) => [
+      link.textContent,
+      link.getAttribute("href"),
+    ]),
+  ).toEqual([
+    ["Queries", "/queries"],
+    ["Ads blocked", "/queries"],
+    ["Threats blocked", "/incidents"],
+    ["Open signals", "/signals"],
+    ["Devices", "/devices"],
+    ["List rules", "/lists"],
+    ["Queries per minute", "/statistics"],
+    ["From cache", "/statistics"],
+    ["Cache size", "/settings?tab=dns"],
+    ["Upstream answers in", "/statistics"],
+    ["Database", "/settings?tab=system"],
+    ["Running for", "/settings?tab=system"],
+  ]);
 });
 
 test("names a newer version, and only then", async () => {
@@ -814,8 +875,7 @@ test("a fresh start has nothing to draw and says so", async () => {
   expect(await screen.findByText("No queries yet.")).toBeInTheDocument();
   expect(screen.getByText("No queries yet")).toBeInTheDocument();
   expect(screen.getByText("Nothing blocked yet.")).toBeInTheDocument();
-  expect(screen.getByText("No upstream is set.")).toBeInTheDocument();
-  expect(screen.getByText("No list is switched on.")).toBeInTheDocument();
+  expect(screen.getByText("No upstream is set")).toBeInTheDocument();
   expect(container.querySelector(".tile-spark")).toBeNull();
   expect(container.querySelector("details")).toBeNull();
   for (const [name, text] of [

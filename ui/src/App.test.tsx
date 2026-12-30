@@ -9,7 +9,7 @@ import {
 
 import type { Incident } from "./api";
 import { App } from "./App";
-import { announceSignalsChanged } from "./ui";
+import { announcePauseChanged, announceSignalsChanged } from "./ui";
 
 const incident: Incident = {
   id: 7,
@@ -40,6 +40,7 @@ function stubBackend(start: { setup: boolean; loggedIn: boolean }) {
     /** Not damped; undefined: the overview does not answer. */
     openSignals: undefined as number | undefined,
     pausedUntil: null as string | null,
+    pausedProfiles: 0,
     pauseFails: false,
     calls: [] as string[],
     /** The body of the last one. */
@@ -107,7 +108,13 @@ function stubBackend(start: { setup: boolean; loggedIn: boolean }) {
         case "GET overview":
           return backend.openSignals === undefined
             ? new Promise<Response>(() => {})
-            : Response.json({ openSignalCount: backend.openSignals });
+            : Response.json({
+                openSignalCount: backend.openSignals,
+                pausedPolicies: Array.from(
+                  { length: backend.pausedProfiles },
+                  (_, id) => ({ id, name: "", pausedUntil: "" }),
+                ),
+              });
         default:
           return fail(404);
       }
@@ -331,8 +338,10 @@ test("pauses from the top bar and resumes from the band", async () => {
   render(<App />);
   await settle();
   expect(band()).not.toBeInTheDocument();
-  press("Pause blocking");
-  const choice = within(screen.getByRole("group", { name: "Pause for" }));
+  press("Blocking on");
+  const choice = within(
+    screen.getByRole("group", { name: "Pause blocking for" }),
+  );
   expect(
     choice.getAllByRole("button").map((button) => button.textContent),
   ).toEqual(["5 minutes", "30 minutes", "1 hour", "24 hours"]);
@@ -341,13 +350,13 @@ test("pauses from the top bar and resumes from the band", async () => {
   expect(backend.sent).toEqual({ minutes: 30 });
   expect(band()).toHaveTextContent("Blocking is paused until 14:32.");
   expect(
-    screen.queryByRole("group", { name: "Pause for" }),
+    screen.queryByRole("group", { name: "Pause blocking for" }),
   ).not.toBeInTheDocument();
   expect(
-    screen.queryByRole("button", { name: "Pause blocking" }),
+    screen.queryByRole("button", { name: "Blocking on" }),
   ).not.toBeInTheDocument();
   // The button that was pressed is gone.
-  expect(screen.getByRole("button", { name: "Resume blocking" })).toHaveFocus();
+  expect(screen.getByRole("button", { name: "Blocking paused" })).toHaveFocus();
 
   fireEvent.click(screen.getByRole("link", { name: "Queries" }));
   await settle();
@@ -357,7 +366,46 @@ test("pauses from the top bar and resumes from the band", async () => {
   await settle();
   expect(backend.calls).toContain("DELETE pause");
   expect(band()).not.toBeInTheDocument();
-  expect(screen.getByRole("button", { name: "Pause blocking" })).toHaveFocus();
+  expect(screen.getByRole("button", { name: "Blocking on" })).toHaveFocus();
+});
+
+test("the top bar does not claim that blocking is on without an answer", async () => {
+  vi.useFakeTimers();
+  const backend = stubBackend({ setup: true, loggedIn: true });
+  window.history.replaceState(null, "", "/incidents");
+  render(<App />);
+  await settle();
+  const button = screen.getByRole("button", { name: "Blocking on" });
+  expect(button.querySelector(".dot")).not.toHaveClass("warn");
+  backend.up = false;
+  await act(() => vi.advanceTimersByTimeAsync(5_000));
+  await settle();
+  expect(button).toHaveAccessibleName("Blocking unknown");
+  expect(button.querySelector(".dot")).toHaveClass("warn");
+  backend.up = true;
+  await act(() => vi.advanceTimersByTimeAsync(5_000));
+  await settle();
+  expect(button).toHaveAccessibleName("Blocking on");
+});
+
+test("the top bar tells of a paused profile", async () => {
+  vi.useFakeTimers();
+  const backend = stubBackend({ setup: true, loggedIn: true });
+  backend.openSignals = 0;
+  window.history.replaceState(null, "", "/incidents");
+  render(<App />);
+  await settle();
+  const button = screen.getByRole("button", { name: "Blocking on" });
+  backend.pausedProfiles = 1;
+  act(() => announcePauseChanged());
+  await settle();
+  expect(button).toHaveAccessibleName("1 profile paused");
+  expect(button.querySelector(".dot")).toHaveClass("warn");
+  // The others can still be paused.
+  fireEvent.click(button);
+  expect(
+    screen.getByRole("group", { name: "Pause blocking for" }),
+  ).toBeInTheDocument();
 });
 
 test("a pause into another day names it", async () => {
@@ -393,7 +441,7 @@ test("a pause made elsewhere shows with the next poll or the focus", async () =>
   const backend = stubBackend({ setup: true, loggedIn: true });
   render(<App />);
   await settle();
-  press("Pause blocking");
+  press("Blocking on");
   backend.pausedUntil = new Date(Date.now() + 60_000).toISOString();
   await act(() => vi.advanceTimersByTimeAsync(5_000));
   expect(band()).toBeInTheDocument();
@@ -403,7 +451,7 @@ test("a pause made elsewhere shows with the next poll or the focus", async () =>
   expect(band()).not.toBeInTheDocument();
   // The choice that was open before does not come back.
   expect(
-    screen.queryByRole("group", { name: "Pause for" }),
+    screen.queryByRole("group", { name: "Pause blocking for" }),
   ).not.toBeInTheDocument();
   backend.pausedUntil = new Date(Date.now() + 60_000).toISOString();
   fireEvent(document, new Event("visibilitychange"));
@@ -414,7 +462,7 @@ test("a pause made elsewhere shows with the next poll or the focus", async () =>
 test("the choice of a pause closes with Escape or when it is left", async () => {
   stubBackend({ setup: true, loggedIn: true });
   render(<App />);
-  const button = await screen.findByRole("button", { name: "Pause blocking" });
+  const button = await screen.findByRole("button", { name: "Blocking on" });
   expect(button).toHaveAttribute("aria-expanded", "false");
   fireEvent.click(button);
   const entry = screen.getByRole("button", { name: "1 hour" });
@@ -432,9 +480,7 @@ test("says so when a pause was refused", async () => {
   const backend = stubBackend({ setup: true, loggedIn: true });
   backend.pauseFails = true;
   render(<App />);
-  fireEvent.click(
-    await screen.findByRole("button", { name: "Pause blocking" }),
-  );
+  fireEvent.click(await screen.findByRole("button", { name: "Blocking on" }));
   press("5 minutes");
   expect(await screen.findByText("no")).toHaveAttribute("role", "alert");
   expect(band()).not.toBeInTheDocument();

@@ -338,6 +338,13 @@ body {
     background: var(--color-elevated);
     box-shadow: var(--shadow-menu);
   }
+  .menu p {
+    padding: 5px 10px 3px;
+    color: var(--color-elevated-ink);
+    font-size: 12.5px;
+    opacity: 0.75;
+    white-space: nowrap;
+  }
   .menu button {
     padding: 6px 10px;
     border-radius: 6px;
@@ -455,6 +462,31 @@ body {
     background: var(--color-danger);
   }
 
+  /* The last line of the overview: what runs, and what it asks. */
+  .page-foot {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: 4px 24px;
+    margin-top: 44px;
+    padding: 14px 2px 0;
+    border-top: 1px solid var(--color-border);
+    color: var(--color-muted);
+    font-size: 13px;
+  }
+  .page-foot .dot {
+    margin-right: 8px;
+    vertical-align: 0.1em;
+  }
+  .page-foot b {
+    margin-right: 10px;
+    color: var(--color-ink-dim);
+    font-weight: 500;
+  }
+  .page-foot .dot.warn + b {
+    color: var(--color-ochre);
+  }
+
   /* Tiles: one row however many there are, until the page is too narrow. */
   .tiles {
     display: grid;
@@ -463,14 +495,39 @@ body {
     border-bottom: 1px solid var(--color-border);
   }
   .tile {
+    position: relative;
     min-width: 0;
     padding: 10px 18px 14px;
     border-left: 1px solid var(--color-border);
+  }
+  .tile:has(a):hover {
+    background: color-mix(in srgb, var(--color-active) 50%, transparent);
   }
   .tile-label {
     color: var(--color-muted);
     font-size: 13px;
     white-space: nowrap;
+  }
+  .tile-label a {
+    color: inherit;
+  }
+  .tile:hover .tile-label a {
+    color: var(--color-accent-strong);
+    text-decoration: none;
+  }
+  /* The link covers its tile, but only its name is read out as one. */
+  .tile-label a::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+  }
+  .tile-label a:focus-visible {
+    outline: none;
+  }
+  .tile-label a:focus-visible::after {
+    outline: 2px solid var(--color-accent-strong);
+    outline-offset: -2px;
+    border-radius: 4px;
   }
   /* The figure left, its course right. */
   .tile-row {
@@ -1028,6 +1085,23 @@ body {
     background: none;
     color: var(--color-muted);
     font-size: 13px;
+  }
+  /* The state of blocking, in the top bar. */
+  .btn.blocking {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    color: var(--color-ink-dim);
+  }
+  .btn.blocking.warn {
+    color: var(--color-ochre);
+  }
+  .btn.blocking svg {
+    width: 9px;
+    height: 6px;
+    fill: none;
+    stroke: var(--color-muted);
+    stroke-width: 1.5;
   }
   .btn:disabled,
   .switch:disabled {
