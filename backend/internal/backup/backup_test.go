@@ -29,6 +29,7 @@ import (
 	"github.com/trick77/homeguard/internal/lists"
 	"github.com/trick77/homeguard/internal/safesearch"
 	"github.com/trick77/homeguard/internal/store"
+	"github.com/trick77/homeguard/internal/update"
 )
 
 const (
@@ -118,7 +119,7 @@ func newInstance(t *testing.T, key []byte) *instance {
 	i.ok(i.conf.Start(t.Context()))
 	i.s = New(Options{
 		DB: st.DB, Log: log, Lists: i.lists, DNSConf: i.conf, Devices: i.devices, Behaviour: i.engine,
-		Incidents: i.tracker,
+		Incidents: i.tracker, Updates: update.New(update.Options{DB: st.DB, Log: log}),
 	})
 	return i
 }
@@ -316,6 +317,28 @@ func TestRoundTrip_emptyInstance(t *testing.T) {
 	// Once more changes nothing.
 	to.restore(d)
 	to.same(d)
+}
+
+// Switched off it must not come back on: GitHub would see the address again.
+func TestRestore_updateCheck(t *testing.T) {
+	from, to := newInstance(t, key), newInstance(t, key)
+	from.ok(from.s.opt.Updates.SetEnabled(t.Context(), false))
+	to.restore(carried(t, from.export()))
+	on := func() bool {
+		t.Helper()
+		s, err := to.s.opt.Updates.State(t.Context())
+		to.ok(err)
+		return s.Enabled
+	}
+	if on() {
+		t.Error("the restore switched it on")
+	}
+	older := newInstance(t, key).export()
+	older.UpdateCheck = nil
+	to.restore(carried(t, older))
+	if on() {
+		t.Error("a file without it switched it on")
+	}
 }
 
 // Where the backup comes from the tablet was known by its MAC, here only by its address.

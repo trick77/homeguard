@@ -32,6 +32,7 @@ import {
   getChannels,
   getDns,
   getModel,
+  getUpdate,
   getUpstreams,
   type ModelStatus,
   orderUpstreams,
@@ -45,7 +46,9 @@ import {
   setBehaviour,
   setChannelEnabled,
   setDns,
+  setUpdateCheck,
   testChannel,
+  type UpdateState,
 } from "./api";
 import {
   counted,
@@ -211,6 +214,12 @@ export function Settings() {
         </Section>
       </TabPanel>
       <TabPanel open={tab === "system"}>
+        <Section
+          title="Updates"
+          lead="Once a day Homeguard asks GitHub for its latest release. It only tells you, it never installs one."
+        >
+          <Updates />
+        </Section>
         <Section title="Password">
           <ChangePassword />
         </Section>
@@ -1702,6 +1711,110 @@ function AddressDetails() {
         </ul>
       </Panel>
     </div>
+  );
+}
+
+const updateGuide =
+  "https://github.com/trick77/homeguard/blob/master/docs/opnsense.md#update";
+
+function Updates() {
+  const { data, error, reload } = usePoll(
+    (signal) => stamped(getUpdate(signal)),
+    pollEvery,
+  );
+  const problem = error && <ErrorBox>{errorMessage(error)}</ErrorBox>;
+  if (!data) return problem || <p className="text-muted">Loading …</p>;
+  return (
+    <div className="grid gap-4">
+      {problem}
+      <UpdateRows state={data.value} at={data.at} reload={reload} />
+    </div>
+  );
+}
+
+function UpdateRows({
+  state,
+  at,
+  reload,
+}: {
+  state: UpdateState;
+  at: number;
+  reload: () => void;
+}) {
+  const action = useAction();
+  const toggle = useSwitch(state.enabled, at, action, {
+    send: setUpdateCheck,
+    onDone: reload,
+  });
+  const { version, supported, latest, available, checkedAt, lastError } = state;
+  if (!supported)
+    return (
+      <p className="text-muted">
+        Version {version} is not a release, so there is nothing to compare.
+      </p>
+    );
+  return (
+    <Panel>
+      <ul className="rows">
+        <li>
+          <div className="min-w-0 flex-[1_1_220px]">
+            <p>
+              {available
+                ? `Homeguard ${latest} is available`
+                : `Homeguard ${version}`}
+            </p>
+            <p className="text-[13px] text-muted">
+              {available && `Version ${version} is running. `}
+              {checkedAt
+                ? `Last checked ${formatRelative(checkedAt)}.`
+                : "Not checked yet."}
+            </p>
+            {state.enabled && lastError && (
+              <p className="name text-[13px] text-ochre">
+                The last check failed: {lastError}.
+              </p>
+            )}
+          </div>
+          {available ? (
+            <a href={state.notesUrl} target="_blank" rel="noreferrer">
+              Release notes
+            </a>
+          ) : (
+            state.enabled &&
+            checkedAt &&
+            !lastError && (
+              <Pill variant="ok" dot>
+                Up to date
+              </Pill>
+            )
+          )}
+        </li>
+        {available && (
+          <li>
+            <div className="min-w-0 flex-[1_1_220px]">
+              <p>How to update</p>
+              <p className="text-[13px] text-muted">
+                With Docker run{" "}
+                <span className="mono">
+                  docker compose pull && docker compose up -d
+                </span>
+                . On OPNsense run the command from the{" "}
+                <a href={updateGuide} target="_blank" rel="noreferrer">
+                  guide
+                </a>{" "}
+                in the router's shell. DNS is down for a moment while it
+                restarts.
+              </p>
+            </div>
+          </li>
+        )}
+        <li>
+          <p className="min-w-0 flex-[1_1_220px]">Check for updates</p>
+          <Switch label="Check for updates" {...toggle} />
+          <Problem of={action} />
+        </li>
+      </ul>
+    </Panel>
   );
 }
 

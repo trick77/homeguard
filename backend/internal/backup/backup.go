@@ -16,6 +16,7 @@ import (
 	"github.com/trick77/homeguard/internal/dnsconf"
 	"github.com/trick77/homeguard/internal/incident"
 	"github.com/trick77/homeguard/internal/lists"
+	"github.com/trick77/homeguard/internal/update"
 )
 
 // Version is that of the documents this server writes. Older ones are read by filling in what they did not have; it is
@@ -35,6 +36,8 @@ type Document struct {
 	Behaviour *behaviour.Backup        `json:"behaviour"`
 	Devices   []device.Backup          `json:"devices"`  // those the owner named or put into a policy
 	Channels  []incident.ChannelBackup `json:"channels"` // their URLs as stored, encrypted
+	// UpdateCheck is whether to ask for newer releases. Files from before it have none: a restore then leaves it alone.
+	UpdateCheck *bool `json:"updateCheck,omitempty"`
 }
 
 // Report is what the owner has to know after a restore. Its lists are never nil and hold no URL.
@@ -56,6 +59,7 @@ type Options struct {
 	Devices   *device.Devices
 	Behaviour *behaviour.Engine
 	Incidents *incident.Tracker
+	Updates   *update.Checker
 }
 
 // Service exports and restores. Safe for concurrent use.
@@ -85,6 +89,11 @@ func (s *Service) export(ctx context.Context) (Document, error) {
 		return d, err
 	}
 	d.Behaviour = new(behaviour.NewBackup(watch))
+	updates, err := s.opt.Updates.State(ctx)
+	if err != nil {
+		return d, err
+	}
+	d.UpdateCheck = &updates.Enabled
 
 	// One snapshot: a device must not name a policy that was deleted after the policies were read.
 	tx, err := s.opt.DB.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
@@ -115,6 +124,7 @@ type checked struct {
 	behaviour behaviour.Settings
 	devices   []device.Backup
 	channels  []incident.CheckedChannel
+	updates   *bool // nil: not in the file
 }
 
 func check(d Document) (c checked, err error) {
@@ -136,6 +146,7 @@ func check(d Document) (c checked, err error) {
 	if c.devices, err = device.CheckBackup(d.Devices, c.lists.HasPolicy); err != nil {
 		return c, err
 	}
+	c.updates = d.UpdateCheck
 	c.channels, err = incident.CheckBackup(d.Channels)
 	return c, err
 }
@@ -168,6 +179,7 @@ func (s *Service) Restore(ctx context.Context, d Document) (Report, error) {
 		}
 	}
 	s.opt.Behaviour.AfterRestore()
+	s.opt.Updates.AfterRestore()
 	s.opt.Log.Info("configuration restored", "skipped_channels", len(r.SkippedChannels),
 		"skipped_lists", len(r.SkippedLists), "skipped_devices", len(r.SkippedDevices))
 	return r, nil
@@ -193,6 +205,11 @@ func (s *Service) store(ctx context.Context, c checked, r *Report) (lists.Restor
 	}
 	if err := s.opt.Behaviour.RestoreTx(ctx, tx, c.behaviour); err != nil {
 		return restored, err
+	}
+	if c.updates != nil {
+		if err := s.opt.Updates.RestoreTx(ctx, tx, *c.updates); err != nil {
+			return restored, err
+		}
 	}
 	channels, err := s.opt.Incidents.RestoreTx(ctx, tx, c.channels)
 	if err != nil {

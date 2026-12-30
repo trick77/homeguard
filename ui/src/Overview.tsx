@@ -67,6 +67,12 @@ export function Overview() {
   return (
     <>
       <PageHead title="Overview" />
+      {data.newVersion && (
+        <p className="mb-3.5 text-sm text-muted">
+          Homeguard {data.newVersion} is available.{" "}
+          <Link to="/settings?tab=system">How to update</Link>
+        </p>
+      )}
       <OpenIncidents data={data} />
       <Protection data={data} />
       <Engine data={data} />

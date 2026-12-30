@@ -120,7 +120,24 @@ export interface Overview {
   dropped: number;
   lastThreatAt: string | null;
   version: string;
+  /** "" when none is known. */
+  newVersion: string;
   startedAt: string;
+}
+
+export interface UpdateState {
+  /** The running one. */
+  version: string;
+  /** false: this build is no release and never asks. */
+  supported: boolean;
+  enabled: boolean;
+  /** "" before the first answer. */
+  latest: string;
+  notesUrl: string;
+  /** latest is newer, and the check is on. */
+  available: boolean;
+  checkedAt: string | null;
+  lastError: string;
 }
 
 /** Every series is oldest first and may be empty right after a start. */
@@ -919,6 +936,12 @@ export const setAddrInfoKey = (key: string) =>
 
 export const removeAddrInfoKey = () =>
   request<void>("addrinfo", { method: "DELETE" });
+
+export const getUpdate = (signal?: AbortSignal) =>
+  request<UpdateState>("update", { signal });
+
+export const setUpdateCheck = (enabled: boolean) =>
+  request<void>("update", { method: "PUT", body: { enabled } });
 
 /** Per call. */
 export const maxLookupAddresses = 25;
