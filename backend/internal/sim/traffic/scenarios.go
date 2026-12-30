@@ -33,6 +33,7 @@ const (
 	Freeze         = "freeze"
 	Bypass         = "bypass"
 	Service        = "service"
+	VPN            = "vpn"
 	Flood          = "flood"
 )
 
@@ -64,6 +65,7 @@ const (
 
 	decoyStart   = 20 * time.Second
 	bypassStart  = 25 * time.Second
+	vpnStart     = 28 * time.Second
 	serviceStart = 35 * time.Second
 
 	// Long after the first question of the beacon: its domain has to be in what the TV is frozen to, or it is refused.
@@ -84,7 +86,7 @@ const (
 func DefaultScenarios() []string {
 	return []string{
 		Ads, Threat, NewDestination, NXBurst, LookupData, Beacon, Rotate, Guest, SafeSearch, Decoy, Lookback, Freeze,
-		Bypass, Service,
+		Bypass, Service, VPN,
 	}
 }
 
@@ -222,7 +224,7 @@ func Run(ctx context.Context, o Options) error {
 		Ads: r.ads, Threat: r.threat, NewDestination: r.newDestination, NXBurst: r.nxBurst,
 		LookupData: r.lookupData, Beacon: r.beacon, Rotate: r.rotate, Guest: r.guest,
 		SafeSearch: r.safeSearch, Decoy: r.decoy, Lookback: r.lookback, Freeze: r.freeze, Bypass: r.bypass,
-		Service: r.service, Flood: r.flood,
+		Service: r.service, VPN: r.vpn, Flood: r.flood,
 	} {
 		if r.on[name] {
 			wg.Go(func() { script(ctx) })
@@ -453,6 +455,14 @@ func (r *runner) service(ctx context.Context) {
 		scenario: Service, from: stable(r.world.Kid()), start: serviceStart,
 		expect: "it refused, the service blocked in the query log, no signal",
 	}, world.BlockedService)
+}
+
+// vpn asks for what the app of a VPN service talks to.
+func (r *runner) vpn(ctx context.Context) {
+	r.single(ctx, stage{
+		scenario: VPN, from: stable(r.world.Laptop()), start: vpnStart,
+		expect: "an answer and a vpn signal, in no incident",
+	}, world.VPN)
 }
 
 func (r *runner) flood(ctx context.Context) {
