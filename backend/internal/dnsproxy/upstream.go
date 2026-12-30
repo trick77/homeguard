@@ -26,6 +26,10 @@ import (
 const (
 	// attemptTimeout bounds one upstream, so the next one still answers before a client gives up (commonly 5 s).
 	attemptTimeout = 2 * time.Second
+	// soleTimeout is for an upstream without another one behind it: a resolver on the same network that asks the zones
+	// itself may take longer than attemptTimeout for a slow one. Below queryTimeout, or a dead one would only ever be cut
+	// off by the query's end, which does not count as its failure.
+	soleTimeout = 4 * time.Second
 	// ednsSize avoids fragmented UDP answers (DNS flag day 2020).
 	ednsSize = 1232
 )
@@ -87,7 +91,7 @@ func (e CheckError) Error() string { return string(e) }
 // connection behind.
 func Check(ctx context.Context, u Upstream) error {
 	defer closeIdle(u)
-	r, err := attempt(ctx, u, rootQuestion())
+	r, err := attempt(ctx, attemptTimeout, u, rootQuestion())
 	var (
 		wrongName x509.HostnameError
 		badCert   *tls.CertificateVerificationError
@@ -126,13 +130,14 @@ func (p plain) String() string  { return p.addr }
 func (p plain) Address() string { return p.addr }
 func (plain) Encrypted() bool   { return false }
 
+// Exchange takes as long as ctx allows; the clients' own timeouts only have to be no shorter.
 func (p plain) Exchange(ctx context.Context, q *dns.Msg) (*dns.Msg, error) {
-	udp := &dns.Client{Net: "udp", Timeout: attemptTimeout, UDPSize: ednsSize}
+	udp := &dns.Client{Net: "udp", Timeout: queryTimeout, UDPSize: ednsSize}
 	r, _, err := udp.ExchangeContext(ctx, q, p.addr)
 	if err != nil || !r.Truncated {
 		return r, err
 	}
-	tcp := &dns.Client{Net: "tcp", Timeout: attemptTimeout}
+	tcp := &dns.Client{Net: "tcp", Timeout: queryTimeout}
 	r, _, err = tcp.ExchangeContext(ctx, q, p.addr)
 	return r, err
 }
@@ -462,8 +467,12 @@ func ended(ctx context.Context) error {
 
 // attempt asks u as attempt does, and counts it.
 func (p *pool) attempt(ctx context.Context, u Upstream, q *dns.Msg) (*dns.Msg, error) {
+	limit := attemptTimeout
+	if len(p.ups) == 1 {
+		limit = soleTimeout
+	}
 	start := time.Now()
-	r, err := attempt(ctx, u, q)
+	r, err := attempt(ctx, limit, u, q)
 	// Cut off by the shutdown or the query's own timeout: that says nothing about the upstream.
 	if err == nil || ended(ctx) == nil {
 		p.count.add(u, time.Since(start), err == nil && !noAnswer(r.Rcode))
@@ -471,9 +480,9 @@ func (p *pool) attempt(ctx context.Context, u Upstream, q *dns.Msg) (*dns.Msg, e
 	return r, err
 }
 
-// attempt asks u once and takes only an answer to q.
-func attempt(ctx context.Context, u Upstream, q *dns.Msg) (*dns.Msg, error) {
-	ctx, cancel := context.WithTimeout(ctx, attemptTimeout)
+// attempt asks u once, for limit at most, and takes only an answer to q.
+func attempt(ctx context.Context, limit time.Duration, u Upstream, q *dns.Msg) (*dns.Msg, error) {
+	ctx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
 	r, err := u.Exchange(ctx, q)
 	if err != nil {

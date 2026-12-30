@@ -26,14 +26,14 @@ const brokenZone = "rhybar.cz."
 // it does not takes both: the broken zone may be repaired one day, and must not make an upstream look bad then.
 // answered is false for a DNSSECUnknown that only says that u did not answer, or not even the root zone.
 func Validates(ctx context.Context, u Upstream) (state DNSSEC, answered bool) {
-	root, err := attempt(ctx, u, rootQuestion())
+	root, err := attempt(ctx, attemptTimeout, u, rootQuestion())
 	rooted := err == nil && root.Rcode == dns.RcodeSuccess && len(root.Answer) > 0
 	if rooted && root.AuthenticatedData {
 		return DNSSECValidates, true
 	}
 	q := new(dns.Msg).SetQuestion(brokenZone, dns.TypeA)
 	q.SetEdns0(ednsSize, false)
-	checked, err := attempt(ctx, u, q)
+	checked, err := attempt(ctx, attemptTimeout, u, q)
 	switch {
 	case err != nil:
 		return DNSSECUnknown, false
@@ -44,7 +44,7 @@ func Validates(ctx context.Context, u Upstream) (state DNSSEC, answered bool) {
 	case checked.Rcode == dns.RcodeServerFailure:
 		q = q.Copy()
 		q.Id, q.CheckingDisabled = dns.Id(), true
-		r, err := attempt(ctx, u, q)
+		r, err := attempt(ctx, attemptTimeout, u, q)
 		if err != nil {
 			return DNSSECUnknown, false
 		}
