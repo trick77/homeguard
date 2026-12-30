@@ -41,6 +41,7 @@ import {
   formatDateTime,
   formatInteger,
   formatRelative,
+  formatUntil,
 } from "./format";
 import {
   type Action,
@@ -1186,6 +1187,7 @@ function verdict(
     decoy,
     keepDns,
     keepDnsName,
+    service,
   }: DomainLookup,
   ofProfile: boolean,
 ): string {
@@ -1202,14 +1204,19 @@ function verdict(
   if (blocked) return `${domain} is blocked by ${by(source)} (rule ${rule})`;
   if (keepDns)
     return `Refused by this profile's "DNS stays here": ${keepDns} is ${keepDnsName}'s encrypted DNS.`;
+  if (service && !service.freeUntil)
+    return `${domain} is blocked by this profile: it belongs to ${service.name}.`;
+  const free = service
+    ? `${service.name} is in a free time until ${formatUntil(service.freeUntil!)}. `
+    : "";
   if (safeSearch)
     return safeSearch.action === "redirect"
-      ? `${domain} is answered with ${safeSearch.provider}'s Safe Search address (${safeSearch.target}).`
-      : `${domain} is blocked by Safe Search: this search engine has no safe mode that can be enforced.`;
+      ? `${free}${domain} is answered with ${safeSearch.provider}'s Safe Search address (${safeSearch.target}).`
+      : `${free}${domain} is blocked by Safe Search: this search engine has no safe mode that can be enforced.`;
   if (!rule)
-    return `${domain} is not on any list${ofProfile ? " this profile uses" : ""}.`;
+    return `${free}${domain} is not on any list${ofProfile ? " this profile uses" : ""}.`;
   // An exception of a list; "allow" are the owner's own.
   return source === "allow"
     ? `${domain} is always allowed.`
-    : `${domain} is allowed by ${source} (rule ${rule})`;
+    : `${free}${domain} is allowed by ${source} (rule ${rule})`;
 }

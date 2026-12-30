@@ -48,6 +48,7 @@ const upstream = (
 const report = (more: Partial<RestoreReport> = {}): RestoreReport => ({
   skippedChannels: [],
   skippedLists: [],
+  skippedServices: [],
   skippedDevices: [],
   notReloaded: [],
   ...more,
@@ -1414,6 +1415,11 @@ test.each<[Partial<RestoreReport>, RegExp, string]>([
     { skippedLists: ["old-list"] },
     /^Left out, because this version does not know/,
     "old-list",
+  ],
+  [
+    { skippedServices: ["clips (Kids)"] },
+    /^No longer blocked, because this version does not know/,
+    "clips (Kids)",
   ],
   [
     { skippedDevices: ["Telly"] },

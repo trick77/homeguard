@@ -15,6 +15,7 @@ import type {
   Rewrite,
   Rules,
 } from "./api";
+import { formatUntil } from "./format";
 import { Lists } from "./Lists";
 
 const list = (id: number, more: Partial<BlockList> = {}): BlockList => ({
@@ -46,6 +47,9 @@ const policy = (id: number, name: string): Policy => ({
   devices: 0,
   safeSearch: false,
   youtube: "",
+  services: [],
+  freeTimes: [],
+  servicesFreeUntil: null,
 });
 
 const lookups: Record<
@@ -60,9 +64,28 @@ const lookups: Record<
         | "decoy"
         | "keepDns"
         | "keepDnsName"
+        | "service"
       >
     >
 > = {
+  "www.clips.example": {
+    blocked: false,
+    rule: "",
+    source: "",
+    class: "",
+    service: { name: "Clips", domain: "clips.example", freeUntil: null },
+  },
+  "www.films.example": {
+    blocked: false,
+    rule: "",
+    source: "",
+    class: "",
+    service: {
+      name: "Films",
+      domain: "films.example",
+      freeUntil: "2026-01-02T22:30:00",
+    },
+  },
   // The exception of a list does not lift it.
   "a.resolver.example": {
     blocked: false,
@@ -997,6 +1020,16 @@ test.each([
   [
     "a.resolver.example",
     `Refused by this profile's "DNS stays here": resolver.example is Example's encrypted DNS.`,
+    "",
+  ],
+  [
+    "www.clips.example",
+    "www.clips.example is blocked by this profile: it belongs to Clips.",
+    "",
+  ],
+  [
+    "www.films.example",
+    `Films is in a free time until ${formatUntil("2026-01-02T22:30:00")}. www.films.example is not on any list.`,
     "",
   ],
   [

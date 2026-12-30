@@ -1173,6 +1173,22 @@ body {
   .seg button:focus-visible {
     outline-offset: -2px;
   }
+  /* One of many, several can be on. */
+  .choice {
+    padding: 3px 11px;
+    border: 1px solid var(--color-border);
+    border-radius: 99px;
+    color: var(--color-muted);
+    font-size: 13px;
+  }
+  .choice:hover {
+    color: var(--color-ink);
+  }
+  .choice[aria-pressed="true"] {
+    border-color: var(--color-accent-fill);
+    background: var(--color-accent-fill);
+    color: var(--color-ink);
+  }
   .switch {
     position: relative;
     flex: none;

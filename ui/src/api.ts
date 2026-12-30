@@ -7,9 +7,17 @@ export type ListClass = "ads" | "threat" | "allow";
  * address of a search engine, or blocked as one that has none. decoy: one of the
  * owner's decoy names. frozen: refused, outside what the frozen device may ask
  * for. bypass: refused, the name of another encrypted resolver or relay.
+ * service: refused, of a service the profile blocks.
  */
 export type QueryNote =
-  "" | "paused" | "rewritten" | "safesearch" | "decoy" | "frozen" | "bypass";
+  | ""
+  | "paused"
+  | "rewritten"
+  | "safesearch"
+  | "decoy"
+  | "frozen"
+  | "bypass"
+  | "service";
 
 export interface AuthState {
   /** A password exists. */
@@ -390,6 +398,8 @@ export interface Query extends AnswerDetails {
   answerIp: string;
   durationMs: number;
   note: QueryNote;
+  /** The name of the blocked service, with that note only. */
+  service?: string;
 }
 
 export interface QueryFilter {
@@ -700,6 +710,45 @@ export interface Policy extends Rules {
   youtube: YouTubeLevel;
   /** Refuses the names of other encrypted resolvers; a missing one is off. */
   keepDns?: boolean;
+  /** The ids of the services it blocks. */
+  services: string[];
+  /** When it does not block them. */
+  freeTimes: FreeTime[];
+  /** null: no free time is running. */
+  servicesFreeUntil: string | null;
+}
+
+/** By the server's clock. */
+export interface FreeTime {
+  /** When it starts: 1 is Monday, 7 Sunday. */
+  weekday: number;
+  /** "22:30" */
+  from: string;
+  /** Up to "24:00"; before from it is on the next day. */
+  to: string;
+}
+
+export type ServiceGroup =
+  | "social"
+  | "messenger"
+  | "dating"
+  | "streaming"
+  | "gaming"
+  | "shopping"
+  | "gambling"
+  | "ai"
+  | "other";
+
+export interface Service {
+  id: string;
+  name: string;
+  group: ServiceGroup;
+}
+
+export interface ServiceCatalogue {
+  services: Service[];
+  /** The time by the server's clock, with its offset. */
+  now: string;
 }
 
 /** YouTube's Restricted Mode; "" is off. */
@@ -758,6 +807,11 @@ export interface DomainLookup {
   keepDns?: string;
   /** Whose resolver that is. */
   keepDnsName?: string;
+  /**
+   * The service the profile blocks that the name belongs to; counts after a
+   * rewrite and a block, before Safe Search. freeUntil null: blocked now.
+   */
+  service?: { name: string; domain: string; freeUntil: string | null };
 }
 
 /** What the owner has to know after a restore; all empty when it took everything. */
@@ -766,6 +820,8 @@ export interface RestoreReport {
   skippedChannels: string[];
   /** Ids of catalogue lists this version does not know. */
   skippedLists: string[];
+  /** The same of blocked services, each with its profile. */
+  skippedServices: string[];
   /** Names or addresses: here they are one with an earlier device of the file. */
   skippedDevices: string[];
   /** Stored, but the server runs on the old configuration until a restart. */
@@ -1046,6 +1102,15 @@ export const setPolicyYouTube = (id: number, youtube: YouTubeLevel) =>
 
 export const setPolicyKeepDns = (id: number, keepDns: boolean) =>
   request<void>(`policies/${id}`, { method: "PUT", body: { keepDns } });
+
+/** Replaces what is given, the other one stays. */
+export const setPolicyServices = (
+  id: number,
+  change: Partial<Pick<Policy, "services" | "freeTimes">>,
+) => request<void>(`policies/${id}`, { method: "PUT", body: change });
+
+export const getServices = (signal?: AbortSignal) =>
+  request<ServiceCatalogue>("services", { signal });
 
 export const getSafeSearch = (signal?: AbortSignal) =>
   request<SafeSearch>("safesearch", { signal });
