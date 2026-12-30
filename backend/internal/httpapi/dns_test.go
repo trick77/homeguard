@@ -55,7 +55,7 @@ func TestDNSSettings(t *testing.T) {
 			t.Errorf("%s = %v, want %v", path, got, w)
 		}
 	}
-	want("dns", `{"rateLimit":20,"rateLimitExempt":[],"cacheSize":10000,"cacheMinTtl":0,"cacheMaxTtl":86400,
+	want("dns", `{"rateLimit":50,"rateLimitExempt":[],"cacheSize":10000,"cacheMinTtl":0,"cacheMaxTtl":86400,
 		"cacheOptimistic":true,"keepQueriesDays":30,"keepHistoryDays":90,"queryRows":0,"cacheEntries":0}`)
 	f.dns.CacheEntries = 7
 

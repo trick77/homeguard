@@ -69,7 +69,8 @@ type Settings struct {
 
 func (c *Conf) defaults() Settings {
 	return Settings{
-		RateLimit: 20, CacheSize: c.opt.CacheSize, CacheMaxTTL: day, CacheOptimistic: true,
+		// Room for a laptop waking up or a browser restoring its tabs: every drop means "Detection is limited".
+		RateLimit: 50, CacheSize: c.opt.CacheSize, CacheMaxTTL: day, CacheOptimistic: true,
 		KeepQueries: 30 * day, KeepHistory: 90 * day,
 	}
 }
