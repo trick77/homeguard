@@ -571,7 +571,7 @@ test("saves the key for address details, never shows it, removes it", async () =
   const click = (name: string) =>
     fireEvent.click(section.getByRole("button", { name }));
   expect(section.getByText(/go to gateway\.ipverse\.net/)).toHaveTextContent(
-    "Only the answer addresses of an incident you open, the addresses you click in the query log and once a day your own public addresses",
+    "Only the answer addresses of an incident you open, the addresses you click in the query log and, once a day or when they change, your own public addresses and your IPv6 network",
   );
   expect(section.getByText("Lens by ipverse")).toBeInTheDocument();
   expect(
