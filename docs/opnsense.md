@@ -43,11 +43,8 @@ The path of a query is fixed:
    loopback, private and link-local ranges. When the provider changes the prefix, update it there and run
    `service homeguard restart`.
 
-4. Enable and start it:
-
-   ```sh
-   sysrc -f /etc/rc.conf.d/homeguard homeguard_enable=YES && service homeguard start
-   ```
+4. Enable and start it: Services > Homeguard, tick Enable, Apply. From then on it starts at every boot. In the
+   shell: `sysrc -f /etc/rc.conf.d/homeguard homeguard_enable=YES && service homeguard start`.
 
 5. Open `http://<router>:8080` and set the password at once: whoever comes first sets it. Then switch on the
    lists you want, one against threats among them: until then nothing is blocked. The domains always allowed or blocked
@@ -77,16 +74,17 @@ is, so its overrides and forwardings keep working.
 4. Skip step 6 while Unbound forwards to the system's nameservers: without them it has nobody to ask, and with 127.0.0.1
    as the only one it asks homeguard, a loop.
 
-Back: `service homeguard stop && sysrc -f /etc/rc.conf.d/homeguard homeguard_enable=NO`, then enable the old service.
+Back: Services > Homeguard, untick Enable, Apply, then enable the old service.
 
 ## Update
 
 ```sh
-fetch https://github.com/trick77/homeguard/releases/latest/download/homeguard-freebsd-amd64.pkg && pkg add -f ./homeguard-freebsd-amd64.pkg
+fetch https://github.com/trick77/homeguard/releases/latest/download/homeguard-freebsd-amd64.pkg && pkg add -f ./homeguard-freebsd-amd64.pkg ; service configd status || service configd start
 ```
 
 The env file and `/var/db/homeguard` stay, an enabled service restarts. `configd` is restarted on the first install
-only. If homeguard or `configd` is not running at the end, a warning names it and the command that starts it.
+and when an update brings new actions for it; `pkg` may stop it again after its last look, hence the check behind the
+update. If homeguard or `configd` is not running at the end, a warning names it and the command that starts it.
 
 ## Remove
 
@@ -108,6 +106,9 @@ Then move Unbound back to port 53, or the network has no DNS.
   Addresses named one by one each have their own socket and answer from it.
 - It runs as root: FreeBSD lets only root bind port 53.
 - System > Diagnostics > Services lists it: start, stop, restart. Start works once it is enabled (step 4).
+- A backup of the OPNsense configuration holds nothing of homeguard, not even whether it is enabled. Its own: Settings >
+  System in homeguard, and a copy of `/usr/local/etc/homeguard/homeguard.env`, whose key decrypts the notification
+  channels.
 - Logs go to syslog, tag `homeguard`: System > Log Files > General. A wrong value in the env file shows there, the
   service tries again every second.
 - Devices are recognised by their MAC: the router sees ARP and NDP.
