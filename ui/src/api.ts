@@ -639,6 +639,8 @@ export interface Statistics {
   types: { type: string; count: number }[];
   codes: { code: string; count: number }[];
   topNames: { name: string; count: number }[];
+  /** Left out of topNames, with everything below them; sorted. */
+  hiddenNames: string[];
   lists: StatisticsList[];
   upstreams: StatisticsUpstream[];
   rateLimit: {
@@ -1189,6 +1191,17 @@ export const removeCacheMatches = (search: string) =>
 
 export const getStatistics = (range: StatisticsRange, signal?: AbortSignal) =>
   request<Statistics>(`statistics${query({ range })}`, { signal });
+
+/** Leaves a name and all below it out of the most asked ones. */
+export const hideName = (name: string) =>
+  request<void>(`statistics/hidden/${encodeURIComponent(name)}`, {
+    method: "PUT",
+  });
+
+export const showName = (name: string) =>
+  request<void>(`statistics/hidden/${encodeURIComponent(name)}`, {
+    method: "DELETE",
+  });
 
 /** In the order they are asked. */
 export const getUpstreams = (signal?: AbortSignal) =>

@@ -17,9 +17,9 @@ func insert(t *testing.T, db *sql.DB, hour int, kind, key string, n int64) {
 		t0.Add(time.Duration(hour)*time.Hour).UnixMilli(), kind, key, n)
 }
 
-func read(t *testing.T, db *sql.DB, since, until time.Time) Report {
+func read(t *testing.T, db *sql.DB, since, until time.Time, hidden ...string) Report {
 	t.Helper()
-	r, err := Read(t.Context(), db, since, until)
+	r, err := Read(t.Context(), db, since, until, hidden)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -148,11 +148,32 @@ func TestReadNames(t *testing.T) {
 	equal(t, "since answers", r.SinceAnswers, time.Time{})
 }
 
+func TestReadNames_hidden(t *testing.T) {
+	db := openDB(t)
+	insert(t, db, 1, store.StatName, "noise.example", 100)
+	insert(t, db, 1, store.StatName, "a.b.noise.example", 90)
+	insert(t, db, 1, store.StatName, "notnoise.example", 80)
+	for i := range 12 {
+		insert(t, db, 1, store.StatName, fmt.Sprintf("n%02d.example", i), int64(50-i))
+	}
+	want := []NameCount{{"notnoise.example", 80}}
+	for i := range 10 {
+		if i != 3 {
+			want = append(want, NameCount{fmt.Sprintf("n%02d.example", i), int64(50 - i)})
+		}
+	}
+	until := t0.Add(3 * time.Hour)
+	equal(t, "names", read(t, db, t0, until, "n03.example", "noise.example").Names, want)
+	r := read(t, db, t0, until, "example")
+	equal(t, "names with all of them hidden", r.Names, []NameCount(nil))
+	equal(t, "since names with all of them hidden", r.SinceNames, t0.Add(time.Hour))
+}
+
 // None walks the rows of other kinds, of which the names are by far the most.
 func TestRead_usesTheKey(t *testing.T) {
 	db := openDB(t)
 	for _, query := range []string{hoursQuery, totalsQuery, namesQuery, sinceNamesQuery} {
-		rows, err := db.QueryContext(t.Context(), `EXPLAIN QUERY PLAN `+query, 0, 1)
+		rows, err := db.QueryContext(t.Context(), `EXPLAIN QUERY PLAN `+query, []any{0, 1, 1}[:strings.Count(query, "?")]...)
 		if err != nil {
 			t.Fatal(err)
 		}

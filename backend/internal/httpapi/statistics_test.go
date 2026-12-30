@@ -62,7 +62,8 @@ func TestStatistics_empty(t *testing.T) {
 		"since":        `{"answers":null,"names":null,"upstreams":null}`,
 		"cache":        `{"entries":0,"size":0,"evicted":0,"servedStale":0,"refreshed":0,"fromCache":0,"fromUpstream":0}`,
 		"responseTime": `{"cache":{"medianMs":null,"p95Ms":null},"upstream":{"medianMs":null,"p95Ms":null}}`,
-		"types":        `[]`, "codes": `[]`, "topNames": `[]`, "lists": `[]`, "rateLimit": `{"dropped":0,"top":null}`,
+		"types":        `[]`, "codes": `[]`, "topNames": `[]`, "hiddenNames": `[]`, "lists": `[]`,
+		"rateLimit": `{"dropped":0,"top":null}`,
 		"upstreams": `[{"address":"https://192.0.2.1","encrypted":true,"queries":0,"failed":0,"medianMs":null},` +
 			`{"address":"192.0.2.2:53","encrypted":false,"queries":0,"failed":0,"medianMs":null}]`,
 	} {
@@ -75,9 +76,31 @@ func TestStatistics_empty(t *testing.T) {
 	if len(buckets) != 24 || string(buckets[0]) != want {
 		t.Errorf("%d buckets, the first %s, want %s", len(buckets), buckets[0], want)
 	}
-	if len(b) != 12 {
-		t.Errorf("%d fields, want 12", len(b))
+	if len(b) != 13 {
+		t.Errorf("%d fields, want 13", len(b))
 	}
+}
+
+func TestStatistics_hiddenNames(t *testing.T) {
+	f := signedIn(t)
+	f.count(1, store.StatName, "www.noise.example", 9)
+	f.count(1, store.StatName, "a.example", 5)
+	check := func(hidden []string, top ...nameCount) {
+		t.Helper()
+		b := get[statisticsBody](f, "statistics")
+		if !reflect.DeepEqual(b.HiddenNames, hidden) || !reflect.DeepEqual(b.TopNames, top) {
+			t.Errorf("hidden %q, top %v; want %q, %v", b.HiddenNames, b.TopNames, hidden, top)
+		}
+	}
+	check([]string{}, nameCount{"www.noise.example", 9}, nameCount{"a.example", 5})
+	f.call("PUT", "statistics/hidden/Noise.example", "", 204)
+	check([]string{"noise.example"}, nameCount{"a.example", 5})
+	f.call("PUT", "statistics/hidden/0%2F25.lan", "", 204)
+	f.call("DELETE", "statistics/hidden/0%2F25.lan", "", 204)
+	f.call("PUT", "statistics/hidden/a%20b", "", 400)
+	f.call("DELETE", "statistics/hidden/a.example", "", 404)
+	f.call("DELETE", "statistics/hidden/noise.example", "", 204)
+	check([]string{}, nameCount{"www.noise.example", 9}, nameCount{"a.example", 5})
 }
 
 func parseRaw[T any](f *fixture, raw json.RawMessage) T {

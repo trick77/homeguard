@@ -66,8 +66,9 @@ type Report struct {
 	SinceAnswers, SinceNames, SinceUpstreams time.Time
 }
 
-// Read reports the hours since <= hour < until; both are truncated to the hour.
-func Read(ctx context.Context, db *sql.DB, since, until time.Time) (Report, error) {
+// Read reports the hours since <= hour < until; both are truncated to the hour. The names in hidden, normalized, and
+// all below them are left out of Names, and of nothing else.
+func Read(ctx context.Context, db *sql.DB, since, until time.Time, hidden []string) (Report, error) {
 	r, err := newReader(ctx, db, since, until)
 	if err != nil || len(r.Hours) == 0 {
 		return r.Report, err
@@ -75,7 +76,7 @@ func Read(ctx context.Context, db *sql.DB, since, until time.Time) (Report, erro
 	if err := r.readTotals(ctx); err != nil {
 		return Report{}, fmt.Errorf("read totals: %w", err)
 	}
-	if err := r.readNames(ctx); err != nil {
+	if err := r.readNames(ctx, hidden); err != nil {
 		return Report{}, fmt.Errorf("read names: %w", err)
 	}
 	return r.Report, nil
@@ -116,7 +117,10 @@ func newReader(ctx context.Context, db *sql.DB, since, until time.Time) (*reader
 	return r, nil
 }
 
-// The queries, their two parameters are the range. Each names its kinds, the first column of the primary key: without
+// topNames is how many of the most asked names a report has.
+const topNames = 10
+
+// The queries, their first two parameters are the range. Each names its kinds, the first column of the primary key: without
 // them it would walk the rows of all names.
 const (
 	hoursQuery = `SELECT hour, kind, CASE kind WHEN 'limited' THEN '' ELSE key END AS k, sum(count) FROM stat_hour
@@ -126,7 +130,7 @@ const (
 			'upstream_time', 'limited') AND hour >= ? AND hour < ?
 		GROUP BY kind, key ORDER BY kind, key`
 	namesQuery = `SELECT key, sum(count) FROM stat_hour WHERE kind = 'name' AND hour >= ? AND hour < ?
-		GROUP BY key ORDER BY sum(count) DESC, key LIMIT 10`
+		GROUP BY key ORDER BY sum(count) DESC, key LIMIT ?`
 	sinceNamesQuery = `SELECT hour FROM stat_hour WHERE kind = 'name' AND hour >= ? AND hour < ? ORDER BY hour LIMIT 1`
 )
 
@@ -261,19 +265,11 @@ func (r *reader) readTotals(ctx context.Context) error {
 	return nil
 }
 
-func (r *reader) readNames(ctx context.Context) error {
-	err := r.query(ctx, namesQuery,
-		func(rows *sql.Rows) error {
-			var n NameCount
-			if err := rows.Scan(&n.Name, &n.Count); err != nil {
-				return err
-			}
-			r.Names = append(r.Names, n)
-			return nil
-		})
-	if err != nil || len(r.Names) == 0 {
+func (r *reader) readNames(ctx context.Context, hidden []string) error {
+	if err := r.readTopNames(ctx, hidden); err != nil {
 		return err
 	}
+	// Also without a name left to show: hidden ones are data too.
 	return r.query(ctx, sinceNamesQuery,
 		func(rows *sql.Rows) error {
 			var hour int64
@@ -283,6 +279,36 @@ func (r *reader) readNames(ctx context.Context) error {
 			r.oldest(&r.SinceNames, hour)
 			return nil
 		})
+}
+
+func (r *reader) readTopNames(ctx context.Context, hidden []string) error {
+	limit := topNames // SQLite sorts far less with one
+	if len(hidden) > 0 {
+		limit = -1
+	}
+	rows, err := r.db.QueryContext(ctx, namesQuery, r.since.UnixMilli(), r.until.UnixMilli(), limit)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = rows.Close() }()
+	for len(r.Names) < topNames && rows.Next() {
+		var n NameCount
+		if err := rows.Scan(&n.Name, &n.Count); err != nil {
+			return err
+		}
+		if !covered(n.Name, hidden) {
+			r.Names = append(r.Names, n)
+		}
+	}
+	return rows.Err()
+}
+
+// covered reports whether name is one of domains or below one.
+func covered(name string, domains []string) bool {
+	return slices.ContainsFunc(domains, func(d string) bool {
+		rest, ok := strings.CutSuffix(name, d)
+		return ok && (rest == "" || strings.HasSuffix(rest, "."))
+	})
 }
 
 // query runs a query whose two parameters are the range and hands every row to scan.

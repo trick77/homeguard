@@ -201,6 +201,9 @@ func (a api) patterns() map[string]handler {
 
 		"PUT /api/v1/policies/{id}/lists/{list}": a.switchPolicyList,
 
+		"PUT /api/v1/statistics/hidden/{name}":    a.hideName,
+		"DELETE /api/v1/statistics/hidden/{name}": a.showName,
+
 		"PUT /api/v1/devices/{id}/freeze":             a.freezeDevice,
 		"DELETE /api/v1/devices/{id}/freeze":          a.unfreezeDevice,
 		"GET /api/v1/devices/{id}/frozen":             a.frozenDomains,

@@ -20,8 +20,9 @@ type Backup struct {
 	Settings  *SettingsBackup `json:"settings"`
 	Rewrites  []RewriteBackup `json:"rewrites"`  // by domain, then answer
 	Upstreams []string        `json:"upstreams"` // full addresses in the order they are asked
-	// Decoys are sorted. The one part that may be missing, for none: older files do not have it.
-	Decoys []string `json:"decoys,omitempty"`
+	// Decoys and HiddenNames are sorted. The parts that may be missing, for none: older files do not have them.
+	Decoys      []string `json:"decoys,omitempty"`
+	HiddenNames []string `json:"hiddenNames,omitempty"`
 }
 
 // SettingsBackup is Settings in the units they are stored in.
@@ -42,7 +43,7 @@ type RewriteBackup struct {
 	Answer string `json:"answer"`
 }
 
-// Backup reads the rewrites, the decoy names and the upstreams in tx; s are the Settings, which nothing else in a backup
+// Backup reads the rewrites, the decoy and the hidden names and the upstreams in tx; s are the Settings, which nothing else in a backup
 // refers to.
 func (c *Conf) Backup(ctx context.Context, tx *sql.Tx, s Settings) (Backup, error) {
 	rewrites, err := readRewrites(ctx, tx)
@@ -50,6 +51,10 @@ func (c *Conf) Backup(ctx context.Context, tx *sql.Tx, s Settings) (Backup, erro
 		return Backup{}, err
 	}
 	decoys, err := readDecoys(ctx, tx)
+	if err != nil {
+		return Backup{}, err
+	}
+	hidden, err := readHidden(ctx, tx)
 	if err != nil {
 		return Backup{}, err
 	}
@@ -76,6 +81,9 @@ func (c *Conf) Backup(ctx context.Context, tx *sql.Tx, s Settings) (Backup, erro
 	if len(decoys) > 0 {
 		b.Decoys = names(decoys)
 	}
+	if len(hidden) > 0 { // nil for none, as it is read back
+		b.HiddenNames = hidden
+	}
 	return b, nil
 }
 
@@ -92,6 +100,7 @@ type CheckedBackup struct {
 	settings  Settings
 	rewrites  []Rewrite
 	decoys    []string
+	hidden    []string
 	upstreams []Upstream
 }
 
@@ -132,6 +141,11 @@ func CheckBackup(b Backup) (CheckedBackup, error) {
 			return c, fmt.Errorf("decoy name %d %.80q: %w", i+1, d, err)
 		}
 		c.decoys = append(c.decoys, name)
+	}
+	for i, name := range b.HiddenNames {
+		if c.hidden, err = withHidden(c.hidden, name); err != nil {
+			return c, fmt.Errorf("hidden name %d %.80q: %w", i+1, name, err)
+		}
 	}
 	if len(b.Upstreams) == 0 {
 		return c, fmt.Errorf("upstreams: %w: at least one is needed", ErrInvalid)
@@ -185,6 +199,7 @@ func (c *Conf) RestoreTx(ctx context.Context, tx *sql.Tx, b CheckedBackup) error
 	for _, restore := range []func(context.Context, *sql.Tx) error{
 		b.restoreSettings, b.restoreRewrites,
 		func(ctx context.Context, tx *sql.Tx) error { return b.restoreDecoys(ctx, tx, c.opt.Now()) },
+		func(ctx context.Context, tx *sql.Tx) error { return storeHidden(ctx, tx, b.hidden) },
 		b.restoreUpstreams,
 	} {
 		if err := restore(ctx, tx); err != nil {

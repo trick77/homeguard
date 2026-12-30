@@ -351,7 +351,7 @@ var dataRoutes = []struct {
 	{"GET", "lists", "", 200},
 	{"POST", "lists", `{"url":"https://own.example/x.txt","class":"ads"}`, 201},
 	{"PUT", "lists/1", `{"enabled":true}`, 204},
-	{"DELETE", "lists/10", "", 204}, // the first one after the catalogue's
+	{"DELETE", "lists/10", "", 204},     // the first one after the catalogue's
 	{"GET", "lists/1/content", "", 400}, // of the catalogue, not pasted
 	{"POST", "lists/1/refresh", "", 204},
 	{"GET", "rules", "", 200},
@@ -371,6 +371,8 @@ var dataRoutes = []struct {
 	{"POST", "dns/cache/clear", "", 204},
 	{"DELETE", "dns/cache/entries?search=x", "", 200},
 	{"GET", "statistics", "", 200},
+	{"PUT", "statistics/hidden/noise.example", "", 204},
+	{"DELETE", "statistics/hidden/noise.example", "", 204},
 	{"GET", "rewrites", "", 200},
 	{"POST", "rewrites", `{"domain":"nas.example","answer":"192.0.2.1"}`, 201},
 	{"DELETE", "rewrites/1", "", 204},
@@ -699,7 +701,7 @@ func TestEmptyArrays(t *testing.T) {
 		"rules": {"allow", "block"}, "signals": {"signals", "reasons"}, "normals": {"normals"},
 		"dns": {"rateLimitExempt"}, "rewrites": {"rewrites"}, "decoys": {"decoys"}, "lookup?domain=x.example": {"rewrite"},
 		"devices/merge-targets": {"devices"}, "dns/cache?search=x": {"entries"},
-		"statistics": {"types", "codes", "topNames", "lists"}, "logs?q=no-such-line": {"logs"},
+		"statistics": {"types", "codes", "topNames", "hiddenNames", "lists"}, "logs?q=no-such-line": {"logs"},
 	} {
 		b := get[map[string]json.RawMessage](f, path)
 		for _, k := range keys {

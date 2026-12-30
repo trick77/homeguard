@@ -67,6 +67,7 @@ const full: StatisticsData = {
     { code: "NXDOMAIN", count: 10 },
   ],
   topNames: [{ name: "www.example.com", count: 1_842 }],
+  hiddenNames: [],
   lists: [
     { id: 3, name: "Tracking servers", class: "ads", count: 200 },
     { id: 0, name: "", class: "ads", count: 12 },
@@ -260,7 +261,7 @@ test("types and codes with share and count", async () => {
 test("names, and lists that are removed or the owner's own", async () => {
   show();
   expect(rows(await region("Most asked names"))).toEqual([
-    "www.example.com 1,842 ",
+    "www.example.com 1,842 Hide",
   ]);
   expect(rows(await region("Blocks per list"))).toEqual([
     "Tracking servers 200 93%",
@@ -270,6 +271,86 @@ test("names, and lists that are removed or the owner's own", async () => {
   ]);
   expect(barOf("Own rules")).toHaveClass("bg-s1");
   expect(barOf("removed list (threats)")).toHaveClass("bg-danger");
+});
+
+/** A server that keeps the hidden names; the calls that change them. */
+function serveHidden(hidden: string[], problem?: string) {
+  window.history.replaceState(null, "", "/statistics");
+  const changes: string[] = [];
+  const names = [
+    { name: "www.example.com", count: 9 },
+    { name: "push.noise.example", count: 5 },
+  ];
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (path: string, init?: RequestInit) => {
+      const [, name] = String(path).split("/statistics/hidden/");
+      if (name !== undefined) {
+        changes.push(`${init?.method} ${decodeURIComponent(name)}`);
+        if (problem) return Response.json({ error: problem }, { status: 400 });
+        hidden =
+          init?.method === "PUT"
+            ? [...hidden, decodeURIComponent(name)].sort()
+            : hidden.filter((one) => one !== decodeURIComponent(name));
+        return new Response(null, { status: 204 });
+      }
+      return Response.json({
+        ...full,
+        topNames: names.filter(
+          (one) => !hidden.some((name) => `.${one.name}`.endsWith(`.${name}`)),
+        ),
+        hiddenNames: hidden,
+      });
+    }),
+  );
+  render(<Statistics />);
+  return changes;
+}
+
+test("a name is hidden from its line and shown again", async () => {
+  const changes = serveHidden([]);
+  const section = await region("Most asked names");
+  fireEvent.click(
+    section.getByRole("button", { name: "Hide www.example.com" }),
+  );
+  const toggle = await section.findByRole("button", { name: "1 name hidden" });
+  expect(section.queryByText("www.example.com")).not.toBeInTheDocument();
+  expect(section.getByText("push.noise.example")).toBeInTheDocument();
+
+  expect(toggle).toHaveAttribute("aria-expanded", "false");
+  fireEvent.click(toggle);
+  expect(toggle).toHaveAttribute("aria-expanded", "true");
+  fireEvent.click(
+    section.getByRole("button", { name: "Show www.example.com again" }),
+  );
+  await section.findByRole("button", { name: "Hide www.example.com" });
+  expect(changes).toEqual(["PUT www.example.com", "DELETE www.example.com"]);
+});
+
+test("a whole domain is hidden by its name", async () => {
+  const changes = serveHidden(["www.example.com"]);
+  const section = await region("Most asked names");
+  fireEvent.click(section.getByRole("button", { name: "1 name hidden" }));
+  const field = section.getByLabelText("Domain");
+  const submit = section.getByRole("button", { name: "Hide" });
+  fireEvent.click(submit); // nothing entered, nothing sent
+  fireEvent.change(field, { target: { value: " noise.example " } });
+  fireEvent.click(submit);
+  await section.findByRole("button", { name: "2 names hidden" });
+  expect(field).toHaveValue("");
+  expect(section.getByText("No names but hidden ones.")).toBeInTheDocument();
+  expect(changes).toEqual(["PUT noise.example"]);
+});
+
+test("a name that cannot be hidden stays in the field", async () => {
+  serveHidden([], '"a b" is not a name');
+  const section = await region("Most asked names");
+  fireEvent.click(section.getByRole("button", { name: "Hide a domain" }));
+  const field = section.getByLabelText("Domain");
+  fireEvent.change(field, { target: { value: "a b" } });
+  fireEvent.click(section.getByRole("button", { name: "Hide" }));
+  expect(await section.findByText(/is not a name/)).toBeInTheDocument();
+  expect(field).toHaveValue("a b");
 });
 
 test("blocks of Safe Search are not the owner's own rules", async () => {
