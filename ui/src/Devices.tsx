@@ -1,4 +1,11 @@
-import { type FormEvent, type ReactNode, useId, useRef, useState } from "react";
+import {
+  type FormEvent,
+  type MouseEvent,
+  type ReactNode,
+  useId,
+  useRef,
+  useState,
+} from "react";
 
 import {
   allowFrozen,
@@ -89,9 +96,14 @@ export function Devices() {
           devices &&
           (devices.length === 0
             ? "No devices asked in the last 7 days."
-            : `${counted(devices.length, "device")}: those that asked in the last 7 days, those with a name or profile of yours, and frozen ones.`)
+            : counted(devices.length, "device"))
         }
-        sub={!devices && !error && "Loading …"}
+        sub={
+          devices
+            ? devices.length > 0 &&
+              "seen in the last 7 days, with a name or profile of yours, or frozen."
+            : !error && "Loading …"
+        }
       />
       {devices && (
         <div className="mt-7">
@@ -101,55 +113,49 @@ export function Devices() {
                 A device appears here with its first lookup through Homeguard.
               </Empty>
             ) : (
-              <div className="@container table-scroll">
-                <table className="t cards devices min-[820px]:min-w-[1240px]">
-                  <thead>
-                    <tr>
-                      <th>Device</th>
-                      <th>Addresses</th>
-                      <th>MAC address</th>
-                      <th>First seen</th>
-                      <th>Last lookup</th>
-                      <th className="num">Queries</th>
-                      <th className="num">Share blocked</th>
-                      <th>Behaviour</th>
-                      <th>Open incidents</th>
-                      <th>Notifications</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {devices.map((device) => (
-                      <DeviceRow
-                        key={device.id}
-                        device={device}
-                        devices={devices}
-                        busy={busy}
-                        onMerge={(into) =>
-                          change(async () => {
-                            await mergeDevice(device.id, into);
-                            // What both had open is one now.
-                            announceIncidentsChanged();
-                            announceSignalsChanged();
-                          })
-                        }
-                        onDecline={() =>
-                          change(() => declineSameDevice(device.id))
-                        }
-                        onMute={(hours) =>
-                          void change(() => muteDevice(device.id, hours))
-                        }
-                        change={change}
-                        onChanged={reload}
-                        onRemove={() =>
-                          change(async () => {
-                            await deleteDevice(device.id);
-                            // Its own are gone with it.
-                            announceIncidentsChanged();
-                            announceSignalsChanged();
-                          })
-                        }
-                      >
-                        {choice && (
+              <table className="t cards devices">
+                <thead>
+                  <tr>
+                    <th>Device</th>
+                    <th>Last lookup</th>
+                    <th className="num">Queries</th>
+                    <th className="num">Blocked</th>
+                    <th>Behaviour</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {devices.map((device) => (
+                    <DeviceRow
+                      key={device.id}
+                      device={device}
+                      devices={devices}
+                      busy={busy}
+                      onMerge={(into) =>
+                        change(async () => {
+                          await mergeDevice(device.id, into);
+                          // What both had open is one now.
+                          announceIncidentsChanged();
+                          announceSignalsChanged();
+                        })
+                      }
+                      onDecline={() =>
+                        change(() => declineSameDevice(device.id))
+                      }
+                      onMute={(hours) =>
+                        void change(() => muteDevice(device.id, hours))
+                      }
+                      change={change}
+                      onChanged={reload}
+                      onRemove={() =>
+                        change(async () => {
+                          await deleteDevice(device.id);
+                          // Its own are gone with it.
+                          announceIncidentsChanged();
+                          announceSignalsChanged();
+                        })
+                      }
+                      profile={
+                        choice && (
                           <ProfileChoice
                             device={device}
                             policies={policies}
@@ -157,12 +163,12 @@ export function Devices() {
                             busy={busy}
                             change={change}
                           />
-                        )}
-                      </DeviceRow>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
+                        )
+                      }
+                    />
+                  ))}
+                </tbody>
+              </table>
             )}
           </Panel>
           <p className="note">
@@ -178,27 +184,46 @@ export function Devices() {
 }
 
 function Behaviour({
-  device: { id, learning, openSignals },
+  device: { id, learning, openIncidents, openSignals },
 }: {
   device: Device;
 }) {
+  // Ahead of the learning: some signals are raised during it too.
+  if (openIncidents > 0 || openSignals > 0)
+    return (
+      <span className="flex flex-wrap gap-1.5">
+        {openIncidents > 0 && (
+          <Link to="/incidents">
+            <Pill variant="bad" dot>
+              {counted(openIncidents, "incident")}
+            </Pill>
+          </Link>
+        )}
+        {openSignals > 0 && (
+          <Link to={`/signals?device=${id}`}>
+            <Pill variant="warn" dot>
+              {counted(openSignals, "signal")}
+            </Pill>
+          </Link>
+        )}
+      </span>
+    );
   if (learning.state === "learning") {
     const day = Math.min(Math.max(learning.activeDays, 1), learningDays);
     return (
-      <span className="text-muted">
-        learning, day {day} of {learningDays}
+      <span className="flex items-center gap-2.5 text-[13px] whitespace-nowrap text-muted">
+        <span className="ticks" aria-hidden="true">
+          {Array.from({ length: learningDays }, (_, i) => (
+            <i key={i} className={i < day ? "on" : undefined} />
+          ))}
+        </span>
+        <span>
+          Learning, day {day} of {learningDays}
+        </span>
       </span>
     );
   }
-  if (openSignals > 0)
-    return (
-      <Link to={`/signals?device=${id}`}>
-        <Pill variant="warn" dot>
-          {counted(openSignals, "signal")}
-        </Pill>
-      </Link>
-    );
-  return <span className="text-muted">watching</span>;
+  return <span className="text-[13px] text-muted">Watching</span>;
 }
 
 /** Shows a device's profile and changes it at once. */
@@ -233,22 +258,19 @@ function ProfileChoice({
   }
 
   return (
-    <label className="mt-2 flex items-center gap-2 text-[13px] text-muted">
-      Profile
-      <select
-        className="field w-[112px]"
-        aria-label={`Profile of ${deviceLabel(device.name, device.addresses[0])}`}
-        disabled={busy}
-        value={sent && at < sent.doneAt ? sent.policy : device.policy}
-        onChange={(event) => void choose(Number(event.target.value))}
-      >
-        {policies.map(({ id, name }) => (
-          <option key={id} value={id}>
-            {name}
-          </option>
-        ))}
-      </select>
-    </label>
+    <select
+      className="field"
+      aria-label={`Profile of ${deviceLabel(device.name, device.addresses[0])}`}
+      disabled={busy}
+      value={sent && at < sent.doneAt ? sent.policy : device.policy}
+      onChange={(event) => void choose(Number(event.target.value))}
+    >
+      {policies.map(({ id, name }) => (
+        <option key={id} value={id}>
+          {name}
+        </option>
+      ))}
+    </select>
   );
 }
 
@@ -284,59 +306,53 @@ function FreezeDevice({
       role="group"
       aria-label={`Freeze: ${name}`}
       tabIndex={-1}
-      // As narrow as what is above it, or other columns are cut off.
-      className="mt-2 flex flex-wrap items-center gap-2 outline-none min-[820px]:max-w-[164px]"
+      className="flex flex-wrap items-center gap-x-2.5 gap-y-1 outline-none"
     >
       {device.frozenAt === undefined ? (
-        <>
+        device.freeze === "" ? (
           <Remove
             key="freeze"
             name={name}
             label="Freeze"
             question={`Freeze ${name}? The domains it has used so far and everything below them stay reachable, everything else is refused.`}
-            busy={busy || device.freeze !== ""}
+            busy={busy}
             onRemove={() => send(freezeDevice)}
           />
-          {device.freeze !== "" && (
-            <span className="text-[13px] text-muted">
-              {device.freeze === "learning"
-                ? "Still learning."
-                : "Its MAC address is not visible here."}
-            </span>
-          )}
-        </>
+        ) : (
+          <span className="text-muted">
+            {device.freeze === "learning"
+              ? `Possible after the ${learningDays} days of learning.`
+              : "Not possible: its MAC address is not visible here."}
+          </span>
+        )
       ) : (
         <>
-          <span className="basis-full text-[13px] text-ink-dim">
+          <span>
             {device.freeze === "mac"
               ? "Frozen, not enforced here: its MAC address is not visible."
               : `Frozen since ${formatDay(device.frozenAt)}`}
           </span>
-          {/* Into the cell's padding: with hundreds of domains both buttons
-              still fit side by side. */}
-          <div className="flex grow basis-full flex-wrap items-center gap-2 min-[820px]:-mr-3">
-            <Button
-              variant="plain"
-              aria-expanded={listId !== undefined}
-              aria-controls={listId}
-              onClick={() => onList(listId === undefined)}
-            >
-              {counted(device.frozenDomains, "domain")}
-            </Button>
-            <Remove
-              key="unfreeze"
-              name={name}
-              label="Unfreeze"
-              question={`Unfreeze ${name}? Nothing is refused any more, and this list of its domains goes.`}
-              busy={busy}
-              onRemove={async () => {
-                const done = await send(unfreezeDevice);
-                // Frozen again, it starts closed.
-                if (done) onList(false);
-                return done;
-              }}
-            />
-          </div>
+          <Button
+            variant="plain"
+            aria-expanded={listId !== undefined}
+            aria-controls={listId}
+            onClick={() => onList(listId === undefined)}
+          >
+            {counted(device.frozenDomains, "domain")}
+          </Button>
+          <Remove
+            key="unfreeze"
+            name={name}
+            label="Unfreeze"
+            question={`Unfreeze ${name}? Nothing is refused any more, and this list of its domains goes.`}
+            busy={busy}
+            onRemove={async () => {
+              const done = await send(unfreezeDevice);
+              // Frozen again, it starts closed.
+              if (done) onList(false);
+              return done;
+            }}
+          />
         </>
       )}
     </div>
@@ -575,8 +591,8 @@ function SameDevice({
     if (await send()) setAnswered(true);
   };
   return (
-    <div className="mt-2 flex flex-wrap items-center gap-2">
-      <span className="basis-full text-[13px] text-ink-dim">
+    <div className="mb-4 flex flex-wrap items-center gap-2 rounded-ui border border-elevated-border bg-panel px-3.5 py-2.5">
+      <span className="mr-2 text-ink-dim">
         Looks like {other}, last seen {formatRelative(lastSeen)}. Same device?
         {frozen && ` If merged: ${frozen}`}
       </span>
@@ -712,6 +728,31 @@ function MergeDevice({
 /** One restored from a backup has 1970 until it is seen. */
 const wasSeen = (iso: string) => new Date(iso).getTime() > 0;
 
+/** The latest few; IPv6 privacy addresses add up to dozens. */
+function Addresses({ name, addresses }: { name: string; addresses: string[] }) {
+  const [open, setOpen] = useState(false);
+  const more = addresses.length - maxAddresses;
+  return (
+    <>
+      {(open ? addresses : addresses.slice(0, maxAddresses)).map((address) => (
+        <span key={address} className="mono block">
+          {address}
+        </span>
+      ))}
+      {more > 0 && (
+        <Button
+          variant="plain"
+          aria-label={`+${more} more addresses: ${name}`}
+          aria-expanded={open}
+          onClick={() => setOpen(!open)}
+        >
+          +{more} more
+        </Button>
+      )}
+    </>
+  );
+}
+
 /** The MACs a device had before its latest one. */
 function EarlierMACs({ name, macs }: { name: string; macs: DeviceMAC[] }) {
   const [open, setOpen] = useState(false);
@@ -744,18 +785,119 @@ function EarlierMACs({ name, macs }: { name: string; macs: DeviceMAC[] }) {
   );
 }
 
-function DeviceRow({
-  device,
-  devices,
-  busy,
-  onMerge,
-  onDecline,
-  onMute,
-  change,
-  onChanged,
-  onRemove,
-  children,
-}: {
+/** What the row says of a device; a click on it unfolds the rest. */
+function DeviceRow(props: DetailsProps) {
+  const { device, devices } = props;
+  const [open, setOpen] = useState(false);
+  const detailId = useId();
+  const name = deviceLabel(device.name, device.addresses[0]);
+  const address =
+    device.addresses.find((each) => !each.includes(":")) ?? device.addresses[0];
+  const { sameAs } = device;
+  const about = [
+    device.randomMac ? "Private address" : device.vendor,
+    deviceKindLabel(device.kind),
+    address !== name && address,
+    sameAs && `looks like ${sameLabel(sameAs, devices)}`,
+  ]
+    .filter(Boolean)
+    .join(", ");
+
+  function onRowClick(event: MouseEvent<HTMLTableRowElement>) {
+    if ((event.target as Element).closest("a, button")) return;
+    // Marking an address to copy it is not a click.
+    if (window.getSelection()?.isCollapsed === false) return;
+    setOpen(!open);
+  }
+
+  return (
+    <>
+      {/* The button in it does the same for the keyboard. */}
+      <tr className={open ? "device open" : "device"} onClick={onRowClick}>
+        <td>
+          <button
+            type="button"
+            className="unfold"
+            aria-expanded={open}
+            aria-controls={open ? detailId : undefined}
+            onClick={() => setOpen(!open)}
+          >
+            <span className="min-w-0 grow">
+              <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                <span
+                  className={`max-w-full truncate ${device.name ? "font-medium" : "text-muted"}`}
+                  title={name}
+                >
+                  {name}
+                </span>{" "}
+                {/* The spaces part the words when the button is read out. */}
+                {device.frozenAt !== undefined &&
+                  (device.freeze === "mac" ? (
+                    <Pill variant="warn">Frozen, not enforced</Pill>
+                  ) : (
+                    <Pill>Frozen</Pill>
+                  ))}{" "}
+                {isMuted(device) && <Pill>Muted</Pill>}
+              </span>{" "}
+              {about && <small>{about}</small>}
+            </span>
+          </button>
+        </td>
+        <td
+          className="last whitespace-nowrap"
+          title={
+            wasSeen(device.lastSeen)
+              ? formatDateTime(device.lastSeen)
+              : undefined
+          }
+        >
+          {wasSeen(device.lastSeen)
+            ? formatRelative(device.lastSeen)
+            : "not seen yet"}
+        </td>
+        <td
+          className="num"
+          data-unit={device.queries === 1 ? "query," : "queries,"}
+        >
+          {formatInteger(device.queries)}
+        </td>
+        <td className="num" data-unit="blocked,">
+          {formatPercent(device.blocked, device.queries)}
+        </td>
+        <td>
+          <Behaviour device={device} />
+        </td>
+      </tr>
+      {open && (
+        <tr id={detailId} className="detail">
+          <td colSpan={5}>
+            <DeviceDetails {...props} />
+          </td>
+        </tr>
+      )}
+    </>
+  );
+}
+
+const isMuted = ({ mutedUntil }: Device) =>
+  mutedUntil !== null && new Date(mutedUntil) > new Date();
+
+/** The other one's name, or its address when the list has it. */
+const sameLabel = (
+  { id, name }: NonNullable<Device["sameAs"]>,
+  devices: Device[],
+) => deviceLabel(name, devices.find((each) => each.id === id)?.addresses[0]);
+
+function Fact({ label, children }: { label: string; children: ReactNode }) {
+  return (
+    <div>
+      <dt>{label}</dt>
+      <dd className="min-w-0">{children}</dd>
+    </div>
+  );
+}
+
+interface DetailsProps {
   device: Device;
   /** All of the list, this one too. */
   devices: Device[];
@@ -770,11 +912,24 @@ function DeviceRow({
   onChanged: () => void;
   /** Resolves to whether it is gone. */
   onRemove: () => Promise<boolean>;
-  /** Below the buttons under the name. */
-  children?: ReactNode;
-}) {
+  /** Chooses its profile; nothing when there is only one. */
+  profile: ReactNode;
+}
+
+function DeviceDetails({
+  device,
+  devices,
+  busy,
+  onMerge,
+  onDecline,
+  onMute,
+  change,
+  onChanged,
+  onRemove,
+  profile,
+}: DetailsProps) {
   const [listing, setListing] = useState(false);
-  const detailId = useId();
+  const domainsId = useId();
   const showsDomains = listing && device.frozenAt !== undefined;
   const [renaming, setRenaming] = useState(false);
   const renameButton = useRef<HTMLButtonElement>(null);
@@ -784,204 +939,145 @@ function DeviceRow({
   const { sameAs } = device;
   // Undefined when it is one the list leaves out.
   const same = devices.find(({ id }) => id === sameAs?.id);
-  const sameName = sameAs && deviceLabel(sameAs.name, same?.addresses[0]);
+  const sameName = sameAs && sameLabel(sameAs, devices);
   const [latest, ...earlier] = device.macs;
-  const more = device.addresses.slice(maxAddresses);
-  const maker = [
-    device.randomMac ? "Private address" : device.vendor,
-    deviceKindLabel(device.kind),
-  ]
-    .filter(Boolean)
-    .join(", ");
-  const muted =
-    // eslint-disable-next-line react-hooks/purity -- each render asks the clock, so a mute that ran out shows as over
-    device.mutedUntil !== null && new Date(device.mutedUntil) > new Date();
+  const muted = isMuted(device);
   return (
     <>
-      {/* data-label: the column's title, for a card, which has no head. */}
-      <tr>
-        <td
-          className={`wrap-break-word [grid-area:device] ${device.name ? "" : "text-muted"}`}
-        >
-          {name}
-          {/* The question and the form must not take the width from the other
-            columns. */}
-          <div className="mt-1 min-[820px]:max-w-[164px]">
-            <div className="flex flex-wrap items-center gap-2">
-              <Button
-                ref={renameButton}
-                variant="plain"
-                aria-label={`Rename ${name}`}
-                aria-expanded={renaming}
-                onClick={() => setRenaming(!renaming)}
-              >
-                Rename
-              </Button>
-              <Remove
-                name={name}
-                question="Remove this device? Its incidents, signals, profile and what was learned about it go, the query log stays. If it asks again, it is a new device in the default profile."
-                busy={busy}
-                onRemove={onRemove}
-              />
-              <Button
-                ref={mergeButton}
-                variant="plain"
-                aria-label={`Same device as…: ${name}`}
-                aria-expanded={merging}
-                onClick={() => setMerging(!merging)}
-              >
-                Same device as…
-              </Button>
-            </div>
-            {merging && (
-              <MergeDevice
-                device={device}
-                devices={devices}
-                busy={busy}
-                onMerge={onMerge}
-                onCancel={() => {
-                  setMerging(false);
-                  // The button that had the focus is gone.
-                  mergeButton.current?.focus();
-                }}
-              />
-            )}
-            {sameAs && sameName && (
-              <SameDevice
-                key={sameAs.id}
-                name={name}
-                other={sameName}
-                lastSeen={sameAs.lastSeen}
-                frozen={frozenOutcome(
-                  name,
-                  device.frozenAt !== undefined,
-                  sameName,
-                  same?.frozenAt !== undefined,
-                )}
-                busy={busy}
-                onMerge={() => onMerge(sameAs.id)}
-                onDecline={async () => {
-                  const done = await onDecline();
-                  // The button that had the focus goes.
-                  if (done) renameButton.current?.focus();
-                  return done;
-                }}
-              />
-            )}
-            {renaming && (
-              <RenameDevice
-                device={device}
-                onDone={(changed) => {
-                  setRenaming(false);
-                  // The field that had the focus is gone.
-                  renameButton.current?.focus();
-                  if (changed) onChanged();
-                }}
-              />
-            )}
-            {children}
-          </div>
-          <FreezeDevice
-            device={device}
-            busy={busy}
-            change={change}
-            listId={showsDomains ? detailId : undefined}
-            onList={setListing}
-          />
-        </td>
-        <td className="[grid-area:addresses]" data-label="Addresses">
-          {device.addresses.slice(0, maxAddresses).map((address) => (
-            <span key={address} className="mono block leading-[21px]">
-              {address}
-            </span>
-          ))}
-          {more.length > 0 && (
-            <small title={more.join(", ")}>+{more.length} more</small>
+      {sameAs && sameName && (
+        <SameDevice
+          key={sameAs.id}
+          name={name}
+          other={sameName}
+          lastSeen={sameAs.lastSeen}
+          frozen={frozenOutcome(
+            name,
+            device.frozenAt !== undefined,
+            sameName,
+            same?.frozenAt !== undefined,
           )}
-        </td>
-        <td className="[grid-area:mac]" data-label="MAC address">
-          {device.mac ? (
-            <span className="mono whitespace-nowrap">{device.mac}</span>
-          ) : (
-            <span className="text-muted">not visible</span>
-          )}
-          {/* A long name must not take the width from the other columns. */}
-          {maker && <small className="max-w-[180px]">{maker}</small>}
-          {latest?.joined === "name" && (
-            <small className="max-w-[180px]">
-              Recognised by its name on {formatDay(latest.firstSeen)}
-            </small>
-          )}
-          {earlier.length > 0 && <EarlierMACs name={name} macs={earlier} />}
-        </td>
-        <td
-          className="whitespace-nowrap [grid-area:first]"
-          data-label="First seen"
-        >
-          {wasSeen(device.firstSeen)
-            ? formatDateTime(device.firstSeen)
-            : "not seen yet"}
-        </td>
-        <td
-          className="whitespace-nowrap [grid-area:last]"
-          data-label="Last lookup"
-          title={
-            wasSeen(device.lastSeen)
-              ? formatDateTime(device.lastSeen)
-              : undefined
-          }
-        >
-          {wasSeen(device.lastSeen)
-            ? formatRelative(device.lastSeen)
-            : "not seen yet"}
-        </td>
-        <td className="num [grid-area:queries]" data-label="Queries">
-          {formatInteger(device.queries)}
-        </td>
-        <td className="num [grid-area:blocked]" data-label="Share blocked">
-          {formatPercent(device.blocked, device.queries)}
-        </td>
-        <td className="whitespace-nowrap [grid-area:behaviour]">
-          <Behaviour device={device} />
-        </td>
-        <td className="[grid-area:incidents]" data-label="Open incidents">
-          {device.openIncidents > 0 ? (
-            <Link to="/incidents">
-              <Pill variant="bad" dot>
-                {formatInteger(device.openIncidents)} open
-              </Pill>
-            </Link>
-          ) : (
-            <span className="text-muted">none</span>
-          )}
-        </td>
-        <td className="[grid-area:notifications]" data-label="Notifications">
-          <Button
-            variant="plain"
-            disabled={busy}
-            aria-label={`${muted ? "Unmute" : "Mute 24 h"}: ${name}`}
-            onClick={() => onMute(muted ? 0 : 24)}
-          >
-            {muted ? "Unmute" : "Mute 24 h"}
-          </Button>
-          {muted && (
-            <small className="whitespace-nowrap">
-              muted until {formatDateTime(device.mutedUntil!)}
-            </small>
-          )}
-        </td>
-      </tr>
-      {showsDomains && (
-        <tr id={detailId} className="detail">
-          <td colSpan={10} className="bg-bg">
-            {/* As wide as what shows of the table, not as the table: the list's
-                scroll bar would be out of sight. */}
-            <div className="min-[820px]:sticky min-[820px]:left-[22px] min-[820px]:w-[calc(100cqi-44px)]">
-              <FrozenDomains id={device.id} onChanged={onChanged} />
-            </div>
-          </td>
-        </tr>
+          busy={busy}
+          onMerge={() => onMerge(sameAs.id)}
+          onDecline={async () => {
+            const done = await onDecline();
+            // The button that had the focus goes.
+            if (done) renameButton.current?.focus();
+            return done;
+          }}
+        />
       )}
+      <div className="facts">
+        <dl>
+          <Fact label="Addresses">
+            <Addresses name={name} addresses={device.addresses} />
+          </Fact>
+          <Fact label="MAC address">
+            {device.mac ? (
+              <span className="mono">{device.mac}</span>
+            ) : (
+              <span className="text-muted">not visible</span>
+            )}
+            {latest?.joined === "name" && (
+              <small>
+                Recognised by its name on {formatDay(latest.firstSeen)}
+              </small>
+            )}
+            {earlier.length > 0 && <EarlierMACs name={name} macs={earlier} />}
+          </Fact>
+          <Fact label="First seen">
+            {wasSeen(device.firstSeen)
+              ? formatDateTime(device.firstSeen)
+              : "not seen yet"}
+          </Fact>
+        </dl>
+        <dl>
+          {profile && <Fact label="Profile">{profile}</Fact>}
+          <Fact label="Notifications">
+            <span className="mr-2.5">
+              {muted
+                ? `Muted until ${formatDateTime(device.mutedUntil!)}`
+                : "On"}
+            </span>
+            <Button
+              variant="plain"
+              disabled={busy}
+              aria-label={`${muted ? "Unmute" : "Mute 24 h"}: ${name}`}
+              onClick={() => onMute(muted ? 0 : 24)}
+            >
+              {muted ? "Unmute" : "Mute 24 h"}
+            </Button>
+          </Fact>
+          <Fact label="Freeze">
+            <FreezeDevice
+              device={device}
+              busy={busy}
+              change={change}
+              listId={showsDomains ? domainsId : undefined}
+              onList={setListing}
+            />
+          </Fact>
+        </dl>
+      </div>
+      {showsDomains && (
+        <div id={domainsId} className="mt-4">
+          <FrozenDomains id={device.id} onChanged={onChanged} />
+        </div>
+      )}
+      <div className="device-actions">
+        <Button
+          ref={renameButton}
+          variant="plain"
+          className="link"
+          aria-label={`Rename ${name}`}
+          aria-expanded={renaming}
+          onClick={() => setRenaming(!renaming)}
+        >
+          Rename
+        </Button>
+        <Button
+          ref={mergeButton}
+          variant="plain"
+          className="link"
+          aria-label={`Same device as…: ${name}`}
+          aria-expanded={merging}
+          onClick={() => setMerging(!merging)}
+        >
+          Same device as…
+        </Button>
+        <Remove
+          name={name}
+          className="link ml-auto"
+          question="Remove this device? Its incidents, signals, profile and what was learned about it go, the query log stays. If it asks again, it is a new device in the default profile."
+          busy={busy}
+          onRemove={onRemove}
+        />
+      </div>
+      <div className="max-w-xl">
+        {merging && (
+          <MergeDevice
+            device={device}
+            devices={devices}
+            busy={busy}
+            onMerge={onMerge}
+            onCancel={() => {
+              setMerging(false);
+              // The button that had the focus is gone.
+              mergeButton.current?.focus();
+            }}
+          />
+        )}
+        {renaming && (
+          <RenameDevice
+            device={device}
+            onDone={(changed) => {
+              setRenaming(false);
+              // The field that had the focus is gone.
+              renameButton.current?.focus();
+              if (changed) onChanged();
+            }}
+          />
+        )}
+      </div>
     </>
   );
 }

@@ -948,18 +948,11 @@ body {
       padding: 14px 16px;
       border-top: 1px solid var(--color-border-soft);
     }
-    /* Devices: every cell names its area, [grid-area:device] and so on, and all
-       but device and behaviour carry a data-label. */
+    /* Devices: the figures read as one line, each with its data-unit. */
     table.t.cards.devices > tbody > tr {
-      grid-template:
-        "device behaviour" auto
-        "addresses addresses" auto
-        "mac mac" auto
-        "queries blocked" auto
-        "first first" auto
-        "last last" auto
-        "incidents incidents" auto
-        "notifications notifications" auto / minmax(0, 1fr) auto;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 4px;
     }
     table.t.cards > tbody > tr:first-child {
       border-top: 0;
@@ -993,6 +986,166 @@ body {
     }
     table.t.cards table.t :is(th, td):last-child {
       padding-right: 0;
+    }
+  }
+  /* The devices: quiet rows, all that is seldom needed unfolds below them. */
+  table.t.devices > tbody > .device {
+    cursor: pointer;
+  }
+  table.t.devices > tbody > .device:hover {
+    background: color-mix(in srgb, var(--color-active) 45%, transparent);
+  }
+  table.t.devices > tbody > .device.open {
+    background: var(--color-active);
+  }
+  .unfold {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    width: 100%;
+    text-align: left;
+  }
+  .unfold::before {
+    content: "";
+    flex: none;
+    width: 7px;
+    height: 7px;
+    border: solid var(--color-muted);
+    border-width: 0 1.5px 1.5px 0;
+    transform: rotate(-45deg);
+    @media (prefers-reduced-motion: no-preference) {
+      transition: transform 0.12s;
+    }
+  }
+  .unfold[aria-expanded="true"]::before {
+    transform: rotate(45deg);
+  }
+  .open .unfold .pill {
+    border-color: var(--color-axis);
+  }
+  /* One tick for each day of learning. */
+  .ticks {
+    display: inline-flex;
+    gap: 2px;
+  }
+  .ticks i {
+    width: 7px;
+    height: 7px;
+    border-radius: 2px;
+    background: var(--color-elevated-border);
+  }
+  .ticks i.on {
+    background: var(--color-muted);
+  }
+  table.t.devices > tbody > .detail {
+    background: var(--color-bg);
+  }
+  .facts {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 330px), 1fr));
+    gap: 6px 56px;
+  }
+  .facts dl {
+    display: grid;
+    align-content: start;
+    gap: 6px;
+  }
+  .facts dl > div {
+    display: grid;
+    grid-template-columns: 104px minmax(0, 1fr);
+    align-items: baseline;
+    gap: 14px;
+    line-height: 28px;
+  }
+  .facts .btn {
+    line-height: 20px;
+  }
+  .facts dt {
+    color: var(--color-muted);
+    font-size: 13px;
+  }
+  .facts .mono {
+    color: var(--color-ink-dim);
+    line-height: 28px;
+  }
+  .facts small {
+    margin: 0;
+    line-height: 1.5;
+  }
+  .device-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px 20px;
+    margin-top: 14px;
+    padding-top: 12px;
+    border-top: 1px solid var(--color-border);
+  }
+  /* The question in place of a button. */
+  .device-actions > span {
+    flex-basis: 100%;
+  }
+  @media (width >= 820px) {
+    table.t.devices {
+      table-layout: fixed;
+    }
+    /* Pixels, or a word in them is cut off; the name takes the rest. */
+    table.t.devices th:nth-child(2) {
+      width: 140px;
+    }
+    table.t.devices th:is(:nth-child(3), :nth-child(4)) {
+      width: 90px;
+    }
+    table.t.devices th:nth-child(5) {
+      width: 256px;
+    }
+    table.t.devices > tbody > .device > td {
+      padding-block: 9px;
+      vertical-align: middle;
+    }
+    table.t.devices tr > :nth-child(5) {
+      padding-left: 36px;
+    }
+    table.t.devices > tbody > .detail > td {
+      /* Level with the name. */
+      padding: 16px 22px 18px 43px;
+    }
+  }
+  @media (width >= 1100px) {
+    table.t.devices th:nth-child(2) {
+      width: 15%;
+    }
+    table.t.devices th:is(:nth-child(3), :nth-child(4)) {
+      width: 10%;
+    }
+    table.t.devices th:nth-child(5) {
+      width: 31%;
+    }
+  }
+  @media (width < 820px) {
+    /* All lines level with the name, only the chevron stands out. */
+    table.t.cards.devices > tbody > .device {
+      padding-left: 37px;
+    }
+    .devices > tbody > .device > td:last-child {
+      flex: 0 0 100%;
+    }
+    .devices > tbody > .device > td:first-child {
+      flex: 0 0 calc(100% + 21px);
+      min-width: 0;
+      margin-left: -21px;
+    }
+    .devices > tbody > .device > td:not(:first-child) {
+      color: var(--color-muted);
+    }
+    .devices > tbody > .device > .last {
+      order: 1;
+    }
+    .devices > tbody > .device > :last-child {
+      order: 2;
+    }
+    .devices > tbody > .device > td[data-unit]::after {
+      content: " " attr(data-unit);
     }
   }
   /* The lookups of an incident. Without room for the fourth column the answer
@@ -1106,6 +1259,17 @@ body {
     background: none;
     color: var(--color-muted);
     font-size: 13px;
+  }
+  /* A word among others, no box around it. */
+  .btn.link {
+    padding-inline: 0;
+    border-color: transparent;
+    color: var(--color-ink-dim);
+  }
+  .btn.link:hover:not(:disabled) {
+    border-color: transparent;
+    text-decoration: underline;
+    text-underline-offset: 3px;
   }
   /* The state of blocking, in the top bar. */
   .btn.blocking {
