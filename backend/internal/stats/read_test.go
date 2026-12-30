@@ -75,6 +75,26 @@ func TestReadHoursAndTimes(t *testing.T) {
 	equal(t, "since names", r.SinceNames, time.Time{})
 }
 
+func TestReadUpstreamTimes(t *testing.T) {
+	db := openDB(t)
+	check := func(until time.Time, want Times, wantMedians ...int64) {
+		t.Helper()
+		times, medians, err := ReadUpstreamTimes(t.Context(), db, t0, until)
+		if err != nil {
+			t.Fatal(err)
+		}
+		equal(t, "times", times, want)
+		equal(t, "medians", medians, append([]int64{}, wantMedians...))
+	}
+	check(t0, Times{})
+	check(t0.Add(2*time.Hour), Times{}, 0, 0)
+	insert(t, db, 0, store.StatTimeCache, "1", 100)
+	insert(t, db, 1, store.StatTimeUpstream, "20", 2)
+	insert(t, db, 1, store.StatTimeUpstream, "100", 1)
+	insert(t, db, 2, store.StatTimeUpstream, "5001", 9) // outside the range
+	check(t0.Add(2*time.Hour), Times{Median: 20, P95: 100}, 0, 20)
+}
+
 func TestReadTotals(t *testing.T) {
 	db := openDB(t)
 	insert(t, db, 1, store.StatQtype, "28", 2)

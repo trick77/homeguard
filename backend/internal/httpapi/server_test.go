@@ -53,15 +53,16 @@ type fixture struct {
 	log     *bytes.Buffer
 	logs    *logring.Ring // the same lines
 
-	now     time.Time // t0 unless a test moves it
-	dropped uint64
-	dns     dnsproxy.Stats
-	proxy   *countingProxy
-	conf    []dnsconf.Settings // every one handed on
-	model   llm.State          // answering unless a test changes it
-	sendErr error
-	gateway fakeGateway
-	bodies  bytes.Buffer // every answer so far
+	now      time.Time // t0 unless a test moves it
+	dropped  uint64
+	dns      dnsproxy.Stats
+	activity dnsproxy.Activity
+	proxy    *countingProxy
+	conf     []dnsconf.Settings // every one handed on
+	model    llm.State          // answering unless a test changes it
+	sendErr  error
+	gateway  fakeGateway
+	bodies   bytes.Buffer // every answer so far
 
 	probeErr error                      // of a new upstream
 	dnssec   map[string]dnsproxy.DNSSEC // by full address, probed at t0
@@ -201,7 +202,7 @@ func newTokenFixture(t *testing.T, apiToken string) *fixture {
 			}
 			return dnsproxy.DNSSECUnknown, time.Time{}
 		},
-		DNS:     func() dnsproxy.Stats { return f.dns },
+		DNS: func() dnsproxy.Stats { return f.dns }, Activity: func() dnsproxy.Activity { return f.activity },
 		Dropped: func() (uint64, time.Time) { return f.dropped, t0 },
 		Model:   func(context.Context) (llm.State, error) { return f.model, nil }, AddrInfo: addresses,
 		Version: "v1", StartedAt: t0.Add(-time.Hour), Now: now,

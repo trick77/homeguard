@@ -67,6 +67,7 @@ type listCounts struct {
 	Total   int `json:"total"` // switched on
 	Current int `json:"current"`
 	Failed  int `json:"failed"`
+	Rules   int `json:"rules"` // of all of them, one on two lists counts twice
 }
 
 type overviewBody struct {
@@ -89,7 +90,9 @@ type overviewBody struct {
 	LearningDevices   int            `json:"learningDevices"`   // of those seen within deviceAge
 	WatchedDevices    int            `json:"watchedDevices"`    // the others of them
 	Hours             []hourBody     `json:"hours"`
+	Marks             []markBody     `json:"marks"` // what stood out within hours
 	Totals            totalsBody     `json:"totals"`
+	Engine            engineBody     `json:"engine"`
 	TopDevices        []topDevice    `json:"topDevices"`
 	TopBlocked        []topBlocked   `json:"topBlocked"`
 	Upstreams         []upstreamBody `json:"upstreams"`
@@ -169,7 +172,13 @@ func (a api) overview(w http.ResponseWriter, r *http.Request) error {
 	if b.Hours, b.Totals, err = a.hours(ctx, now); err != nil {
 		return err
 	}
+	if b.Marks, err = a.marks(ctx, b.Hours); err != nil {
+		return err
+	}
 	if b.TopDevices, b.TopBlocked, err = a.tops(ctx, now); err != nil {
+		return err
+	}
+	if b.Engine, err = a.engine(ctx, now); err != nil {
 		return err
 	}
 	return ok(w, b)
@@ -278,6 +287,7 @@ func countLists(ls []lists.List) listCounts {
 			continue
 		}
 		c.Total++
+		c.Rules += l.Rules
 		switch {
 		case l.Pasted: // no download that could fail
 			c.Current++

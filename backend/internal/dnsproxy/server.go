@@ -53,7 +53,7 @@ type Options struct {
 	Frozen   func(client netip.Addr, name string) (domain string, refused bool)
 	Recorder event.Recorder // gets every query of a served client; nil: nothing is reported
 	Log      *slog.Logger
-	Now      func() time.Time // for the pause, the rate limit and the cache; nil: time.Now
+	Now      func() time.Time // for the pause, the rate limit, the cache and Activity; nil: time.Now
 }
 
 // failedWindow is what Stats.FailedLately covers: long enough to be seen, and a single failure is over soon.
@@ -74,6 +74,16 @@ type Stats struct {
 
 	CacheEntries, CacheSize         int    // now
 	Evicted, ServedStale, Refreshed uint64 // cached answers pushed out for want of room, served expired, renewed after that
+}
+
+// activityMinutes is how many minutes Activity has.
+const activityMinutes = 30
+
+// Activity is how busy a Server was lately. Both series are oldest first and begin with the start.
+type Activity struct {
+	PerMinute    []uint64 // queries reported to the Recorder in each of the last 30 full minutes
+	CacheBytes   int64    // estimated memory of the cached answers
+	CacheHistory []int64  // CacheBytes every 10 minutes over the last 24 hours
 }
 
 // Server answers DNS queries.
@@ -98,6 +108,9 @@ type Server struct {
 
 	queries, blocked, cached atomic.Uint64
 
+	reportMu sync.Mutex
+	reported recent // by minute
+
 	failMu       sync.Mutex // guards what follows
 	failed       uint64
 	lastFailed   time.Time
@@ -115,7 +128,7 @@ func New(o Options) *Server {
 	s := &Server{
 		opt: o, asked: &attempts{}, cache: newCache(o.CacheSize, o.Now), flights: flights{byKey: map[flightKey]*flight{}},
 		limit: newLimiter(o.Now, o.Log), background: newBackground(),
-		failedLately: newRecent(failedWindow, time.Now()),
+		failedLately: newRecent(failedWindow, time.Now()), reported: newRecent(time.Hour, o.Now()),
 		policyPauses: map[int64]time.Time{},
 	}
 	s.SetUpstreams(o.Upstreams)
@@ -208,6 +221,22 @@ func (s *Server) Stats() Stats {
 	st.CacheEntries, st.CacheSize = entries, size
 	st.Evicted, st.ServedStale, st.Refreshed = n.evicted, n.servedStale, n.refreshed
 	return st
+}
+
+// Activity returns how busy the server was lately.
+func (s *Server) Activity() Activity {
+	var a Activity
+	s.reportMu.Lock()
+	a.PerMinute = s.reported.full(s.opt.Now(), activityMinutes)
+	s.reportMu.Unlock()
+	a.CacheBytes, a.CacheHistory = s.cache.memory()
+	return a
+}
+
+func (s *Server) countReported() {
+	s.reportMu.Lock()
+	defer s.reportMu.Unlock()
+	s.reported.add(s.opt.Now(), 1)
 }
 
 // noteFailure notes that none of to answered.
@@ -329,6 +358,7 @@ func (s *Server) ServeDNS(w dns.ResponseWriter, req *dns.Msg) {
 	}
 	if s.opt.Recorder != nil {
 		ev.Time, ev.Client, ev.Duration = arrived, client, time.Since(arrived)
+		s.countReported()
 		s.opt.Recorder.Record(ev)
 	}
 }

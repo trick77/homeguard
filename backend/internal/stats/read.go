@@ -68,15 +68,9 @@ type Report struct {
 
 // Read reports the hours since <= hour < until; both are truncated to the hour.
 func Read(ctx context.Context, db *sql.DB, since, until time.Time) (Report, error) {
-	r := reader{db: db, since: since.Truncate(time.Hour), until: until.Truncate(time.Hour)}
-	for start := r.since; start.Before(r.until); start = start.Add(time.Hour) {
-		r.Hours = append(r.Hours, Hour{Start: start})
-	}
-	if len(r.Hours) == 0 {
-		return r.Report, nil
-	}
-	if err := r.readHours(ctx); err != nil {
-		return Report{}, fmt.Errorf("read hours: %w", err)
+	r, err := newReader(ctx, db, since, until)
+	if err != nil || len(r.Hours) == 0 {
+		return r.Report, err
 	}
 	if err := r.readTotals(ctx); err != nil {
 		return Report{}, fmt.Errorf("read totals: %w", err)
@@ -87,10 +81,39 @@ func Read(ctx context.Context, db *sql.DB, since, until time.Time) (Report, erro
 	return r.Report, nil
 }
 
+// ReadUpstreamTimes returns how long the answers from an upstream took over the hours of Read, and the median time class
+// of each, 0 for none. Without the names, by far the most rows.
+func ReadUpstreamTimes(ctx context.Context, db *sql.DB, since, until time.Time) (Times, []int64, error) {
+	r, err := newReader(ctx, db, since, until)
+	if err != nil {
+		return Times{}, nil, err
+	}
+	medians := make([]int64, len(r.Hours))
+	for i, h := range r.Hours {
+		medians[i] = h.UpstreamClass
+	}
+	return r.Upstream, medians, nil
+}
+
 type reader struct {
 	Report
 	db           *sql.DB
 	since, until time.Time
+}
+
+// newReader returns a reader that has what readHours reads.
+func newReader(ctx context.Context, db *sql.DB, since, until time.Time) (*reader, error) {
+	r := &reader{db: db, since: since.Truncate(time.Hour), until: until.Truncate(time.Hour)}
+	for start := r.since; start.Before(r.until); start = start.Add(time.Hour) {
+		r.Hours = append(r.Hours, Hour{Start: start})
+	}
+	if len(r.Hours) == 0 {
+		return r, nil
+	}
+	if err := r.readHours(ctx); err != nil {
+		return &reader{}, fmt.Errorf("read hours: %w", err)
+	}
+	return r, nil
 }
 
 // The queries, their two parameters are the range. Each names its kinds, the first column of the primary key: without

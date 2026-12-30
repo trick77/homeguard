@@ -67,7 +67,7 @@ func TestOverview_states(t *testing.T) {
 
 	f.serveList(filter.Threat, "bad.example")
 	b = f.wantOverview("calm")
-	if b.Lists != (listCounts{Total: 1, Current: 1}) ||
+	if b.Lists != (listCounts{Total: 1, Current: 1, Rules: 1}) ||
 		b.check("lists") != (checkBody{"lists", "ok", "Lists: 1 of 1 up to date"}) {
 		t.Errorf("lists = %+v, %+v", b.Lists, b.Checks)
 	}
@@ -83,7 +83,7 @@ func TestOverview_states(t *testing.T) {
 	f.ok(err)
 	never := "The threat list never.example/x.txt has never loaded"
 	b = f.wantOverview("degraded", never)
-	if b.Lists != (listCounts{Total: 2, Current: 1}) {
+	if b.Lists != (listCounts{Total: 2, Current: 1, Rules: 1}) {
 		t.Errorf("lists = %+v", b.Lists)
 	}
 
@@ -223,7 +223,7 @@ func TestOverview_pastedAndAllowLists(t *testing.T) {
 	f.wantOverview("degraded", "No threat list is switched on")
 	f.call("POST", "lists", `{"content":"bad.example","class":"threat"}`, 201)
 	b := f.wantOverview("calm")
-	if b.Lists != (listCounts{Total: 2, Current: 2}) ||
+	if b.Lists != (listCounts{Total: 2, Current: 2, Rules: 2}) ||
 		b.check("lists") != (checkBody{"lists", "ok", "Lists: 2 of 2 up to date"}) {
 		t.Errorf("lists = %+v, %+v", b.Lists, b.Checks)
 	}
