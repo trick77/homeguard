@@ -745,7 +745,7 @@ func TestSetUp_idempotent(t *testing.T) {
 
 func TestSetUp_kids(t *testing.T) {
 	const (
-		safe   = `/api/v1/policies/5 {"keepDns":true,"safeSearch":true,"youtube":"moderate"}`
+		safe   = `/api/v1/policies/5 {"keepDns":true,"safeSearch":true,"services":["twitch"],"youtube":"moderate"}`
 		device = `/api/v1/devices/8/policy {"policy":5}`
 	)
 	a := &fakeAPI{}

@@ -94,6 +94,7 @@ Scenarios:
   freeze           the TV is frozen, then asks for a new domain: refused, a signal; with safe_search from 7 devices on
   bypass           the phone looks up iCloud Private Relay, the device of the profile Kids another resolver: two signals,
                    the second one refused
+  service          the device of the profile Kids asks for a service its profile blocks: refused, no signal
   flood            a laptop asks 400000 questions within seconds: the rate limit drops most, the overview says so
 
 The data directory is locked with a file next to it, <directory>.lock: a second simulator on it stops with an error.

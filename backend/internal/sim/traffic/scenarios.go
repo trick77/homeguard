@@ -32,6 +32,7 @@ const (
 	Lookback       = "lookback"
 	Freeze         = "freeze"
 	Bypass         = "bypass"
+	Service        = "service"
 	Flood          = "flood"
 )
 
@@ -61,8 +62,9 @@ const (
 	minSafeSearchGap = 10 * time.Second
 	maxSafeSearchGap = 2 * time.Minute
 
-	decoyStart  = 20 * time.Second
-	bypassStart = 25 * time.Second
+	decoyStart   = 20 * time.Second
+	bypassStart  = 25 * time.Second
+	serviceStart = 35 * time.Second
 
 	// Long after the first question of the beacon: its domain has to be in what the TV is frozen to, or it is refused.
 	freezeStart   = 70 * time.Second
@@ -82,7 +84,7 @@ const (
 func DefaultScenarios() []string {
 	return []string{
 		Ads, Threat, NewDestination, NXBurst, LookupData, Beacon, Rotate, Guest, SafeSearch, Decoy, Lookback, Freeze,
-		Bypass,
+		Bypass, Service,
 	}
 }
 
@@ -220,7 +222,7 @@ func Run(ctx context.Context, o Options) error {
 		Ads: r.ads, Threat: r.threat, NewDestination: r.newDestination, NXBurst: r.nxBurst,
 		LookupData: r.lookupData, Beacon: r.beacon, Rotate: r.rotate, Guest: r.guest,
 		SafeSearch: r.safeSearch, Decoy: r.decoy, Lookback: r.lookback, Freeze: r.freeze, Bypass: r.bypass,
-		Flood: r.flood,
+		Service: r.service, Flood: r.flood,
 	} {
 		if r.on[name] {
 			wg.Go(func() { script(ctx) })
@@ -443,6 +445,14 @@ func (r *runner) bypass(ctx context.Context) {
 		scenario: Bypass, from: stable(r.world.Kid()),
 		expect: "NXDOMAIN, its profile keeps DNS here, and a bypass signal that says refused",
 	}, world.OtherResolver)
+}
+
+// service asks for a service the kid's profile blocks.
+func (r *runner) service(ctx context.Context) {
+	r.single(ctx, stage{
+		scenario: Service, from: stable(r.world.Kid()), start: serviceStart,
+		expect: "it refused, the service blocked in the query log, no signal",
+	}, world.BlockedService)
 }
 
 func (r *runner) flood(ctx context.Context) {
