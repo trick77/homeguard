@@ -53,6 +53,10 @@ type Event struct {
 	// freeze) but for a pause; with Allowed and no Passed the name was only
 	// seen.
 	OwnDNS bool
+	// Service is set when the profile blocks the service the name belongs to.
+	// Result is then AdBlocked, or during a pause Allowed with Passed
+	// AdBlocked. Rule is the service's domain. Not set in a free time.
+	Service bool
 	// Cached is set when the upstream's answer came from the cache. It is a
 	// trait and not a Result: a cached answer can be allowed or blocked.
 	Cached bool
