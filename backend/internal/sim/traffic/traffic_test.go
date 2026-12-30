@@ -236,6 +236,12 @@ func TestRun_scenarios(t *testing.T) {
 	})
 	t.Run("repeated", func(t *testing.T) {
 		got := rec.askedFor(s.Threat)
+		banned := question{at: 103 * time.Second, from: w.Outcast().V4, name: s.Threat, qtype: dns.TypeA}
+		if i := slices.Index(got, banned); i < 0 {
+			t.Error("the banned device did not ask")
+		} else {
+			got = slices.Delete(got, i, i+1)
+		}
 		if len(got) != 75 {
 			t.Errorf("%d questions, want 75", len(got))
 		}
@@ -331,7 +337,8 @@ func TestRun_scenarios(t *testing.T) {
 	t.Run("quiet devices", func(t *testing.T) {
 		for _, q := range rec.asked(func(q question) bool { return of[q.from].Quiet }) {
 			d := of[q.from]
-			if !slices.Contains(d.Names, q.name) && (d != w.Sensor() || q.name != s.NewDestination) {
+			if !slices.Contains(d.Names, q.name) && (d != w.Sensor() || q.name != s.NewDestination) &&
+				(d != w.Outcast() || q.name != s.Threat) {
 				t.Errorf("%s asked %s", d.Name, q.name)
 			}
 		}
@@ -350,7 +357,7 @@ func TestRun_scenarios(t *testing.T) {
 		}
 		for scenario, want := range map[string]int{
 			Ads: 1, Threat: 1, NewDestination: 1, NXBurst: 2, LookupData: 2, Beacon: 1, Rotate: 15, Guest: 1,
-			SafeSearch: 1, Decoy: 1, Lookback: 1, Freeze: 1, Bypass: 2, Service: 1, VPN: 1, Flood: 0,
+			SafeSearch: 1, Decoy: 1, Lookback: 1, Freeze: 1, Ban: 1, Bypass: 2, Service: 1, VPN: 1, Flood: 0,
 			"failed": 0,
 		} {
 			if got := rec.logged(scenario + ":"); len(got) != want {
@@ -417,6 +424,44 @@ func TestRun_freezeLeftOut(t *testing.T) {
 		if got := rec.askedFor(w.Scenarios.Frozen); len(got) != c.want || len(rec.logged(Freeze)) != 1 {
 			t.Errorf("%v: %d questions, want %d; logged %q", c.scenarios, len(got), c.want, rec.lines)
 		}
+	}
+}
+
+func TestRun_ban(t *testing.T) {
+	w := newWorld(t)
+	for _, refused := range []error{nil, errors.New("no MAC")} {
+		rec := &recorder{}
+		var banned []*world.Device
+		rec.run(t, Options{World: w, Scenarios: []string{Ban}, Seed: 1, Ban: func(d *world.Device) error {
+			banned = append(banned, d)
+			return refused
+		}}, 2*time.Minute)
+		if !slices.Equal(banned, []*world.Device{w.Outcast()}) {
+			t.Errorf("banned %v", banned)
+		}
+		want := 1
+		if refused != nil {
+			want = 0
+		}
+		if got := rec.askedFor(w.Scenarios.Threat); len(got) != want || len(rec.logged(Ban)) != 1 {
+			t.Errorf("%v: %d questions, want %d; logged %q", refused, len(got), want, rec.lines)
+		}
+	}
+}
+
+// Each device of the smallest world has a scenario a ban would silence.
+func TestRun_banLeftOut(t *testing.T) {
+	w, err := world.New(1, 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := &recorder{}
+	rec.run(t, Options{World: w, Scenarios: []string{Ban}, Seed: 1, Ban: func(d *world.Device) error {
+		t.Errorf("banned %s", d.Name)
+		return nil
+	}}, 2*time.Minute)
+	if got := rec.logged(Ban); len(got) != 1 || !strings.Contains(got[0], "left out") {
+		t.Errorf("logged %q", got)
 	}
 }
 
@@ -826,7 +871,7 @@ func TestRun_refusesBadOptions(t *testing.T) {
 func TestParseScenarios(t *testing.T) {
 	byDefault := []string{
 		Ads, Threat, NewDestination, NXBurst, LookupData, Beacon, Rotate, Guest, SafeSearch, Decoy, Lookback, Freeze,
-		Bypass, Service, VPN,
+		Ban, Bypass, Service, VPN,
 	}
 	for in, want := range map[string][]string{
 		"":                      byDefault,

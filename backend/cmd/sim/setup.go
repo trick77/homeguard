@@ -317,7 +317,12 @@ func (c *client) device(ctx context.Context, name string) (id int64, ok bool, er
 }
 
 // freeze limits the device with this name to the domains it knows. One that is frozen already stays as it is.
-func (c *client) freeze(ctx context.Context, name string) error {
+func (c *client) freeze(ctx context.Context, name string) error { return c.hold(ctx, name, "freeze") }
+
+// ban has the device with this name refused every name.
+func (c *client) ban(ctx context.Context, name string) error { return c.hold(ctx, name, "ban") }
+
+func (c *client) hold(ctx context.Context, name, how string) error {
 	id, ok, err := c.device(ctx, name)
 	if err != nil {
 		return err
@@ -325,7 +330,7 @@ func (c *client) freeze(ctx context.Context, name string) error {
 	if !ok {
 		return fmt.Errorf("no device %s", name)
 	}
-	return c.call(ctx, http.MethodPut, fmt.Sprintf("%s/%d/freeze", devicesPath, id), http.StatusNoContent, nil, nil)
+	return c.call(ctx, http.MethodPut, fmt.Sprintf("%s/%d/%s", devicesPath, id, how), http.StatusNoContent, nil, nil)
 }
 
 // addChannel adds the notification channel unless there is one. The simulation goes on without it when homeguard

@@ -31,6 +31,7 @@ const (
 	Decoy          = "decoy"
 	Lookback       = "lookback"
 	Freeze         = "freeze"
+	Ban            = "ban"
 	Bypass         = "bypass"
 	Service        = "service"
 	VPN            = "vpn"
@@ -70,8 +71,9 @@ const (
 
 	// Long after the first question of the beacon: its domain has to be in what the TV is frozen to, or it is refused.
 	freezeStart   = 70 * time.Second
-	freezeAfter   = 3 * time.Second // for homeguard to note who asked
+	freezeAfter   = 3 * time.Second // for homeguard to note who asked; before the ban too
 	lookbackStart = 80 * time.Second
+	banStart      = 100 * time.Second
 
 	// The flood is over and worked off before the next scenario begins: what is asked meanwhile may get lost with it.
 	floodStart     = 40 * time.Second
@@ -86,7 +88,7 @@ const (
 func DefaultScenarios() []string {
 	return []string{
 		Ads, Threat, NewDestination, NXBurst, LookupData, Beacon, Rotate, Guest, SafeSearch, Decoy, Lookback, Freeze,
-		Bypass, Service, VPN,
+		Ban, Bypass, Service, VPN,
 	}
 }
 
@@ -144,6 +146,8 @@ type Options struct {
 	Rotate time.Duration
 	// Freeze has homeguard freeze a device; nil: nothing to do.
 	Freeze func(d *world.Device) error
+	// Ban has homeguard ban a device; nil: nothing to do.
+	Ban func(d *world.Device) error
 	// ListThreat puts a domain on the threat list and has homeguard load that anew; nil: nothing to do.
 	ListThreat func(domain string) error
 
@@ -166,6 +170,7 @@ type runner struct {
 	guestKnown bool
 	rotation   time.Duration
 	freezeIt   func(d *world.Device) error
+	banIt      func(d *world.Device) error
 	listThreat func(domain string) error
 	earlier    string // the domain of World.Earlier
 	logf       func(format string, args ...any)
@@ -187,7 +192,7 @@ func Run(ctx context.Context, o Options) error {
 	r := &runner{
 		world: o.World, asker: o.Asker, on: map[string]bool{}, rate: o.Rate, seed: o.Seed,
 		join: o.Join, heard: o.Heard, tempStart: o.TempStart, otherTemp: o.OtherTemp, guestKnown: o.GuestKnown,
-		rotation: o.Rotate, freezeIt: o.Freeze, listThreat: o.ListThreat, logf: o.Logf,
+		rotation: o.Rotate, freezeIt: o.Freeze, banIt: o.Ban, listThreat: o.ListThreat, logf: o.Logf,
 	}
 	_, r.earlier = r.world.Earlier()
 	r.phoneTemp.Store(int64(o.TempStart))
@@ -202,6 +207,9 @@ func Run(ctx context.Context, o Options) error {
 	}
 	if r.freezeIt == nil {
 		r.freezeIt = func(*world.Device) error { return nil }
+	}
+	if r.banIt == nil {
+		r.banIt = func(*world.Device) error { return nil }
 	}
 	if r.listThreat == nil {
 		r.listThreat = func(string) error { return nil }
@@ -223,7 +231,7 @@ func Run(ctx context.Context, o Options) error {
 	for name, script := range map[string]func(context.Context){
 		Ads: r.ads, Threat: r.threat, NewDestination: r.newDestination, NXBurst: r.nxBurst,
 		LookupData: r.lookupData, Beacon: r.beacon, Rotate: r.rotate, Guest: r.guest,
-		SafeSearch: r.safeSearch, Decoy: r.decoy, Lookback: r.lookback, Freeze: r.freeze, Bypass: r.bypass,
+		SafeSearch: r.safeSearch, Decoy: r.decoy, Lookback: r.lookback, Freeze: r.freeze, Ban: r.ban, Bypass: r.bypass,
 		Service: r.service, VPN: r.vpn, Flood: r.flood,
 	} {
 		if r.on[name] {
@@ -435,6 +443,31 @@ func (r *runner) freeze(ctx context.Context) {
 		scenario: Freeze, from: stable(tv),
 		expect: "it refused, for the TV is frozen by now, \"outside frozen profile\" in the query log, and a frozen signal",
 	}, r.world.Scenarios.Frozen)
+}
+
+// ban has a device banned that goes on with its everyday questions, then has it ask for a threat.
+func (r *runner) ban(ctx context.Context) {
+	d := r.world.Outcast()
+	if d == nil {
+		r.log(ctx, "%s: left out, in a world this small every device is in another scenario", Ban)
+		return
+	}
+	if !pause(ctx, banStart) {
+		return
+	}
+	// As in freeze: only a question brings the MAC.
+	r.ask(ctx, stable(d), d.Names[0], dns.TypeA, false)
+	if !pause(ctx, freezeAfter) {
+		return
+	}
+	if err := r.banIt(d); err != nil {
+		r.log(ctx, "%s: stopped, %s is not banned: %v", Ban, d.Name, err)
+		return
+	}
+	r.single(ctx, stage{
+		scenario: Ban, from: stable(d),
+		expect: "an incident and a notification, and \"device banned\" in the query log for all else it asks from now on",
+	}, r.world.Scenarios.Threat)
 }
 
 // bypass asks for encrypted DNS elsewhere from two profiles, one that lets it through and one that does not.

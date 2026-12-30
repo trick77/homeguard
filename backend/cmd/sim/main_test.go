@@ -652,7 +652,8 @@ func (a *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			devices = append(devices, map[string]any{"id": 8, "name": kidDevice})
 		}
 		httpx.WriteJSON(w, http.StatusOK, map[string]any{"devices": devices})
-	case "PUT /api/v1/policies/5", "PUT /api/v1/devices/8/policy", "PUT /api/v1/devices/8/freeze":
+	case "PUT /api/v1/policies/5", "PUT /api/v1/devices/8/policy", "PUT /api/v1/devices/8/freeze",
+		"PUT /api/v1/devices/8/ban":
 		b, _ := io.ReadAll(r.Body)
 		a.puts = append(a.puts, r.URL.Path+" "+string(b))
 		w.WriteHeader(http.StatusNoContent)
@@ -811,6 +812,12 @@ func TestClient_freeze(t *testing.T) {
 	}
 	if got := a.puts[len(a.puts)-1]; got != "/api/v1/devices/8/freeze " {
 		t.Errorf("last put %q, want the freeze", got)
+	}
+	if err := c.ban(waittest.Context(t), kidDevice); err != nil {
+		t.Error(err)
+	}
+	if got := a.puts[len(a.puts)-1]; got != "/api/v1/devices/8/ban " {
+		t.Errorf("last put %q, want the ban", got)
 	}
 	if err := c.freeze(waittest.Context(t), "nobody.lan"); err == nil {
 		t.Error("froze a device that is not there")
