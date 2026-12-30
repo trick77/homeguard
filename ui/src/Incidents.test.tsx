@@ -549,9 +549,11 @@ test("a signal of an incident can be marked as normal", async () => {
   expect(backend.calls).toContain("POST signals/1/normal");
   const [beacon, burst] = screen.getAllByRole("listitem");
   expect(within(beacon!).queryByRole("button")).not.toBeInTheDocument();
-  expect(within(burst!).getByRole("button")).toHaveTextContent(
-    "This is normal for this device",
-  );
+  expect(
+    within(burst!).getByRole("button", { name: /^This is normal/ }),
+  ).toBeInTheDocument();
+  fireEvent.click(within(burst!).getByRole("button", { name: /^What to do/ }));
+  expect(within(burst!).getByText(/random letters/)).toBeInTheDocument();
 });
 
 test("a behaviour incident shows its signals, no name and no lookups", async () => {

@@ -269,7 +269,9 @@ test("the filter asks for its signals, closed ones say how they ended", async ()
     const row = within(screen.getByRole("row", { name: RegExp(`^${device}`) }));
     expect(row.getByText(state)).toHaveClass("muted");
     expect(row.queryAllByRole("button").map((b) => b.textContent)).toEqual(
-      state === "escalated" ? ["This is normal for this device"] : [],
+      state === "escalated"
+        ? ["What to do", "This is normal for this device"]
+        : [],
     );
   }
   expect(screen.getByRole("link", { name: "Show incident" })).toHaveAttribute(
@@ -414,7 +416,7 @@ test("a damped signal steps back, does not count and keeps its actions", async (
     within(row)
       .getAllByRole("button")
       .map((b) => b.textContent),
-  ).toEqual(["This is normal for this device", "Dismiss"]);
+  ).toEqual(["What to do", "This is normal for this device", "Dismiss"]);
 });
 
 test("with only damped signals nothing looks unusual", async () => {
@@ -490,6 +492,30 @@ test.each([
   expect(await screen.findByText("No open signals.")).toBeInTheDocument();
   expect(backend.calls.filter((c) => c.startsWith("POST"))).toEqual([call]);
   expect(announced).toHaveBeenCalledTimes(1);
+});
+
+test("unfolds what may explain a signal and what to do", async () => {
+  stubBackend([signal()]);
+  render(<Signals />);
+  const button = await screen.findByRole("button", {
+    name: `What to do: ${beacon}`,
+  });
+  expect(button).toHaveAttribute("aria-expanded", "false");
+  expect(screen.queryByText("Next step")).not.toBeInTheDocument();
+  fireEvent.click(button);
+  expect(button).toHaveAttribute("aria-expanded", "true");
+  expect(screen.getByText(/check for updates/)).toBeInTheDocument();
+  expect(screen.getByText("Next step")).toBeInTheDocument();
+});
+
+test("a closed signal needs nothing done", async () => {
+  stubBackend([signal({ state: "dismissed" })]);
+  render(<Signals />);
+  await press("Closed");
+  expect(await screen.findByText("dismissed")).toBeInTheDocument();
+  expect(
+    screen.queryByRole("button", { name: /^What to do/ }),
+  ).not.toBeInTheDocument();
 });
 
 test("what a frozen device was refused is allowed for it", async () => {
