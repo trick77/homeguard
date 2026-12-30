@@ -18,6 +18,14 @@ assets:
       - { src: packaging/freebsd/homeguard.env.sample, dst: /usr/local/etc/homeguard/homeguard.env.sample, mode: "0644" }
       - { src: packaging/freebsd/opnsense/homeguard.inc, dst: /usr/local/etc/inc/plugins.inc.d/homeguard.inc, mode: "0644" }
       - { src: packaging/freebsd/opnsense/actions_homeguard.conf, dst: /usr/local/opnsense/service/conf/actions.d/actions_homeguard.conf, mode: "0644" }
+      - { src: packaging/freebsd/opnsense/mvc/controllers/IndexController.php, dst: /usr/local/opnsense/mvc/app/controllers/OPNsense/Homeguard/IndexController.php, mode: "0644" }
+      - { src: packaging/freebsd/opnsense/mvc/controllers/Api/ServiceController.php, dst: /usr/local/opnsense/mvc/app/controllers/OPNsense/Homeguard/Api/ServiceController.php, mode: "0644" }
+      - { src: packaging/freebsd/opnsense/mvc/controllers/Api/SettingsController.php, dst: /usr/local/opnsense/mvc/app/controllers/OPNsense/Homeguard/Api/SettingsController.php, mode: "0644" }
+      - { src: packaging/freebsd/opnsense/mvc/controllers/forms/settings.xml, dst: /usr/local/opnsense/mvc/app/controllers/OPNsense/Homeguard/forms/settings.xml, mode: "0644" }
+      - { src: packaging/freebsd/opnsense/mvc/models/ACL/ACL.xml, dst: /usr/local/opnsense/mvc/app/models/OPNsense/Homeguard/ACL/ACL.xml, mode: "0644" }
+      - { src: packaging/freebsd/opnsense/mvc/models/Menu/Menu.xml, dst: /usr/local/opnsense/mvc/app/models/OPNsense/Homeguard/Menu/Menu.xml, mode: "0644" }
+      - { src: packaging/freebsd/opnsense/mvc/views/index.volt, dst: /usr/local/opnsense/mvc/app/views/OPNsense/Homeguard/index.volt, mode: "0644" }
+      - { src: packaging/freebsd/opnsense/control.sh, dst: /usr/local/opnsense/scripts/homeguard/control.sh, mode: "0755" }
     scripts:
       post-install: packaging/freebsd/post-install.sh
       pre-deinstall: packaging/freebsd/pre-deinstall.sh

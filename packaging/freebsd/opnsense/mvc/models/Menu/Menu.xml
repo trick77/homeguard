@@ -1,0 +1,5 @@
+<menu>
+    <Services>
+        <Homeguard cssClass="fa fa-shield fa-fw" url="/ui/homeguard/"/>
+    </Services>
+</menu>

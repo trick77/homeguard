@@ -1,0 +1,9 @@
+<acl>
+    <page-services-homeguard>
+        <name>Services: Homeguard</name>
+        <patterns>
+            <pattern>ui/homeguard/*</pattern>
+            <pattern>api/homeguard/*</pattern>
+        </patterns>
+    </page-services-homeguard>
+</acl>

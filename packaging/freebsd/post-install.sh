@@ -31,13 +31,23 @@ running()
 	return 1
 }
 
-# OPNsense only: does the running configd know the actions? The status names the service in every state, the errors of
-# configd and configctl do not.
+# OPNsense only: the page Services > Homeguard shows once the caches of the menu and the access rights are flushed.
+if [ -x /usr/local/etc/rc.configure_plugins ]; then
+	/usr/local/etc/rc.configure_plugins POST_INSTALL || true
+fi
+
+# OPNsense only: does the running configd know the service? The status names it in every state, the errors of configd
+# and configctl do not.
 known=
 if [ -x /usr/local/sbin/configctl ]; then
 	case $(/usr/local/sbin/configctl homeguard status 2>/dev/null) in
 	*homeguard*) known=yes ;;
 	esac
+fi
+# And all of its actions? An update can bring new ones. This one does nothing and answers OK.
+current=
+if [ -n "$known" ] && [ "$(/usr/local/sbin/configctl homeguard reload 2>/dev/null)" = OK ]; then
+	current=yes
 fi
 
 # Restart, not start: on an update the old process would keep running.
@@ -54,7 +64,7 @@ if service homeguard enabled; then
 fi
 
 # configd reads its actions at its start. Only where it lacks them: restarted from here, pkg may kill it.
-if [ -f /usr/local/etc/rc.d/configd ] && [ -z "$known" ]; then
+if [ -f /usr/local/etc/rc.d/configd ] && [ -z "$current" ]; then
 	service configd restart || true
 fi
 

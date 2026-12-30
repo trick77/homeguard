@@ -1,0 +1,8 @@
+<form>
+    <field>
+        <id>homeguard.enabled</id>
+        <label>Enable</label>
+        <type>checkbox</type>
+        <help>Runs homeguard now and at every boot. Port 53 must be free: move or stop any other DNS service first. While homeguard is off, nothing answers there unless another service takes the port over.</help>
+    </field>
+</form>
