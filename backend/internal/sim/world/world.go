@@ -169,6 +169,9 @@ const BlockedService = "www.twitch.tv"
 // VPN is a real name the app of a VPN service talks to; asked by the laptop, in no device's Names.
 const VPN = "api.nordvpn.com"
 
+// Rebind is a public name whose only address is the router's; asked by the laptop, in no device's Names.
+const Rebind = "rebind.elsewhere.example"
+
 // Decoy is the owner's decoy name; asked by the laptop. No device has the name.
 const Decoy = "backup-nas." + LocalDomain
 
@@ -236,7 +239,7 @@ func New(seed int64, devices int) (*World, error) {
 	w.know(w.ThreatNames...)
 	s := &w.Scenarios
 	w.know(s.NewDestination, s.Beacon, s.LookupDomain, s.FloodDomain, s.Frozen)
-	w.know(PrivateRelay, OtherResolver, BlockedService, VPN)
+	w.know(PrivateRelay, OtherResolver, BlockedService, VPN, Rebind)
 	w.know(searchProviders()...)
 	return w, nil
 }
@@ -336,8 +339,8 @@ func (w *World) Search() []string {
 func (w *World) All() []*Device { return slices.Clone(w.Devices) }
 
 // Exists reports whether the fake internet has name (normalized): true for every name at or below a registrable domain
-// of a device, a list, a scenario, PrivateRelay, OtherResolver, BlockedService, VPN or a search provider Safe Search
-// knows, false for the scenarios' NXDomains and for everything else.
+// of a device, a list, a scenario, PrivateRelay, OtherResolver, BlockedService, VPN, Rebind or a search provider Safe
+// Search knows, false for the scenarios' NXDomains and for everything else.
 func (w *World) Exists(name string) bool {
 	domain, ok := behaviour.Registrable(name)
 	return ok && w.known[domain]

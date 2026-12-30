@@ -102,13 +102,16 @@ type Server struct {
 	cache   *cache
 	flights flights
 
-	limit       *limiter
-	background  *background
-	rewrites    atomic.Pointer[rewrites]
-	decoys      atomic.Pointer[decoys]
-	safeSearch  atomic.Pointer[safeTables]
-	keepDNS     atomic.Pointer[keepDNS]
-	services    atomic.Pointer[serviceTables]
+	limit      *limiter
+	background *background
+	rewrites   atomic.Pointer[rewrites]
+	decoys     atomic.Pointer[decoys]
+	safeSearch atomic.Pointer[safeTables]
+	keepDNS    atomic.Pointer[keepDNS]
+	services   atomic.Pointer[serviceTables]
+
+	rebindProtection atomic.Bool
+
 	pausedUntil atomic.Pointer[time.Time]
 
 	pauseMu      sync.RWMutex
@@ -391,6 +394,7 @@ type decision struct {
 	ownDNS     bool // the name of another encrypted resolver; rule is its host if that is why it was refused, or passed
 	service    bool // rule is the domain of a service the policy blocks, and why the name was refused, or passed
 	banned     bool // the device is refused every name
+	rebind     bool // rule is the address at home the name led to, and why the answer was refused, or passed
 	cached     bool // the upstream's answer came from the cache, even if a block replaced it
 	upstream   bool // an upstream was asked, even if a block replaced its answer
 	listID     int64
@@ -426,8 +430,8 @@ func pass(resp *dns.Msg, v filter.Verdict, cached, asked bool) (*dns.Msg, decisi
 func newEvent(req, resp *dns.Msg, d decision) event.Event {
 	e := event.Event{
 		Result: d.result, Passed: d.passed, Rewritten: d.rewritten, SafeSearch: d.safeSearch, Decoy: d.decoy,
-		Frozen: d.frozen, OwnDNS: d.ownDNS, Service: d.service, Banned: d.banned, Cached: d.cached, Upstream: d.upstream,
-		Rcode: resp.Rcode, ListID: d.listID, Rule: d.rule,
+		Frozen: d.frozen, OwnDNS: d.ownDNS, Service: d.service, Banned: d.banned, Rebind: d.rebind, Cached: d.cached,
+		Upstream: d.upstream, Rcode: resp.Rcode, ListID: d.listID, Rule: d.rule,
 	}
 	if len(req.Question) > 0 {
 		e.Name, e.Qtype = filter.Normalize(req.Question[0].Name), req.Question[0].Qtype
@@ -668,6 +672,9 @@ func (s *Server) answerSafe(
 	if refused && !v.Blocked && d.passed != event.ThreatBlocked {
 		cutTTLs(m)
 		d.passed, d.frozen, d.service, d.rule, d.listID = held.result, held.frozen, held.service, held.rule, 0
+	}
+	if client.IsValid() { // the target of a rewrite is the owner's choice, and homeguard's own lookups are no browser's
+		return s.keepOut(req, m, name, v, d, paused)
 	}
 	return m, d
 }

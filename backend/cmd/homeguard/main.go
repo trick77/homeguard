@@ -346,6 +346,7 @@ func newDNSConf(
 			proxy.SetCache(dnsproxy.CacheOptions{
 				Size: s.CacheSize, MinTTL: s.CacheMinTTL, MaxTTL: s.CacheMaxTTL, Optimistic: s.CacheOptimistic,
 			})
+			proxy.SetRebindProtection(s.RebindProtection)
 			queries.SetKeep(s.KeepQueries, s.KeepHistory)
 			engine.SetKeepSignals(s.KeepHistory)
 		},

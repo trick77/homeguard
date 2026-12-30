@@ -84,6 +84,8 @@ type dnsSettings struct {
 	CacheOptimistic *bool    `json:"cacheOptimistic"`
 	KeepQueriesDays *int     `json:"keepQueriesDays"`
 	KeepHistoryDays *int     `json:"keepHistoryDays"`
+
+	RebindProtection *bool `json:"rebindProtection"`
 }
 
 type dnsBody struct {
@@ -107,7 +109,7 @@ func (a api) dns(w http.ResponseWriter, r *http.Request) error {
 		dnsSettings: dnsSettings{
 			RateLimit: &s.RateLimit, RateLimitExempt: exemptions(s.RateLimitExempt), CacheSize: &s.CacheSize,
 			CacheMinTTL: &minTTL, CacheMaxTTL: &maxTTL, CacheOptimistic: &s.CacheOptimistic,
-			KeepQueriesDays: &queries, KeepHistoryDays: &history,
+			KeepQueriesDays: &queries, KeepHistoryDays: &history, RebindProtection: &s.RebindProtection,
 		},
 		QueryRows: rows, CacheEntries: a.DNS().CacheEntries,
 	})
@@ -143,9 +145,10 @@ func (a api) setDNS(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	if b.RateLimit == nil || b.RateLimitExempt == nil || b.CacheSize == nil || b.CacheMinTTL == nil ||
-		b.CacheMaxTTL == nil || b.CacheOptimistic == nil || b.KeepQueriesDays == nil || b.KeepHistoryDays == nil {
+		b.CacheMaxTTL == nil || b.CacheOptimistic == nil || b.KeepQueriesDays == nil || b.KeepHistoryDays == nil ||
+		b.RebindProtection == nil {
 		return badRequest("rateLimit, rateLimitExempt, cacheSize, cacheMinTtl, cacheMaxTtl, cacheOptimistic, " +
-			"keepQueriesDays and keepHistoryDays are required")
+			"keepQueriesDays, keepHistoryDays and rebindProtection are required")
 	}
 	exempt, err := dnsconf.ParseExempt(b.RateLimitExempt)
 	if err != nil {
@@ -156,6 +159,7 @@ func (a api) setDNS(w http.ResponseWriter, r *http.Request) error {
 		CacheMinTTL: times(*b.CacheMinTTL, time.Second), CacheMaxTTL: times(*b.CacheMaxTTL, time.Second),
 		CacheOptimistic: *b.CacheOptimistic,
 		KeepQueries:     times(*b.KeepQueriesDays, day), KeepHistory: times(*b.KeepHistoryDays, day),
+		RebindProtection: *b.RebindProtection,
 	}); err != nil {
 		return err
 	}

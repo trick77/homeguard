@@ -35,6 +35,7 @@ const (
 	Bypass         = "bypass"
 	Service        = "service"
 	VPN            = "vpn"
+	Rebind         = "rebind"
 	Flood          = "flood"
 )
 
@@ -68,6 +69,7 @@ const (
 	bypassStart  = 25 * time.Second
 	vpnStart     = 28 * time.Second
 	serviceStart = 35 * time.Second
+	rebindStart  = 37 * time.Second
 
 	// Long after the first question of the beacon: its domain has to be in what the TV is frozen to, or it is refused.
 	freezeStart   = 70 * time.Second
@@ -88,7 +90,7 @@ const (
 func DefaultScenarios() []string {
 	return []string{
 		Ads, Threat, NewDestination, NXBurst, LookupData, Beacon, Rotate, Guest, SafeSearch, Decoy, Lookback, Freeze,
-		Ban, Bypass, Service, VPN,
+		Ban, Bypass, Service, VPN, Rebind,
 	}
 }
 
@@ -232,7 +234,7 @@ func Run(ctx context.Context, o Options) error {
 		Ads: r.ads, Threat: r.threat, NewDestination: r.newDestination, NXBurst: r.nxBurst,
 		LookupData: r.lookupData, Beacon: r.beacon, Rotate: r.rotate, Guest: r.guest,
 		SafeSearch: r.safeSearch, Decoy: r.decoy, Lookback: r.lookback, Freeze: r.freeze, Ban: r.ban, Bypass: r.bypass,
-		Service: r.service, VPN: r.vpn, Flood: r.flood,
+		Service: r.service, VPN: r.vpn, Rebind: r.rebind, Flood: r.flood,
 	} {
 		if r.on[name] {
 			wg.Go(func() { script(ctx) })
@@ -496,6 +498,14 @@ func (r *runner) vpn(ctx context.Context) {
 		scenario: VPN, from: stable(r.world.Laptop()), start: vpnStart,
 		expect: "an answer and a vpn signal, in no incident",
 	}, world.VPN)
+}
+
+// rebind asks for a public name that leads to the router.
+func (r *runner) rebind(ctx context.Context) {
+	r.single(ctx, stage{
+		scenario: Rebind, from: stable(r.world.Laptop()), start: rebindStart,
+		expect: "it refused, \"points into the home\" in the query log, no signal",
+	}, world.Rebind)
 }
 
 func (r *runner) flood(ctx context.Context) {

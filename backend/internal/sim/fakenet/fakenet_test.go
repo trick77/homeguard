@@ -87,6 +87,14 @@ func TestAnswer_addresses(t *testing.T) {
 	}
 }
 
+func TestAnswer_rebind(t *testing.T) {
+	w := newWorld(t)
+	if got := address(t, Answer(w, query(world.Rebind, dns.TypeA))); got != world.Router4 {
+		t.Errorf("A = %s, want the router's", got)
+	}
+	wantNegative(t, Answer(w, query(world.Rebind, dns.TypeAAAA)), dns.RcodeSuccess, "example.")
+}
+
 func TestAnswer_negative(t *testing.T) {
 	w := newWorld(t)
 	for _, qtype := range []uint16{dns.TypeMX, dns.TypeTXT, dns.TypePTR} {

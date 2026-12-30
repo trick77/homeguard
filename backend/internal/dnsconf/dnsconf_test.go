@@ -185,7 +185,7 @@ func TestSetSettings_roundTrip(t *testing.T) {
 		RateLimit:       7,
 		RateLimitExempt: prefixes("192.168.1.9/24", "::ffff:10.0.0.1/128", "fd00::1/8", "192.168.1.0/24"),
 		CacheSize:       12, CacheMinTTL: 90 * time.Second, CacheMaxTTL: 2 * time.Hour,
-		KeepQueries: 3 * day, KeepHistory: 15 * day,
+		KeepQueries: 3 * day, KeepHistory: 15 * day, RebindProtection: true,
 	}
 	want := s
 	want.RateLimitExempt = prefixes("192.168.1.0/24", "10.0.0.1/32", "fd00::/8")

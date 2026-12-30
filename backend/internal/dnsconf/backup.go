@@ -35,6 +35,8 @@ type SettingsBackup struct {
 	CacheOptimistic *bool    `json:"cacheOptimistic"`
 	KeepQueriesDays *int     `json:"keepQueriesDays"`
 	KeepHistoryDays *int     `json:"keepHistoryDays"`
+	// RebindProtection may be missing, for off: older files do not have it.
+	RebindProtection bool `json:"rebindProtection,omitempty"`
 }
 
 // RewriteBackup is one rewrite.
@@ -68,6 +70,7 @@ func (c *Conf) Backup(ctx context.Context, tx *sql.Tx, s Settings) (Backup, erro
 			CacheMinTTL: new(int(s.CacheMinTTL / time.Second)), CacheMaxTTL: new(int(s.CacheMaxTTL / time.Second)),
 			CacheOptimistic: &s.CacheOptimistic,
 			KeepQueriesDays: new(int(s.KeepQueries / day)), KeepHistoryDays: new(int(s.KeepHistory / day)),
+			RebindProtection: s.RebindProtection,
 		},
 		Rewrites:  make([]RewriteBackup, 0, len(rewrites)),
 		Upstreams: make([]string, 0, len(upstreams)),
@@ -184,6 +187,7 @@ func (b SettingsBackup) parse() (Settings, error) {
 		CacheMinTTL: time.Duration(*b.CacheMinTTL) * time.Second, CacheMaxTTL: time.Duration(*b.CacheMaxTTL) * time.Second,
 		CacheOptimistic: *b.CacheOptimistic,
 		KeepQueries:     time.Duration(*b.KeepQueriesDays) * day, KeepHistory: time.Duration(*b.KeepHistoryDays) * day,
+		RebindProtection: b.RebindProtection,
 	}.normalized()
 }
 
@@ -221,6 +225,7 @@ func (b CheckedBackup) restoreSettings(ctx context.Context, tx *sql.Tx) error {
 		{keyCacheOptimistic, strconv.FormatBool(s.CacheOptimistic)},
 		{keepQueries.key, strconv.Itoa(int(s.KeepQueries / day))},
 		{keepHistory.key, strconv.Itoa(int(s.KeepHistory / day))},
+		{keyRebind, strconv.FormatBool(s.RebindProtection)},
 	} {
 		if err := setSetting(ctx, tx, kv[0], kv[1]); err != nil {
 			return err

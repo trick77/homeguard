@@ -356,13 +356,15 @@ test("a name that cannot be hidden stays in the field", async () => {
 test("blocks of Safe Search are not the owner's own rules", async () => {
   show({
     lists: [
-      { id: -1, name: "", class: "ads", count: 7 },
+      { id: -1, name: "", class: "ads", count: 4 },
+      { id: -7, name: "", class: "ads", count: 3 },
       { id: 0, name: "", class: "ads", count: 2 },
       { id: -4, name: "", class: "ads", count: 1 },
     ],
   });
   expect(rows(await region("Blocks per list"))).toEqual([
-    "Safe Search 7 70%",
+    "Safe Search 4 40%",
+    "Names pointing into the home 3 30%",
     "Own rules 2 20%",
     "Blocked services 1 10%",
   ]);

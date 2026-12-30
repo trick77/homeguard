@@ -35,7 +35,7 @@ func TestRestore_settings(t *testing.T) {
 	want := Settings{
 		RateLimit: 1, RateLimitExempt: []netip.Prefix{netip.MustParsePrefix("192.0.2.7/32"), netip.MustParsePrefix("fd00::/8")},
 		CacheSize: 2, CacheMinTTL: 3 * time.Second, CacheMaxTTL: 64 * time.Second, CacheOptimistic: false,
-		KeepQueries: 5 * day, KeepHistory: 16 * day,
+		KeepQueries: 5 * day, KeepHistory: 16 * day, RebindProtection: true,
 	}
 	from, to := newFixture(t), newFixture(t)
 	f := reflect.ValueOf(want)

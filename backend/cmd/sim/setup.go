@@ -136,9 +136,9 @@ func listsAt(base string) seed.Lists {
 }
 
 // setUpWhenReady waits for the server, logs in with password, adds the lists and the notification channel of the
-// server at listsURL, switches the registry lookups off, adds the decoy name, puts the device named kid into the Kids
-// profile and waits for the lists. The lists and the channel that are there already are left alone: the seeded database has the lists, and
-// homeguard loads one that never was at its start.
+// server at listsURL, switches the registry lookups off and the rebinding protection on, adds the decoy name, puts the
+// device named kid into the Kids profile and waits for the lists. The lists and the channel that are there already are
+// left alone: the seeded database has the lists, and homeguard loads one that never was at its start.
 func (c *client) setUpWhenReady(
 	ctx context.Context, password, listsURL, kid string, printf func(format string, args ...any),
 ) error {
@@ -157,6 +157,9 @@ func (c *client) setUpWhenReady(
 		return err
 	}
 	if err := c.switchOffRDAP(ctx); err != nil {
+		return err
+	}
+	if err := c.protectFromRebinding(ctx); err != nil {
 		return err
 	}
 	if err := c.addDecoy(ctx, world.Decoy, printf); err != nil {
@@ -401,5 +404,18 @@ func (c *client) switchOffRDAP(ctx context.Context) error {
 		return err
 	}
 	settings["rdap"] = json.RawMessage("false")
+	return c.call(ctx, http.MethodPut, path, http.StatusOK, settings, nil)
+}
+
+// protectFromRebinding switches on what a new homeguard has off, and leaves the other settings as they are.
+func (c *client) protectFromRebinding(ctx context.Context) error {
+	const path = "/api/v1/dns"
+	var settings map[string]json.RawMessage
+	if err := c.call(ctx, http.MethodGet, path, http.StatusOK, nil, &settings); err != nil {
+		return err
+	}
+	delete(settings, "queryRows") // counts, no settings: homeguard refuses them
+	delete(settings, "cacheEntries")
+	settings["rebindProtection"] = json.RawMessage("true")
 	return c.call(ctx, http.MethodPut, path, http.StatusOK, settings, nil)
 }

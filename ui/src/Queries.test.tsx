@@ -267,16 +267,26 @@ test("says what refused a name that no list blocked", async () => {
         rule: "clips.example",
         service: "Clips",
       }),
+      query({
+        id: 5,
+        name: "evil.example",
+        result: "ad_blocked",
+        note: "rebind",
+        list: "",
+        rule: "192.168.1.1",
+      }),
     ],
     next: null,
   }));
   render(<Queries />);
   expect(await screen.findByText("Clips: clips.example")).toBeInTheDocument();
+  expect(screen.getByText("192.168.1.1")).toBeInTheDocument();
   for (const [name, label, tone] of [
     [/trap\.example/, "decoy", "bad"],
     [/new\.example/, "outside frozen profile", "muted"],
     [/resolver\.example/, "DNS stays here", "muted"],
     [/clips\.example/, "service blocked", "muted"],
+    [/evil\.example/, "points into the home", "muted"],
   ] as const) {
     const row = within(await screen.findByRole("row", { name }));
     expect(row.getByText(label)).toHaveClass(tone);

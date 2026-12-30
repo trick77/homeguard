@@ -8,7 +8,8 @@ export type ListClass = "ads" | "threat" | "allow";
  * owner's decoy names. frozen: refused, outside what the frozen device may ask
  * for. bypass: refused, the name of another encrypted resolver or relay.
  * service: refused, of a service the profile blocks. banned: refused, as is all
- * the device asks for.
+ * the device asks for. rebind: refused, a public name that led to an address at
+ * home, which is then the rule.
  */
 export type QueryNote =
   | ""
@@ -19,7 +20,8 @@ export type QueryNote =
   | "frozen"
   | "bypass"
   | "service"
-  | "banned";
+  | "banned"
+  | "rebind";
 
 export interface OwnAddress {
   address: string;
@@ -590,6 +592,8 @@ export interface DnsSettings {
   keepQueriesDays: number;
   /** Of hourly counters and closed signals. */
   keepHistoryDays: number;
+  /** Refuse public names that lead to an address at home. */
+  rebindProtection: boolean;
 }
 
 export interface Dns extends DnsSettings {
@@ -658,7 +662,7 @@ export interface StatisticsList {
   /**
    * 0: the owner's own rules, -1: Safe Search, -2: frozen devices, -3: "DNS
    * stays here", -4: blocked services, -5: all lists switched off or removed
-   * since, -6: banned devices.
+   * since, -6: banned devices, -7: public names that led into the home network.
    */
   id: number;
   /** "" for those. */
@@ -1297,6 +1301,7 @@ export const setDns = ({
   cacheOptimistic,
   keepQueriesDays,
   keepHistoryDays,
+  rebindProtection,
 }: DnsSettings) =>
   request<Dns>("dns", {
     method: "PUT",
@@ -1309,6 +1314,7 @@ export const setDns = ({
       cacheOptimistic,
       keepQueriesDays,
       keepHistoryDays,
+      rebindProtection,
     },
   });
 

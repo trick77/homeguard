@@ -98,7 +98,8 @@ Scenarios:
                    refused, a signal
   service          the device of the profile Kids asks for a service its profile blocks: refused, no signal
   vpn              a laptop looks up what the app of a VPN service talks to: a signal, in no incident
-  flood           a laptop asks 400000 questions within seconds: the rate limit drops most, the overview says so
+  rebind           the laptop asks for a public name that leads to the router: refused, no signal
+  flood            a laptop asks 400000 questions within seconds: the rate limit drops most, the overview says so
 
 The data directory is locked with a file next to it, <directory>.lock: a second simulator on it stops with an error.
 

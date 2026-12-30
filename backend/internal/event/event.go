@@ -60,6 +60,10 @@ type Event struct {
 	// Banned is set when the device is refused every name. Result is then
 	// AdBlocked, also during a pause. Not set for a threat or a decoy.
 	Banned bool
+	// Rebind is set when a public name led to an address of the home network.
+	// Result is then AdBlocked, or during a pause Allowed with Passed
+	// AdBlocked. Rule is that address.
+	Rebind bool
 	// Cached is set when the upstream's answer came from the cache. It is a
 	// trait and not a Result: a cached answer can be allowed or blocked.
 	Cached bool

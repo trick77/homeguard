@@ -318,6 +318,8 @@ func adBlocker(e event.Event) int64 {
 		return store.StatOwnDNSID
 	case e.Service:
 		return store.StatServiceID
+	case e.Rebind:
+		return store.StatRebindID
 	case e.SafeSearch:
 		return store.StatSafeSearchID
 	}
@@ -358,6 +360,8 @@ func note(e event.Event) string {
 		return store.NoteBypass
 	case e.Service:
 		return store.NoteService
+	case e.Rebind:
+		return store.NoteRebind
 	case e.SafeSearch:
 		return store.NoteSafeSearch
 	}

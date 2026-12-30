@@ -259,7 +259,7 @@ func (i *instance) furnish() {
 	i.ok(i.conf.SetSettings(ctx, dnsconf.Settings{
 		RateLimit: 7, RateLimitExempt: []netip.Prefix{netip.MustParsePrefix("192.168.9.0/24")}, CacheSize: 123,
 		CacheMinTTL: 5 * time.Second, CacheMaxTTL: 77 * time.Second, CacheOptimistic: false,
-		KeepQueries: 3 * 24 * time.Hour, KeepHistory: 15 * 24 * time.Hour,
+		KeepQueries: 3 * 24 * time.Hour, KeepHistory: 15 * 24 * time.Hour, RebindProtection: true,
 	}))
 	i.ok(i.engine.SetSettings(ctx, behaviour.Settings{Sensitivity: behaviour.High, DigestHour: 0}))
 	_, err = i.tracker.AddChannel(ctx, "phone", channel)
