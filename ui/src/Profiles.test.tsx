@@ -32,6 +32,8 @@ function stubBackend(policies: Policy[]) {
     policies,
     /** Calls that answer with an error. */
     failing: new Set<string>(),
+    /** Calls that answer once the promise is through. */
+    held: new Map<string, Promise<void>>(),
     calls: [] as { call: string; body: unknown }[],
     sent: (call: string) =>
       backend.calls.filter((c) => c.call === call).map((c) => c.body),
@@ -43,6 +45,7 @@ function stubBackend(policies: Policy[]) {
       const call = `${init.method} ${path.replace("/api/v1/", "")}`;
       const body = init.body && JSON.parse(init.body as string);
       backend.calls.push({ call, body });
+      await backend.held.get(call);
       if (backend.failing.has(call))
         return Response.json({ error: `${call} failed` }, { status: 409 });
       if (call === "GET policies")
@@ -92,6 +95,10 @@ function stubBackend(policies: Policy[]) {
   return backend;
 }
 
+beforeEach(() => {
+  vi.stubGlobal("scrollTo", vi.fn());
+  window.history.replaceState(null, "", "/profiles");
+});
 afterEach(() => {
   vi.unstubAllGlobals();
 });
@@ -100,42 +107,219 @@ const type = (field: HTMLElement, value: string) =>
   fireEvent.change(field, { target: { value } });
 const press = (name: string) =>
   fireEvent.click(screen.getByRole("button", { name }));
-/** The section of a profile, once it is there. */
-const profile = async (name: string) =>
-  within(await screen.findByRole("region", { name }));
+/** The link of a profile in the list, once it is there. */
+const link = (name: string) =>
+  screen.findByRole("link", { name: new RegExp(`^${name} .*device`) });
+/** Chooses a profile in the list; its section. */
+const profile = async (name: string) => {
+  fireEvent.click(await link(name));
+  return within(screen.getByRole("region", { name }));
+};
 
-test("lists the profiles, marks the default one and names the limits", async () => {
+test("lists the profiles with what sets them apart", async () => {
+  const pausedUntil = new Date();
+  pausedUntil.setHours(23, 59, 0, 0);
+  stubBackend([
+    policy(1, { devices: 1 }),
+    policy(2, {
+      name: "Kids",
+      devices: 3,
+      safeSearch: true,
+      youtube: "strict",
+      services: ["clips"],
+      keepDns: true,
+    }),
+    policy(3, {
+      name: "Guests",
+      safeSearch: true,
+      pausedUntil: pausedUntil.toISOString(),
+    }),
+  ]);
+  render(<Profiles />);
+  expect(screen.getByText("Loading …")).toBeInTheDocument();
+  expect((await link("Default")).textContent).toBe(
+    "Default Default 1 device Lists only",
+  );
+  expect((await link("Kids")).textContent).toBe(
+    "Kids  3 devices Safe Search, YouTube strict, 1 service blocked, DNS stays here",
+  );
+  expect(await link("Guests")).toHaveTextContent(/Paused until 23:59$/);
+  expect(screen.getByText(/Threat lists apply to every/)).toBeInTheDocument();
+});
+
+test("shows one profile, the default one first", async () => {
   stubBackend([
     policy(1, { devices: 1, allow: ["shop.example"] }),
     policy(2, { name: "Kids", devices: 3, block: ["games.example"] }),
   ]);
   render(<Profiles />);
-  expect(screen.getByText("Loading …")).toBeInTheDocument();
-  const first = await profile("Default");
-  expect(screen.getByText("2 profiles.")).toBeInTheDocument();
-  expect(first.getByText("Default", { selector: ".pill" })).toBeInTheDocument();
+  const first = within(await screen.findByRole("region", { name: "Default" }));
+  expect(await link("Default")).toHaveAttribute("aria-current", "page");
+  expect(await link("Kids")).not.toHaveAttribute("aria-current");
   expect(first.getByText("1 device")).toBeInTheDocument();
   expect(first.getByText("shop.example")).toBeInTheDocument();
-  const kids = await profile("Kids");
   expect(
-    kids.queryByText("Default", { selector: ".pill" }),
-  ).not.toBeInTheDocument();
+    first.getByText(/make the default profile the strict one/),
+  ).toBeInTheDocument();
+
+  const kids = await profile("Kids");
+  expect(window.location.search).toBe("?profile=2");
+  expect(await link("Kids")).toHaveAttribute("aria-current", "page");
+  expect(await link("Default")).not.toHaveAttribute("aria-current");
+  expect(screen.queryByRole("region", { name: "Default" })).toBeNull();
   expect(kids.getByText("3 devices")).toBeInTheDocument();
   expect(kids.getByText("games.example")).toBeInTheDocument();
   expect(
     kids.getByText(/count for this profile only and win over/),
   ).toBeInTheDocument();
-  expect(screen.getByText(/Threat lists apply to every/)).toBeInTheDocument();
+  expect(kids.queryByText(/the strict one/)).toBeNull();
+});
+
+test("the address names the profile, one that is gone is the default one", async () => {
+  stubBackend([policy(1), policy(2, { name: "Kids" })]);
+  window.history.replaceState(null, "", "/profiles?profile=2");
+  const { unmount } = render(<Profiles />);
   expect(
-    screen.getByText(/make the default profile the strict one/),
+    await screen.findByRole("region", { name: "Kids" }),
+  ).toBeInTheDocument();
+  unmount();
+  window.history.replaceState(null, "", "/profiles?profile=7");
+  render(<Profiles />);
+  expect(
+    await screen.findByRole("region", { name: "Default" }),
   ).toBeInTheDocument();
 });
 
-test("adds a profile", async () => {
+test("what is open does not go along to another profile", async () => {
+  stubBackend([policy(1), policy(2, { name: "Kids" })]);
+  render(<Profiles />);
+  await profile("Kids");
+  press("Rename Kids");
+  await profile("Default");
+  expect(screen.queryByLabelText("New name")).toBeNull();
+});
+
+test("shows a profile that is out of sight below the list", async () => {
+  stubBackend([policy(1), policy(2, { name: "Kids" })]);
+  const scrollIntoView = vi.fn();
+  Element.prototype.scrollIntoView = scrollIntoView;
+  const rect = vi
+    .spyOn(Element.prototype, "getBoundingClientRect")
+    .mockReturnValue(new DOMRect(0, window.innerHeight));
+  render(<Profiles />);
+  await screen.findByRole("region", { name: "Default" });
+  expect(scrollIntoView).not.toHaveBeenCalled();
+  // The one that is shown already, too.
+  await profile("Default");
+  expect(scrollIntoView).toHaveBeenCalledTimes(1);
+  await profile("Kids");
+  expect(scrollIntoView).toHaveBeenCalledTimes(2);
+  // For a new tab nothing moves here; jsdom cannot open one.
+  const kids = await link("Kids");
+  kids.addEventListener("click", (event) => event.preventDefault());
+  fireEvent.click(kids, { ctrlKey: true });
+  expect(scrollIntoView).toHaveBeenCalledTimes(2);
+  rect.mockRestore();
+});
+
+/** Holds a call back; what is returned lets it through. */
+const hold = (backend: ReturnType<typeof stubBackend>, call: string) => {
+  let release!: () => void;
+  backend.held.set(call, new Promise((resolve) => (release = resolve)));
+  return release;
+};
+
+test("a change that fails after another profile was chosen still says so", async () => {
+  const backend = stubBackend([policy(1), policy(2, { name: "Kids" })]);
+  const release = hold(backend, "PUT policies/2");
+  backend.failing.add("PUT policies/2");
+  render(<Profiles />);
+  const kids = await profile("Kids");
+  fireEvent.click(kids.getByRole("switch", { name: "Safe Search for Kids" }));
+  await profile("Default");
+  expect(screen.queryByRole("alert")).toBeNull();
+  release();
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "Kids: PUT policies/2 failed",
+  );
+  await profile("Kids");
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
+test("a new profile is shown once it is in the list, no other one before", async () => {
+  const backend = stubBackend([policy(1), policy(2, { name: "Kids" })]);
+  render(<Profiles />);
+  await profile("Kids");
+  press("Add profile");
+  type(screen.getByLabelText("Name"), "Guests");
+  const release = hold(backend, "GET policies");
+  press("Add profile");
+  await waitFor(() => expect(screen.queryByLabelText("Name")).toBeNull());
+  expect(screen.getByRole("region", { name: "Kids" })).toBeInTheDocument();
+  expect(window.location.search).toBe("?profile=2");
+  release();
+  await screen.findByRole("region", { name: "Guests" });
+  expect(window.location.search).toBe("?profile=9");
+});
+
+test("a new profile does not take one back from where one went since", async () => {
+  const backend = stubBackend([policy(1), policy(2, { name: "Kids" })]);
+  const release = hold(backend, "POST policies");
+  render(<Profiles />);
+  await link("Kids");
+  press("Add profile");
+  type(screen.getByLabelText("Name"), "Guests");
+  press("Add profile");
+  await profile("Kids");
+  release();
+  await link("Guests");
+  expect(window.location.search).toBe("?profile=2");
+  expect(screen.getByRole("region", { name: "Kids" })).toBeInTheDocument();
+});
+
+test("a new profile does not call one back to the page", async () => {
+  const backend = stubBackend([policy(1)]);
+  const release = hold(backend, "POST policies");
+  const { unmount } = render(<Profiles />);
+  await link("Default");
+  press("Add profile");
+  type(screen.getByLabelText("Name"), "Guests");
+  press("Add profile");
+  unmount();
+  window.history.replaceState(null, "", "/devices");
+  const answer = vi.mocked(fetch).mock.results.slice(-1)[0]!
+    .value as Promise<Response>;
+  release();
+  expect((await answer).status).toBe(201);
+  // What waits for the answer has run by the next task.
+  await new Promise((done) => setTimeout(done));
+  expect(window.location.pathname).toBe("/devices");
+});
+
+test("names the limits once they are unfolded", async () => {
+  stubBackend([policy(1)]);
+  render(<Profiles />);
+  await profile("Default");
+  expect(screen.queryByText(/gets past Safe Search/)).toBeNull();
+  press("What gets past a profile");
+  expect(
+    screen.getByText(/encrypted DNS or a VPN gets past Safe Search/),
+  ).toBeInTheDocument();
+});
+
+test("adds a profile and shows it", async () => {
   const backend = stubBackend([policy(1)]);
   render(<Profiles />);
-  const add = await profile("Add profile");
+  await link("Default");
+  press("Add profile");
+  type(screen.getByLabelText("Name"), "Guests");
+  press("Cancel");
+  expect(screen.getByRole("button", { name: "Add profile" })).toHaveFocus();
+  press("Add profile");
+  const add = within(screen.getByRole("form", { name: "Add profile" }));
   const name = add.getByLabelText("Name");
+  expect(name).toHaveValue("");
+  expect(name).toHaveFocus();
   press("Add profile");
   expect(add.getByRole("alert")).toHaveTextContent("Enter a name.");
   expect(backend.sent("POST policies")).toEqual([]);
@@ -149,8 +333,10 @@ test("adds a profile", async () => {
   expect(name).toHaveValue(" Kids ");
   backend.failing.clear();
   press("Add profile");
-  await profile("Kids");
-  expect(name).toHaveValue("");
+  expect(await screen.findByRole("region", { name: "Kids" })).toBeVisible();
+  expect(window.location.search).toBe("?profile=9");
+  expect(screen.getByRole("heading", { name: "Kids" })).toHaveFocus();
+  expect(name).not.toBeInTheDocument();
   expect(backend.sent("POST policies")).toEqual(
     Array(2).fill({ name: "Kids" }),
   );
@@ -182,10 +368,8 @@ test("renames a profile, the default one too", async () => {
   );
   backend.failing.clear();
   press("Save");
-  const strict = await profile("Strict");
-  expect(
-    strict.getByText("Default", { selector: ".pill" }),
-  ).toBeInTheDocument();
+  await screen.findByRole("region", { name: "Strict" });
+  expect(await link("Strict")).toHaveTextContent(/^Strict Default/);
   expect(backend.sent("PUT policies/1")).toEqual(
     Array(2).fill({ name: "Strict" }),
   );
@@ -229,9 +413,14 @@ test("a domain for a profile that is gone says so", async () => {
   backend.policies = [policy(1)];
   type(kids.getAllByLabelText("Domain")[0]!, "shop.example");
   fireEvent.click(kids.getByRole("button", { name: "Allow domain" }));
-  expect(await kids.findByRole("alert")).toHaveTextContent(
-    "This profile no longer exists.",
-  );
+  const alert = await kids.findByRole("alert");
+  expect(alert).toHaveTextContent("This profile no longer exists.");
+  // Beside the domains, not at the top.
+  expect(
+    kids
+      .getByRole("heading", { name: "Own domains" })
+      .compareDocumentPosition(alert),
+  ).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
   expect(backend.sent("PUT policies/2")).toEqual([]);
 });
 
@@ -253,12 +442,13 @@ test("pauses one profile and resumes it", async () => {
   expect(await kids.findByText(/^Paused until .*\d\d:\d\d\./)).toHaveRole(
     "status",
   );
-  expect(screen.getByText(/^Paused until/)).toHaveTextContent(
+  expect(kids.getByText(/^Paused until/)).toHaveTextContent(
     /Nothing is blocked for its devices, threats are still reported\.$/,
   );
   expect(choice[1]).not.toBeInTheDocument();
   expect(backend.sent("PUT policies/2/pause")).toEqual([{ minutes: 30 }]);
-  expect(screen.getAllByText(/^Paused until/)).toHaveLength(1);
+  expect(await link("Kids")).toHaveTextContent(/Paused until/);
+  expect(await link("Default")).not.toHaveTextContent(/Paused/);
   // The button that was pressed is gone.
   const resume = screen.getByRole("button", { name: "Resume Kids" });
   expect(resume).toHaveFocus();
@@ -324,9 +514,6 @@ test("switches Safe Search for one profile and names what it covers", async () =
     ),
   ).toBeInTheDocument();
   expect(backend.sent("GET safesearch")).toHaveLength(1);
-  expect(
-    screen.getAllByText(/encrypted DNS or a VPN gets past Safe Search/),
-  ).toHaveLength(1);
 
   const toggle = kids.getByRole("switch", { name: "Safe Search for Kids" });
   expect(toggle).not.toBeChecked();
@@ -337,9 +524,7 @@ test("switches Safe Search for one profile and names what it covers", async () =
   await waitFor(() => expect(toggle).toBeEnabled());
   expect(toggle).toBeChecked();
   expect(backend.sent("PUT policies/2")).toEqual([{ safeSearch: true }]);
-  expect(
-    screen.getByRole("switch", { name: "Safe Search for Default" }),
-  ).not.toBeChecked();
+  expect(await link("Default")).toHaveTextContent(/Lists only$/);
 
   backend.failing.add("PUT policies/2");
   fireEvent.click(toggle);
@@ -353,15 +538,16 @@ test("keeps the DNS of one profile here", async () => {
     policy(2, { name: "Kids" }),
   ]);
   render(<Profiles />);
+  const first = await profile("Default");
+  expect(
+    first.getByRole("switch", { name: "DNS stays here for Default" }),
+  ).toBeChecked();
   const kids = await profile("Kids");
   expect(
     kids.getByText(
-      "Refuses the names of public encrypted DNS services and of iCloud Private Relay, so its devices keep asking here. Fixed addresses and VPNs get past it; a pause lifts it.",
+      "Refuses the names of public encrypted DNS services and of iCloud Private Relay, so its devices keep asking here. A pause lifts it.",
     ),
   ).toBeInTheDocument();
-  expect(
-    screen.getByRole("switch", { name: "DNS stays here for Default" }),
-  ).toBeChecked();
   const toggle = kids.getByRole("switch", { name: "DNS stays here for Kids" });
   expect(toggle).not.toBeChecked();
   fireEvent.click(toggle);
@@ -426,6 +612,12 @@ test("chooses the blocked services of a profile and their free times", async () 
   expect(kids.getByText("1 blocked")).toBeInTheDocument();
   const form = await openServices("Kids");
   expect(form.getByText(/where it is 14:32/)).toBeInTheDocument();
+  // Closed at first, with how many are chosen.
+  expect(form.queryByRole("button", { name: "Films" })).toBeNull();
+  expect(
+    form.getByRole("button", { name: "Social media 0 of 2" }),
+  ).toBeInTheDocument();
+  fireEvent.click(form.getByRole("button", { name: "Video and music 1 of 1" }));
   expect(
     form.getByRole("button", { name: "Films", pressed: true }),
   ).toBeInTheDocument();
@@ -439,8 +631,10 @@ test("chooses the blocked services of a profile and their free times", async () 
   expect(form.getByText("2 services chosen")).toBeInTheDocument();
   type(form.getByLabelText("Find a service"), "nothing");
   expect(form.getByText(/^No service of that name/)).toBeInTheDocument();
-  type(form.getByLabelText("Find a service"), "");
+  // The search opens what it finds.
+  type(form.getByLabelText("Find a service"), "film");
   fireEvent.click(form.getByRole("button", { name: "Films" }));
+  type(form.getByLabelText("Find a service"), "");
 
   fireEvent.click(form.getByRole("button", { name: "Add free time" }));
   for (const day of ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday"])
@@ -509,6 +703,8 @@ test("saves only what was changed, on the services as they are by then", async (
   ).toBe(false);
   // Meanwhile elsewhere:
   backend.policies = [policy(1, { services: ["clips", "films"] })];
+  for (const name of [/^Social media/, /^Video and music/])
+    fireEvent.click(form.getByRole("button", { name }));
   fireEvent.click(form.getByRole("button", { name: "Films" }));
   fireEvent.click(form.getByRole("button", { name: "Chirp" }));
   fireEvent.click(form.getByRole("button", { name: "Save" }));
@@ -533,6 +729,39 @@ test("saves only what was changed, on the services as they are by then", async (
   expect(
     await form.findByText("This profile no longer exists."),
   ).toBeInTheDocument();
+});
+
+test("draws the free times on their days, by the server's clock", async () => {
+  stubBackend([
+    policy(1, {
+      services: ["clips", "films"],
+      freeTimes: [
+        { weekday: 1, from: "12:00", to: "24:00" },
+        // Past midnight, and past the end of the week.
+        { weekday: 7, from: "18:00", to: "06:00" },
+      ],
+    }),
+  ]);
+  const { container } = render(<Profiles />);
+  const first = await profile("Default");
+  const names = await first.findByRole("list", { name: "Blocked services" });
+  expect(names).toHaveTextContent("ClipsFilms");
+  const parts = (day: string) =>
+    [...container.querySelectorAll<HTMLElement>(`[data-day="${day}"] > i`)].map(
+      ({ style }) => [style.left, style.width],
+    );
+  expect(parts("Mon")).toEqual([
+    ["50%", "50%"],
+    ["0%", "25%"],
+  ]);
+  expect(parts("Tue")).toEqual([]);
+  expect(parts("Sun")).toEqual([["75%", "25%"]]);
+  // It is Friday 14:32 there.
+  expect(first.getByText("Now, 14:32")).toBeInTheDocument();
+  const now = container.querySelectorAll<HTMLElement>("[data-day] > b");
+  expect(now).toHaveLength(1);
+  expect(now[0]!.parentElement).toHaveAttribute("data-day", "Fri");
+  expect(parseFloat(now[0]!.style.left)).toBeCloseTo(60.56, 1);
 });
 
 test("says when the services are allowed", async () => {

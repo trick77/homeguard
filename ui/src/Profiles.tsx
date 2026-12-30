@@ -1,4 +1,12 @@
-import { type FormEvent, useId, useRef, useState } from "react";
+import {
+  type FormEvent,
+  type ReactNode,
+  type Ref,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+} from "react";
 
 import {
   addPolicy,
@@ -24,18 +32,16 @@ import {
 } from "./api";
 import { counted, formatUntil } from "./format";
 import { DomainPanels, SaveOrCancel } from "./Lists";
-import { Link } from "./router";
-import { ServicesRow } from "./Services";
+import { Link, navigate, useQueryParam } from "./router";
+import { ServicesGroup } from "./Services";
 import {
   announcePauseChanged,
   Button,
   ErrorBox,
   PageHead,
-  Panel,
   Pill,
   Problem,
   Remove,
-  Section,
   Seg,
   stamped,
   Switch,
@@ -46,6 +52,8 @@ import {
 } from "./ui";
 
 const pollEvery = 5_000;
+
+const addressOf = (id: number) => `/profiles?profile=${id}`;
 
 /** The API and the code call a profile a policy, see api.ts. */
 export function Profiles() {
@@ -66,55 +74,150 @@ export function Profiles() {
     policiesError ??
     (safeSearch ? undefined : safeSearchError) ??
     (services ? undefined : servicesError);
+
+  const wanted = Number(useQueryParam("profile"));
+  // One that is gone, or not there yet, is the default one.
+  const selected =
+    policies?.find(({ id }) => id === wanted) ??
+    policies?.find((policy) => policy.default);
+
+  const title = useRef<HTMLHeadingElement>(null);
+  const [lateProblem, setLateProblem] = useState<string>();
+  // Counts the choices: the one that is shown already can be chosen as well.
+  const [choices, setChoices] = useState(0);
+  const selectedId = selected?.id;
+  const shown = useRef<string>(undefined);
+  useEffect(() => {
+    if (selectedId === undefined) return;
+    const before = shown.current;
+    shown.current = `${selectedId}/${choices}`;
+    const heading = title.current;
+    if (before === undefined || before === shown.current || !heading) return;
+    // On a narrow page the list is above, what was chosen in it out of sight.
+    if (heading.getBoundingClientRect().top > window.innerHeight / 2)
+      heading.scrollIntoView();
+    // What had the focus went with a removed profile or the form of a new one.
+    if (document.activeElement === document.body)
+      heading.focus({ preventScroll: true });
+  }, [selectedId, choices]);
+
+  // A new profile is shown once it is in the list, or the default one would be
+  // in its place until then; and only to who has not gone elsewhere since.
+  const added = useRef<{ id: number; from: string }>(undefined);
+  useEffect(() => {
+    const next = added.current;
+    if (!next || !policies?.some(({ id }) => id === next.id)) return;
+    added.current = undefined;
+    if (window.location.search === next.from) navigate(addressOf(next.id));
+  }, [policies]);
+
   return (
     <>
       {error && <ErrorBox>{errorMessage(error)}</ErrorBox>}
       <PageHead
         title="Profiles"
-        lead={policies && `${counted(policies.length, "profile")}.`}
         sub={
           policies
-            ? "A profile decides which ads and exceptions lists count for its devices, and has allowed and blocked domains of its own. Threat lists apply to every profile."
+            ? "A profile decides what is blocked for its devices. Threat lists apply to every profile."
             : !policiesError && "Loading …"
         }
       />
-      {data?.value.map((policy) => (
-        <Profile
-          key={policy.id}
-          policy={policy}
-          at={data.at}
-          safeSearch={safeSearch}
-          services={services}
-          reload={reload}
-        />
-      ))}
       {policies && (
-        <Section
-          title="Add profile"
-          lead="It starts as a copy of the default profile."
-        >
-          <AddProfile onDone={reload} />
-          <p className="note">
-            Put a device into a profile under <Link to="/devices">Devices</Link>
-            , and switch the lists of each profile under{" "}
-            <Link to="/lists">Lists</Link>.
-          </p>
-          <p className="note">
-            A device is recognised by its MAC address, or by its IP address
-            where the MAC address is not visible. One that shows up with a new
-            random MAC address, or there with a new IP address, is a new device
-            in the default profile. So make the default profile the strict one,
-            and give your own devices a more permissive one.
-          </p>
-          <p className="note">
-            A device with its own encrypted DNS or a VPN gets past Safe Search,
-            the YouTube setting and the blocked services, and so do apps that
-            use fixed addresses. A change shows once the caches of the devices
-            expire, within minutes.
-          </p>
-        </Section>
+        <div className="profiles">
+          <nav className="rail" aria-label="Profiles">
+            <ul>
+              {policies.map((policy) => (
+                <li key={policy.id}>
+                  <RailLink
+                    policy={policy}
+                    selected={policy === selected}
+                    onChoose={() => {
+                      setLateProblem(undefined);
+                      setChoices((n) => n + 1);
+                    }}
+                  />
+                </li>
+              ))}
+            </ul>
+            <AddProfile
+              onDone={(id, from) => {
+                added.current = { id, from };
+                reload();
+              }}
+            />
+          </nav>
+          <div className="min-w-0">
+            {lateProblem && (
+              <div className="mb-4">
+                <ErrorBox>{lateProblem}</ErrorBox>
+              </div>
+            )}
+            {selected && (
+              <Profile
+                // What is open or half typed belongs to one profile.
+                key={selected.id}
+                title={title}
+                policy={selected}
+                at={data.at}
+                safeSearch={safeSearch}
+                services={services}
+                reload={reload}
+                onLateProblem={(problem) =>
+                  setLateProblem(`${selected.name}: ${problem}`)
+                }
+              />
+            )}
+          </div>
+        </div>
       )}
     </>
+  );
+}
+
+/** What sets a profile apart, in a few words. */
+function summary({ safeSearch, youtube, services, keepDns }: Policy): string {
+  const parts = [
+    safeSearch && "Safe Search",
+    youtube && `YouTube ${youtube}`,
+    services.length > 0 && `${counted(services.length, "service")} blocked`,
+    keepDns && "DNS stays here",
+  ];
+  return parts.filter(Boolean).join(", ") || "Lists only";
+}
+
+function RailLink({
+  policy,
+  selected,
+  onChoose,
+}: {
+  policy: Policy;
+  selected: boolean;
+  onChoose: () => void;
+}) {
+  return (
+    <Link
+      to={addressOf(policy.id)}
+      onClick={({ metaKey, ctrlKey, shiftKey, altKey }) => {
+        // For a new tab nothing changes here, see Link.
+        if (!(metaKey || ctrlKey || shiftKey || altKey)) onChoose();
+      }}
+      // Link itself compares the path only, which is the same for all.
+      aria-current={selected ? "page" : undefined}
+    >
+      <span className="rail-head">
+        <span className="rail-name">
+          <b>{policy.name}</b> {policy.default && <Pill>Default</Pill>}
+        </span>{" "}
+        <span>{counted(policy.devices, "device")}</span>
+      </span>{" "}
+      {policy.pausedUntil === null ? (
+        <small>{summary(policy)}</small>
+      ) : (
+        <small className="text-ochre">
+          Paused until {formatUntil(policy.pausedUntil)}
+        </small>
+      )}
+    </Link>
   );
 }
 
@@ -133,12 +236,15 @@ function staysOn({ safeSearch, youtube }: Policy): string {
 }
 
 function Profile({
+  title,
   policy,
   at,
   safeSearch,
   services,
   reload,
+  onLateProblem,
 }: {
+  title: Ref<HTMLHeadingElement>;
   policy: Policy;
   /** Of the answer policy comes from, see useSwitch. */
   at: number;
@@ -147,9 +253,14 @@ function Profile({
   /** The same. */
   services: ServiceCatalogue | undefined;
   reload: () => void;
+  /** See useAction: another profile was chosen while a call was under way. */
+  onLateProblem: (problem: string) => void;
 }) {
   const { id, name, pausedUntil } = policy;
-  const action = useAction();
+  const action = useAction(onLateProblem);
+  // Of its own: its problem shows beside the domains, far below the others.
+  const domains = useAction(onLateProblem);
+  const titleId = useId();
   const [renaming, setRenaming] = useState(false);
   const renameButton = useRef<HTMLButtonElement>(null);
   const [choosing, setChoosing] = useState(false);
@@ -180,41 +291,27 @@ function Profile({
 
   // A change sends both lists: it builds on the domains as they are now, or
   // one written elsewhere meanwhile is lost.
-  const changeRules = (apply: (current: Rules) => Rules) =>
-    run(async () => {
+  const changeRules = async (apply: (current: Rules) => Rules) => {
+    const done = await domains.run(async () => {
       const current = (await getPolicies()).find((other) => other.id === id);
       if (!current) throw new ApiError(404, "This profile no longer exists.");
       await setPolicyRules(id, apply(current));
     });
+    if (done) reload();
+    return done;
+  };
 
   return (
-    <Section
-      title={<span className="name">{name}</span>}
-      lead={
-        <>
-          {policy.default && (
-            <>
-              <Pill>Default</Pill>&ensp;
-            </>
-          )}
-          {counted(policy.devices, "device")}
-        </>
-      }
-      more={
-        <span className="flex flex-wrap items-center gap-2">
-          <Button
-            ref={renameButton}
-            variant="plain"
-            aria-label={`Rename ${name}`}
-            aria-expanded={renaming}
-            onClick={() => setRenaming(!renaming)}
-          >
-            Rename
-          </Button>
+    <section className="profile" aria-labelledby={titleId}>
+      <div className="profile-head">
+        <h2 id={titleId} ref={title} tabIndex={-1}>
+          {name}
+        </h2>
+        <Link to="/devices">{counted(policy.devices, "device")}</Link>
+        <span className="profile-actions">
           {/* Takes the focus when the choice goes, so it is never disabled. */}
           <Button
             ref={pauseButton}
-            variant="plain"
             aria-label={`${paused ? "Resume" : "Pause"} ${name}`}
             aria-expanded={paused ? undefined : choosing}
             aria-controls={choosing ? choiceId : undefined}
@@ -225,6 +322,15 @@ function Profile({
           >
             {paused ? "Resume" : "Pause"}
           </Button>
+          <Button
+            ref={renameButton}
+            variant="plain"
+            aria-label={`Rename ${name}`}
+            aria-expanded={renaming}
+            onClick={() => setRenaming(!renaming)}
+          >
+            Rename
+          </Button>
           {!policy.default && (
             <Remove
               name={name}
@@ -234,10 +340,9 @@ function Profile({
             />
           )}
         </span>
-      }
-    >
-      <div className="grid gap-4">
-        {renaming && (
+      </div>
+      {renaming && (
+        <div className="mt-4">
           <RenameProfile
             policy={policy}
             onDone={(changed) => {
@@ -246,117 +351,179 @@ function Profile({
               renameButton.current?.focus();
               if (changed) reload();
             }}
+            onLateProblem={onLateProblem}
           />
-        )}
-        {choosing && (
-          <div
-            id={choiceId}
-            role="group"
-            aria-label={`Pause ${name} for`}
-            className="flex flex-wrap items-center gap-2"
+        </div>
+      )}
+      {choosing && (
+        <div
+          id={choiceId}
+          role="group"
+          aria-label={`Pause ${name} for`}
+          className="mt-4 flex flex-wrap items-center gap-2"
+        >
+          <span className="text-[13px] text-muted">Pause for</span>
+          {pauses.map(({ minutes, label }) => (
+            <Button
+              key={minutes}
+              disabled={action.busy}
+              onClick={() => {
+                setChoosing(false);
+                pauseButton.current?.focus();
+                void changePause(() => pausePolicy(id, minutes));
+              }}
+            >
+              {label}
+            </Button>
+          ))}
+        </div>
+      )}
+      {pausedUntil !== null && (
+        <p role="status" className="mt-3 text-sm text-ochre">
+          Paused until {formatUntil(pausedUntil)}. Nothing is blocked for its
+          devices, threats are still reported.{staysOn(policy)}
+        </p>
+      )}
+      {policy.default && (
+        <p className="note">
+          Every new device starts here. So make the default profile the strict
+          one, and give your own devices a more permissive one.
+        </p>
+      )}
+      {action.problem && (
+        <div className="mt-4">
+          <ErrorBox>{action.problem}</ErrorBox>
+        </div>
+      )}
+      <fieldset disabled={action.busy} className="min-w-0">
+        <div className="part">
+          <h3>Search and video</h3>
+          <Setting
+            title="Safe Search"
+            text={
+              safeSearch && (
+                <>
+                  {safeSearch.enforced.join(", ")} answer with their safe mode.
+                  Other search engines{" "}
+                  {paused && policy.safeSearch
+                    ? "pass while the profile is paused"
+                    : "are blocked while it is on"}{" "}
+                  ({counted(safeSearch.blocked.length, "domain")}).
+                </>
+              )
+            }
           >
-            <span className="text-[13px] text-muted">Pause for</span>
-            {pauses.map(({ minutes, label }) => (
-              <Button
-                key={minutes}
-                disabled={action.busy}
-                onClick={() => {
-                  setChoosing(false);
-                  pauseButton.current?.focus();
-                  void changePause(() => pausePolicy(id, minutes));
-                }}
-              >
-                {label}
-              </Button>
-            ))}
-          </div>
-        )}
-        {pausedUntil !== null && (
-          <p role="status" className="text-sm text-ochre">
-            Paused until {formatUntil(pausedUntil)}. Nothing is blocked for its
-            devices, threats are still reported.{staysOn(policy)}
-          </p>
-        )}
-        {action.problem && <ErrorBox>{action.problem}</ErrorBox>}
-        <fieldset disabled={action.busy} className="min-w-0">
-          <Panel>
-            <ul className="rows">
-              <li>
-                <div className="min-w-0 flex-[1_1_220px]">
-                  <p>Safe Search</p>
-                  {safeSearch && (
-                    <p className="text-[13px] text-muted">
-                      {safeSearch.enforced.join(", ")} answer with their safe
-                      mode. Other search engines{" "}
-                      {paused && policy.safeSearch
-                        ? "pass while the profile is paused"
-                        : "are blocked while it is on"}{" "}
-                      ({counted(safeSearch.blocked.length, "domain")}).
-                    </p>
-                  )}
-                </div>
-                <Switch
-                  label={`Safe Search for ${name}`}
-                  {...safeSearchSwitch}
-                />
-              </li>
-              <li>
-                <div className="min-w-0 flex-[1_1_220px]">
-                  <p>YouTube</p>
-                  <p className="text-[13px] text-muted">
-                    Restricted Mode hides videos and comments; Strict hides
-                    more.
-                  </p>
-                </div>
-                <Seg
-                  label={`YouTube for ${name}`}
-                  options={youtubeLevels}
-                  value={policy.youtube}
-                  onChange={(level) =>
-                    void run(() => setPolicyYouTube(id, level))
-                  }
-                />
-              </li>
-              <li>
-                <div className="min-w-0 flex-[1_1_220px]">
-                  <p>DNS stays here</p>
-                  <p className="text-[13px] text-muted">
-                    Refuses the names of public encrypted DNS services and of
-                    iCloud Private Relay, so its devices keep asking here. Fixed
-                    addresses and VPNs get past it; a pause lifts it.
-                  </p>
-                </div>
-                <Switch
-                  label={`DNS stays here for ${name}`}
-                  {...keepDnsSwitch}
-                />
-              </li>
-              <ServicesRow
-                policy={policy}
-                catalogue={services}
-                onDone={reload}
-              />
-            </ul>
-          </Panel>
-        </fieldset>
-        <DomainPanels rules={policy} busy={action.busy} change={changeRules} />
+            <Switch label={`Safe Search for ${name}`} {...safeSearchSwitch} />
+          </Setting>
+          <Setting
+            title="YouTube"
+            text="Restricted Mode hides videos and comments; Strict hides more."
+          >
+            <Seg
+              label={`YouTube for ${name}`}
+              options={youtubeLevels}
+              value={policy.youtube}
+              onChange={(level) => void run(() => setPolicyYouTube(id, level))}
+            />
+          </Setting>
+        </div>
+        <ServicesGroup
+          policy={policy}
+          catalogue={services}
+          onDone={reload}
+          onLateProblem={onLateProblem}
+        />
+        <div className="part">
+          <h3>Encrypted DNS</h3>
+          <Setting
+            title="DNS stays here"
+            text="Refuses the names of public encrypted DNS services and of iCloud Private Relay, so its devices keep asking here. A pause lifts it."
+          >
+            <Switch label={`DNS stays here for ${name}`} {...keepDnsSwitch} />
+          </Setting>
+        </div>
+      </fieldset>
+      <div className="part">
+        <h3>Own domains</h3>
+        <p className="part-text">
+          These domains count for this profile only and win over the ones under{" "}
+          <Link to="/lists">Lists</Link>, which count for every profile.
+        </p>
+        <DomainPanels rules={policy} busy={domains.busy} change={changeRules} />
+        <Problem of={domains} />
       </div>
-      <p className="note">
-        These domains count for this profile only and win over the ones under
-        Lists, which count for every profile.
-      </p>
-    </Section>
+      <Limits />
+    </section>
+  );
+}
+
+/** Its name and what it does left, the control right. */
+function Setting({
+  title,
+  text,
+  children,
+}: {
+  title: string;
+  text: ReactNode;
+  children: ReactNode;
+}) {
+  return (
+    <div className="setting">
+      <div>
+        <p>{title}</p>
+        {text && <p className="part-text">{text}</p>}
+      </div>
+      {children}
+    </div>
+  );
+}
+
+function Limits() {
+  const [open, setOpen] = useState(false);
+  const id = useId();
+  return (
+    <div className="part">
+      <button
+        type="button"
+        className="unfold text-sm text-ink-dim"
+        aria-expanded={open}
+        aria-controls={open ? id : undefined}
+        onClick={() => setOpen(!open)}
+      >
+        What gets past a profile
+      </button>
+      {open && (
+        <div id={id}>
+          <p className="note">
+            A device with its own encrypted DNS or a VPN gets past Safe Search,
+            the YouTube setting and the blocked services, and so do apps that
+            use fixed addresses. &ldquo;DNS stays here&rdquo; refuses encrypted
+            DNS by name only. A change shows once the caches of the devices
+            expire, within minutes.
+          </p>
+          <p className="note">
+            A device is recognised by its MAC address, or by its IP address
+            where the MAC address is not visible. One that shows up with a new
+            random MAC address, or there with a new IP address, is a new device
+            in the default profile.
+          </p>
+        </div>
+      )}
+    </div>
   );
 }
 
 function RenameProfile({
   policy,
   onDone,
+  onLateProblem,
 }: {
   policy: Policy;
   onDone: (changed: boolean) => void;
+  /** See useAction. */
+  onLateProblem: (problem: string) => void;
 }) {
-  const action = useAction();
+  const action = useAction(onLateProblem);
   const [name, setName] = useState(policy.name);
 
   async function submit(event: FormEvent) {
@@ -376,37 +543,74 @@ function RenameProfile({
   );
 }
 
-function AddProfile({ onDone }: { onDone: () => void }) {
+/** A button, and the form in its place once it is pressed. */
+function AddProfile({
+  onDone,
+}: {
+  /** from is the address's query string of when it was sent. */
+  onDone: (id: number, from: string) => void;
+}) {
   const action = useAction();
+  const [step, setStep] = useState<"idle" | "adding" | "cancelled">("idle");
   const [name, setName] = useState("");
+
+  const close = (next: "idle" | "cancelled") => {
+    setStep(next);
+    setName("");
+    action.fail(undefined);
+  };
 
   async function submit(event: FormEvent) {
     event.preventDefault();
     const next = name.trim();
     if (!next) return action.fail("Enter a name.");
-    if (!(await action.run(() => addPolicy(next)))) return;
-    setName("");
-    onDone();
+    const from = window.location.search;
+    let id: number | undefined;
+    await action.run(async () => {
+      ({ id } = await addPolicy(next));
+    });
+    if (id === undefined) return;
+    close("idle");
+    onDone(id, from);
   }
 
-  return (
-    <Panel padded>
-      <form
-        noValidate
-        className="form"
-        onSubmit={(event) => void submit(event)}
+  if (step !== "adding")
+    return (
+      <Button
+        className="rail-add"
+        // The button that had the focus is gone.
+        autoFocus={step === "cancelled"}
+        onClick={() => setStep("adding")}
       >
-        <TextField
-          label="Name"
-          value={name}
-          onChange={setName}
-          placeholder="Kids"
-        />
-        <Button type="submit" variant="primary" disabled={action.busy}>
-          Add profile
-        </Button>
-      </form>
+        Add profile
+      </Button>
+    );
+  return (
+    <form
+      noValidate
+      aria-label="Add profile"
+      className="form rail-form"
+      onSubmit={(event) => void submit(event)}
+    >
+      <TextField
+        label="Name"
+        autoFocus
+        value={name}
+        onChange={setName}
+        placeholder="Kids"
+      />
+      <Button type="submit" variant="primary" disabled={action.busy}>
+        Add profile
+      </Button>
+      <Button disabled={action.busy} onClick={() => close("cancelled")}>
+        Cancel
+      </Button>
+      <p className="part-text">
+        It starts as a copy of the default profile. Put devices into it under{" "}
+        <Link to="/devices">Devices</Link>, and switch its lists under{" "}
+        <Link to="/lists">Lists</Link>.
+      </p>
       <Problem of={action} />
-    </Panel>
+    </form>
   );
 }

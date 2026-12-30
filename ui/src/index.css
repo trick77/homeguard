@@ -1398,6 +1398,283 @@ body {
     left: 16px;
     background: var(--color-ink);
   }
+  /* Profiles: all of them in a list, the chosen one beside it. */
+  .profiles {
+    display: grid;
+    grid-template-columns: 272px minmax(0, 860px);
+    align-items: start;
+    gap: 24px 56px;
+    margin-top: 28px;
+    @media (width < 1000px) {
+      grid-template-columns: 232px minmax(0, 1fr);
+      column-gap: 32px;
+    }
+    @media (width < 820px) {
+      grid-template-columns: minmax(0, 1fr);
+      margin-top: 18px;
+    }
+  }
+  .rail {
+    min-width: 0;
+    @media (width < 820px) {
+      padding-bottom: 20px;
+      border-bottom: 1px solid var(--color-border);
+    }
+  }
+  .rail ul {
+    display: grid;
+    gap: 2px;
+    /* The names stand level with the page, only the fill stands out. */
+    @media (width < 820px) {
+      margin-inline: -12px;
+    }
+  }
+  .rail li a {
+    display: block;
+    padding: 10px 12px 11px;
+    border-radius: var(--radius-ui);
+    color: inherit;
+  }
+  .rail li a:hover {
+    background: color-mix(in srgb, var(--color-active) 50%, transparent);
+    text-decoration: none;
+  }
+  .rail li a[aria-current] {
+    background: var(--color-active);
+  }
+  .rail li a[aria-current] .pill {
+    border-color: var(--color-axis);
+  }
+  .rail-head {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: baseline;
+    gap: 8px;
+    color: var(--color-muted);
+    font-size: 13px;
+  }
+  .rail-name {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 2px 8px;
+  }
+  .rail-name b {
+    max-width: 100%;
+    color: var(--color-ink);
+    font: 500 17px/1.35 var(--font-serif);
+    overflow-wrap: break-word;
+  }
+  .rail small {
+    display: block;
+    margin-top: 2px;
+    font-size: 13px;
+    line-height: 1.45;
+  }
+  .rail small:not(.text-ochre) {
+    color: var(--color-muted);
+  }
+  .rail-add,
+  .rail-form {
+    margin: 12px 12px 0;
+    @media (width < 820px) {
+      margin-inline: 0;
+    }
+  }
+  .profile {
+    min-width: 0;
+  }
+  .profile-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 6px 14px;
+    font-size: 14px;
+  }
+  .profile-head h2 {
+    max-width: 100%;
+    font: 500 30px/1.2 var(--font-serif);
+    overflow-wrap: break-word;
+  }
+  .profile-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    margin-left: auto;
+    @media (width < 820px) {
+      flex-basis: 100%;
+      margin-left: 0;
+    }
+  }
+  .profile-actions > .btn.plain {
+    padding: 6px 10px;
+    border-color: transparent;
+    font-size: 14px;
+  }
+  .profile-actions > .btn.plain:hover:not(:disabled) {
+    color: var(--color-ink);
+  }
+  .part {
+    margin-top: 28px;
+    padding-top: 18px;
+    border-top: 1px solid var(--color-border);
+  }
+  .part > h3,
+  .part-head h3 {
+    font-size: 15px;
+    font-weight: 600;
+  }
+  .part-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 4px 12px;
+  }
+  .part-head .btn {
+    margin-left: auto;
+  }
+  .part-text {
+    max-width: 66ch;
+    color: var(--color-muted);
+    font-size: 13.5px;
+  }
+  .setting {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px 32px;
+    margin-top: 14px;
+  }
+  .setting > div:first-child {
+    flex: 1 1 220px;
+    min-width: 0;
+  }
+  /* The lists' own panels, without a box in the box. */
+  .part .panel {
+    border: 0;
+    border-radius: 0;
+    /* A focused field at the edge keeps its outline. */
+    overflow: visible;
+    background: none;
+  }
+  /* Side by side from Tailwind's lg on. */
+  @media (width >= 1024px) {
+    .part .panel + .panel {
+      padding-left: 20px;
+    }
+  }
+  .part .panel-head {
+    padding: 14px 0 0;
+    border: 0;
+  }
+  .part .panel-head h3 {
+    font-size: 14px;
+    font-weight: 500;
+  }
+  .part .panel .pad {
+    padding: 8px 0 0;
+  }
+  /* The free times of a week: a lit window is when the services are free. */
+  .week {
+    display: grid;
+    grid-template-columns: 34px minmax(0, 1fr);
+    align-items: center;
+    gap: 4px 10px;
+    margin-top: 14px;
+    color: var(--color-muted);
+    font-size: 13px;
+  }
+  .week-day {
+    position: relative;
+    height: 16px;
+    overflow: hidden;
+    border-radius: 3px;
+    background: var(--color-active);
+  }
+  .week-day > * {
+    position: absolute;
+    inset-block: 0;
+  }
+  .week-day i {
+    border-radius: 3px;
+    background: var(--color-ink-dim);
+  }
+  .week-day b {
+    width: 2px;
+    margin-left: -1px;
+    background: var(--color-accent-strong);
+    box-shadow: 0 0 0 2px var(--color-bg);
+  }
+  .week-hours,
+  .week-key {
+    grid-column: 2;
+    display: flex;
+  }
+  .week-hours {
+    justify-content: space-between;
+    font-size: 12px;
+    font-variant-numeric: tabular-nums;
+  }
+  /* Without a width of its own each stands on its hour. */
+  .week-hours span {
+    width: 0;
+    display: flex;
+    justify-content: center;
+  }
+  .week-hours span:first-child {
+    justify-content: flex-start;
+  }
+  .week-hours span:last-child {
+    justify-content: flex-end;
+  }
+  .week-key {
+    flex-wrap: wrap;
+    gap: 4px 18px;
+    margin-top: 4px;
+  }
+  .week-key i {
+    display: inline-block;
+    width: 14px;
+    height: 10px;
+    margin-right: 7px;
+    border-radius: 2px;
+  }
+  .week-key .now {
+    width: 2px;
+    height: 12px;
+    background: var(--color-accent-strong);
+    vertical-align: -1px;
+  }
+  .services-editor {
+    display: grid;
+    gap: 20px;
+    min-width: 0;
+    margin-top: 14px;
+    padding: 18px;
+    border: 1px solid var(--color-border);
+    border-radius: 12px;
+    background: var(--color-panel);
+    @media (width < 560px) {
+      padding: 14px;
+    }
+  }
+  .service-groups > * {
+    min-width: 0;
+    border-top: 1px solid var(--color-border-soft);
+  }
+  .service-groups > :last-child {
+    border-bottom: 1px solid var(--color-border-soft);
+  }
+  .service-groups .unfold {
+    padding-block: 9px;
+    font-size: 14px;
+  }
+  .service-groups .unfold > :last-child {
+    font-size: 13px;
+    font-variant-numeric: tabular-nums;
+  }
   .error-box {
     padding: 10px 14px;
     border: 1px solid color-mix(in srgb, var(--color-ochre) 35%, transparent);
