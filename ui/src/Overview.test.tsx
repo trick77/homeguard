@@ -140,6 +140,8 @@ const calm: OverviewData = {
     keySet: true,
     failing: false,
     addresses: [{ address: "203.0.113.24", threat: "clean", feedCount: 0 }],
+    network: null,
+    networkFailing: false,
     checkedAt: minutesAgo(180),
   },
   upstreams: [

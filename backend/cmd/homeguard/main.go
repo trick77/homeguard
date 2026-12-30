@@ -282,7 +282,7 @@ func wire(
 	if err != nil {
 		return nil, err
 	}
-	own = ownaddr.New(ownaddr.Options{HTTP: client, Gateway: addresses, Log: log})
+	own = ownaddr.New(ownaddr.Options{HTTP: client, Gateway: addresses, Networks: cfg.Clients, Log: log})
 	updates := update.New(update.Options{DB: st.DB, HTTP: client, Version: version.String(), Log: log})
 	return &app{
 		proxy: proxy, incidents: tracker,

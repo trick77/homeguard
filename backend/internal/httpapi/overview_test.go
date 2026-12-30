@@ -427,6 +427,36 @@ func TestOverview_publicAddress(t *testing.T) {
 	}; !b.KeySet || !slices.Equal(b.Addresses, want) || b.CheckedAt == nil || !b.CheckedAt.Equal(t0.Add(-time.Hour)) {
 		t.Errorf("with both: %+v", b)
 	}
+	if b.Network != nil {
+		t.Errorf("nobody looked into the network: %+v", b.Network)
+	}
+
+	f.household()
+	f.ownAddr.Network = &addrinfo.Network{
+		Prefix: "2001:db8::/56", CheckedAt: t0.Add(-2 * time.Hour), Looked: true, Count: 60,
+		Listed: []addrinfo.ListedAddress{
+			{Address: "2001:db8::1", Threat: addrinfo.ThreatMalicious, FeedCount: 1}, // has its own rating
+			{Address: "2001:db8::10", Threat: addrinfo.ThreatMalicious, FeedCount: 2},
+			{Address: "2001:db8::99", Threat: addrinfo.ThreatSuspicious, FeedCount: 1},
+		},
+	}
+	b = read()
+	if want := []listedAddressBody{
+		{ownAddressBody{"2001:db8::10", addrinfo.ThreatMalicious, 2}, "laptop"},
+		{ownAddressBody{"2001:db8::99", addrinfo.ThreatSuspicious, 1}, ""},
+	}; b.Network == nil || b.Network.Prefix != "2001:db8::/56" || b.Network.Count != 59 ||
+		!slices.Equal(b.Network.Listed, want) || !b.CheckedAt.Equal(t0.Add(-2*time.Hour)) {
+		t.Errorf("with a network: %+v, checked %v", b.Network, b.CheckedAt)
+	}
+	// Rated clean on its own, but listed in the network: that must not get lost.
+	if want := (ownAddressBody{"2001:db8::1", addrinfo.ThreatMalicious, 1}); b.Addresses[1] != want {
+		t.Errorf("Homeguard's own: %+v, want %+v", b.Addresses[1], want)
+	}
+	f.ownAddr.Network, f.ownAddr.NetworkFailing = nil, true
+	if b := read(); !b.NetworkFailing || b.Failing || len(b.Addresses) != 2 {
+		t.Errorf("only the network fails: %+v", b)
+	}
+
 	f.ownAddr = ownaddr.State{KeySet: true, Failing: true}
 	if b := read(); !b.Failing || len(b.Addresses) != 0 {
 		t.Errorf("failing: %+v", b)

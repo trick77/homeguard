@@ -1,4 +1,5 @@
-// Package ownaddr finds out once a day which public addresses the home has and what the address gateway says about them.
+// Package ownaddr finds out once a day which public addresses the home has and what the address gateway says about them
+// and about the home's IPv6 network.
 // For display only: nothing here opens an incident, notifies or blocks.
 package ownaddr
 
@@ -42,25 +43,35 @@ var families = [...]family{
 	{"IPv6", []string{"https://ipv6.o11.net", "https://ipv6.icanhazip.com"}, netip.Addr.Is6},
 }
 
+const ipv6 = 1 // in families
+
 // Gateway rates addresses; addrinfo.Service is one.
 type Gateway interface {
 	State(ctx context.Context) (addrinfo.State, error)
 	LookupWithin(ctx context.Context, addrs []string, maxAge time.Duration) ([]addrinfo.Info, addrinfo.State, error)
+	NetworkWithin(ctx context.Context, p netip.Prefix, maxAge time.Duration) (*addrinfo.Network, addrinfo.State, error)
 }
 
 // Options configures a Checker.
 type Options struct {
 	HTTP    *http.Client
 	Gateway Gateway
-	Log     *slog.Logger
-	Now     func() time.Time // nil for time.Now
+	// Networks are the public networks the owner says are the home's. The IPv6 one around the home's address is checked
+	// as a whole, without one its /64.
+	Networks []netip.Prefix
+	Log      *slog.Logger
+	Now      func() time.Time // nil for time.Now
 }
 
 // State is what is known about the home's addresses.
 type State struct {
 	KeySet    bool            // false: nothing is asked
 	Addresses []addrinfo.Info // IPv4 first; without those whose rating is missing or too old
-	Failing   bool            // a check ended and Addresses is not all there should be
+	// Network is the home's IPv6 network: every device has an address of its own there. nil: there is none, or nobody
+	// looked into it.
+	Network        *addrinfo.Network
+	Failing        bool // a check ended and Addresses is not all there should be
+	NetworkFailing bool // a check ended without an answer about the network, or that is too old
 }
 
 // own is the home's address in a family.
@@ -77,6 +88,7 @@ type Checker struct {
 
 	mu      sync.Mutex // guards what follows
 	own     [len(families)]own
+	network *addrinfo.Network // nil: none yet
 	checked bool
 }
 
@@ -118,7 +130,31 @@ func (c *Checker) State(ctx context.Context) (State, error) {
 			s.Failing = c.checked
 		}
 	}
+	if c.expected(ipv6) {
+		switch n := c.network; {
+		case n == nil || n.CheckedAt.Before(oldest):
+			s.NetworkFailing = c.checked
+		case n.Looked:
+			s.Network = n
+		}
+	}
 	return s, nil
+}
+
+// networkOf is the home's network around its IPv6 address: the widest one the owner named, else the /64. Wider than a
+// /48 is no home's, there the neighbours would show.
+func (c *Checker) networkOf(addr string) (netip.Prefix, error) {
+	a, err := netip.ParseAddr(addr)
+	if err != nil {
+		return netip.Prefix{}, err
+	}
+	bits := 64
+	for _, p := range c.opt.Networks {
+		if p.Contains(a) && p.Bits() >= 48 {
+			bits = min(bits, p.Bits())
+		}
+	}
+	return a.Prefix(bits)
 }
 
 // expected says whether the home should have an address in families[n]: IPv4 always, IPv6 when it had one lately. The
@@ -175,14 +211,20 @@ func (c *Checker) check(ctx context.Context) error {
 		wanted = append(wanted, addr)
 	}
 	if len(wanted) == 0 {
-		c.keep(found, nil)
+		c.keep(found, nil, nil)
 		return errors.Join(errs...)
 	}
 	infos, gateway, err := c.opt.Gateway.LookupWithin(ctx, wanted, ratedWithin)
 	if err != nil {
 		return err
 	}
-	c.keep(found, infos)
+	var network *addrinfo.Network
+	if found[ipv6] != "" {
+		if network, err = c.checkNetwork(ctx, found[ipv6]); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	c.keep(found, infos, network)
 	oldest := c.opt.Now().Add(-ratedWithin)
 	fresh := 0
 	for _, i := range infos {
@@ -197,12 +239,37 @@ func (c *Checker) check(ctx context.Context) error {
 	return errors.Join(errs...)
 }
 
-// keep takes over infos. A family whose address was not found keeps what it had, until that is too old; one with
-// another address than before does not: the rating is not about this home anymore.
-func (c *Checker) keep(found [len(families)]string, infos []addrinfo.Info) {
+// checkNetwork asks which addresses are listed in the home's IPv6 network, the one around addr. What it returns with an
+// error is an older answer, nil for none.
+func (c *Checker) checkNetwork(ctx context.Context, addr string) (*addrinfo.Network, error) {
+	p, err := c.networkOf(addr)
+	if err != nil {
+		return nil, err
+	}
+	n, gateway, err := c.opt.Gateway.NetworkWithin(ctx, p, ratedWithin)
+	if err != nil {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		if c.network != nil && c.network.Prefix == p.String() {
+			return c.network, err
+		}
+		return nil, err
+	}
+	if n == nil || n.CheckedAt.Before(c.opt.Now().Add(-ratedWithin)) {
+		return n, fmt.Errorf("the gateway did not check the IPv6 network, its state is %s", gateway.Status)
+	}
+	return n, nil
+}
+
+// keep takes over infos and network. A family whose address was not found keeps what it had, until that is too old; one
+// with another address than before does not: the rating is not about this home anymore.
+func (c *Checker) keep(found [len(families)]string, infos []addrinfo.Info, network *addrinfo.Network) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.checked = true
+	if found[ipv6] != "" {
+		c.network = network
+	}
 	for n, addr := range found {
 		if addr == "" {
 			continue

@@ -33,8 +33,21 @@ export interface PublicAddressState {
   failing: boolean;
   /** IPv4 before IPv6; a home without one has only the other. IPv6 is Homeguard's own. */
   addresses: OwnAddress[];
-  /** Of the oldest of them. */
+  /** The home's IPv6 network, null without one or while nobody looks into it. */
+  network: OwnNetwork | null;
+  /** A check ended without an answer about the network. No part of failing. */
+  networkFailing: boolean;
+  /** Of the oldest of addresses and network. */
   checkedAt: string | null;
+}
+
+/** What threat feeds name in the home's IPv6 network, but for Homeguard's own address. */
+export interface OwnNetwork {
+  prefix: string;
+  /** Of all, listed may be cut off. */
+  count: number;
+  /** device is the name of the one that has it, "" for unknown. */
+  listed: (OwnAddress & { device: string })[];
 }
 
 export interface AuthState {

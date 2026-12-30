@@ -425,11 +425,9 @@ func (a api) rateLimitCheck(ctx context.Context, s dnsproxy.Stats) (checkBody, e
 		return checkBody{ID: "rate_limit", State: "ok", Text: "Rate limit: nobody slowed down"}, nil
 	}
 	ip := s.LastLimited.Unmap().WithZone("").String() // as device_addr has it
-	var name string
-	err := a.DB.QueryRowContext(ctx, `SELECT d.name FROM device_addr a JOIN device d ON d.id = a.device_id
-		WHERE a.ip = ?`, ip).Scan(&name)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return checkBody{}, fmt.Errorf("name the device slowed down: %w", err)
+	name, err := a.deviceName(ctx, ip)
+	if err != nil {
+		return checkBody{}, err
 	}
 	if name == "" {
 		name = ip

@@ -2,8 +2,12 @@ package httpapi
 
 import (
 	"context"
+	"database/sql"
+	"errors"
+	"fmt"
 	"net/http"
 	"net/netip"
+	"slices"
 	"time"
 
 	"github.com/trick77/homeguard/internal/addrinfo"
@@ -73,7 +77,22 @@ type publicAddrBody struct {
 	KeySet    bool             `json:"keySet"`    // false: nothing is checked
 	Failing   bool             `json:"failing"`   // a check ended and addresses is not all there should be
 	Addresses []ownAddressBody `json:"addresses"` // the home's own, IPv4 first
-	CheckedAt *time.Time       `json:"checkedAt"` // of the oldest of them, null without one
+	Network   *ownNetworkBody  `json:"network"`   // null: no IPv6 at home, or nobody looked into it
+	// NetworkFailing: a check ended and there is no answer about the IPv6 network. No part of failing.
+	NetworkFailing bool       `json:"networkFailing"`
+	CheckedAt      *time.Time `json:"checkedAt"` // of the oldest of addresses and network, null without one
+}
+
+// ownNetworkBody is what is listed in the home's IPv6 network, without the addresses in publicAddrBody.
+type ownNetworkBody struct {
+	Prefix string              `json:"prefix"`
+	Count  int64               `json:"count"`  // of all, listed may be cut off
+	Listed []listedAddressBody `json:"listed"` // ascending
+}
+
+type listedAddressBody struct {
+	ownAddressBody
+	Device string `json:"device"` // the name of the one that has it, "" for unknown
 }
 
 type ownAddressBody struct {
@@ -87,12 +106,50 @@ func (a api) publicAddress(ctx context.Context) (publicAddrBody, error) {
 	if err != nil {
 		return publicAddrBody{}, err
 	}
-	b := publicAddrBody{KeySet: s.KeySet, Failing: s.Failing, Addresses: []ownAddressBody{}}
-	for _, i := range s.Addresses {
-		b.Addresses = append(b.Addresses, ownAddressBody{Address: i.Address, Threat: i.Threat, FeedCount: i.FeedCount})
-		if at := i.CheckedAt.UTC(); b.CheckedAt == nil || at.Before(*b.CheckedAt) {
+	b := publicAddrBody{
+		KeySet: s.KeySet, Failing: s.Failing, NetworkFailing: s.NetworkFailing, Addresses: []ownAddressBody{},
+	}
+	checked := func(at time.Time) {
+		if at = at.UTC(); b.CheckedAt == nil || at.Before(*b.CheckedAt) {
 			b.CheckedAt = &at
 		}
 	}
+	for _, i := range s.Addresses {
+		b.Addresses = append(b.Addresses, ownAddressBody{Address: i.Address, Threat: i.Threat, FeedCount: i.FeedCount})
+		checked(i.CheckedAt)
+	}
+	if s.Network == nil {
+		return b, nil
+	}
+	checked(s.Network.CheckedAt)
+	b.Network = &ownNetworkBody{Prefix: s.Network.Prefix, Count: s.Network.Count, Listed: []listedAddressBody{}}
+	for _, l := range s.Network.Listed {
+		own := slices.IndexFunc(b.Addresses, func(o ownAddressBody) bool { return o.Address == l.Address })
+		if own >= 0 {
+			// Homeguard's own shows once, with the worse of the two ratings: they may be of different days.
+			b.Network.Count--
+			if o := &b.Addresses[own]; l.FeedCount > o.FeedCount {
+				o.Threat, o.FeedCount = l.Threat, l.FeedCount
+			}
+			continue
+		}
+		name, err := a.deviceName(ctx, l.Address)
+		if err != nil {
+			return publicAddrBody{}, err
+		}
+		b.Network.Listed = append(b.Network.Listed, listedAddressBody{
+			ownAddressBody: ownAddressBody{Address: l.Address, Threat: l.Threat, FeedCount: l.FeedCount}, Device: name,
+		})
+	}
 	return b, nil
+}
+
+// deviceName is the name of the device last seen at ip, as device_addr has it; "" for none.
+func (a api) deviceName(ctx context.Context, ip string) (name string, err error) {
+	err = a.DB.QueryRowContext(ctx, `SELECT d.name FROM device_addr a JOIN device d ON d.id = a.device_id
+		WHERE a.ip = ?`, ip).Scan(&name)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return "", fmt.Errorf("name the device at an address: %w", err)
+	}
+	return name, nil
 }
