@@ -571,8 +571,12 @@ test("saves the key for address details, never shows it, removes it", async () =
   const click = (name: string) =>
     fireEvent.click(section.getByRole("button", { name }));
   expect(section.getByText(/go to gateway\.ipverse\.net/)).toHaveTextContent(
-    "The answer addresses of an incident you open and the addresses you click in the query log",
+    "Only the answer addresses of an incident you open and the addresses you click in the query log",
   );
+  expect(section.getByText("Lens by ipverse")).toBeInTheDocument();
+  expect(
+    section.getByRole("link", { name: "console.ipverse.net" }),
+  ).toHaveAttribute("href", "https://console.ipverse.net");
   expect(section.getByText("Not set up")).toHaveClass("muted");
   expect(
     section.queryByRole("button", { name: "Remove key" }),
