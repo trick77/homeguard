@@ -85,12 +85,28 @@ type whoisMatch struct {
 		Level     string `json:"level"`
 		FeedCount int64  `json:"feed_count"`
 	} `json:"threat"`
+	// Of an IPv6 network: nil when the gateway did not look for them, empty when there are none.
+	ListedAddresses []struct {
+		Address   string `json:"address"`
+		Level     string `json:"level"`
+		FeedCount int64  `json:"feed_count"`
+	} `json:"listed_addresses"`
+	ListedAddressCount int64 `json:"listed_address_count"`
 }
 
 // lookup asks for addrs and returns what to store, without CheckedAt. Only an address the gateway rejected is missing:
 // that one was not billed.
 func (g gateway) lookup(ctx context.Context, key string, addrs []string) ([]Info, error) {
-	body, err := json.Marshal(whoisRequest{Queries: addrs})
+	answer, err := g.whois(ctx, key, addrs)
+	if err != nil {
+		return nil, err
+	}
+	return answer.infos(addrs), nil
+}
+
+// whois asks for addresses or networks.
+func (g gateway) whois(ctx context.Context, key string, queries []string) (*whoisAnswer, error) {
+	body, err := json.Marshal(whoisRequest{Queries: queries})
 	if err != nil {
 		return nil, err
 	}
@@ -130,7 +146,7 @@ func (g gateway) lookup(ctx context.Context, key string, addrs []string) ([]Info
 		// JSON of something else: taken as it is, every address would be stored as unknown.
 		return nil, errors.New("the gateway's answer cannot be read")
 	}
-	return answer.infos(addrs), nil
+	return &answer, nil
 }
 
 func readError(resp *http.Response, data []byte) error {

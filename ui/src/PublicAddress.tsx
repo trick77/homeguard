@@ -1,14 +1,17 @@
 import { useId, useState } from "react";
 
-import type { OwnAddress, PublicAddressState } from "./api";
+import type { OwnAddress, OwnNetwork, PublicAddressState } from "./api";
 import { StatusLine } from "./figures";
 import { counted, formatDateTime, formatRelative } from "./format";
 import { Link } from "./router";
 import { Button } from "./ui";
 
+/** So many listed addresses of the network are named, the others counted. */
+const maxNamed = 3;
+
 const isV6 = ({ address }: OwnAddress) => address.includes(":");
 
-/** Every device has an IPv6 address of its own, only Homeguard's is checked. */
+/** Every device has an IPv6 address of its own, this one is only Homeguard's. */
 const whose = (own: OwnAddress) =>
   isV6(own) ? "Homeguard's IPv6 address" : "your public IPv4 address";
 
@@ -17,13 +20,32 @@ const capital = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
 const isListed = ({ threat, feedCount }: OwnAddress) =>
   feedCount > 0 || threat === "suspicious" || threat === "malicious";
 
-function finding(listed: OwnAddress[]): string {
-  const [first, second] = listed;
-  if (!first || second) return "Your public addresses have a bad reputation";
+function finding(own: OwnAddress[], network: OwnNetwork | null): string {
+  const [first, second] = own;
+  const inside = network?.count ?? 0;
+  if (!first && inside > 0) {
+    const [only] = network?.listed ?? [];
+    return inside === 1 && only
+      ? `A device in your IPv6 network is on ${counted(only.feedCount, "threat list")}`
+      : `${counted(inside, "address", "addresses")} in your IPv6 network are on threat lists`;
+  }
+  if (!first || second || inside > 0)
+    return "Your public addresses have a bad reputation";
   // Rated without being on a list, as an open proxy is.
   return first.feedCount > 0
     ? `${capital(whose(first))} is on ${counted(first.feedCount, "threat list")}`
     : `${capital(whose(first))} is rated ${first.threat}`;
+}
+
+/** Who may have done what a listed address was reported for. */
+function suspect(own: OwnAddress[], inside: number): string {
+  if (inside > 0)
+    return own.length === 0 && inside === 1
+      ? "the device with this address"
+      : "a device in your home";
+  return own.every(isV6)
+    ? "the machine Homeguard runs on"
+    : "a device in your home";
 }
 
 /** Why there is no result. */
@@ -37,12 +59,15 @@ function unchecked({ keySet, addresses }: PublicAddressState): string {
 
 /** What the internet's threat lists say about the home itself. */
 export function PublicAddress({ state }: { state: PublicAddressState }) {
-  const { keySet, failing, addresses, checkedAt } = state;
+  const { keySet, failing, addresses, network, networkFailing, checkedAt } =
+    state;
   const id = useId();
   const [open, setOpen] = useState(false);
   const listed = addresses.filter(isListed);
+  const inside = network?.count ?? 0;
+  const found = listed.length > 0 || inside > 0;
   // What was found counts, also while another address could not be checked.
-  if (listed.length === 0 && (!keySet || failing))
+  if (!found && (!keySet || failing))
     return (
       <p className="own-address-off">
         {unchecked(state)}{" "}
@@ -52,32 +77,48 @@ export function PublicAddress({ state }: { state: PublicAddressState }) {
       </p>
     );
   // The first check is still running.
-  if (addresses.length === 0 || !checkedAt) return null;
+  if (!checkedAt || (addresses.length === 0 && !found)) return null;
 
-  const detail = (shown: OwnAddress[]) => (
-    <>
-      {shown.map(({ address }) => (
-        <span key={address} className="own-address">
-          {address}
-        </span>
-      ))}
-      <span className="whitespace-nowrap" title={formatDateTime(checkedAt)}>
-        checked {formatRelative(checkedAt)}
-      </span>
-    </>
+  const checked = (
+    <span className="whitespace-nowrap" title={formatDateTime(checkedAt)}>
+      checked {formatRelative(checkedAt)}
+    </span>
   );
-  if (listed.length === 0) {
+  const named = (shown: OwnAddress[]) =>
+    shown.map(({ address }) => (
+      <span key={address} className="own-address">
+        {address}
+      </span>
+    ));
+  if (!found) {
     const clean = addresses.filter(({ threat }) => threat === "clean");
-    // No evidence is not safe. The rule for IPv6: hardly any list has it.
-    const unknown = addresses.filter(({ threat }) => threat !== "clean");
-    const nothing = unknown.length > 0 && (
-      <>Nothing is known about {unknown.map(whose).join(" and ")}</>
+    // No evidence is not safe. The rule for IPv6: hardly any list has it. The look into the network says more.
+    const unknown = addresses.filter(
+      (own) => own.threat !== "clean" && !(network && isV6(own)),
+    );
+    const nothing =
+      unknown.length > 0 &&
+      `Nothing is known about ${unknown.map(whose).join(" and ")}`;
+    const none = network ? (
+      <>
+        No listed address found in your IPv6 network{" "}
+        <span className="break-words">{network.prefix}</span>
+      </>
+    ) : (
+      networkFailing && "Your IPv6 network could not be checked lately"
     );
     const [first, second] = clean;
     if (!first)
       return (
         <p className="own-address-off">
-          {nothing} {detail(unknown)}
+          {nothing && (
+            <>
+              {nothing} {named(unknown)}
+            </>
+          )}
+          {!nothing && none && <>{none} </>}
+          {checked}
+          {nothing && none && <>. {none}</>}
         </p>
       );
     return (
@@ -89,16 +130,19 @@ export function PublicAddress({ state }: { state: PublicAddressState }) {
             : `${capital(whose(first))} is on no threat list`
         }
       >
-        {detail(clean)}
+        {named(clean)}
+        {checked}
         {nothing && <>. {nothing}</>}
+        {none && <>. {none}</>}
       </StatusLine>
     );
   }
+  const shown = network?.listed.slice(0, maxNamed) ?? [];
   return (
     <div>
       <StatusLine
         state="warn"
-        title={finding(listed)}
+        title={finding(listed, network)}
         right={
           <Button
             variant="plain"
@@ -110,23 +154,31 @@ export function PublicAddress({ state }: { state: PublicAddressState }) {
           </Button>
         }
       >
-        {detail(listed)}
+        {named(listed)}
+        {shown.map(({ address, device }) => (
+          <span key={address} className="own-address">
+            {device && `${device} `}
+            {address}
+          </span>
+        ))}
+        {inside > shown.length && (
+          <span className="own-address">and {inside - shown.length} more</span>
+        )}
+        {checked}
       </StatusLine>
       {open && (
         <div id={id} className="own-address-help">
           <p>
-            Somebody reported this address, for spam or attacks for example.
-            Either{" "}
-            {listed.every(isV6)
-              ? "the machine Homeguard runs on"
-              : "a device in your home"}{" "}
+            Somebody reported{" "}
+            {listed.length + inside > 1 ? "these addresses" : "this address"},
+            for spam or attacks for example. Either {suspect(listed, inside)}{" "}
             did that, or somebody who had the address before you or shares it
             with you.
           </p>
           <p>
-            Look at the <Link to="/signals">signals</Link> and at devices you do
-            not know. If nothing turns up, a new address from your provider
-            usually ends it.
+            Look at the <Link to="/signals">signals</Link> and at{" "}
+            <Link to="/devices">devices</Link> you do not know. If nothing turns
+            up, a new address from your provider usually ends it.
           </p>
         </div>
       )}

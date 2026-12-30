@@ -6,6 +6,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/netip"
 	"slices"
 	"strings"
 	"sync"
@@ -31,6 +32,12 @@ type world struct {
 	feeds   int64
 	rated   map[string]addrinfo.Info
 	lookups int // that reached the gateway
+
+	blind    bool // the gateway does not look into networks
+	network  *addrinfo.Network
+	networks []string // that reached the gateway
+
+	networkErr error
 }
 
 func newWorld() *world {
@@ -92,10 +99,33 @@ func (w *world) LookupWithin(
 	return out, addrinfo.State{KeySet: true, Status: addrinfo.StatusReady}, nil
 }
 
-func running(t *testing.T, w *world, f func(t *testing.T, c *Checker)) {
+// NetworkWithin keeps the last network as addrinfo.Service does.
+func (w *world) NetworkWithin(
+	_ context.Context, p netip.Prefix, maxAge time.Duration,
+) (*addrinfo.Network, addrinfo.State, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.networkErr != nil {
+		return nil, addrinfo.State{}, w.networkErr
+	}
+	if w.network != nil && w.network.Prefix != p.String() {
+		w.network = nil
+	}
+	if (w.network == nil || time.Since(w.network.CheckedAt) > maxAge) && !w.down {
+		w.network = &addrinfo.Network{Prefix: p.String(), CheckedAt: time.Now(), Looked: !w.blind}
+		w.networks = append(w.networks, p.String())
+	}
+	return w.network, addrinfo.State{KeySet: true, Status: addrinfo.StatusReady}, nil
+}
+
+func running(t *testing.T, w *world, f func(t *testing.T, c *Checker), networks ...string) {
 	t.Helper()
 	synctest.Test(t, func(t *testing.T) {
-		c := New(Options{HTTP: &http.Client{Transport: w}, Gateway: w, Log: slog.New(slog.DiscardHandler)})
+		o := Options{HTTP: &http.Client{Transport: w}, Gateway: w, Log: slog.New(slog.DiscardHandler)}
+		for _, n := range networks {
+			o.Networks = append(o.Networks, netip.MustParsePrefix(n))
+		}
+		c := New(o)
 		ctx, cancel := context.WithCancel(t.Context())
 		done := make(chan struct{})
 		go func() { defer close(done); c.Run(ctx) }()
@@ -213,6 +243,99 @@ func TestIPv6Gone(t *testing.T) {
 		want(t, c, "a day old", false, v4, v6)
 		time.Sleep(checkEvery + time.Second)
 		want(t, c, "the home has none anymore", false, v4)
+	})
+}
+
+func TestNetwork_whichOne(t *testing.T) {
+	for name, c := range map[string]struct {
+		networks []string
+		want     string
+	}{
+		"none named":       {nil, "2001:db8:4a1:1::/64"},
+		"the owner's":      {[]string{"203.0.113.0/24", "2001:db8:4a1::/56"}, "2001:db8:4a1::/56"},
+		"the widest":       {[]string{"2001:db8:4a1:1::/64", "2001:db8:4a1::/48", "2001:db8:4a1::/56"}, "2001:db8:4a1::/48"},
+		"another home's":   {[]string{"2001:db8:999::/56"}, "2001:db8:4a1:1::/64"},
+		"the provider's":   {[]string{"2001:db8::/32"}, "2001:db8:4a1:1::/64"},
+		"a single address": {[]string{v6 + "/128"}, "2001:db8:4a1:1::/64"},
+	} {
+		w := newWorld()
+		running(t, w, func(t *testing.T, ch *Checker) {
+			if s := want(t, ch, name, false, v4, v6); s.Network == nil || s.Network.Prefix != c.want {
+				t.Errorf("%s: %+v, want %s", name, s.Network, c.want)
+			}
+		}, c.networks...)
+	}
+}
+
+func TestNetwork_onceADay(t *testing.T) {
+	w := newWorld()
+	running(t, w, func(t *testing.T, c *Checker) {
+		want(t, c, "at the start", false, v4, v6)
+		time.Sleep(checkEvery)
+		if s := want(t, c, "after a day", false, v4, v6); len(w.networks) != 2 || !s.Network.CheckedAt.Equal(time.Now()) {
+			t.Errorf("after a day: asked %v, %+v", w.networks, s.Network)
+		}
+		w.change(func() { delete(w.answers, "ipv6.o11.net") })
+		time.Sleep(checkEvery)
+		if s := want(t, c, "IPv6 not found", false, v4, v6); s.Network == nil {
+			t.Error("the network is gone at once")
+		}
+		time.Sleep(checkEvery + time.Second)
+		if s := want(t, c, "the home has none anymore", false, v4); s.Network != nil {
+			t.Errorf("still there: %+v", s.Network)
+		}
+	})
+}
+
+func TestNetwork_gatewayDoesNotLook(t *testing.T) {
+	w := newWorld()
+	w.blind = true
+	running(t, w, func(t *testing.T, c *Checker) {
+		// Nothing to try again for within the hour, and nothing to claim.
+		time.Sleep(checkEvery - time.Second)
+		if s := want(t, c, "blind", false, v4, v6); s.Network != nil || len(w.networks) != 1 {
+			t.Errorf("%+v, asked %v", s.Network, w.networks)
+		}
+	})
+}
+
+// A failing database takes neither the last answer about the network nor the ratings of the addresses away.
+func TestNetwork_lookupFails(t *testing.T) {
+	w := newWorld()
+	running(t, w, func(t *testing.T, c *Checker) {
+		w.change(func() { w.networkErr = errors.New("database is locked") })
+		time.Sleep(checkEvery)
+		if s := want(t, c, "a day old", false, v4, v6); s.Network == nil || s.NetworkFailing {
+			t.Errorf("a day old: %+v, failing %v", s.Network, s.NetworkFailing)
+		}
+		time.Sleep(checkEvery + time.Second)
+		if s := want(t, c, "too old", false, v4, v6); s.Network != nil || !s.NetworkFailing {
+			t.Errorf("too old: %+v, failing %v", s.Network, s.NetworkFailing)
+		}
+		w.change(func() { w.networkErr = nil })
+		time.Sleep(retryAfter)
+		if s := want(t, c, "back within the hour", false, v4, v6); s.Network == nil || s.NetworkFailing {
+			t.Errorf("back: %+v, failing %v", s.Network, s.NetworkFailing)
+		}
+	})
+}
+
+func TestNetwork_newPrefixNotChecked(t *testing.T) {
+	w := newWorld()
+	running(t, w, func(t *testing.T, c *Checker) {
+		w.change(func() {
+			w.down = true
+			w.answers["ipv6.o11.net"] = "2001:db8:7::1"
+		})
+		time.Sleep(checkEvery)
+		if s := want(t, c, "moved", true, v4); s.Network != nil || !s.NetworkFailing {
+			t.Errorf("the old network: %+v, failing %v", s.Network, s.NetworkFailing)
+		}
+		w.change(func() { w.down = false })
+		time.Sleep(retryAfter)
+		if s := want(t, c, "back", false, v4, "2001:db8:7::1"); s.Network == nil || s.Network.Prefix != "2001:db8:7::/64" {
+			t.Errorf("back: %+v", s.Network)
+		}
 	})
 }
 

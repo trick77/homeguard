@@ -22,6 +22,8 @@ const show = (change: Partial<PublicAddressState>) =>
         keySet: true,
         failing: false,
         addresses: [],
+        network: null,
+        networkFailing: false,
         checkedAt: new Date(Date.now() - 3 * 3_600_000 - 10_000).toISOString(),
         ...change,
       }}
@@ -66,6 +68,86 @@ test.each<[string, OwnAddress[], string, string]>([
   const { container } = show({ addresses });
   expect(container.querySelector(".dot")).toHaveClass(state);
   expect(container.querySelector(".status-line p")).toHaveTextContent(text);
+});
+
+const prefix = "2001:db8:4a1::/56";
+const camera = {
+  address: "2001:db8:4a1:3::4f2a",
+  threat: "malicious",
+  feedCount: 1,
+  device: "camera",
+} as const;
+const nameless = { ...camera, address: "2001:db8:4a1:4::1", device: "" };
+
+test.each<[string, Partial<PublicAddressState>, string, string]>([
+  [
+    "nothing listed: no word on Homeguard's own",
+    { addresses: [v4, v6], network: { prefix, count: 0, listed: [] } },
+    "ok",
+    "Your public IPv4 address is on no threat list 203.0.113.24checked 3 hours ago. No listed address found in your IPv6 network 2001:db8:4a1::/56",
+  ],
+  [
+    "not checked: the addresses still show",
+    { addresses: [v4, { ...v6, threat: "clean" }], networkFailing: true },
+    "ok",
+    "Your public addresses are on no threat list 203.0.113.242001:db8:4a1:1::53checked 3 hours ago. Your IPv6 network could not be checked lately",
+  ],
+  [
+    "one device",
+    { addresses: [v4, v6], network: { prefix, count: 1, listed: [camera] } },
+    "warn",
+    "A device in your IPv6 network is on 1 threat list camera 2001:db8:4a1:3::4f2achecked 3 hours ago",
+  ],
+  [
+    "one device while something else could not be checked",
+    { failing: true, network: { prefix, count: 1, listed: [nameless] } },
+    "warn",
+    "A device in your IPv6 network is on 1 threat list 2001:db8:4a1:4::1checked 3 hours ago",
+  ],
+  [
+    "many",
+    {
+      addresses: [v4, v6],
+      network: { prefix, count: 60, listed: [camera, nameless] },
+    },
+    "warn",
+    "60 addresses in your IPv6 network are on threat lists camera 2001:db8:4a1:3::4f2a2001:db8:4a1:4::1and 58 morechecked 3 hours ago",
+  ],
+  [
+    "IPv4 as well",
+    {
+      addresses: [{ ...v4, feedCount: 2 }, v6],
+      network: { prefix, count: 1, listed: [camera] },
+    },
+    "warn",
+    "Your public addresses have a bad reputation 203.0.113.24camera 2001:db8:4a1:3::4f2achecked 3 hours ago",
+  ],
+])("IPv6 network: %s", (_, change, state, text) => {
+  const { container } = show(change);
+  expect(container.querySelector(".dot")).toHaveClass(state);
+  expect(container.querySelector(".status-line p")).toHaveTextContent(text);
+});
+
+test("a listed device in the IPv6 network is not Homeguard's machine", () => {
+  show({
+    addresses: [v4, v6],
+    network: { prefix, count: 1, listed: [camera] },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "What this means" }));
+  expect(screen.getByText(/^Somebody reported/)).toHaveTextContent(
+    "Either the device with this address did that",
+  );
+});
+
+test("a look into the network does not make an unknown IPv4 address safe", () => {
+  const { container } = show({
+    addresses: [{ ...v4, threat: "unknown" }, v6],
+    network: { prefix, count: 0, listed: [] },
+  });
+  expect(container).toHaveTextContent(
+    "Nothing is known about your public IPv4 address 203.0.113.24checked 3 hours ago. No listed address found in your IPv6 network",
+  );
+  expect(container.querySelector(".dot")).toBeNull();
 });
 
 test("says on demand what a listed address means", () => {
