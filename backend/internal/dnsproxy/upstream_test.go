@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -98,6 +99,63 @@ func TestPlain_retriesATruncatedAnswerOverTCP(t *testing.T) {
 	m, err := u.Exchange(t.Context(), query("a.example."))
 	if err != nil || m.Truncated || len(m.Answer) != 1 {
 		t.Fatalf("answer = %v, %v", m, err)
+	}
+}
+
+// A client of its own that gives up earlier would take the sole upstream's longer time away again.
+func TestPlain_waitsAsLongAsItsContext(t *testing.T) {
+	t.Parallel()
+	u, err := ParseUpstream(listen(t, dns.HandlerFunc(func(dns.ResponseWriter, *dns.Msg) {})))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), attemptTimeout+200*time.Millisecond)
+	defer cancel()
+	m, err := u.Exchange(ctx, query("a.example."))
+	if err == nil || ended(ctx) == nil {
+		t.Errorf("gave up before its context: %v, %v", m, err)
+	}
+}
+
+func TestPool_soleUpstreamGetsLonger(t *testing.T) {
+	const slow = attemptTimeout + time.Second
+	for _, tc := range []struct {
+		what   string
+		ups    []Upstream
+		answer bool
+		took   time.Duration
+		want   []UpstreamCounters
+	}{
+		{
+			"one, slow", []Upstream{&timed{"one", slow, reply(dns.RcodeSuccess)}}, true, slow,
+			[]UpstreamCounters{{"one", 1, 0, map[int]uint64{int(slow.Milliseconds()): 1}}},
+		},
+		{
+			"one, dead", []Upstream{slowUpstream{}}, false, soleTimeout,
+			[]UpstreamCounters{{"slow", 1, 1, map[int]uint64{}}},
+		},
+		{
+			"two, the first dead", []Upstream{slowUpstream{}, &timed{"two", 0, reply(dns.RcodeSuccess)}}, true, attemptTimeout,
+			[]UpstreamCounters{{"slow", 1, 1, map[int]uint64{}}, {"two", 1, 0, map[int]uint64{0: 1}}},
+		},
+	} {
+		synctest.Test(t, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), queryTimeout)
+			defer cancel()
+			p := newPool(tc.ups...)
+			p.count = &attempts{}
+			start := time.Now()
+			m, err := p.Exchange(ctx, query("a.example."))
+			if (err == nil) != tc.answer {
+				t.Errorf("%s: answer = %v, %v", tc.what, m, err)
+			}
+			if took := time.Since(start); took != tc.took {
+				t.Errorf("%s: took %v, want %v", tc.what, took, tc.took)
+			}
+			if got := p.count.take(); !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("%s: counted %+v, want %+v", tc.what, got, tc.want)
+			}
+		})
 	}
 }
 
