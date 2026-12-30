@@ -1,4 +1,4 @@
-homeguard is installed. After a first install:
+Homeguard is installed. After a first install:
 
 1. Free port 53: move the router's own resolver (Unbound) to port 53530.
 2. Fill in /usr/local/etc/homeguard/homeguard.env, BACKEND_UPSTREAMS at least.
