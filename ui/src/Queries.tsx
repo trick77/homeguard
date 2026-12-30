@@ -245,7 +245,9 @@ function QueryTable({
                 {(query.result !== "allowed" || passedNotes[query.note]) &&
                   (query.list || query.rule) && (
                     <small className="name">
-                      {[query.list, query.rule].filter(Boolean).join(": ")}
+                      {[query.service, query.list, query.rule]
+                        .filter(Boolean)
+                        .join(": ")}
                     </small>
                   )}
               </td>
@@ -310,6 +312,10 @@ const refusedLabels: Partial<
   bypass: {
     label: "DNS stays here",
     title: "The name of another encrypted resolver or relay, refused.",
+  },
+  service: {
+    label: "service blocked",
+    title: "Of a service the device's profile blocks.",
   },
 };
 

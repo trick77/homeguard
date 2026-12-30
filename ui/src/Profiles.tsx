@@ -7,6 +7,7 @@ import {
   errorMessage,
   getPolicies,
   getSafeSearch,
+  getServices,
   pausePolicy,
   pauses,
   type Policy,
@@ -14,6 +15,7 @@ import {
   resumePolicy,
   type Rules,
   type SafeSearch,
+  type ServiceCatalogue,
   setPolicyKeepDns,
   setPolicyRules,
   setPolicySafeSearch,
@@ -23,6 +25,7 @@ import {
 import { counted, formatUntil } from "./format";
 import { DomainPanels, SaveOrCancel } from "./Lists";
 import { Link } from "./router";
+import { ServicesRow } from "./Services";
 import {
   announcePauseChanged,
   Button,
@@ -57,7 +60,12 @@ export function Profiles() {
     getSafeSearch,
     60_000,
   );
-  const error = policiesError ?? (safeSearch ? undefined : safeSearchError);
+  // Again and again for the server's clock in it.
+  const { data: services, error: servicesError } = usePoll(getServices, 30_000);
+  const error =
+    policiesError ??
+    (safeSearch ? undefined : safeSearchError) ??
+    (services ? undefined : servicesError);
   return (
     <>
       {error && <ErrorBox>{errorMessage(error)}</ErrorBox>}
@@ -76,6 +84,7 @@ export function Profiles() {
           policy={policy}
           at={data.at}
           safeSearch={safeSearch}
+          services={services}
           reload={reload}
         />
       ))}
@@ -98,9 +107,10 @@ export function Profiles() {
             and give your own devices a more permissive one.
           </p>
           <p className="note">
-            A device with its own encrypted DNS or a VPN gets past Safe Search
-            and the YouTube setting, and so do apps that use fixed addresses. A
-            change shows once the caches of the devices expire, within minutes.
+            A device with its own encrypted DNS or a VPN gets past Safe Search,
+            the YouTube setting and the blocked services, and so do apps that
+            use fixed addresses. A change shows once the caches of the devices
+            expire, within minutes.
           </p>
         </Section>
       )}
@@ -126,6 +136,7 @@ function Profile({
   policy,
   at,
   safeSearch,
+  services,
   reload,
 }: {
   policy: Policy;
@@ -133,6 +144,8 @@ function Profile({
   at: number;
   /** undefined until it is there. */
   safeSearch: SafeSearch | undefined;
+  /** The same. */
+  services: ServiceCatalogue | undefined;
   reload: () => void;
 }) {
   const { id, name, pausedUntil } = policy;
@@ -318,6 +331,11 @@ function Profile({
                   {...keepDnsSwitch}
                 />
               </li>
+              <ServicesRow
+                policy={policy}
+                catalogue={services}
+                onDone={reload}
+              />
             </ul>
           </Panel>
         </fieldset>

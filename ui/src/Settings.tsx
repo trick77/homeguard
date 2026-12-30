@@ -1098,7 +1098,13 @@ const parts: Record<RestoreReport["notReloaded"][number], string> = {
 };
 
 function Restored({
-  report: { skippedChannels, skippedLists, skippedDevices, notReloaded },
+  report: {
+    skippedChannels,
+    skippedLists,
+    skippedServices,
+    skippedDevices,
+    notReloaded,
+  },
 }: {
   report: RestoreReport;
 }) {
@@ -1123,6 +1129,12 @@ function Restored({
         <p className="text-muted">
           Left out, because this version does not know these lists of the
           catalogue: {skippedLists.join(", ")}.
+        </p>
+      )}
+      {skippedServices.length > 0 && (
+        <p className="text-ochre">
+          No longer blocked, because this version does not know these services:{" "}
+          {skippedServices.join(", ")}.
         </p>
       )}
       {skippedDevices.length > 0 && (

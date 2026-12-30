@@ -6,7 +6,7 @@ import {
   within,
 } from "@testing-library/react";
 
-import type { Policy, SafeSearch } from "./api";
+import type { Policy, SafeSearch, ServiceCatalogue } from "./api";
 import { Profiles } from "./Profiles";
 
 const policy = (id: number, more: Partial<Policy> = {}): Policy => ({
@@ -21,6 +21,9 @@ const policy = (id: number, more: Partial<Policy> = {}): Policy => ({
   safeSearch: false,
   youtube: "",
   keepDns: false,
+  services: [],
+  freeTimes: [],
+  servicesFreeUntil: null,
   ...more,
 });
 
@@ -50,6 +53,15 @@ function stubBackend(policies: Policy[]) {
           youtube: ["video.example"],
           blocked: ["unsafe.example", "other.example"],
         } satisfies SafeSearch);
+      if (call === "GET services")
+        return Response.json({
+          services: [
+            { id: "chirp", name: "Chirp", group: "social" },
+            { id: "clips", name: "Clips", group: "social" },
+            { id: "films", name: "Films", group: "streaming" },
+          ],
+          now: "2026-01-02T14:32:05+01:00",
+        } satisfies ServiceCatalogue);
       if (call === "POST policies") {
         const added = policy(9, { ...body });
         backend.policies = [...backend.policies, added];
@@ -394,6 +406,169 @@ test("chooses the YouTube level of a profile", async () => {
     await levels.findByRole("button", { name: "Strict", pressed: true }),
   ).toBeInTheDocument();
   expect(backend.sent("PUT policies/2")).toEqual([{ youtube: "strict" }]);
+});
+
+const openServices = async (name: string) => {
+  const row = await profile(name);
+  const open = row.getByRole("button", { name: `Services of ${name}` });
+  await waitFor(() => expect(open).toBeEnabled());
+  fireEvent.click(open);
+  return within(row.getByRole("form", { name: `Services of ${name}` }));
+};
+
+test("chooses the blocked services of a profile and their free times", async () => {
+  const backend = stubBackend([
+    policy(1),
+    policy(2, { name: "Kids", services: ["films"] }),
+  ]);
+  render(<Profiles />);
+  const kids = await profile("Kids");
+  expect(kids.getByText("1 blocked")).toBeInTheDocument();
+  const form = await openServices("Kids");
+  expect(form.getByText(/where it is 14:32/)).toBeInTheDocument();
+  expect(
+    form.getByRole("button", { name: "Films", pressed: true }),
+  ).toBeInTheDocument();
+
+  // The search only hides: what it hides stays chosen, "All" leaves it alone.
+  type(form.getByLabelText("Find a service"), "cLi");
+  expect(form.queryByRole("button", { name: "Films" })).toBeNull();
+  fireEvent.click(
+    form.getByRole("button", { name: "Choose all: Social media" }),
+  );
+  expect(form.getByText("2 services chosen")).toBeInTheDocument();
+  type(form.getByLabelText("Find a service"), "nothing");
+  expect(form.getByText(/^No service of that name/)).toBeInTheDocument();
+  type(form.getByLabelText("Find a service"), "");
+  fireEvent.click(form.getByRole("button", { name: "Films" }));
+
+  fireEvent.click(form.getByRole("button", { name: "Add free time" }));
+  for (const day of ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday"])
+    fireEvent.click(form.getByRole("button", { name: day }));
+  type(form.getByLabelText("Start of free time 1"), "22:30");
+  type(form.getByLabelText("End of free time 1"), "01:00");
+  expect(form.getByText("the next day")).toBeInTheDocument();
+  type(form.getByLabelText("End of free time 1"), "00:00");
+  fireEvent.click(form.getByRole("button", { name: "Save" }));
+
+  expect(await kids.findByText("Free: Sat, Sun 22:30–24:00")).toBeVisible();
+  expect(kids.queryByRole("form")).not.toBeInTheDocument();
+  expect(backend.sent("PUT policies/2")).toEqual([
+    {
+      services: ["clips"],
+      freeTimes: [
+        { weekday: 6, from: "22:30", to: "24:00" },
+        { weekday: 7, from: "22:30", to: "24:00" },
+      ],
+    },
+  ]);
+});
+
+test("keeps the services open when they were not saved", async () => {
+  const backend = stubBackend([
+    policy(1, {
+      services: ["clips"],
+      freeTimes: [{ weekday: 1, from: "10:00", to: "11:00" }],
+    }),
+  ]);
+  render(<Profiles />);
+  const form = await openServices("Default");
+  const save = () =>
+    fireEvent.click(form.getByRole("button", { name: "Save" }));
+  fireEvent.click(form.getByRole("button", { name: "Monday" }));
+  save();
+  expect(form.getByRole("alert")).toHaveTextContent("at least one day");
+  fireEvent.click(form.getByRole("button", { name: "Sunday" }));
+  type(form.getByLabelText("End of free time 1"), "");
+  save();
+  expect(form.getByRole("alert")).toHaveTextContent("starts and ends");
+  expect(backend.sent("PUT policies/1")).toEqual([]);
+
+  fireEvent.click(form.getByRole("button", { name: "Remove free time 1" }));
+  for (const name of ["Choose all", "Clear", "Choose all"])
+    fireEvent.click(
+      form.getByRole("button", { name: `${name}: Social media` }),
+    );
+  backend.failing.add("PUT policies/1");
+  save();
+  expect(await form.findByText("PUT policies/1 failed")).toBeInTheDocument();
+  expect(backend.sent("PUT policies/1")).toEqual([
+    { services: ["clips", "chirp"], freeTimes: [] },
+  ]);
+  fireEvent.click(form.getByRole("button", { name: "Cancel" }));
+  expect(screen.queryByRole("form", { name: /^Services/ })).toBeNull();
+});
+
+test("saves only what was changed, on the services as they are by then", async () => {
+  const backend = stubBackend([policy(1, { services: ["films"] })]);
+  render(<Profiles />);
+  let form = await openServices("Default");
+  // Enter in the search is no save.
+  expect(
+    fireEvent.keyDown(form.getByLabelText("Find a service"), { key: "Enter" }),
+  ).toBe(false);
+  // Meanwhile elsewhere:
+  backend.policies = [policy(1, { services: ["clips", "films"] })];
+  fireEvent.click(form.getByRole("button", { name: "Films" }));
+  fireEvent.click(form.getByRole("button", { name: "Chirp" }));
+  fireEvent.click(form.getByRole("button", { name: "Save" }));
+  await waitFor(() =>
+    expect(backend.sent("PUT policies/1")).toEqual([
+      { services: ["clips", "chirp"] },
+    ]),
+  );
+  await waitFor(() =>
+    expect(screen.queryByRole("form", { name: /^Services/ })).toBeNull(),
+  );
+
+  form = await openServices("Default");
+  fireEvent.click(form.getByRole("button", { name: "Save" }));
+  expect(screen.queryByRole("form", { name: /^Services/ })).toBeNull();
+  expect(backend.sent("PUT policies/1")).toHaveLength(1);
+
+  form = await openServices("Default");
+  backend.policies = [];
+  fireEvent.click(form.getByRole("button", { name: "Add free time" }));
+  fireEvent.click(form.getByRole("button", { name: "Save" }));
+  expect(
+    await form.findByText("This profile no longer exists."),
+  ).toBeInTheDocument();
+});
+
+test("says when the services are allowed", async () => {
+  const until = new Date();
+  until.setHours(23, 59, 0, 0);
+  const free = { services: ["clips"], servicesFreeUntil: until.toISOString() };
+  const all = [1, 2, 3, 4, 5, 6, 7];
+  stubBackend([
+    policy(1, {
+      ...free,
+      freeTimes: [
+        ...all.map((weekday) => ({ weekday, from: "22:30", to: "23:59" })),
+        ...[1, 2, 3, 6].map((weekday) => ({
+          weekday,
+          from: "12:00",
+          to: "13:00",
+        })),
+      ],
+    }),
+    policy(2, { name: "Kids", ...free, pausedUntil: until.toISOString() }),
+    policy(3, { name: "Guests", servicesFreeUntil: until.toISOString() }),
+  ]);
+  render(<Profiles />);
+  const first = await profile("Default");
+  expect(
+    first.getByText("1 blocked, allowed now until 23:59"),
+  ).toBeInTheDocument();
+  expect(
+    first.getByText("Free: Every day 22:30–23:59; Mon–Wed, Sat 12:00–13:00"),
+  ).toBeInTheDocument();
+  expect(
+    (await profile("Kids")).getByText("1 blocked, paused"),
+  ).toBeInTheDocument();
+  expect(
+    (await profile("Guests")).getByText("None blocked"),
+  ).toBeInTheDocument();
 });
 
 test("says so when what Safe Search covers did not load", async () => {

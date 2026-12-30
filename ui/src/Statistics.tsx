@@ -503,6 +503,7 @@ function listName({ id, name }: StatisticsList): string {
   if (id === -1) return "Safe Search";
   if (id === -2) return "Frozen devices";
   if (id === -3) return "DNS stays here";
+  if (id === -4) return "Blocked services";
   return name || "removed list";
 }
 

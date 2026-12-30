@@ -49,6 +49,9 @@ const policy = (id: number, name: string): Policy => ({
   devices: 0,
   safeSearch: false,
   youtube: "",
+  services: [],
+  freeTimes: [],
+  servicesFreeUntil: null,
 });
 
 function stubBackend(devices: Device[], policies = [policy(1, "Default")]) {
