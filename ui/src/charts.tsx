@@ -58,6 +58,15 @@ function gridStep(max: number): number {
   return (factor ?? 10) * magnitude;
 }
 
+/** The distance of the grid lines, so that three to five lie up to max. */
+function innerStep(max: number): number {
+  const widest = max / 3;
+  const magnitude = 10 ** Math.floor(Math.log10(widest));
+  const factor = [8, 6, 5, 4, 3, 2].find((f) => f * magnitude <= widest);
+  // Queries come whole.
+  return Math.max(1, (factor ?? 1) * magnitude);
+}
+
 const total = <T,>(items: T[], of: (item: T) => number) =>
   items.reduce((sum, item) => sum + of(item), 0);
 
@@ -244,8 +253,8 @@ const nameOf = (mark: Mark) =>
   shorten(deviceLabel(mark.deviceName, mark.deviceIp), 24);
 
 /**
- * The day by the hour: allowed upwards, blocked downwards from an axis of its
- * own at the same scale. On top what stood out, in the hour it happened.
+ * The day by the hour, what was blocked stacked on what was allowed. On top
+ * what stood out, in the hour it happened.
  */
 export function DayChart({
   hours,
@@ -262,7 +271,7 @@ export function DayChart({
   usePressOutside(ref, () => setShown(undefined));
 
   const narrow = width < 600;
-  const height = narrow ? 330 : 390;
+  const height = narrow ? 280 : 320;
   const left = narrow ? 52 : 66;
   const slot = (width - left) / Math.max(1, hours.length);
   const barWidth = Math.min(slot * 0.76, 44);
@@ -290,34 +299,43 @@ export function DayChart({
   const signalHours = hours.flatMap((_, index) =>
     signals.some(({ hour }) => hour === index) ? [index] : [],
   );
+  const queries = hours.map(
+    (hour) => hour.allowed + hour.adBlocked + hour.threatBlocked,
+  );
   const start = hourOf(startedAt);
   // With queries before it, it was only an update.
   const showsStart =
-    start > 0 &&
-    hours
-      .slice(0, start)
-      .every(
-        (hour) => hour.allowed + hour.adBlocked + hour.threatBlocked === 0,
-      );
+    start > 0 && queries.slice(0, start).every((count) => count === 0);
 
-  const blocked = (hour: HourCounts) => hour.adBlocked + hour.threatBlocked;
-  const up = Math.max(0, ...hours.map(({ allowed }) => allowed));
-  const down = Math.max(0, ...hours.map(blocked));
-  const empty = up + down === 0;
+  const highest = Math.max(0, ...queries);
+  const empty = highest === 0;
   // Between the lanes and the bars a line for the start, if it shows.
   const plotTop = showsStart ? 80 : 62;
-  const axes = 26; // from one to the other, the hours between them
-  // Below the longest bar room for a threat drawn higher than it counts.
-  const room = height - plotTop - axes - 8;
-  const scale = empty ? 0 : room / (up + down);
-  const upper = plotTop + (empty ? room * 0.75 : up * scale);
-  const lower = upper + axes;
-  const lineStep = gridStep(Math.max(up, down));
-  const lines = (highest: number) =>
-    empty
-      ? []
-      : [1, 2, 3].map((n) => n * lineStep).filter((value) => value <= highest);
-  const barTop = (index: number) => upper - hours[index]!.allowed * scale;
+  const bottom = height - 28;
+  // On the longest bar room for a threat drawn higher than it counts.
+  const scale = empty ? 0 : (bottom - plotTop - minVisible) / highest;
+  const lineStep = empty ? 1 : innerStep(highest);
+  const lines = Array.from(
+    { length: Math.floor(highest / lineStep) },
+    (_, index) => (index + 1) * lineStep,
+  );
+  const bars = hours.map((hour) =>
+    stack(
+      [
+        { value: hour.allowed, fill: "fill-other" },
+        { value: hour.adBlocked, fill: "fill-s1" },
+        {
+          value: hour.threatBlocked,
+          fill: "fill-danger",
+          minHeight: minVisible,
+        },
+      ],
+      scale,
+      bottom,
+    ),
+  );
+  const barTop = (index: number) =>
+    Math.min(bottom, ...bars[index]!.map(({ y }) => y));
 
   const all = {
     allowed: total(hours, ({ allowed }) => allowed),
@@ -340,21 +358,18 @@ export function DayChart({
           if (event.pointerType !== "touch") setShown(undefined);
         }}
       >
-        {[
-          ...lines(up).map((value) => ({ value, y: upper - value * scale })),
-          ...lines(down).map((value) => ({ value, y: lower + value * scale })),
-        ].map(({ value, y }) => (
-          <g key={y}>
+        {lines.map((value) => (
+          <g key={value}>
             <line
               x1={left}
               x2={width}
-              y1={y}
-              y2={y}
+              y1={bottom - value * scale}
+              y2={bottom - value * scale}
               className="stroke-grid-minor"
             />
             <text
               x={left - 10}
-              y={y + 4}
+              y={bottom - value * scale + 4}
               textAnchor="end"
               className="fill-muted text-[12px] tabular-nums"
             >
@@ -379,65 +394,41 @@ export function DayChart({
             />
           </g>
         ))}
-        {hours.map((hour, index) => {
-          const x = middle(index) - barWidth / 2;
-          const adHeight = hour.adBlocked * scale;
-          return (
-            <g key={hour.hour}>
-              {hour.allowed > 0 && (
-                <rect
-                  x={x}
-                  y={barTop(index)}
-                  width={barWidth}
-                  height={hour.allowed * scale}
-                  className="fill-other"
-                />
-              )}
-              {hour.adBlocked > 0 && (
-                <rect
-                  x={x}
-                  y={lower}
-                  width={barWidth}
-                  height={adHeight}
-                  className="fill-s1"
-                />
-              )}
-              {hour.threatBlocked > 0 && (
-                <rect
-                  x={x}
-                  y={lower + adHeight + (hour.adBlocked > 0 ? 2 : 0)}
-                  width={barWidth}
-                  height={Math.max(minVisible, hour.threatBlocked * scale)}
-                  className="fill-danger"
-                />
-              )}
-              {new Date(hour.hour).getHours() % (narrow ? 6 : 3) === 0 && (
-                <text
-                  x={Math.min(middle(index), width - halfLabel.hour)}
-                  y={upper + 17}
-                  textAnchor="middle"
-                  className="fill-muted text-[12px] tabular-nums"
-                >
-                  {clock(hour.hour)}
-                </text>
-              )}
-            </g>
-          );
-        })}
-        {[upper, lower].map((y) => (
-          <line
-            key={y}
-            x1={left}
-            x2={width}
-            y1={y}
-            y2={y}
-            className="stroke-axis"
-          />
+        {hours.map((hour, index) => (
+          <g key={hour.hour}>
+            {bars[index]!.map((part) => (
+              <rect
+                key={part.fill}
+                x={middle(index) - barWidth / 2}
+                y={part.y}
+                width={barWidth}
+                height={part.height}
+                className={part.fill}
+              />
+            ))}
+            {new Date(hour.hour).getHours() % (narrow ? 6 : 3) === 0 && (
+              <text
+                x={Math.min(middle(index), width - halfLabel.hour)}
+                y={bottom + 17}
+                textAnchor="middle"
+                className="fill-muted text-[12px] tabular-nums"
+              >
+                {clock(hour.hour)}
+              </text>
+            )}
+          </g>
         ))}
+        <line
+          x1={left}
+          x2={width}
+          y1={bottom}
+          y2={bottom}
+          className="stroke-axis"
+        />
         {empty && (
           <text
             x={(left + width) / 2}
-            y={(plotTop + upper) / 2}
+            y={(plotTop + bottom) / 2}
             textAnchor="middle"
             className="fill-muted text-[14px]"
           >
@@ -466,7 +457,7 @@ export function DayChart({
             at={startedAt}
             x={left + slot * start}
             y={plotTop - 14}
-            bottom={upper}
+            bottom={bottom}
             // Where there is more room.
             before={start > hours.length / 2}
           />

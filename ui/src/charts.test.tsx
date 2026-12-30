@@ -57,7 +57,12 @@ const hover = (container: HTMLElement, hour: number) =>
   fireEvent.pointerEnter(container.querySelectorAll("[data-hour]")[hour]!);
 const tip = (container: HTMLElement) => container.querySelector(".chart-tip");
 
-test("draws allowed upwards and blocked downwards at the same scale", () => {
+const top = (container: HTMLElement, fill: string) =>
+  Number(
+    container.querySelector(`rect.${fill}:not([data-mark])`)!.getAttribute("y"),
+  );
+
+test("stacks blocked on allowed over one axis", () => {
   const { container } = render(day());
   const allowed = heights(container, "fill-other");
   const ads = heights(container, "fill-s1");
@@ -65,22 +70,61 @@ test("draws allowed upwards and blocked downwards at the same scale", () => {
   expect(ads).toHaveLength(24);
   expect(heights(container, "fill-danger")).toHaveLength(0);
   expect(allowed[0]! / ads[0]!).toBeCloseTo(4);
-  const [upper, lower] = [
-    ...container.querySelectorAll("line.stroke-axis"),
-  ].map((axis) => Number(axis.getAttribute("y1")));
-  const bar = container.querySelector("rect.fill-other")!;
-  expect(Number(bar.getAttribute("y")) + allowed[0]!).toBeCloseTo(upper!);
-  expect(
-    Number(container.querySelector("rect.fill-s1")!.getAttribute("y")),
-  ).toBe(lower);
+  const axes = container.querySelectorAll("line.stroke-axis");
+  expect(axes).toHaveLength(1);
+  expect(top(container, "fill-other") + allowed[0]!).toBeCloseTo(
+    Number(axes[0]!.getAttribute("y1")),
+  );
+  expect(top(container, "fill-s1") + ads[0]!).toBeCloseTo(
+    top(container, "fill-other"),
+  );
   expect(
     screen.getByRole("img", {
       name: "Queries per hour over the last 24 hours: 24,000 allowed, 6,000 ads blocked, 0 threats blocked",
     }),
   ).toBeInTheDocument();
-  for (const label of ["400", "800", "00:00", "03:00", "18:00", "21:00"])
+  for (const label of ["400", "1,200", "00:00", "03:00", "18:00", "21:00"])
     expect(screen.getByText(label)).toBeInTheDocument();
   expect(screen.getAllByText("None")).toHaveLength(2);
+});
+
+test("three to five lines name amounts, however high the bars are", () => {
+  const { container, rerender } = render(day());
+  const labels = () =>
+    [...container.querySelectorAll("text")]
+      .filter((text) => text.getAttribute("text-anchor") === "end")
+      .map((text) => text.textContent);
+  const highest = (allowed: number, adBlocked = 0) =>
+    rerender(
+      day({
+        hours: hours((index) => (index === 22 ? { allowed, adBlocked } : {})),
+      }),
+    );
+  highest(6_070, 2_920);
+  expect(labels()).toEqual(["2,000", "4,000", "6,000", "8,000"]);
+  highest(2);
+  expect(labels()).toEqual(["1", "2"]);
+  for (const count of [3, 7, 10, 29, 30, 99, 1_000, 3_550, 5_999, 123_456]) {
+    highest(count);
+    expect(labels().length).toBeGreaterThanOrEqual(3);
+    expect(labels().length).toBeLessThanOrEqual(5);
+  }
+});
+
+test("a lone threat on the highest bar stays clear of the lanes", () => {
+  const { container } = render(
+    day({
+      hours: hours((index) => ({
+        allowed: 90_000,
+        threatBlocked: index === 5 ? 1 : 0,
+      })),
+    }),
+  );
+  expect(top(container, "fill-danger")).toBeGreaterThanOrEqual(62);
+  const stem = container.querySelector("line.stroke-danger")!;
+  expect(Number(stem.getAttribute("y2"))).toBeLessThan(
+    top(container, "fill-danger"),
+  );
 });
 
 test("one threat among many queries stays visible, and gets its mark", () => {
@@ -111,7 +155,7 @@ test("a day of blocked queries only is no wall of grid lines", () => {
   );
   expect(
     screen.getAllByText(/^\d,000$/, { selector: "text" }).length,
-  ).toBeLessThanOrEqual(3);
+  ).toBeLessThanOrEqual(5);
   const height = Number(
     container.querySelector("svg")!.getAttribute("viewBox")!.split(" ")[3],
   );
@@ -301,7 +345,7 @@ test("is drawn for the width it has, down to the current hour", () => {
   resize(326.4);
   resize(0); // hidden: keeps the last one
   const svg = screen.getByRole("img");
-  expect(svg).toHaveAttribute("viewBox", "0 0 326 330");
+  expect(svg).toHaveAttribute("viewBox", "0 0 326 280");
   const bars = [...container.querySelectorAll("rect.fill-other")];
   expect(bars).toHaveLength(24);
   const last = bars[23]!;
@@ -315,7 +359,7 @@ test("is drawn for the width it has, down to the current hour", () => {
   expect(disconnect).toHaveBeenCalled();
 });
 
-test("without queries only the lanes and the axes stand", () => {
+test("without queries only the lanes and the axis stand", () => {
   const { container } = render(day({ hours: hours() }));
   expect(screen.getByText("No queries yet")).toHaveAttribute(
     "text-anchor",
@@ -324,7 +368,7 @@ test("without queries only the lanes and the axes stand", () => {
   expect(
     screen.getByRole("img", { name: /24 hours: no queries yet$/ }),
   ).toBeInTheDocument();
-  expect(container.querySelectorAll("line.stroke-axis")).toHaveLength(2);
+  expect(container.querySelectorAll("line.stroke-axis")).toHaveLength(1);
   expect(container.querySelectorAll("line.stroke-grid-minor")).toHaveLength(2);
   expect(container.innerHTML).not.toContain("NaN");
 });
