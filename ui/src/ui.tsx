@@ -1,6 +1,7 @@
 import {
   type ComponentProps,
   type ReactNode,
+  type RefObject,
   useCallback,
   useEffect,
   useEffectEvent,
@@ -314,7 +315,7 @@ export function notAnswering({
   if (!error || !at) return undefined;
   return {
     title: "Homeguard is not answering.",
-    sub: `Last answer at ${formatUntil(at.toISOString())}. What is shown below may be out of date.`,
+    sub: `Last answer at ${formatUntil(at.toISOString())}. What is shown may be out of date.`,
     state: "warn",
   };
 }
@@ -360,6 +361,21 @@ function useWindowEvent(name: string, onEvent: () => void): void {
     window.addEventListener(name, onEvent);
     return () => window.removeEventListener(name, onEvent);
   }, [name, onEvent]);
+}
+
+/** Calls onPress for every press of the pointer outside of ref's element. */
+export function usePressOutside(
+  ref: RefObject<HTMLElement | null>,
+  onPress: () => void,
+): void {
+  const press = useEffectEvent(onPress);
+  useEffect(() => {
+    const onPointerDown = (event: PointerEvent) => {
+      if (!ref.current?.contains(event.target as Node)) press();
+    };
+    document.addEventListener("pointerdown", onPointerDown);
+    return () => document.removeEventListener("pointerdown", onPointerDown);
+  }, [ref]);
 }
 
 /** How many are open; nothing for none. Red is for incidents only. */

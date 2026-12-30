@@ -1,4 +1,11 @@
-import { act, render, screen, within } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 
 import type { Incident, Overview as OverviewData, Signal } from "./api";
 import { Overview } from "./Overview";
@@ -72,6 +79,21 @@ const summary: NonNullable<OverviewData["summary"]> = {
   },
 };
 
+const engine: OverviewData["engine"] = {
+  perMinute: [6, 7, 10],
+  cacheEntries: 2_140,
+  cacheSize: 10_000,
+  cacheBytes: 1_912_000,
+  cacheHistory: [1_400_000, 1_912_000],
+  upstreamMedianMs: 20,
+  upstreamP95Ms: 50,
+  upstreamHours: [20, null, 10],
+  logQueries: 386_790,
+  logSince: new Date(2020, 10, 30, 12).toISOString(),
+  logDays: [100, 200],
+  databaseBytes: 74_000_000,
+};
+
 const calm: OverviewData = {
   state: "calm",
   pausedUntil: null,
@@ -79,7 +101,7 @@ const calm: OverviewData = {
   checks: [
     { id: "blocking", state: "ok", text: "Blocking: on" },
     { id: "names", state: "ok", text: "Names: no lookup of a known threat" },
-    { id: "lists", state: "warn", text: "Lists: 1 download failed" },
+    { id: "lists", state: "ok", text: "Lists: 5 of 5 up to date" },
   ],
   reasons: [],
   openIncidents: [],
@@ -118,12 +140,16 @@ const calm: OverviewData = {
     { address: "192.0.2.53:853", encrypted: true },
     { address: "198.51.100.53:53", encrypted: false },
   ],
-  lists: { total: 5, current: 5, failed: 0 },
+  lists: { total: 5, current: 5, failed: 0, rules: 412_806 },
+  engine,
+  marks: [],
   dropped: 0,
   lastThreatAt: minutesAgo(12 * day),
   version: "0.2.0",
-  startedAt: minutesAgo(day),
+  startedAt: minutesAgo(3 * day),
 };
+
+const noModel = "No model is set up, signals are not rated";
 
 function show(change: Partial<OverviewData> = {}) {
   vi.stubGlobal(
@@ -138,33 +164,58 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-const headline = (name: string) =>
-  screen.findByRole("heading", { level: 1, name });
+/** The status line that begins with this title. */
+const line = async (title: string) =>
+  (await screen.findByText(title, { selector: "b" })).closest("p")!;
+const noLine = (title: string) =>
+  expect(screen.queryByText(title, { selector: "b" })).not.toBeInTheDocument();
+const tile = (name: string) => screen.findByRole("group", { name });
+const cards = () =>
+  within(screen.getByRole("region", { name: "Open incidents" })).queryAllByRole(
+    "article",
+  );
+/** What shows of the checks without opening them. */
+const visibleChecks = () =>
+  [...document.querySelectorAll(".status > ul > li")].map(
+    (item) => item.textContent,
+  );
+
+test("the page has a name, and its state no full stop", async () => {
+  show();
+  expect(screen.getByText("Loading …")).toBeInTheDocument();
+  expect(await line("No anomalies detected")).toHaveTextContent(
+    /^No anomalies detected No threat for 12 days$/,
+  );
+  expect(
+    screen.getByRole("heading", { level: 1, name: "Overview" }),
+  ).toHaveClass("sr-only");
+  expect(screen.queryByText("Loading …")).not.toBeInTheDocument();
+});
 
 test("old data does not read as calm while nothing answers", async () => {
   // Only the clock: the waits need real timers.
   vi.useFakeTimers({ toFake: ["Date"], now: new Date(2026, 11, 27, 14, 32) });
   show();
-  await headline("No anomalies detected.");
+  await line("No anomalies detected");
+  expect(screen.getByText("All checks fine")).toBeInTheDocument();
   const answer = vi.mocked(fetch).getMockImplementation()!;
 
   vi.setSystemTime(new Date(2026, 11, 27, 14, 40));
   vi.mocked(fetch).mockRejectedValue(new TypeError("Failed to fetch"));
   act(() => announcePauseChanged()); // asks at once
-  const head = await headline("Homeguard is not answering.");
-  expect(head.querySelector(".dot")).toHaveClass("warn");
-  expect(
-    screen.getByText(
-      "Last answer at 14:32. What is shown below may be out of date.",
-    ),
-  ).toBeInTheDocument();
-  expect(screen.queryByText("No anomalies detected.")).not.toBeInTheDocument();
+  const outage = await line("Homeguard is not answering");
+  expect(outage.querySelector(".dot")).toHaveClass("warn");
+  expect(outage).toHaveTextContent(
+    "Last answer at 14:32. What is shown may be out of date.",
+  );
+  noLine("No anomalies detected");
+  expect(screen.queryByText("All checks fine")).not.toBeInTheDocument();
   expect(screen.queryByRole("alert")).not.toBeInTheDocument();
-  expect(screen.getByText("No open incidents.")).toBeInTheDocument();
+  expect(await tile("Queries")).toHaveTextContent("48,211");
 
   vi.mocked(fetch).mockImplementation(answer);
   act(() => announcePauseChanged());
-  await headline("No anomalies detected.");
+  await line("No anomalies detected");
   expect(screen.queryByText(/^Last answer at/)).not.toBeInTheDocument();
 });
 
@@ -175,77 +226,133 @@ test("names each profile that is paused, and only then", async () => {
       { id: 2, name: "Kids", pausedUntil: soon.toISOString() },
       { id: 3, name: "Guests", pausedUntil: "2020-03-04T12:00:00Z" },
     ],
+    checks: [
+      {
+        id: "blocking",
+        state: "warn",
+        text: "Blocking is paused for 2 profiles.",
+      },
+    ],
   });
-  await headline("No anomalies detected.");
+  await line("No anomalies detected");
   const [kids, guests] = [...screen.getByRole("status").children];
   expect(kids).toHaveTextContent(
-    /^Profile Kids is paused until (\d+ \w+ )?\d\d:\d\d\.$/,
+    /^Profile Kids is paused until (\d+ \w+ )?\d\d:\d\d$/,
   );
   expect(guests).toHaveTextContent(
-    /^Profile Guests is paused until 4 Mar 2020 \d\d:\d\d\.$/,
+    /^Profile Guests is paused until 4 Mar 2020 \d\d:\d\d$/,
   );
+  // Said already.
+  expect(visibleChecks()).toEqual([]);
   unmount();
   show();
-  await headline("No anomalies detected.");
+  await line("No anomalies detected");
   expect(screen.queryByText(/is paused until/)).not.toBeInTheDocument();
-});
-
-test("calm", async () => {
-  const { container } = show();
-  expect(screen.getByText("Loading …")).toBeInTheDocument();
-  expect(await headline("No anomalies detected.")).toBeInTheDocument();
-  expect(
-    screen.getByText("No threat for 12 days. 5 of 5 lists up to date."),
-  ).toBeInTheDocument();
-  expect(screen.getByText("No open incidents.")).toBeInTheDocument();
-  expect(container.querySelector("h1 .dot")).toHaveClass("ok");
-  expect(
-    screen.getByText("Lists: 1 download failed").previousSibling,
-  ).toHaveClass("warn");
-  expect(
-    screen.getByText(/^48,211 queries/, { selector: "p" }),
-  ).toHaveTextContent(
-    "48,211 queries, 9,874 ads blocked, no threats, 61% from cache",
-  );
-  expect(screen.queryByText(/dropped/)).not.toBeInTheDocument();
-  expect(screen.getByText(/^Version 0\.2\.0, started/)).toBeInTheDocument();
 });
 
 test("calm without any threat ever, and right after one", async () => {
   const { unmount } = show({ lastThreatAt: null });
-  expect(await screen.findByText(/^No threat seen so far\./)).toBeVisible();
+  expect(await line("No anomalies detected")).toHaveTextContent(
+    "No threat seen so far",
+  );
+  expect(await tile("Threats blocked")).toHaveTextContent("0none so far");
   unmount();
   show({ lastThreatAt: new Date().toISOString() });
+  expect(await line("No anomalies detected")).toHaveTextContent(
+    "The last threat was just now",
+  );
+});
+
+test("the checks open on a click and close outside or with Escape", async () => {
+  const { container } = show();
+  const summary = await screen.findByText("All checks fine");
+  const checks = container.querySelector("details")!;
   expect(
-    await screen.findByText(/^The last threat was just now\./),
-  ).toBeVisible();
+    within(checks).getAllByRole("listitem", { hidden: true }),
+  ).toHaveLength(3);
+  checks.open = true;
+  fireEvent.pointerDown(summary);
+  expect(checks.open).toBe(true);
+  fireEvent.pointerDown(document.body);
+  expect(checks.open).toBe(false);
+  checks.open = true;
+  fireEvent.keyDown(summary, { key: "Escape" });
+  expect(checks.open).toBe(false);
+});
+
+test("a check that is not fine shows without opening them", async () => {
+  show({
+    checks: [
+      ...calm.checks.slice(0, 2),
+      { id: "lists", state: "warn", text: "Lists: 1 download failed" },
+    ],
+  });
+  await screen.findByText("All checks");
+  expect(visibleChecks()).toEqual(["Lists: 1 download failed"]);
+  expect(document.querySelector(".status > ul .dot")).toHaveClass("warn");
 });
 
 test("degraded names its reasons", async () => {
-  const { container } = show({
+  show({
     state: "degraded",
     reasons: ["no threat list is switched on", "Log entries were dropped."],
-    lists: { total: 5, current: 4, failed: 1 },
+    lists: { ...calm.lists, current: 4, failed: 1 },
     dropped: 312,
   });
-  expect(await headline("Detection is limited.")).toBeInTheDocument();
-  expect(container.querySelector("h1 .dot")).toHaveClass("warn");
-  expect(
-    screen.getByText(
-      "No threat list is switched on. Log entries were dropped.",
-    ),
-  ).toBeInTheDocument();
+  const limited = await line("Detection is limited");
+  expect(limited.querySelector(".dot")).toHaveClass("warn");
+  expect(limited).toHaveTextContent(
+    /No threat list is switched on\. Log entries were dropped$/,
+  );
+  noLine("No anomalies detected");
+  expect(within(limited).queryByRole("link")).not.toBeInTheDocument();
+  expect(screen.getByText("Other checks fine")).toBeInTheDocument();
   expect(
     screen.getByText("4 of 5 lists up to date, 1 download failed."),
   ).toBeInTheDocument();
   expect(
     screen.getByText("312 log entries dropped in the last hour."),
   ).toBeInTheDocument();
+  expect(await tile("Running for")).toHaveTextContent(
+    "312 log entries dropped",
+  );
+  // Nobody knows that nothing is unusual.
+  expect(await tile("Open signals")).toHaveTextContent("0detection is limited");
+});
+
+test("a missing model links to its settings", async () => {
+  show({ state: "degraded", reasons: [noModel] });
+  const limited = within(await line("Detection is limited"));
+  expect(limited.getByRole("link", { name: "Set up a model" })).toHaveAttribute(
+    "href",
+    "/settings?tab=detection",
+  );
+});
+
+test.each(["calm", "paused", "notice", "alarm", "degraded"] as const)(
+  "%s says that detection is limited, every reason with it",
+  async (state) => {
+    show({ state, reasons: [noModel, "Log entries were dropped"] });
+    expect(await line("Detection is limited")).toHaveTextContent(
+      `${noModel}. Log entries were dropped Set up a model`,
+    );
+    noLine("No anomalies detected");
+    noLine("Detection is running");
+  },
+);
+
+test("an outage does not hide that detection was limited", async () => {
+  show({ state: "degraded", reasons: [noModel] });
+  await line("Detection is limited");
+  vi.mocked(fetch).mockRejectedValue(new TypeError("Failed to fetch"));
+  act(() => announcePauseChanged());
+  await line("Homeguard is not answering");
+  expect(await line("Detection is limited")).toHaveTextContent(noModel);
 });
 
 test("a pause is neither calm nor limited, and shows at once", async () => {
-  const { container } = show();
-  await headline("No anomalies detected.");
+  show();
+  await line("No anomalies detected");
   const limited =
     "Rate limit: tv was slowed down, 120 queries dropped in the last 10 minutes";
   vi.mocked(fetch).mockImplementation(async () =>
@@ -260,21 +367,30 @@ test("a pause is neither calm nor limited, and shows at once", async () => {
     }),
   );
   act(() => announcePauseChanged());
-  expect(await headline("Blocking is paused.")).toBeInTheDocument();
-  expect(container.querySelector("h1 .dot")).toHaveClass("warn");
-  expect(
-    screen.getByText(
-      "Nothing is blocked. Detection goes on and threats are still reported. Safe Search stays on.",
-    ),
-  ).toBeInTheDocument();
-  for (const text of ["Blocking: paused", limited])
-    expect(screen.getByText(text).previousSibling).toHaveClass("warn");
-  expect(screen.queryByText("No anomalies detected.")).not.toBeInTheDocument();
-  expect(screen.queryByText("Detection is limited.")).not.toBeInTheDocument();
+  const paused = await line("Blocking is paused");
+  expect(paused.querySelector(".dot")).toHaveClass("warn");
+  expect(paused).toHaveTextContent(
+    "Nothing is blocked. Detection goes on and threats are still reported. Safe Search stays on",
+  );
+  // The line says the first one itself.
+  expect(visibleChecks()).toEqual([limited]);
+  noLine("No anomalies detected");
+  noLine("Detection is limited");
+});
+
+test("a pause shows beside a worse state as well", async () => {
+  show({
+    state: "degraded",
+    reasons: [noModel],
+    pausedUntil: minutesAgo(-30),
+    checks: [{ id: "blocking", state: "warn", text: "Blocking: paused" }],
+  });
+  await line("Detection is limited");
+  expect(visibleChecks()).toEqual(["Blocking: paused"]);
 });
 
 test("open signals are a notice with the latest one", async () => {
-  const { container, unmount } = show({
+  const { unmount } = show({
     state: "notice",
     openSignalCount: 2,
     signalDeviceCount: 1,
@@ -283,281 +399,293 @@ test("open signals are a notice with the latest one", async () => {
       {
         id: "behaviour",
         state: "warn",
-        text: "Behaviour: 2 signals on 1 device",
+        text: "Behaviour: 2 signals on 1 device, 3 rated likely harmless",
       },
     ],
   });
-  expect(
-    await headline("Nothing blocked, but 2 things look unusual."),
-  ).toBeInTheDocument();
-  expect(container.querySelector("h1 .dot")).toHaveClass("warn");
-  const all = screen.getByRole("link", { name: "All signals" });
-  expect(all).toHaveAttribute("href", "/signals");
-  expect(all.parentElement).toHaveTextContent(
-    "garden-camera: Asked for 47 names that do not exist within 10 minutes. All signals",
+  const notice = await line("2 unusual signals");
+  expect(notice.querySelector(".dot")).toHaveClass("warn");
+  expect(notice).toHaveTextContent(
+    "garden-camera: Asked for 47 names that do not exist within 10 minutes All signals",
   );
+  expect(within(notice).getByRole("link")).toHaveAttribute("href", "/signals");
+  // Damped ones do not count, the check tells of them.
+  expect(await tile("Open signals")).toHaveTextContent("2garden-camera");
   expect(
-    screen.getByText("Behaviour: 2 signals on 1 device").previousSibling,
-  ).toHaveClass("warn");
-  expect(screen.queryByText("No anomalies detected.")).not.toBeInTheDocument();
+    screen.getByText(/3 rated likely harmless$/).closest("details"),
+  ).toBeInTheDocument();
+  noLine("No anomalies detected");
+  noLine("Detection is limited");
   unmount();
 
   show({
     state: "notice",
-    openSignalCount: 1,
-    signalDeviceCount: 1,
+    openSignalCount: 3,
+    signalDeviceCount: 2,
     latestSignal: { ...signal, deviceName: "" },
-    reasons: ["no threat list is switched on"],
   });
-  expect(
-    await headline("Nothing blocked, but 1 thing looks unusual."),
-  ).toBeInTheDocument();
-  expect(screen.getByText(/^192\.168\.1\.52: Asked for/)).toBeInTheDocument();
-  expect(screen.getByText("No threat list is switched on.")).toHaveClass(
-    "text-ochre",
+  expect(await line("3 unusual signals")).toHaveTextContent(
+    "192.168.1.52: Asked for",
   );
+  expect(await tile("Open signals")).toHaveTextContent("3on 2 devices");
 });
 
-test("alarm with unusual behaviour only", async () => {
-  const { unmount } = show({
-    state: "alarm",
-    openIncidents: [behaviour()],
-    openIncidentCount: 1,
-    openBehaviourIncidentCount: 1,
-    openDeviceCount: 1,
-  });
+test("without an open incident there is no section for them", async () => {
+  show();
+  await line("No anomalies detected");
   expect(
-    await headline("garden-camera shows several unusual signals."),
-  ).toBeInTheDocument();
-  const cells = screen.getByRole("link", { name: "View" }).closest("tr")!.cells;
-  expect(cells[1]).toHaveTextContent(/^Unusual behaviour$/);
-  // A card leaves out what is empty.
-  expect(cells[2]).toBeEmptyDOMElement();
-  unmount();
-
-  show({
-    state: "alarm",
-    openIncidents: [behaviour(), behaviour({ id: 10, deviceId: 2 })],
-    openIncidentCount: 2,
-    openBehaviourIncidentCount: 2,
-    openDeviceCount: 2,
-  });
-  expect(
-    await headline("2 devices show several unusual signals."),
-  ).toBeInTheDocument();
+    screen.queryByRole("region", { name: "Open incidents" }),
+  ).not.toBeInTheDocument();
 });
 
-test("alarm with unusual behaviour and known threats", async () => {
-  const { unmount } = show({
-    state: "alarm",
-    // The answer lists only the latest, the threat is not among them.
-    openIncidents: [behaviour(), behaviour({ id: 10, deviceId: 2 })],
-    openIncidentCount: 3,
-    openBehaviourIncidentCount: 2,
-    openDeviceCount: 3,
-  });
-  expect(await headline("3 devices need attention.")).toBeInTheDocument();
-  unmount();
-
-  // On one device the known threat wins, although the other is newer.
-  show({
-    state: "alarm",
-    openIncidents: [behaviour(), incident()],
-    openIncidentCount: 2,
-    openBehaviourIncidentCount: 1,
-    openDeviceCount: 1,
-  });
-  expect(
-    await headline("garden-camera is asking for a known threat."),
-  ).toBeInTheDocument();
-});
-
-test("alarm with one incident links to it", async () => {
-  const { container } = show({
-    state: "alarm",
-    openIncidents: [incident()],
-    openIncidentCount: 1,
-    openDeviceCount: 1,
-    totals: { ...calm.totals, threatBlocked: 37 },
-  });
-  expect(
-    await headline("garden-camera is asking for a known threat."),
-  ).toBeInTheDocument();
-  expect(container.querySelector("h1 .dot")).toHaveClass("bad");
-  expect(
-    screen.getByText("garden-camera, last 4 minutes ago. 1 open incident."),
-  ).toBeInTheDocument();
-  expect(screen.getByRole("link", { name: "View" })).toHaveAttribute(
-    "href",
-    "/incidents?id=7",
-  );
-  expect(screen.getByText("37 threats blocked")).toBeInTheDocument();
-});
-
-test("an open incident is a card on a narrow page", async () => {
+test("a known threat is a red card with its facts", async () => {
   show({
     state: "alarm",
     openIncidents: [incident()],
     openIncidentCount: 1,
     openDeviceCount: 1,
+    checks: [
+      { id: "names", state: "bad", text: "Names: 1 open incident on 1 device" },
+    ],
   });
-  const view = await screen.findByRole("link", { name: "View" });
-  // The stylesheet stacks a table of this class, and forgets one with a width.
-  expect(view.closest("table")).toHaveAttribute("class", "t cards");
-  const cells = [...view.closest("tr")!.cells];
-  expect(cells.map((cell) => cell.dataset.label)).toEqual([
-    undefined,
-    undefined,
-    "List",
-    "Count",
-    "First seen",
-    "Last seen",
-    undefined,
-  ]);
-  const areas = cells.map(
-    (cell) => /grid-area:(\w+)/.exec(cell.className)?.[1],
+  expect(await line("Detection is running")).toHaveTextContent(
+    "5 of 5 lists up to date",
   );
-  expect(areas).toEqual([
-    "device",
-    "name",
-    "list",
-    "count",
-    "first",
-    "last",
-    "details",
-  ]);
+  const [card] = cards();
+  expect(card).toHaveClass("incident");
+  expect(card).not.toHaveClass("unusual");
+  expect(card).toHaveTextContent("garden-camera192.168.1.52");
+  expect(card).toHaveTextContent(
+    "Asked for a known threat: update-node7.invalid",
+  );
+  expect(card).toHaveTextContent(
+    /Blocked 37 times, first (\d+ \w+ )?\d\d:\d\d, on Botnet control servers/,
+  );
+  expect(card).toHaveTextContent("last 4 minutes ago");
+  expect(
+    within(card!).getByRole("link", { name: "View incident of garden-camera" }),
+  ).toHaveAttribute("href", "/incidents?id=7");
+  expect(screen.queryByText(/^All \d+ incidents$/)).not.toBeInTheDocument();
+  // The card says it.
+  expect(visibleChecks()).toEqual([]);
 });
 
-test("alarm with decoy names", async () => {
-  const decoy = (change: Partial<Incident> = {}) =>
-    incident({ origin: "decoy", indicator: "nas-backup", ...change });
-  const other = decoy({ id: 8, deviceId: 2 });
-  const known = incident({ id: 10 });
-  for (const [openIncidents, count, devices, title] of [
-    [[decoy()], 1, 1, "garden-camera asked for a decoy name."],
-    [[decoy(), behaviour()], 2, 1, "garden-camera asked for a decoy name."],
-    [[decoy(), other], 2, 1, "garden-camera asked for decoy names."],
-    [[decoy(), other], 2, 2, "2 devices asked for decoy names."],
-    // A known threat is among them, or may be among those cut off.
-    [[decoy(), known], 2, 1, "garden-camera is asking for known threats."],
-    [[decoy()], 2, 1, "garden-camera is asking for known threats."],
-  ] as const) {
-    const { unmount } = show({
-      state: "alarm",
-      openIncidents: [...openIncidents],
-      openIncidentCount: count,
-      openBehaviourIncidentCount: openIncidents.filter(
-        ({ kind }) => kind === "behaviour",
-      ).length,
-      openDeviceCount: devices,
-    });
-    expect(await headline(title)).toBeInTheDocument();
-    unmount();
-  }
-});
-
-test("alarm with names asked for before they were listed", async () => {
-  const earlier = (change: Partial<Incident> = {}) =>
-    incident({ origin: "lookback", ...change });
-  const other = earlier({ id: 8, deviceId: 2 });
-  const decoy = incident({ id: 9, origin: "decoy" });
-  const one = "asked for a name that is now on a threat list.";
-  const several = "asked for names that are now on a threat list.";
-  for (const [openIncidents, count, devices, title] of [
-    [[earlier()], 1, 1, `garden-camera ${one}`],
-    [[earlier(), behaviour()], 2, 1, `garden-camera ${one}`],
-    [[earlier(), other], 2, 1, `garden-camera ${several}`],
-    [[earlier(), other], 2, 2, `2 devices ${several}`],
-    // Another kind is among them, or may be among those cut off.
-    [[earlier(), decoy], 2, 1, "garden-camera is asking for known threats."],
-    [[earlier()], 2, 1, "garden-camera is asking for known threats."],
-  ] as const) {
-    const { unmount } = show({
-      state: "alarm",
-      openIncidents: [...openIncidents],
-      openIncidentCount: count,
-      openBehaviourIncidentCount: openIncidents.filter(
-        ({ kind }) => kind === "behaviour",
-      ).length,
-      openDeviceCount: devices,
-    });
-    expect(await headline(title)).toBeInTheDocument();
-    unmount();
-  }
-});
-
-test("alarm with several incidents of one device", async () => {
+test("unusual behaviour is an ochre card, never a red one", async () => {
   show({
     state: "alarm",
-    openIncidents: [incident(), incident({ id: 8, indicator: "b.invalid" })],
-    openIncidentCount: 2,
+    openIncidents: [behaviour({ deviceName: "" })],
+    openIncidentCount: 1,
+    openBehaviourIncidentCount: 1,
     openDeviceCount: 1,
   });
-  expect(
-    await headline("garden-camera is asking for known threats."),
-  ).toBeInTheDocument();
+  await line("Detection is running");
+  const [card] = cards();
+  expect(card).toHaveClass("unusual");
+  expect(card).toHaveTextContent(
+    /^192\.168\.1\.52Shows several unusual signalsSeen 37 times, first/,
+  );
+  expect(card).not.toHaveTextContent(/threat|, on /);
 });
 
-test("alarm with several devices names the latest below", async () => {
+test("a card says what was asked for and whether it got through", async () => {
+  for (const [change, what, often] of [
+    [{ passed: true }, "a known threat", "Asked 37 times, not blocked"],
+    [{ origin: "decoy", count: 1 }, "a decoy name", "Blocked 1 time,"],
+    [
+      { origin: "decoy", passed: true },
+      "a decoy name",
+      "Asked 37 times, not blocked",
+    ],
+    [
+      { origin: "lookback" },
+      "a name that is now on a threat list",
+      "Asked 37 times, first",
+    ],
+  ] as [Partial<Incident>, string, string][]) {
+    const { unmount } = show({
+      state: "alarm",
+      openIncidents: [incident(change)],
+      openIncidentCount: 1,
+      openDeviceCount: 1,
+    });
+    await line("Detection is running");
+    const [card] = cards();
+    expect(card).toHaveTextContent(`Asked for ${what}: update-node7.invalid`);
+    expect(card).toHaveTextContent(often);
+    unmount();
+  }
+});
+
+test("three cards at most, known threats first, the counts beyond", async () => {
   show({
     state: "alarm",
+    // The latest behaviour is newer than the threat.
     openIncidents: [
+      behaviour({ id: 10 }),
+      behaviour({ id: 11 }),
+      behaviour({ id: 12 }),
       incident(),
-      incident({
-        id: 8,
-        deviceId: 2,
-        deviceName: "",
-        deviceIp: "192.168.1.34",
-        lastSeen: minutesAgo(1),
-      }),
     ],
     // More than the answer lists.
     openIncidentCount: 35,
+    openBehaviourIncidentCount: 33,
     openDeviceCount: 9,
   });
-  expect(
-    await headline("9 devices are asking for known threats."),
-  ).toBeInTheDocument();
-  expect(
-    screen.getByText("192.168.1.34, last 1 minute ago. 35 open incidents."),
-  ).toBeInTheDocument();
+  await line("Detection is running");
+  expect(cards()).toHaveLength(3);
+  expect(cards()[0]).toHaveTextContent("update-node7.invalid");
+  const all = screen.getByRole("link", { name: "All 35 incidents" });
+  expect(all).toHaveAttribute("href", "/incidents");
+  expect(all.parentElement).toHaveTextContent(
+    "on 9 devices, 2 known threats among them",
+  );
 });
 
-test("an alarm still says that detection is limited", async () => {
+test("what no card tells of shows as a check", async () => {
   show({
     state: "alarm",
-    reasons: ["Log entries were dropped in the last hour"],
-    openIncidents: [incident()],
-    openIncidentCount: 1,
-    openDeviceCount: 1,
+    openIncidents: [behaviour()],
+    openIncidentCount: 2,
+    openBehaviourIncidentCount: 1,
+    openDeviceCount: 2,
+    checks: [
+      { id: "names", state: "bad", text: "Names: 1 open incident on 1 device" },
+      {
+        id: "behaviour",
+        state: "bad",
+        text: "Behaviour: 1 device shows several signals",
+      },
+    ],
   });
+  await line("Detection is running");
+  expect(visibleChecks()).toEqual(["Names: 1 open incident on 1 device"]);
+});
+
+test("an incident counted but not listed is linked", async () => {
+  show({ state: "alarm", openIncidentCount: 1, openDeviceCount: 1 });
   expect(
-    await screen.findByText("Log entries were dropped in the last hour."),
-  ).toHaveClass("text-ochre");
+    await screen.findByRole("link", { name: "1 open incident" }),
+  ).toHaveAttribute("href", "/incidents");
+});
+
+test("the tiles of the protection", async () => {
+  show();
+  const queries = await tile("Queries");
+  expect(queries).toHaveTextContent("Queries48,211last 24 hours");
+  // Without the running hour.
+  expect(
+    queries.querySelector("polyline")!.getAttribute("points")!.split(" "),
+  ).toHaveLength(23);
+  expect(await tile("Ads blocked")).toHaveTextContent(
+    "9,87420.5% of all queries",
+  );
+  const threats = await tile("Threats blocked");
+  expect(threats).toHaveTextContent("0last one 12 days ago");
+  expect(threats.querySelector(".text-danger-ink")).toBeNull();
+  expect(await tile("Open signals")).toHaveTextContent("0nothing unusual");
+  expect(await tile("Devices")).toHaveTextContent("2all learned");
+  expect(await tile("List rules")).toHaveTextContent(
+    "413K5 of 5 lists up to date",
+  );
+});
+
+test("a blocked threat is red, and devices may still learn", async () => {
+  show({
+    totals: { ...calm.totals, threatBlocked: 37 },
+    learningDevices: 3,
+    marks: [
+      {
+        at: minutesAgo(21),
+        kind: "threat",
+        deviceId: 1,
+        deviceName: "tv",
+        deviceIp: "",
+        text: "asked for a known threat",
+      },
+      {
+        at: minutesAgo(3),
+        kind: "signal",
+        deviceId: 1,
+        deviceName: "tv",
+        deviceIp: "",
+        text: "new destination",
+      },
+    ],
+  });
+  const threats = await tile("Threats blocked");
+  expect(threats).toHaveTextContent("37last 21 minutes ago");
+  expect(within(threats).getByText("37")).toHaveClass("text-danger-ink");
+  expect(await tile("Devices")).toHaveTextContent("53 still learning");
+});
+
+test("the tiles of the engine", async () => {
+  show();
+  expect(await tile("Queries per minute")).toHaveTextContent(
+    "7.7last 3 minutes",
+  );
+  expect(await tile("From cache")).toHaveTextContent("61%29,409 answers");
+  expect(await tile("Cache size")).toHaveTextContent(
+    "about 1.9 MB2,140 of 10,000 entries",
+  );
+  // A time class, never an exact figure.
+  expect(await tile("Upstream answers in")).toHaveTextContent(
+    "≤ 20 msmedian, 95% within 50 ms",
+  );
+  expect(await tile("Database")).toHaveTextContent(
+    "74 MB386,790 queries since 30 Nov 2020",
+  );
+  expect(await tile("Running for")).toHaveTextContent(
+    "3 daysno log entry dropped",
+  );
+});
+
+test("an upstream slower than the last class has no bound", async () => {
+  show({
+    engine: { ...engine, upstreamMedianMs: 5_001, upstreamP95Ms: 5_001 },
+  });
+  expect(await tile("Upstream answers in")).toHaveTextContent(
+    "> 5 smedian, slowest > 5 s",
+  );
+});
+
+test("a phone has six tiles", async () => {
+  const { container } = show();
+  await tile("Queries");
+  expect(
+    [...container.querySelectorAll(".tile:not(.wide)")].map((element) =>
+      element.getAttribute("aria-label"),
+    ),
+  ).toEqual([
+    "Queries",
+    "Ads blocked",
+    "Threats blocked",
+    "Open signals",
+    "Queries per minute",
+    "Cache size",
+  ]);
 });
 
 test("lists devices, names and upstreams", async () => {
   show();
-  const row = async (name: RegExp) =>
-    within(await screen.findByRole("row", { name }));
-  expect((await row(/^tv/)).getByText("34%")).toBeInTheDocument();
-  expect((await row(/^192\.168\.1\.99/)).getByText("0%")).toBeInTheDocument();
-  expect((await row(/^ads\.example/)).getByText("Ads & tracking")).toHaveClass(
-    "muted",
-  );
-  expect((await row(/^update-node7/)).getByText("Threat")).toHaveClass("bad");
-  expect((await row(/^update-node7/)).getByText("37")).toHaveClass(
-    "text-danger-ink",
-  );
-  expect((await row(/^ads\.example/)).getByText("2,114")).not.toHaveClass(
-    "text-danger-ink",
-  );
+  const row = async (name: string) =>
+    (await screen.findByText(name, { selector: ".bar-list *" })).closest("li")!;
+  expect(await row("tv")).toHaveTextContent("tv 200 34%");
+  expect(await row("192.168.1.99")).toHaveTextContent("192.168.1.99 10 0%");
+  const ads = await row("ads.example");
+  expect(ads).toHaveTextContent("ads.example 2,114 21.4%");
+  expect(ads.querySelector(".text-danger-ink")).toBeNull();
+  expect(ads.querySelector("i")).toHaveClass("bg-s1");
+  const threat = await row("update-node7.invalid (threat)");
+  expect(threat.querySelector(".text-danger-ink")).toBeInTheDocument();
+  expect(threat.querySelector("i")).toHaveClass("bg-danger");
   expect(screen.getByText("192.0.2.53:853").parentElement).toHaveTextContent(
     "encrypted",
   );
   expect(screen.getByText("198.51.100.53:53").parentElement).toHaveTextContent(
     "not encrypted",
   );
+  expect(screen.queryByText(/dropped in the/)).not.toBeInTheDocument();
+  expect(screen.getByText(/^Version 0\.2\.0, started/)).toBeInTheDocument();
 });
 
 test("last week in figures, Monday to Sunday", async () => {
@@ -602,22 +730,59 @@ test("last week with the model's paragraph and a blocked threat", async () => {
 
 test("no last week before the first summary", async () => {
   show();
-  await headline("No anomalies detected.");
+  await line("No anomalies detected");
   expect(screen.queryByText("Last week")).not.toBeInTheDocument();
 });
 
-test("a fresh start has empty panels", async () => {
-  show({
+test("a fresh start has nothing to draw and says so", async () => {
+  const { container } = show({
     topDevices: [],
     topBlocked: [],
     upstreams: [],
     checks: [],
-    lists: { total: 0, current: 0, failed: 0 },
+    watchedDevices: 0,
+    lastThreatAt: null,
+    startedAt: new Date().toISOString(),
+    totals: { queries: 0, adBlocked: 0, threatBlocked: 0, cached: 0 },
+    hours: calm.hours.map(({ hour }) => ({
+      hour,
+      allowed: 0,
+      adBlocked: 0,
+      threatBlocked: 0,
+      cached: 0,
+    })),
+    engine: {
+      ...engine,
+      perMinute: [],
+      cacheEntries: 0,
+      cacheBytes: 0,
+      cacheHistory: [],
+      upstreamMedianMs: null,
+      upstreamP95Ms: null,
+      upstreamHours: [],
+      logQueries: 0,
+      logSince: null,
+      logDays: [],
+    },
+    lists: { total: 0, current: 0, failed: 0, rules: 0 },
   });
   expect(await screen.findByText("No queries yet.")).toBeInTheDocument();
+  expect(screen.getByText("No queries yet")).toBeInTheDocument();
   expect(screen.getByText("Nothing blocked yet.")).toBeInTheDocument();
   expect(screen.getByText("No upstream is set.")).toBeInTheDocument();
   expect(screen.getByText("No list is switched on.")).toBeInTheDocument();
+  expect(container.querySelector(".tile-spark")).toBeNull();
+  expect(container.querySelector("details")).toBeNull();
+  for (const [name, text] of [
+    ["Devices", "0none seen yet"],
+    ["List rules", "0no list is switched on"],
+    ["Queries per minute", "–just started"],
+    ["Cache size", /size0 MB0 of/],
+    ["Upstream answers in", "–not asked yet"],
+    ["Database", "no query logged yet"],
+    ["Running for", "< 1 min"],
+  ] as const)
+    expect(await tile(name)).toHaveTextContent(text);
 });
 
 test("shows why nothing could be loaded", async () => {
@@ -631,5 +796,7 @@ test("shows why nothing could be loaded", async () => {
   expect(await screen.findByRole("alert")).toHaveTextContent(
     "database is locked",
   );
-  expect(screen.queryByText("Loading …")).not.toBeInTheDocument();
+  await waitFor(() =>
+    expect(screen.queryByText("Loading …")).not.toBeInTheDocument(),
+  );
 });

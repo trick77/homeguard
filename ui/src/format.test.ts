@@ -1,6 +1,8 @@
 import {
   counted,
   deviceLabel,
+  formatAge,
+  formatBytes,
   formatCompact,
   formatDateTime,
   formatDay,
@@ -8,6 +10,7 @@ import {
   formatInteger,
   formatPercent,
   formatRelative,
+  formatShort,
   formatTime,
   formatTimeClass,
   formatUntil,
@@ -63,6 +66,35 @@ test("time class", () => {
   expect(formatTimeClass(5_000)).toBe("≤ 5 s");
   expect(formatTimeClass(5_001)).toBe("> 5 s");
   expect(formatTimeClass(null)).toBe("–");
+});
+
+test("short numbers keep a digit only where it says something", () => {
+  expect(formatShort(7.66)).toBe("7.7");
+  expect(formatShort(7)).toBe("7");
+  expect(formatShort(99.97)).toBe("100");
+  expect(formatShort(1_284.4)).toBe("1,284");
+});
+
+test("bytes", () => {
+  expect(formatBytes(0)).toEqual({ value: "0", unit: "MB" });
+  expect(formatBytes(61_000)).toEqual({ value: "< 0.1", unit: "MB" });
+  expect(formatBytes(1_912_000)).toEqual({ value: "1.9", unit: "MB" });
+  expect(formatBytes(128_400_000)).toEqual({ value: "128", unit: "MB" });
+  expect(formatBytes(999_600_000)).toEqual({ value: "1", unit: "GB" });
+  expect(formatBytes(12_400_000_000)).toEqual({ value: "12.4", unit: "GB" });
+});
+
+test("age", () => {
+  const age = (seconds: number) => {
+    const { value, unit } = formatAge(ago(seconds), now);
+    return `${value} ${unit}`;
+  };
+  expect(age(-5)).toBe("< 1 min"); // the server's clock is ahead
+  expect(age(45 * 60 + 59)).toBe("45 min");
+  expect(age(3_600)).toBe("1 hour");
+  expect(age(23.9 * 3_600)).toBe("23 hours");
+  expect(age(86_400)).toBe("1 day");
+  expect(age(19.5 * 86_400)).toBe("19 days");
 });
 
 test("until", () => {

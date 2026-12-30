@@ -1,0 +1,117 @@
+import { render, screen } from "@testing-library/react";
+
+import { BarList, StatTile, StatusLine, Tiles, TileSpark } from "./figures";
+
+const points = (container: HTMLElement) =>
+  container
+    .querySelector("polyline")!
+    .getAttribute("points")!
+    .split(" ")
+    .map((point) => point.split(",").map(Number));
+
+test("a tile names its figure, with a unit and a note", () => {
+  render(
+    <Tiles label="Engine">
+      <StatTile label="Cache size" value="1.9" unit="MB" about spark={[1, 2]}>
+        2,140 of 10,000 entries
+      </StatTile>
+      <StatTile label="Threats blocked" value="14" threat wide>
+        last 13:26
+      </StatTile>
+    </Tiles>,
+  );
+  expect(screen.getByRole("region", { name: "Engine" })).toHaveClass("tiles");
+  const cache = screen.getByRole("group", { name: "Cache size" });
+  expect(cache).toHaveTextContent(
+    "Cache sizeabout 1.9 MB2,140 of 10,000 entries",
+  );
+  expect(cache).not.toHaveClass("wide");
+  expect(cache.querySelector("svg")).toBeInTheDocument();
+  const threats = screen.getByRole("group", { name: "Threats blocked" });
+  expect(threats).toHaveClass("wide");
+  expect(threats.querySelector("svg")).toBeNull();
+  expect(screen.getByText("14")).toHaveClass("text-danger-ink");
+});
+
+test("a spark needs two points and ends on the last one", () => {
+  const { container, rerender } = render(<TileSpark values={[]} />);
+  expect(container).toBeEmptyDOMElement();
+  rerender(<TileSpark values={[5]} />);
+  expect(container).toBeEmptyDOMElement();
+  rerender(<TileSpark values={[0, 10]} />);
+  expect(points(container)).toEqual([
+    [4, 16],
+    [80, 4],
+  ]);
+  expect(container.querySelector("circle")).toHaveAttribute("cy", "4.0");
+  // A flat course is a line through the middle.
+  rerender(<TileSpark values={[3, 3]} />);
+  expect(points(container).map(([, y]) => y)).toEqual([10, 10]);
+});
+
+test("a spark thins out a long course but keeps its end", () => {
+  const { container } = render(
+    <TileSpark values={[...Array<number>(143).fill(0), 9]} />,
+  );
+  const drawn = points(container);
+  expect(drawn.length).toBeLessThanOrEqual(40);
+  expect(drawn[drawn.length - 1]).toEqual([80, 4]);
+});
+
+test("a status line has its state, its detail and what stands beside", () => {
+  const { container } = render(
+    <StatusLine
+      state="warn"
+      title="Detection is limited"
+      right={<button>All checks</button>}
+    >
+      No model is set up
+    </StatusLine>,
+  );
+  expect(container.querySelector(".dot")).toHaveClass("warn");
+  expect(container.querySelector("p")).toHaveTextContent(
+    /^Detection is limited No model is set up$/,
+  );
+  expect(screen.getByRole("button")).toBeInTheDocument();
+});
+
+test("bars are drawn to the longest one, without empty parts", () => {
+  render(
+    <BarList
+      items={[
+        {
+          key: 1,
+          name: "tv",
+          count: 200,
+          share: "25%",
+          parts: [
+            { value: 150, color: "other" },
+            { value: 50, color: "ads" },
+          ],
+        },
+        {
+          key: 2,
+          name: "nas",
+          count: 1_000,
+          parts: [
+            { value: 1_000, color: "threat" },
+            { value: 0, color: "ads" },
+          ],
+        },
+      ]}
+    />,
+  );
+  const [tv, nas] = screen.getAllByRole("listitem");
+  expect(tv).toHaveTextContent("tv 200 25%");
+  expect(nas).toHaveTextContent(/^nas 1,000$/);
+  const widths = (item: HTMLElement) =>
+    [...item.querySelectorAll("i")].map((part) => [
+      part.className,
+      part.style.width,
+    ]);
+  expect(widths(tv!)).toEqual([
+    ["bg-other", "15%"],
+    ["bg-s1", "5%"],
+  ]);
+  expect(widths(nas!)).toEqual([["bg-danger", "100%"]]);
+});
