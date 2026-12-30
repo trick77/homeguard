@@ -314,6 +314,8 @@ func adBlocker(e event.Event) int64 {
 		return store.StatFrozenID
 	case e.OwnDNS:
 		return store.StatOwnDNSID
+	case e.Service:
+		return store.StatServiceID
 	case e.SafeSearch:
 		return store.StatSafeSearchID
 	}
@@ -350,6 +352,8 @@ func note(e event.Event) string {
 		return store.NoteFrozen
 	case e.OwnDNS && e.Result == event.AdBlocked:
 		return store.NoteBypass
+	case e.Service:
+		return store.NoteService
 	case e.SafeSearch:
 		return store.NoteSafeSearch
 	}
