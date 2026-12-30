@@ -222,10 +222,15 @@ type dot struct {
 	addr   string
 	client *dns.Client
 	idle   idleConns
+	busy   chan struct{} // holds one entry per query being asked
 }
 
+// maxBusyConns bounds the TLS handshakes a client's burst sets off at once: a resolver may limit the connections of
+// one address. A query beyond it waits, and may then take over a connection.
+const maxBusyConns = 64
+
 func newDoT(ap netip.AddrPort) *dot {
-	return &dot{addr: ap.String(), client: &dns.Client{
+	return &dot{addr: ap.String(), busy: make(chan struct{}, maxBusyConns), client: &dns.Client{
 		Net: "tcp-tls", Timeout: attemptTimeout,
 		TLSConfig: &tls.Config{ServerName: ap.Addr().WithZone("").String(), MinVersion: tls.VersionTLS12},
 	}}
@@ -239,6 +244,12 @@ func (d *dot) Close() error    { d.idle.close(); return nil }
 func (d *dot) Exchange(ctx context.Context, q *dns.Msg) (*dns.Msg, error) {
 	ctx, cancel := context.WithTimeout(ctx, d.client.Timeout)
 	defer cancel()
+	select {
+	case d.busy <- struct{}{}:
+		defer func() { <-d.busy }()
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
 	if c := d.idle.take(); c != nil {
 		if r, err := d.reuse(ctx, q, c); err == nil {
 			return r, nil

@@ -149,6 +149,28 @@ func TestDoT_aDeadConnectionGetsOneFreshTry(t *testing.T) {
 	}
 }
 
+func TestDoT_waitsWhileAllConnectionsAreBusy(t *testing.T) {
+	s, u := serveDoT(t, many, loopback)
+	for range maxBusyConns {
+		u.busy <- struct{}{}
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	defer cancel()
+	if m, err := u.Exchange(ctx, query("a.example.")); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("answer = %v, %v, want the end of its time", m, err)
+	}
+	if n := s.handshakes.Load(); n != 0 {
+		t.Errorf("%d handshakes, want none", n)
+	}
+	// Each query gives its place back, or the second one would wait for good.
+	<-u.busy
+	for range 2 {
+		if _, err := u.Exchange(t.Context(), query("a.example.")); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 func TestDoT_theCertificateNamesTheAddress(t *testing.T) {
 	for _, ips := range [][]net.IP{nil, {net.IPv4(192, 0, 2, 1)}} {
 		s, u := serveDoT(t, many, ips...)
