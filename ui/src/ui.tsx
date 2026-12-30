@@ -448,6 +448,7 @@ export function TextArea({
 export function Remove({
   name,
   label,
+  className,
   question,
   busy,
   onRemove,
@@ -455,6 +456,8 @@ export function Remove({
   name: string;
   /** Says by itself what goes, so it is the accessible name too. */
   label?: string;
+  /** Of the button, not of the question. */
+  className?: string;
   question: string;
   busy: boolean;
   /** Resolves to whether it is gone. */
@@ -467,6 +470,7 @@ export function Remove({
     return (
       <Button
         variant="plain"
+        className={className}
         aria-label={label ? undefined : `Remove ${name}`}
         // The button that had the focus is gone.
         autoFocus={step === "declined"}

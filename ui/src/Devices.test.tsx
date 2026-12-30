@@ -35,8 +35,26 @@ const device = (change: Partial<Device>): Device => ({
   ...change,
 });
 
-const lead = (count: string) =>
-  `${count}: those that asked in the last 7 days, those with a name or profile of yours, and frozen ones.`;
+const unfoldButton = (name: string) =>
+  screen.findByRole("button", {
+    name: (label) => label === name || label.startsWith(`${name} `),
+    expanded: false,
+  });
+
+/** Unfolds the first device of that name and gives what shows below its row. */
+async function unfold(name: string) {
+  const button = await unfoldButton(name);
+  fireEvent.click(button);
+  const detail = document.getElementById(
+    button.getAttribute("aria-controls")!,
+  )!;
+  expect(button.closest("tr")!.nextElementSibling).toBe(detail);
+  return within(detail);
+}
+
+/** The value beside a label of what is unfolded. */
+const fact = (detail: ReturnType<typeof within>, label: string) =>
+  detail.getByText(label, { selector: "dt" }).nextElementSibling as HTMLElement;
 
 const policy = (id: number, name: string): Policy => ({
   id,
@@ -204,101 +222,127 @@ test("lists what is known about each device", async () => {
   ]);
   render(<Devices />);
   expect(screen.getByText("Loading …")).toBeInTheDocument();
-  expect(await screen.findByText(lead("2 devices"))).toBeInTheDocument();
+  expect(await screen.findByText("2 devices")).toBeInTheDocument();
   const camera = within(screen.getByRole("row", { name: /^garden-camera/ }));
-  expect(camera.getByText("02:00:00:00:00:52")).toBeInTheDocument();
   expect(camera.getByText("4 minutes ago")).toHaveAttribute("title");
   expect(camera.getByText("3,051")).toBeInTheDocument();
   expect(camera.getByText("7%")).toBeInTheDocument();
-  expect(camera.getByRole("link", { name: "2 open" })).toHaveAttribute(
+  expect(camera.getByRole("link", { name: "2 incidents" })).toHaveAttribute(
     "href",
     "/incidents",
   );
+  // The seldom needed only once it is unfolded.
+  expect(screen.queryByText("02:00:00:00:00:52")).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: /^Rename/ })).toBeNull();
+  const details = await unfold("garden-camera");
+  expect(details.getByText("02:00:00:00:00:52")).toBeInTheDocument();
+  expect(fact(details, "First seen")).toHaveTextContent(/1 Dec/);
+
   const unnamed = within(screen.getByRole("row", { name: /^10\.0\.0\.1/ }));
-  expect(unnamed.getAllByRole("cell")[0]).toHaveTextContent(
-    /^10\.0\.0\.1RenameRemoveSame device as…Freeze$/,
-  );
-  expect(unnamed.getAllByRole("cell")[0]).toHaveClass("text-muted");
-  expect(unnamed.getByText("not visible")).toBeInTheDocument();
-  expect(unnamed.getByText("10.0.0.3")).toBeInTheDocument();
-  expect(unnamed.queryByText("10.0.0.4")).not.toBeInTheDocument();
-  expect(unnamed.getByText("+2 more")).toBeInTheDocument();
-  expect(unnamed.getByText("none")).toBeInTheDocument();
+  expect(unnamed.getAllByRole("cell")[0]).toHaveTextContent(/^10\.0\.0\.1$/);
+  expect(unnamed.getByText("10.0.0.1")).toHaveClass("text-muted");
+  const more = await unfold("10.0.0.1");
+  expect(fact(more, "MAC address")).toHaveTextContent(/^not visible$/);
+  // There can be dozens.
+  expect(more.getByText("10.0.0.3")).toBeInTheDocument();
+  expect(more.queryByText("10.0.0.4")).not.toBeInTheDocument();
+  const toggle = more.getByRole("button", {
+    name: "+2 more addresses: 10.0.0.1",
+  });
+  fireEvent.click(toggle);
+  expect(toggle).toHaveAttribute("aria-expanded", "true");
+  expect(more.getByText("10.0.0.5")).toBeInTheDocument();
 });
 
-test("names the vendor, or a private address, or nothing", async () => {
+test("a row unfolds by its button and by a click anywhere but on a link", async () => {
   stubBackend([
-    device({ vendor: "Example Cameras Ltd" }),
+    device({ openIncidents: 1 }),
+    device({ id: 2, name: "tablet", addresses: ["192.168.1.2"] }),
+  ]);
+  render(<Devices />);
+  const button = await unfoldButton("garden-camera");
+  const details = () => screen.queryAllByText("MAC address");
+  fireEvent.click(button);
+  expect(details()).toHaveLength(1);
+  fireEvent.click(button);
+  expect(button).toHaveAttribute("aria-expanded", "false");
+  expect(details()).toHaveLength(0);
+
+  fireEvent.click(screen.getByRole("link", { name: "1 incident" }));
+  expect(details()).toHaveLength(0);
+  const figures = screen.getAllByText("3,051");
+  figures.forEach((figure) => fireEvent.click(figure));
+  expect(details()).toHaveLength(2);
+
+  // Text marked to be copied.
+  window.getSelection()!.selectAllChildren(figures[0]);
+  fireEvent.click(figures[0]);
+  expect(details()).toHaveLength(2);
+  window.getSelection()!.removeAllRanges();
+  fireEvent.click(figures[0]);
+  expect(details()).toHaveLength(1);
+});
+
+test("a row stays unfolded when the list is loaded again", async () => {
+  const backend = stubBackend([device({})]);
+  render(<Devices />);
+  const details = await unfold("garden-camera");
+  backend.devices[0].queries = 3_052;
+  fireEvent.click(details.getByRole("button", { name: /^Mute 24 h/ }));
+  expect(await screen.findByText("3,052")).toBeInTheDocument();
+  expect(screen.getByText("02:00:00:00:00:52")).toBeInTheDocument();
+});
+
+test("says below the name what the device is", async () => {
+  const v6 = "fd00::1";
+  stubBackend([
+    device({
+      vendor: "Example Cameras Ltd",
+      kind: "camera",
+      addresses: [v6, "192.168.1.52"],
+    }),
     device({ id: 2, name: "phone", vendor: "ignored", randomMac: true }),
-    device({ id: 3, name: "plug" }),
-  ]);
-  render(<Devices />);
-  const mac = async (name: RegExp) =>
-    within(await screen.findByRole("row", { name })).getAllByRole("cell")[2];
-  expect(await mac(/^garden-camera/)).toHaveTextContent(
-    /^02:00:00:00:00:52Example Cameras Ltd$/,
-  );
-  expect(await mac(/^phone/)).toHaveTextContent(
-    /^02:00:00:00:00:52Private address$/,
-  );
-  expect(await mac(/^plug/)).toHaveTextContent(/^02:00:00:00:00:52$/);
-});
-
-test("puts the guessed kind beside the vendor", async () => {
-  stubBackend([
-    device({ name: "living-room", vendor: "Samsung", kind: "tv" }),
-    device({ id: 2, name: "hall", kind: "tv" }),
-    device({ id: 3, name: "mobile", randomMac: true, kind: "phone" }),
+    device({ id: 3, name: "plug", addresses: [v6] }),
     device({ id: 4, name: "gadget", vendor: "Samsung", kind: "other" }),
+    device({ id: 5, name: "", kind: "tv" }),
+    device({ id: 6, name: "", addresses: [v6, "192.168.1.60"] }),
   ]);
   render(<Devices />);
-  const mac = async (name: RegExp) =>
-    within(await screen.findByRole("row", { name })).getAllByRole("cell")[2]
-      .lastChild;
-  expect(await mac(/^living-room/)).toHaveTextContent(
-    /^Samsung, probably a TV$/,
-  );
-  expect(await mac(/^hall/)).toHaveTextContent(/^probably a TV$/);
-  expect(await mac(/^mobile/)).toHaveTextContent(
-    /^Private address, probably a phone$/,
-  );
-  expect(await mac(/^gadget/)).toHaveTextContent(/^Samsung$/);
+  await screen.findByRole("table");
+  expect(
+    screen
+      .getAllByRole("row")
+      .slice(1)
+      .map((row) =>
+        within(row).getAllByRole("cell")[0].textContent.replace(/\s+/g, " "),
+      ),
+  ).toEqual([
+    "garden-camera Example Cameras Ltd, probably a camera, 192.168.1.52",
+    "phone Private address, 192.168.1.52",
+    "plug fd00::1",
+    "gadget Samsung, 192.168.1.52",
+    "192.168.1.52 probably a TV",
+    "fd00::1 192.168.1.60",
+  ]);
 });
 
-test("a phone gets cards: every cell has its area and its label", async () => {
-  stubBackend([device({})]);
+test("a phone gets cards: the figures say what they count", async () => {
+  stubBackend([device({}), device({ id: 2, name: "tablet", queries: 1 })]);
   render(<Devices />);
   const table = await screen.findByRole("table");
-  expect(table).toHaveClass(
-    "t",
-    "cards",
-    "devices",
-    "min-[820px]:min-w-[1240px]",
-  );
-  expect(table).not.toHaveClass("min-w-[1240px]");
-  const titles = within(table)
-    .getAllByRole("columnheader")
-    .map((th) => th.textContent);
-  const cells = within(table).getAllByRole("cell");
-  expect(cells.map((td) => td.dataset.label)).toEqual(
-    titles.map((title) =>
-      title === "Device" || title === "Behaviour" ? undefined : title,
-    ),
-  );
-  expect(
-    cells.map((td) => /\[grid-area:(\w+)\]/.exec(td.className)?.[1]),
-  ).toEqual([
-    "device",
-    "addresses",
-    "mac",
-    "first",
-    "last",
-    "queries",
-    "blocked",
-    "behaviour",
-    "incidents",
-    "notifications",
+  expect(table).toHaveClass("t", "cards", "devices");
+  const units = (name: RegExp) =>
+    within(screen.getByRole("row", { name }))
+      .getAllByRole("cell")
+      .map((td) => td.dataset.unit);
+  expect(units(/^garden-camera/)).toEqual([
+    undefined,
+    undefined,
+    "queries,",
+    "blocked,",
+    undefined,
   ]);
+  expect(units(/^tablet/)[2]).toBe("query,");
 });
 
 test("shows how far the behaviour of each device is known", async () => {
@@ -313,33 +357,46 @@ test("shows how far the behaviour of each device is known", async () => {
     device({ id: 3, name: "nas", learning: learning(8) }),
     device({ id: 4, name: "plug" }),
     device({ id: 5, name: "camera", openSignals: 2 }),
-    device({ id: 6, name: "lamp", openSignals: 1 }),
+    device({ id: 6, name: "lamp", openSignals: 1, openIncidents: 1 }),
+    // Some are raised while it is learning.
+    device({ id: 7, name: "phone", openSignals: 1, learning: learning(2) }),
   ]);
   render(<Devices />);
   const row = async (name: RegExp) =>
     within(await screen.findByRole("row", { name }));
-  expect((await row(/^new/)).getByText("learning, day 1 of 7")).toBeVisible();
-  expect((await row(/^tv/)).getByText("learning, day 3 of 7")).toBeVisible();
-  expect((await row(/^nas/)).getByText("learning, day 7 of 7")).toBeVisible();
-  expect((await row(/^plug/)).getByText("watching")).toBeVisible();
+  expect((await row(/^new/)).getByText("Learning, day 1 of 7")).toBeVisible();
+  const tv = (await row(/^tv/)).getByText("Learning, day 3 of 7");
+  expect(tv).toBeVisible();
+  expect(
+    Array.from(tv.previousElementSibling!.children, (tick) => tick.className),
+  ).toEqual(["on", "on", "on", "", "", "", ""]);
+  expect((await row(/^nas/)).getByText("Learning, day 7 of 7")).toBeVisible();
+  expect((await row(/^plug/)).getByText("Watching")).toBeVisible();
   const signals = (await row(/^camera/)).getByRole("link", {
     name: "2 signals",
   });
   expect(signals).toHaveAttribute("href", "/signals?device=5");
   expect(signals.firstChild).toHaveClass("warn");
-  expect((await row(/^lamp/)).getByText("1 signal")).toBeVisible();
+  const lamp = await row(/^lamp/);
+  expect(lamp.getByText("1 signal")).toBeVisible();
+  expect(lamp.getByText("1 incident")).toHaveClass("bad");
+  expect((await row(/^phone/)).getByText("1 signal")).toBeVisible();
 });
 
 test("mutes for a day and unmutes", async () => {
   const backend = stubBackend([device({})]);
   render(<Devices />);
+  await unfold("garden-camera");
   fireEvent.click(await screen.findByRole("button", { name: /^Mute 24 h/ }));
   const unmute = await screen.findByRole("button", { name: /^Unmute/ });
-  expect(screen.getByText(/^muted until/)).toBeInTheDocument();
+  expect(screen.getByText(/^Muted until/)).toBeInTheDocument();
+  // In the row, which says so folded as well.
+  expect(screen.getByText("Muted")).toHaveClass("pill");
   fireEvent.click(unmute);
   expect(
     await screen.findByRole("button", { name: /^Mute 24 h/ }),
   ).toBeInTheDocument();
+  expect(screen.queryByText("Muted")).not.toBeInTheDocument();
   expect(backend.calls).toEqual([
     'POST devices/1/mute {"hours":24}',
     'POST devices/1/mute {"hours":0}',
@@ -352,6 +409,8 @@ test("a mute that ran out is none, and a failed one says why", async () => {
   ]);
   backend.muteFails = true;
   render(<Devices />);
+  await unfold("garden-camera");
+  expect(screen.queryByText("Muted")).not.toBeInTheDocument();
   fireEvent.click(await screen.findByRole("button", { name: /^Mute 24 h/ }));
   expect(await screen.findByRole("alert")).toHaveTextContent("no such device");
 });
@@ -359,12 +418,12 @@ test("a mute that ran out is none, and a failed one says why", async () => {
 test("with one profile there is none to choose", async () => {
   stubBackend([device({})]);
   render(<Devices />);
-  await screen.findByRole("table");
+  await unfold("garden-camera");
   expect(screen.queryByRole("combobox")).not.toBeInTheDocument();
   expect(screen.queryByText("Profile")).not.toBeInTheDocument();
 });
 
-test("a device's profile is chosen in its row and saved at once", async () => {
+test("a device's profile is chosen below its row and saved at once", async () => {
   const backend = stubBackend(
     [device({}), device({ id: 2, name: "tablet", policy: 2 })],
     [policy(1, "Default"), policy(2, "Kids")],
@@ -372,19 +431,12 @@ test("a device's profile is chosen in its row and saved at once", async () => {
   let open!: () => void;
   backend.gate = new Promise((resolve) => (open = resolve));
   render(<Devices />);
-  const camera = await screen.findByLabelText("Profile of garden-camera");
-  const tablet = screen.getByLabelText("Profile of tablet");
+  const camera = (await unfold("garden-camera")).getByLabelText(
+    "Profile of garden-camera",
+  );
+  const tablet = (await unfold("tablet")).getByLabelText("Profile of tablet");
   expect(camera).toHaveDisplayValue("Default");
   expect(tablet).toHaveDisplayValue("Kids");
-  // Under the name, in the first column: a column of its own would be cut off
-  // at 1280 px.
-  expect(camera.closest("td")).toBe(
-    within(screen.getByRole("row", { name: /^garden-camera/ })).getAllByRole(
-      "cell",
-    )[0],
-  );
-  expect(screen.getByRole("table")).toHaveClass("min-[820px]:min-w-[1240px]");
-  expect(screen.getAllByRole("columnheader")).toHaveLength(10);
 
   fireEvent.change(camera, { target: { value: "2" } });
   // The server has not answered yet.
@@ -404,6 +456,7 @@ test("a refused profile goes back and says why", async () => {
   );
   backend.policyFails = true;
   render(<Devices />);
+  await unfold("garden-camera");
   const choice = await screen.findByRole("combobox");
   fireEvent.change(choice, { target: { value: "2" } });
   expect(await screen.findByRole("alert")).toHaveTextContent("no such profile");
@@ -416,7 +469,7 @@ const press = (name: string) =>
 test("renames a device, empty for the automatic name", async () => {
   const backend = stubBackend([device({})]);
   render(<Devices />);
-  await screen.findByRole("table");
+  await unfold("garden-camera");
   const field = () => screen.getByLabelText(/^New name/);
   const type = (value: string) =>
     fireEvent.change(field(), { target: { value } });
@@ -477,7 +530,7 @@ test("removes a device after asking, and says that its incidents and signals wen
       <Devices />
     </>,
   );
-  await screen.findByRole("table");
+  await unfold("garden-camera");
   press("Remove garden-camera");
   expect(screen.getByText(/^Remove this device\?/)).toHaveTextContent(
     "the query log stays",
@@ -495,7 +548,7 @@ test("removes a device after asking, and says that its incidents and signals wen
 
   backend.refusal = "";
   press("Yes");
-  expect(await screen.findByText(lead("1 device"))).toBeInTheDocument();
+  expect(await screen.findByText("1 device")).toBeInTheDocument();
   expect(screen.queryByText("garden-camera")).not.toBeInTheDocument();
   expect(screen.getByText("tablet")).toBeInTheDocument();
   expect(incidents).toHaveBeenCalledOnce();
@@ -529,8 +582,13 @@ test("a device that looks like another one is merged into it", async () => {
       <Devices />
     </>,
   );
+  // Folded, the row says it too.
+  expect(
+    await screen.findByText("192.168.1.60, looks like old phone"),
+  ).toBeVisible();
+  await unfold("phone");
   const text = "Looks like old phone, last seen 3 days ago. Same device?";
-  expect(await screen.findByText(text)).toBeVisible();
+  expect(screen.getByText(text)).toBeVisible();
 
   backend.refusal = "no such device";
   press("Merge phone into old phone");
@@ -540,7 +598,7 @@ test("a device that looks like another one is merged into it", async () => {
 
   backend.refusal = "";
   press("Merge phone into old phone");
-  expect(await screen.findByText(lead("1 device"))).toBeInTheDocument();
+  expect(await screen.findByText("1 device")).toBeInTheDocument();
   expect(screen.queryByText(text)).not.toBeInTheDocument();
   expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   expect(incidents).toHaveBeenCalledOnce();
@@ -554,7 +612,7 @@ test("a device that looks like another one is merged into it", async () => {
 test("a suggested device is declined", async () => {
   const backend = stubBackend([suggestion()]);
   render(<Devices />);
-  await screen.findByText(/^Looks like/);
+  await unfold("phone");
   press("Different device: phone is not old phone");
   await waitFor(() =>
     expect(screen.queryByText(/^Looks like/)).not.toBeInTheDocument(),
@@ -566,12 +624,14 @@ test("a suggested device is declined", async () => {
 test("a suggested device without a name goes by its address, if it is listed", async () => {
   const backend = stubBackend([suggestion("")]);
   const { unmount } = render(<Devices />);
+  await unfold("phone");
   expect(
     await screen.findByText(/^Looks like Unnamed device,/),
   ).toBeInTheDocument();
   unmount();
   backend.devices.push(device({ id: 3, name: "" }));
   render(<Devices />);
+  await unfold("phone");
   expect(
     await screen.findByText(/^Looks like 192\.168\.1\.52,/),
   ).toBeInTheDocument();
@@ -604,7 +664,7 @@ test("merges two devices by hand, after asking", async () => {
   let answer!: () => void;
   backend.targetsGate = new Promise((resolve) => (answer = resolve));
   render(<Devices />);
-  await screen.findByRole("table");
+  await unfold("garden-camera");
   const open = "Same device as…: garden-camera";
   const select = () =>
     screen.getByLabelText("garden-camera is the same device as");
@@ -649,7 +709,7 @@ test("merges two devices by hand, after asking", async () => {
   expect(await screen.findByRole("alert")).toHaveTextContent("no such device");
   backend.refusal = "";
   press("Merge garden-camera into old phone");
-  expect(await screen.findByText(lead("3 devices"))).toBeInTheDocument();
+  expect(await screen.findByText("3 devices")).toBeInTheDocument();
   expect(screen.queryByText("garden-camera")).not.toBeInTheDocument();
   expect(backend.calls).toEqual([
     'POST devices/1/merge {"into":5}',
@@ -661,7 +721,7 @@ test("says why there is nothing to merge with when the devices do not load", asy
   const backend = stubBackend([device({}), device({ id: 2, name: "tablet" })]);
   backend.targetsFail = true;
   render(<Devices />);
-  await screen.findByRole("table");
+  await unfold("garden-camera");
   press("Same device as…: garden-camera");
   expect(await screen.findByRole("alert")).toHaveTextContent("internal error");
   expect(screen.queryByText("Loading …")).not.toBeInTheDocument();
@@ -686,7 +746,7 @@ test("says so when the name given by the owner replaces one that was looked up",
     },
   ];
   render(<Devices />);
-  await screen.findByRole("table");
+  await unfold("garden-camera");
   press("Same device as…: garden-camera");
   const select = await screen.findByRole("combobox");
   fireEvent.change(select, { target: { value: "2" } });
@@ -707,7 +767,7 @@ test("says so when the name given by the owner replaces one that was looked up",
 test("a single device has none to be merged with", async () => {
   stubBackend([device({})]);
   render(<Devices />);
-  await screen.findByRole("table");
+  await unfold("garden-camera");
   press("Same device as…: garden-camera");
   expect(await screen.findByText("There is no other device.")).toBeVisible();
   expect(screen.queryByRole("combobox")).not.toBeInTheDocument();
@@ -737,11 +797,9 @@ test("unfolds the earlier MACs, and says which one was recognised by its name", 
     device({ id: 3, name: "plug", macs: [mac("52", "owner")] }),
   ]);
   render(<Devices />);
-  const cell = async (name: RegExp) =>
-    within(
-      within(await screen.findByRole("row", { name })).getAllByRole("cell")[2],
-    );
-  const camera = await cell(/^garden-camera/);
+  const cell = async (name: string) =>
+    within(fact(await unfold(name), "MAC address"));
+  const camera = await cell("garden-camera");
   expect(camera.getByText("Recognised by its name on 21 Feb")).toBeVisible();
   expect(camera.queryByText("02:00:00:00:00:51")).not.toBeInTheDocument();
   const toggle = camera.getByRole("button", {
@@ -755,7 +813,7 @@ test("unfolds the earlier MACs, and says which one was recognised by its name", 
   fireEvent.click(toggle);
   expect(camera.queryByText("02:00:00:00:00:51")).not.toBeInTheDocument();
 
-  const tablet = await cell(/^tablet/);
+  const tablet = await cell("tablet");
   expect(tablet.queryByText(/^Recognised/)).not.toBeInTheDocument();
   fireEvent.click(tablet.getByRole("button", { name: /^\+2 earlier/ }));
   expect(
@@ -765,7 +823,7 @@ test("unfolds the earlier MACs, and says which one was recognised by its name", 
     "02:00:00:00:00:62not seen yet",
   ]);
 
-  const plug = await cell(/^plug/);
+  const plug = await cell("plug");
   expect(plug.queryByText(/^Recognised/)).not.toBeInTheDocument();
   expect(plug.queryByRole("button")).not.toBeInTheDocument();
 });
@@ -774,20 +832,16 @@ test("a restored device that has not asked yet has no dates", async () => {
   const never = new Date(0).toISOString();
   stubBackend([device({ firstSeen: never, lastSeen: never })]);
   render(<Devices />);
-  const row = within(
-    await screen.findByRole("row", { name: /^garden-camera/ }),
-  );
-  const cells = row.getAllByText("not seen yet");
-  expect(cells.map((cell) => cell.dataset.label)).toEqual([
-    "First seen",
-    "Last lookup",
-  ]);
-  expect(cells[1]).not.toHaveAttribute("title");
-  expect(row.queryByText(/1970/)).not.toBeInTheDocument();
+  const details = await unfold("garden-camera");
+  const [last, ...others] = screen.getAllByText("not seen yet");
+  expect(last).not.toHaveAttribute("title");
+  expect(others).toHaveLength(1);
+  expect(others[0]).toBe(fact(details, "First seen"));
+  expect(screen.queryByText(/1970/)).not.toBeInTheDocument();
 });
 
 const freezeOf = async (name: string) =>
-  within(await screen.findByRole("group", { name: `Freeze: ${name}` }));
+  within((await unfold(name)).getByRole("group", { name: `Freeze: ${name}` }));
 
 test("says why a device cannot be frozen, and where a frozen one is not held to it", async () => {
   stubBackend([
@@ -804,12 +858,14 @@ test("says why a device cannot be frozen, and where a frozen one is not held to 
   ]);
   render(<Devices />);
   const tv = await freezeOf("tv");
-  expect(tv.getByRole("button", { name: "Freeze" })).toBeDisabled();
-  expect(tv.getByText("Still learning.")).toBeInTheDocument();
-  const nas = await freezeOf("nas");
-  expect(nas.getByRole("button", { name: "Freeze" })).toBeDisabled();
+  expect(tv.queryByRole("button")).not.toBeInTheDocument();
   expect(
-    nas.getByText("Its MAC address is not visible here."),
+    tv.getByText("Possible after the 7 days of learning."),
+  ).toBeInTheDocument();
+  const nas = await freezeOf("nas");
+  expect(nas.queryByRole("button")).not.toBeInTheDocument();
+  expect(
+    nas.getByText("Not possible: its MAC address is not visible here."),
   ).toBeInTheDocument();
   const plug = await freezeOf("plug");
   expect(
@@ -818,10 +874,9 @@ test("says why a device cannot be frozen, and where a frozen one is not held to 
     ),
   ).toBeInTheDocument();
   expect(plug.getByRole("button", { name: "Unfreeze" })).toBeEnabled();
-  // Freezing takes no width from the other columns.
-  for (const group of screen.getAllByRole("group", { name: /^Freeze/ }))
-    expect(group).toHaveClass("min-[820px]:max-w-[164px]");
-  expect(plug.getByText(/^Frozen, not enforced/)).toHaveClass("basis-full");
+  // In the row, which says so folded as well.
+  expect(screen.getByText("Frozen, not enforced")).toHaveClass("pill", "warn");
+  expect(screen.queryByText("Frozen")).not.toBeInTheDocument();
   const camera = await freezeOf("garden-camera");
   expect(camera.getByRole("button", { name: "Freeze" })).toBeEnabled();
 });
@@ -864,19 +919,20 @@ test("freezes a device after asking, changes its domains and unfreezes it", asyn
   backend.refusal = "";
   click("Yes");
   expect(await camera.findByText(/^Frozen since 3 Dec/)).toBeVisible();
+  expect(screen.getByText("Frozen")).toHaveClass("pill");
   expect(screen.getByRole("group", { name: /^Freeze/ })).toHaveFocus();
 
   expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
   click("1 domain");
   await domains("known.example");
-  // In a row of its own below the device's.
   const field = screen.getByRole("textbox", { name: "Domain to allow" });
-  expect(field.closest("tr")).toHaveAttribute(
-    "id",
-    camera
-      .getByRole("button", { name: "1 domain" })
-      .getAttribute("aria-controls"),
-  );
+  expect(
+    document.getElementById(
+      camera
+        .getByRole("button", { name: "1 domain" })
+        .getAttribute("aria-controls")!,
+    ),
+  ).toContainElement(field);
   press("Add"); // nothing in it
   fireEvent.change(field, { target: { value: " new.example " } });
   backend.refusal = "no domain";
@@ -931,6 +987,8 @@ test("a merge says which frozen profile stays", async () => {
     { id: 3, name: "plug", address: "", lastSeen: daysAgo(21), frozen: true },
   ];
   render(<Devices />);
+  await unfold("tv");
+  await unfold("nas");
   expect(await screen.findByText(/^Looks like tv/)).toHaveTextContent(
     "Same device? If merged: tv is not frozen and stays so; nas's frozen profile is dropped.",
   );
