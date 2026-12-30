@@ -985,7 +985,9 @@ export const getSignals = (
   state: SignalFilter,
   signal?: AbortSignal,
   device?: number,
-) => request<SignalPage>(`signals${query({ state, device })}`, { signal });
+  kind?: SignalKind,
+) =>
+  request<SignalPage>(`signals${query({ state, device, kind })}`, { signal });
 
 /** Closes this one only: the same behaviour raises a new one. */
 export const dismissSignal = (id: number) =>

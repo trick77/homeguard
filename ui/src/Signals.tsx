@@ -97,10 +97,14 @@ function useLinkedDevice(): number | undefined {
 const explained =
   "A signal is behaviour that does not fit a device. A signal by itself blocks nothing; several signals on one device open an incident.";
 
-/** How many there are, where it is no state: the open ones have a line. */
-function lead(filter: SignalFilter, total: number): string | undefined {
-  if (filter === "open" || total === 0) return undefined;
-  return `${counted(total, filter === "closed" ? "closed signal" : "signal")}.`;
+/** How many there are, where no status line says it. */
+function lead(
+  filter: SignalFilter,
+  kind: SignalKind | undefined,
+  total: number,
+): string | undefined {
+  if ((filter === "open" && !kind) || total === 0) return undefined;
+  return `${counted(total, filter === "all" ? "signal" : `${filter} signal`)}.`;
 }
 
 /** What the open signals come to, if that can be told. */
@@ -131,10 +135,11 @@ function verdict(
 export function Signals() {
   const device = useLinkedDevice();
   const [filter, setFilter] = useState<SignalFilter>("open");
+  const [kind, setKind] = useState<SignalKind>();
   const { data, at, error, reload } = usePoll(
-    (signal) => getSignals(filter, signal, device),
+    (signal) => getSignals(filter, signal, device, kind),
     pollEvery,
-    `${filter} ${device}`,
+    `${filter} ${device} ${kind}`,
   );
   const normals = usePoll(getNormals, pollEvery);
   useSignalsChanged(reload);
@@ -147,7 +152,9 @@ export function Signals() {
   // The status line says it already, for the normals too.
   const problem = outage ? undefined : (error ?? normals.error);
   const open = filter === "open" ? data : undefined;
-  const now = outage ?? (open && verdict(open, device !== undefined));
+  // One kind says nothing of the others: no "Nothing looks unusual" from it.
+  const now =
+    outage ?? (open && !kind ? verdict(open, device !== undefined) : undefined);
   const limited = open !== undefined && open.reasons.length > 0;
 
   return (
@@ -155,7 +162,7 @@ export function Signals() {
       {problem && <ErrorBox>{errorMessage(problem)}</ErrorBox>}
       <PageHead
         title="Signals"
-        lead={data && lead(filter, data.total)}
+        lead={data && lead(filter, kind, data.total)}
         sub={data || error ? explained : "Loading …"}
       />
       {(now || limited || damped > 0) && (
@@ -184,6 +191,21 @@ export function Signals() {
           value={filter}
           onChange={setFilter}
         />
+        <select
+          className="field"
+          aria-label="Kind"
+          value={kind ?? ""}
+          onChange={(event) =>
+            setKind((event.target.value || undefined) as SignalKind | undefined)
+          }
+        >
+          <option value="">All kinds</option>
+          {Object.entries(kindLabels).map(([value, label]) => (
+            <option key={value} value={value}>
+              {label}
+            </option>
+          ))}
+        </select>
         {device !== undefined && (
           <p className="text-sm text-muted">
             Only{" "}
@@ -198,11 +220,7 @@ export function Signals() {
         <Panel>
           {signals.length === 0 ? (
             <Empty>
-              {filter === "open"
-                ? "No open signals."
-                : filter === "closed"
-                  ? "No closed signals."
-                  : "No signals."}
+              {`No ${filter === "all" ? "" : `${filter} `}signals${kind ? " of this kind" : ""}.`}
             </Empty>
           ) : (
             <div className="table-scroll">
