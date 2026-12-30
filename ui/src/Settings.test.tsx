@@ -472,7 +472,7 @@ const modelSection = async () => {
   return within(screen.getByRole("region", { name: "Model" }));
 };
 const noModel =
-  "No model is set up, so signals are not rated. Set BACKEND_LLM_MODEL and the key of its provider (LLMWIRE_<PROVIDER>_API_KEY), see .env.example.";
+  "No model is set up, so signals are not rated. Set BACKEND_LLM_MODEL and the key of its provider (LLMWIRE_<PROVIDER>_API_KEY) in .env, then run docker compose up -d. On OPNsense the file is /usr/local/etc/homeguard/homeguard.env, then run service homeguard restart.";
 const noTextModel =
   "No text model is set up: incidents get no explanation and the weekly summary only its figures.";
 

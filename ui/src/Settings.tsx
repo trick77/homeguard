@@ -1532,8 +1532,10 @@ function Model() {
       {data.status === "missing" ? (
         <p className="name max-w-[90ch] text-ochre">
           No model is set up, so signals are not rated. Set BACKEND_LLM_MODEL
-          and the key of its provider (LLMWIRE_&lt;PROVIDER&gt;_API_KEY), see
-          .env.example.
+          and the key of its provider (LLMWIRE_&lt;PROVIDER&gt;_API_KEY) in
+          .env, then run docker compose up -d. On OPNsense the file is
+          /usr/local/etc/homeguard/homeguard.env, then run service homeguard
+          restart.
         </p>
       ) : (
         data.textStatus === "missing" && (
