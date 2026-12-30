@@ -280,11 +280,14 @@ test("the checks open on a click and close outside or with Escape", async () => 
     within(checks).getAllByRole("listitem", { hidden: true }),
   ).toHaveLength(3);
   checks.open = true;
+  // The listener comes with an effect, which may run after the text shows.
+  await waitFor(() => {
+    fireEvent.pointerDown(document.body);
+    expect(checks.open).toBe(false);
+  });
+  checks.open = true;
   fireEvent.pointerDown(summary);
   expect(checks.open).toBe(true);
-  fireEvent.pointerDown(document.body);
-  expect(checks.open).toBe(false);
-  checks.open = true;
   fireEvent.keyDown(summary, { key: "Escape" });
   expect(checks.open).toBe(false);
 });
