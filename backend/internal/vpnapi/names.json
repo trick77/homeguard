@@ -1,0 +1,9 @@
+[
+  { "id": "proton", "name": "Proton VPN", "hosts": ["vpn-api.proton.me"] },
+  { "id": "nordvpn", "name": "NordVPN", "hosts": ["api.nordvpn.com"] },
+  { "id": "mullvad", "name": "Mullvad VPN", "hosts": ["api.mullvad.net"] },
+  { "id": "pia", "name": "Private Internet Access", "hosts": ["serverlist.piaservers.net", "api.privateinternetaccess.com", "apiv2.privateinternetaccess.com", "apiv5.privateinternetaccess.com"] },
+  { "id": "surfshark", "name": "Surfshark", "hosts": ["api.surfshark.com"] },
+  { "id": "windscribe", "name": "Windscribe", "hosts": ["assets.windscribe.com"] },
+  { "id": "warp", "name": "Cloudflare WARP", "hosts": ["api.cloudflareclient.com"] }
+]

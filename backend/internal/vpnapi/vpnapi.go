@@ -1,0 +1,71 @@
+// Package vpnapi knows the names the apps of VPN services ask for before they connect: a device that looks one up may
+// use that VPN, and then its lookups go past this server.
+//
+// Only hosts an app talks to, never a service's website: an ad or a review leads there too. The source of each is in
+// the test.
+package vpnapi
+
+import (
+	_ "embed"
+	"encoding/json"
+	"strings"
+	"sync"
+)
+
+//go:embed names.json
+var namesFile []byte
+
+// Provider is who runs a VPN. The ID is stored with signals: it never changes.
+type Provider struct {
+	ID, Name string
+}
+
+type entry struct {
+	ID    string   `json:"id"`
+	Name  string   `json:"name"`
+	Hosts []string `json:"hosts"` // normalized, each with everything below it
+}
+
+type data struct {
+	entries []entry
+	byHost  map[string]Provider
+	byID    map[string]Provider
+}
+
+var parsed = sync.OnceValue(func() data {
+	d := data{byHost: map[string]Provider{}, byID: map[string]Provider{}}
+	if err := json.Unmarshal(namesFile, &d.entries); err != nil {
+		panic("names.json: " + err.Error())
+	}
+	for _, e := range d.entries {
+		p := Provider{ID: e.ID, Name: e.Name}
+		if _, twice := d.byID[e.ID]; twice || e.ID == "" || e.Name == "" || len(e.Hosts) == 0 {
+			panic("names.json: bad entry " + e.ID)
+		}
+		d.byID[e.ID] = p
+		for _, h := range e.Hosts {
+			if _, twice := d.byHost[h]; twice || h == "" {
+				panic("names.json: bad host " + h + " of " + e.ID)
+			}
+			d.byHost[h] = p
+		}
+	}
+	return d
+})
+
+// Find returns the VPN whose app asks for a normalized name.
+func Find(name string) (Provider, bool) {
+	byHost := parsed().byHost
+	for host, more := name, true; more; _, host, more = strings.Cut(host, ".") {
+		if p, ok := byHost[host]; ok {
+			return p, true
+		}
+	}
+	return Provider{}, false
+}
+
+// ByID returns the provider with this id.
+func ByID(id string) (Provider, bool) {
+	p, ok := parsed().byID[id]
+	return p, ok
+}
