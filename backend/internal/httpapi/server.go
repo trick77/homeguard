@@ -27,6 +27,7 @@ import (
 	"github.com/trick77/homeguard/internal/llm"
 	"github.com/trick77/homeguard/internal/logring"
 	"github.com/trick77/homeguard/internal/ownaddr"
+	"github.com/trick77/homeguard/internal/redirect"
 	"github.com/trick77/homeguard/internal/update"
 	"github.com/trick77/homeguard/web"
 )
@@ -72,6 +73,7 @@ type Options struct {
 	// OwnAddr is ownaddr.Checker's State.
 	OwnAddr   func(ctx context.Context) (ownaddr.State, error)
 	Update    *update.Checker
+	Redirect  *redirect.Checker
 	Version   string
 	StartedAt time.Time
 	Now       func() time.Time // nil for time.Now
@@ -200,6 +202,8 @@ func (a api) patterns() map[string]handler {
 		"POST /api/v1/upstreams":              a.addUpstream,
 		"PUT /api/v1/upstreams/order":         a.orderUpstreams,
 		"DELETE /api/v1/upstreams/{id}":       a.removeUpstream,
+		"POST /api/v1/redirect-check":         a.startRedirectCheck,
+		"GET /api/v1/redirect-check/{id}":     a.redirectCheck,
 		"GET /api/v1/backup":                  a.backup,
 		"POST /api/v1/backup":                 a.restore,
 
@@ -248,7 +252,7 @@ func (h handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, http.StatusBadRequest, err.Error())
 	case errors.Is(err, lists.ErrNotFound), errors.Is(err, incident.ErrNotFound), errors.Is(err, behaviour.ErrNotFound),
 		errors.Is(err, dnsconf.ErrNotFound), errors.Is(err, lists.ErrPolicyNotFound), errors.Is(err, device.ErrNotFound),
-		errors.Is(err, sql.ErrNoRows):
+		errors.Is(err, redirect.ErrNotFound), errors.Is(err, sql.ErrNoRows):
 		httpx.WriteError(w, http.StatusNotFound, "not found")
 	case errors.Is(err, lists.ErrExists):
 		httpx.WriteError(w, http.StatusConflict, lists.ErrExists.Error())
