@@ -83,17 +83,22 @@ With homeguard on the router: Firewall > NAT > Destination NAT, add a rule, save
   address, and with `BACKEND_DNS_ADDR=:53` the answer may leave with another (see [Notes](#notes)): the device drops it.
   The check then says that no answer gets back.
 - IPv6 needs a second rule with Version IPv6 and an IPv6 address of the router in that network that stays, not one from
-  a prefix the provider changes.
+  a prefix the provider changes. An interface mostly has several IPv6 addresses, so `:53` is not enough here either:
+  name the addresses in `BACKEND_DNS_ADDR` one by one (step 3 of [Install](#install)), this one and 127.0.0.1 among them.
+  Devices ask from their public IPv6 address: its prefix belongs into `BACKEND_CLIENTS`, or they are refused.
 - "This Firewall", inverted, leaves queries for the router itself alone.
 - The router's own queries never pass the rule, homeguard reaches its upstreams as before.
 
-With homeguard on another machine in the home network two things are added, or DNS stops working:
+With homeguard on another machine in the home network the rule differs, or DNS stops working:
 
+- Redirect Target IP is that machine's address, not the router's.
 - Invert Source on, Source Address the machine's address. Otherwise the queries homeguard sends to an unencrypted
   upstream come back to it, a loop.
 - A rule under Firewall > NAT > Source NAT for the redirected queries: the same interface, destination the machine's
   address and port 53, translated to the router's address there. Otherwise the machine answers the device directly, with
   an address the device did not ask. The price: homeguard sees the router instead of the device for every such query.
+  All of them together then count as one client for the rate limit: add the router's address under Settings > DNS,
+  "Never limited".
 
 A redirect does not catch encrypted DNS. "DNS stays here" in a profile refuses the known resolvers by name.
 
