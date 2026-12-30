@@ -252,7 +252,7 @@ func wire(
 			Log: log, Dist: web.Dist(), DB: st.DB, Auth: signIn, Filter: f, Lists: manager, Devices: devices,
 			Incidents: tracker, Behaviour: engine, DNSConf: conf, Proxy: proxy, DNSSEC: prober.State, DNS: proxy.Stats,
 			Dropped: queries.Dropped, Model: models.State, AddrInfo: addresses, Version: version.String(),
-			StartedAt: time.Now(), Logs: ring,
+			StartedAt: time.Now(), Logs: ring, Activity: proxy.Activity,
 			Backup: backup.New(backup.Options{
 				DB: st.DB, Log: log, Lists: manager, DNSConf: conf, Devices: devices, Behaviour: engine, Incidents: tracker,
 			}),

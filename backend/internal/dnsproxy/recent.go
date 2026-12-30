@@ -28,6 +28,20 @@ func (r *recent) add(now time.Time, n uint64) {
 	c.n += n
 }
 
+// full returns the counts of the last n slices that are over, oldest first and only those since start. n is below 60.
+func (r *recent) full(now time.Time, n int) []uint64 {
+	end := r.at(now)
+	out := make([]uint64, 0, n)
+	for at := max(end-int64(n), 0); at < end; at++ {
+		c, sum := r.counts[at%int64(len(r.counts))], uint64(0)
+		if c.at == at {
+			sum = c.n
+		}
+		out = append(out, sum)
+	}
+	return out
+}
+
 func (r *recent) count(now time.Time) uint64 {
 	oldest := r.at(now) - int64(len(r.counts)) + 1
 	var sum uint64

@@ -22,6 +22,15 @@ const (
 	maxStale = 12 * time.Hour
 	// maxRefreshes at once: after a quiet night every name asked for is stale, the upstream must not get them all.
 	maxRefreshes = 32
+
+	// The memory of an answer, measured on the heap with 10000 each of A, AAAA, CNAME chains, TXT and NXDOMAIN with its
+	// SOA: sizeOf is within 5% of it. HTTPS with address hints takes 40% more than sizeOf says.
+	entryBytes  = 380 // the entry with its places in map and list, and an empty message
+	recordBytes = 72  // a record besides its data
+
+	// The memory in use is sampled this often, for a day.
+	sampleEvery = 10 * time.Minute
+	maxSamples  = int(24 * time.Hour / sampleEvery)
 )
 
 // CacheOptions is what the owner can change about the cache.
@@ -54,6 +63,18 @@ type entry struct {
 	stored   time.Time
 	ttl      time.Duration
 	positive bool
+	bytes    int64 // see sizeOf
+}
+
+// sizeOf estimates the memory the answer m for k takes in the cache.
+func sizeOf(k key, m *dns.Msg) int64 {
+	n := entryBytes + 2*len(k.name) // also in the question
+	for _, rrs := range [][]dns.RR{m.Answer, m.Ns, m.Extra} {
+		for _, rr := range rrs {
+			n += recordBytes + dns.Len(rr)
+		}
+	}
+	return int64(n)
 }
 
 // left is how long e is still fresh, 0 or less when it is stale. ok is false when it is not served any more.
@@ -80,6 +101,11 @@ type cache struct {
 	refreshing map[key]bool // one refresh per key at a time
 	counts     cacheCounts
 
+	bytes   int64 // of all entries, changed by resize only
+	started time.Time
+	history []int64 // bytes at every sampleEvery since started, the latest maxSamples
+	sampled int64   // how many that were, also those no longer in history
+
 	comparing func() // for tests: called by search once it let go of mu
 }
 
@@ -99,10 +125,35 @@ func (c *cache) stats() (entries, size int, n cacheCounts) {
 	return c.order.Len(), max(c.opt.Size, 0), c.counts
 }
 
+// memory returns the estimated bytes of all entries and their history, oldest first.
+func (c *cache) memory() (bytes int64, history []int64) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.sample()
+	return c.bytes, append([]int64{}, c.history...)
+}
+
+// resize changes bytes. The caller holds mu.
+func (c *cache) resize(by int64) {
+	c.sample() // what was in use until now
+	c.bytes += by
+}
+
+// sample takes the samples due since the last call: bytes has not changed since, so no timer has to. The caller holds
+// mu.
+func (c *cache) sample() {
+	due := int64(c.now().Sub(c.started) / sampleEvery)
+	for range min(due-c.sampled, int64(maxSamples)) {
+		c.history = append(c.history, c.bytes)
+	}
+	c.history = slices.Delete(c.history, 0, max(len(c.history)-maxSamples, 0))
+	c.sampled = max(c.sampled, due)
+}
+
 func newCache(size int, now func() time.Time) *cache {
 	return &cache{
 		now: now, opt: CacheOptions{Size: size}, order: list.New(), byKey: map[key]*list.Element{},
-		refreshing: map[key]bool{},
+		refreshing: map[key]bool{}, started: now(),
 	}
 }
 
@@ -123,6 +174,7 @@ func (c *cache) clear() {
 	c.generation++
 	c.order.Init()
 	c.byKey = map[key]*list.Element{}
+	c.resize(-c.bytes)
 }
 
 // shrink drops the oldest entries until the size is kept. The caller holds mu.
@@ -202,7 +254,9 @@ func (c *cache) refreshed(k key, stored bool) {
 // must not keep it longer than we do. It reports whether m is in the cache now.
 func (c *cache) put(k key, m *dns.Msg, generation uint64) bool {
 	ttl := ttlOf(m)
-	e := &entry{key: k, msg: m.Copy(), stored: c.now(), ttl: ttl, positive: !m.Truncated && positive(m)}
+	e := &entry{
+		key: k, msg: m.Copy(), stored: c.now(), ttl: ttl, positive: !m.Truncated && positive(m), bytes: sizeOf(k, m),
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.opt.Size <= 0 {
@@ -225,6 +279,7 @@ func (c *cache) put(k key, m *dns.Msg, generation uint64) bool {
 		return false
 	}
 	c.byKey[k] = c.order.PushFront(e)
+	c.resize(e.bytes)
 	c.shrink()
 	return true
 }
@@ -380,8 +435,10 @@ func shortForm(rr dns.RR) string {
 }
 
 func (c *cache) remove(el *list.Element) {
-	delete(c.byKey, el.Value.(*entry).key)
+	e := el.Value.(*entry)
+	delete(c.byKey, e.key)
 	c.order.Remove(el)
+	c.resize(-e.bytes)
 }
 
 // eachTTL replaces the TTL of every record in m but the EDNS one, whose TTL field holds flags.
