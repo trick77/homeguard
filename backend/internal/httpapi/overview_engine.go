@@ -33,9 +33,9 @@ type storedFigures struct {
 	UpstreamMedianMs *int64     `json:"upstreamMedianMs"` // a time class as the next two, null: nothing measured
 	UpstreamP95Ms    *int64     `json:"upstreamP95Ms"`
 	UpstreamHours    []*int64   `json:"upstreamHours"` // the median of each of the last 24 hours, the running one last
-	LogQueries       int64      `json:"logQueries"`
-	LogSince         *time.Time `json:"logSince"` // null: the log is empty
-	LogDays          []int64    `json:"logDays"`  // queries per 24 hours, the last ones end with the running hour
+	LogQueries       int64      `json:"logQueries"`    // the hour of the oldest one counts in full
+	LogSince         *time.Time `json:"logSince"`      // null: the log is empty
+	LogDays          []int64    `json:"logDays"`       // queries per 24 hours, the last ones end with the running hour
 	DatabaseBytes    int64      `json:"databaseBytes"`
 }
 
@@ -66,7 +66,7 @@ func orEmpty[T any](s []T) []T {
 	return s
 }
 
-// storedFigures keeps what it read as tops does: counting the query log walks an index of all its rows.
+// storedFigures keeps what it read as tops does.
 func (a api) storedFigures(ctx context.Context, now time.Time) (storedFigures, error) {
 	k := a.keptFigures
 	k.mu.Lock()
@@ -98,18 +98,27 @@ func (a api) readFigures(ctx context.Context, now time.Time) (storedFigures, err
 	if f.LogDays, err = a.logDays(ctx, until); err != nil {
 		return f, err
 	}
-	var oldest sql.NullInt64
-	// One query each: together, count and min would not take the oldest from the end of the index.
-	if err := a.DB.QueryRowContext(ctx, `SELECT (SELECT count(*) FROM query), (SELECT min(ts) FROM query)`).
-		Scan(&f.LogQueries, &oldest); err != nil {
-		return f, fmt.Errorf("count the query log: %w", err)
+	var (
+		oldest         sql.NullInt64
+		queries, bytes int64
+	)
+	if err := a.DB.QueryRowContext(ctx, `SELECT min(ts) FROM query`).Scan(&oldest); err != nil {
+		return f, fmt.Errorf("read the start of the query log: %w", err)
 	}
 	f.LogSince = nullTime(oldest)
+	if oldest.Valid {
+		// The hourly counts, not the rows: a month of them is millions, and the request would wait for the scan.
+		if err := a.DB.QueryRowContext(ctx, `SELECT coalesce(sum(count), 0) FROM query_hour WHERE hour >= ?`,
+			oldest.Int64-oldest.Int64%time.Hour.Milliseconds()).Scan(&queries); err != nil {
+			return f, fmt.Errorf("count the query log: %w", err)
+		}
+	}
 	// Without the free pages: the file does not shrink when old rows go.
 	if err := a.DB.QueryRowContext(ctx, `SELECT (page_count - freelist_count) * page_size
-		FROM pragma_page_count, pragma_freelist_count, pragma_page_size`).Scan(&f.DatabaseBytes); err != nil {
+		FROM pragma_page_count, pragma_freelist_count, pragma_page_size`).Scan(&bytes); err != nil {
 		return f, fmt.Errorf("read the database's size: %w", err)
 	}
+	f.LogQueries, f.DatabaseBytes = queries, bytes
 	return f, nil
 }
 
@@ -152,13 +161,14 @@ type markBody struct {
 	DeviceName string    `json:"deviceName"`
 	DeviceIP   string    `json:"deviceIp"`
 	Text       string    `json:"text"`
+	Blocked    bool      `json:"blocked"` // a threat of which nothing got through
 }
 
 // marks returns the latest incidents and signals last seen within hours, oldest first.
 func (a api) marks(ctx context.Context, hours []hourBody) ([]markBody, error) {
 	since := hours[0].Hour.UnixMilli()
 	until := hours[len(hours)-1].Hour.Add(time.Hour).UnixMilli()
-	is, err := a.readIncidents(ctx, overviewMarks, "i.last_seen >= ? AND i.last_seen < ?", since, until)
+	is, err := a.readIncidents(ctx, overviewMarks, incidentAsked+" >= ? AND "+incidentAsked+" < ?", since, until)
 	if err != nil {
 		return nil, err
 	}
@@ -171,14 +181,14 @@ func (a api) marks(ctx context.Context, hours []hourBody) ([]markBody, error) {
 	}
 	marks := make([]markBody, 0, len(is)+len(ss))
 	for _, i := range is {
-		m := markBody{i.LastSeen, markThreat, i.DeviceID, i.DeviceName, i.DeviceIP, i.Indicator}
+		m := markBody{i.asked(), markThreat, i.DeviceID, i.DeviceName, i.DeviceIP, i.Indicator, !i.Passed && !i.found()}
 		if i.Kind == store.IncidentKindBehaviour {
-			m.Kind, m.Text = markBehaviour, "Shows several unusual signals"
+			m.Kind, m.Text, m.Blocked = markBehaviour, "Shows several unusual signals", false
 		}
 		marks = append(marks, m)
 	}
 	for _, s := range ss {
-		marks = append(marks, markBody{s.LastSeen, markSignal, s.DeviceID, s.DeviceName, s.DeviceIP, s.Reason})
+		marks = append(marks, markBody{s.LastSeen, markSignal, s.DeviceID, s.DeviceName, s.DeviceIP, s.Reason, false})
 	}
 	slices.SortStableFunc(marks, func(a, b markBody) int { return cmp.Compare(a.At.UnixMilli(), b.At.UnixMilli()) })
 	return marks, nil

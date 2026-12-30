@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"fmt"
 	"net/http"
+	"time"
 
 	"github.com/trick77/homeguard/internal/addrinfo"
 	"github.com/trick77/homeguard/internal/store"
@@ -15,6 +16,23 @@ const (
 	maxLookups    = 50
 	maxDeliveries = 100
 )
+
+// incidentAsked is when the device last asked. A look-back find has the time it was found in last_seen, until the name is
+// asked for again.
+const incidentAsked = `CASE WHEN i.origin = 'lookback' AND i.count = 1 THEN i.asked_at ELSE i.last_seen END`
+
+// asked is incidentAsked of i.
+func (i incidentBody) asked() time.Time {
+	if i.found() {
+		return *i.AskedAt
+	}
+	return i.LastSeen
+}
+
+// found reports a look-back find whose name was not asked for since.
+func (i incidentBody) found() bool {
+	return i.Origin == store.IncidentOriginLookback && i.Count == 1 && i.AskedAt != nil
+}
 
 // readIncidents returns at most limit incidents that match cond, latest first.
 func (a api) readIncidents(ctx context.Context, limit int, cond string, args ...any) ([]incidentBody, error) {

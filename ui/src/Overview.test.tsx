@@ -516,6 +516,24 @@ test("a card says what was asked for and whether it got through", async () => {
   }
 });
 
+test("a look-back find has the time the device asked", async () => {
+  const found = {
+    origin: "lookback",
+    count: 1,
+    firstSeen: minutesAgo(2),
+    lastSeen: minutesAgo(2),
+    askedAt: minutesAgo(12 * day),
+  } as const;
+  const alarm = { state: "alarm", openIncidentCount: 1 } as const;
+  const { unmount } = show({ ...alarm, openIncidents: [incident(found)] });
+  await line("Detection is running");
+  expect(cards()[0]).toHaveTextContent(/last 12 days ago/);
+  unmount();
+  show({ ...alarm, openIncidents: [incident({ ...found, count: 2 })] });
+  await line("Detection is running");
+  expect(cards()[0]).toHaveTextContent(/last 2 minutes ago/);
+});
+
 test("three cards at most, known threats first, the counts beyond", async () => {
   show({
     state: "alarm",
@@ -601,6 +619,16 @@ test("a blocked threat is red, and devices may still learn", async () => {
         deviceName: "tv",
         deviceIp: "",
         text: "asked for a known threat",
+        blocked: true,
+      },
+      {
+        at: minutesAgo(5),
+        kind: "threat",
+        deviceId: 1,
+        deviceName: "tv",
+        deviceIp: "",
+        text: "let through by a pause",
+        blocked: false,
       },
       {
         at: minutesAgo(3),
@@ -609,6 +637,7 @@ test("a blocked threat is red, and devices may still learn", async () => {
         deviceName: "tv",
         deviceIp: "",
         text: "new destination",
+        blocked: false,
       },
     ],
   });
@@ -635,7 +664,7 @@ test("the tiles of the engine", async () => {
     "74 MB386,790 queries since 30 Nov 2020",
   );
   expect(await tile("Running for")).toHaveTextContent(
-    "3 daysno log entry dropped",
+    "3 daysno log entry dropped in the last hour",
   );
 });
 
@@ -684,7 +713,7 @@ test("lists devices, names and upstreams", async () => {
   expect(screen.getByText("198.51.100.53:53").parentElement).toHaveTextContent(
     "not encrypted",
   );
-  expect(screen.queryByText(/dropped in the/)).not.toBeInTheDocument();
+  expect(screen.queryByText(/entries dropped/)).not.toBeInTheDocument();
   expect(screen.getByText(/^Version 0\.2\.0, started/)).toBeInTheDocument();
 });
 
