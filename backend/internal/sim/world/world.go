@@ -163,6 +163,9 @@ const (
 	OtherResolver = "dns.google"      // asked by the kid's device
 )
 
+// BlockedService is a real name of the service the kid's profile blocks; asked by the kid's device, in no device's Names.
+const BlockedService = "www.twitch.tv"
+
 // Decoy is the owner's decoy name; asked by the laptop. No device has the name.
 const Decoy = "backup-nas." + LocalDomain
 
@@ -230,7 +233,7 @@ func New(seed int64, devices int) (*World, error) {
 	w.know(w.ThreatNames...)
 	s := &w.Scenarios
 	w.know(s.NewDestination, s.Beacon, s.LookupDomain, s.FloodDomain, s.Frozen)
-	w.know(PrivateRelay, OtherResolver)
+	w.know(PrivateRelay, OtherResolver, BlockedService)
 	w.know(searchProviders()...)
 	return w, nil
 }
@@ -319,8 +322,8 @@ func (w *World) Search() []string {
 func (w *World) All() []*Device { return slices.Clone(w.Devices) }
 
 // Exists reports whether the fake internet has name (normalized): true for every name at or below a registrable domain
-// of a device, a list, a scenario, PrivateRelay, OtherResolver or a search provider Safe Search knows, false for the
-// scenarios' NXDomains and for everything else.
+// of a device, a list, a scenario, PrivateRelay, OtherResolver, BlockedService or a search provider Safe Search knows,
+// false for the scenarios' NXDomains and for everything else.
 func (w *World) Exists(name string) bool {
 	domain, ok := behaviour.Registrable(name)
 	return ok && w.known[domain]
@@ -528,7 +531,8 @@ func (g *generator) hexLabel() string {
 }
 
 // An invented domain is head + tail + "-" + noun: the first two make a word that means nothing, so no real company is
-// hit. The only real names are those of searchProviders, PrivateRelay and OtherResolver.
+// hit. The only real names are those of searchProviders, PrivateRelay, OtherResolver and
+// BlockedService.
 var (
 	domainHeads = []string{
 		"balvo", "brumi", "corva", "dalmu", "drevo", "elspa", "farno", "fenvi", "galdo", "grunva",

@@ -353,7 +353,7 @@ func (c *client) addChannel(ctx context.Context, url string, printf func(format 
 	return err
 }
 
-// setUpKids makes the Kids profile unless there is one, sets its Safe Search and "DNS stays here" and puts the device
+// setUpKids makes the Kids profile unless there is one, sets what it is for (Safe Search, "DNS stays here", a blocked service) and puts the device
 // named kid into it, all again with kept data. The simulation goes on when the owner renamed the device there.
 func (c *client) setUpKids(ctx context.Context, kid string, printf func(format string, args ...any)) error {
 	const policies = "/api/v1/policies"
@@ -371,7 +371,9 @@ func (c *client) setUpKids(ctx context.Context, kid string, printf func(format s
 		return err
 	}
 	if err := c.call(ctx, http.MethodPut, fmt.Sprintf("%s/%d", policies, kids.ID), http.StatusNoContent,
-		map[string]any{"safeSearch": true, "youtube": safesearch.YouTubeModerate, "keepDns": true}, nil); err != nil {
+		map[string]any{
+			"safeSearch": true, "youtube": safesearch.YouTubeModerate, "keepDns": true, "services": []string{"twitch"},
+		}, nil); err != nil {
 		return err
 	}
 	id, ok, err := c.device(ctx, kid)
