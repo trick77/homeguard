@@ -291,13 +291,21 @@ export function DayChart({
     signals.some(({ hour }) => hour === index) ? [index] : [],
   );
   const start = hourOf(startedAt);
+  // With queries before it, it was only an update.
+  const showsStart =
+    start > 0 &&
+    hours
+      .slice(0, start)
+      .every(
+        (hour) => hour.allowed + hour.adBlocked + hour.threatBlocked === 0,
+      );
 
   const blocked = (hour: HourCounts) => hour.adBlocked + hour.threatBlocked;
   const up = Math.max(0, ...hours.map(({ allowed }) => allowed));
   const down = Math.max(0, ...hours.map(blocked));
   const empty = up + down === 0;
   // Between the lanes and the bars a line for the start, if it shows.
-  const plotTop = start < 0 ? 62 : 80;
+  const plotTop = showsStart ? 80 : 62;
   const axes = 26; // from one to the other, the hours between them
   // Below the longest bar room for a threat drawn higher than it counts.
   const room = height - plotTop - axes - 8;
@@ -453,7 +461,7 @@ export function DayChart({
             />
           )),
         )}
-        {start >= 0 && (
+        {showsStart && (
           <Start
             at={startedAt}
             x={left + slot * start}
@@ -464,7 +472,7 @@ export function DayChart({
           />
         )}
         <LaneLabel
-          mark={threats[threats.length - 1]}
+          marks={threats}
           hours={threatHours}
           y={threatLane}
           middle={middle}
@@ -472,7 +480,7 @@ export function DayChart({
           to={width}
         />
         <LaneLabel
-          mark={signals[signals.length - 1]}
+          marks={signals}
           hours={signalHours}
           y={signalLane}
           middle={middle}
@@ -579,17 +587,21 @@ function Start({
   );
 }
 
-/** Names a lane's latest mark, unless that would cover another one. */
+/**
+ * Names a lane's latest mark: right of it, or left of the marks in the hours
+ * next to it. Away where it would cover another one.
+ */
 function LaneLabel({
-  mark,
+  marks,
   hours,
   y,
   middle,
   from,
   to,
 }: {
-  mark: (Mark & { hour: number }) | undefined;
-  /** Those with a mark in this lane, in order. */
+  /** Oldest first. */
+  marks: (Mark & { hour: number })[];
+  /** Those with a mark in this lane, in order, also one nobody is known of. */
   hours: number[];
   y: number;
   middle: (index: number) => number;
@@ -599,25 +611,40 @@ function LaneLabel({
 }) {
   if (hours.length === 0)
     return <LaneText x={from} y={y} text="None" className="fill-muted" />;
+  const mark = marks
+    .filter(({ deviceName, deviceIp }) => deviceName || deviceIp)
+    .pop();
   if (!mark) return null;
-  const before = hours.filter((hour) => hour < mark.hour).pop();
-  const after = hours.find((hour) => hour > mark.hour);
-  const x = middle(mark.hour);
-  const roomAfter =
-    (after === undefined ? to : middle(after) - besideMark) - x - besideMark;
+  let first = mark.hour;
+  while (hours.includes(first - 1)) first--;
+  let last = mark.hour;
+  while (hours.includes(last + 1)) last++;
+  const before = hours.filter((hour) => hour < first).pop();
+  const after = hours.find((hour) => hour > last);
+  const start = middle(first) - besideMark;
+  const end = middle(last) + besideMark;
   const roomBefore =
-    x -
-    besideMark -
-    (before === undefined ? from : middle(before) + besideMark);
-  for (const text of [
-    `${nameOf(mark)}: ${shorten(mark.text, 60)}`,
-    nameOf(mark),
-  ]) {
+    start - (before === undefined ? from : middle(before) + besideMark);
+  // Behind a later mark it would name that one.
+  const roomAfter =
+    last > mark.hour
+      ? 0
+      : (after === undefined ? to : middle(after) - besideMark) - end;
+  const others = new Set(
+    marks
+      .filter(({ hour }) => hour >= first && hour <= last)
+      .map(({ deviceId }) => deviceId),
+  );
+  others.delete(mark.deviceId);
+  const texts =
+    others.size > 0
+      ? [`${nameOf(mark)} and ${formatInteger(others.size)} more`]
+      : [`${nameOf(mark)}: ${shorten(mark.text, 60)}`, nameOf(mark)];
+  for (const text of texts) {
     const needed = textWidth(text);
-    if (needed <= roomAfter)
-      return <LaneText x={x + besideMark} y={y} text={text} />;
+    if (needed <= roomAfter) return <LaneText x={end} y={y} text={text} />;
     if (needed <= roomBefore)
-      return <LaneText x={x - besideMark} y={y} text={text} end />;
+      return <LaneText x={start} y={y} text={text} end />;
   }
   return null;
 }

@@ -10,7 +10,14 @@ import {
   type Summary,
 } from "./api";
 import { DayChart } from "./charts";
-import { BarList, StatTile, StatusLine, Tiles } from "./figures";
+import {
+  BarList,
+  Legend,
+  LimitedBy,
+  StatTile,
+  StatusLine,
+  Tiles,
+} from "./figures";
 import {
   counted,
   deviceLabel,
@@ -26,6 +33,8 @@ import {
   formatShort,
   formatTimeClass,
   formatUntil,
+  timeClassMeasure,
+  withoutStop,
 } from "./format";
 import { Link } from "./router";
 import {
@@ -66,11 +75,13 @@ export function Overview() {
         title="Last 24 hours"
         lead="Queries per hour, allowed upwards, blocked downwards"
         more={
-          <ul className="flex flex-wrap gap-x-4 gap-y-1 text-[13px] text-ink-dim">
-            <LegendItem color="bg-other">Allowed</LegendItem>
-            <LegendItem color="bg-s1">Ads blocked</LegendItem>
-            <LegendItem color="bg-danger">Threats blocked</LegendItem>
-          </ul>
+          <Legend
+            items={[
+              ["bg-other", "Allowed"],
+              ["bg-s1", "Ads blocked"],
+              ["bg-danger", "Threats blocked"],
+            ]}
+          />
         }
       >
         <DayChart
@@ -271,9 +282,7 @@ function Engine({ data }: { data: OverviewData }) {
   const cache = formatBytes(engine.cacheBytes);
   const database = formatBytes(engine.databaseBytes);
   const running = formatAge(data.startedAt);
-  // A class ends at a bound: "≤ 20 ms" is all that is known.
-  const [, median, unit] =
-    /^(.*) (\S+)$/.exec(formatTimeClass(engine.upstreamMedianMs)) ?? [];
+  const median = timeClassMeasure(engine.upstreamMedianMs);
   return (
     <Tiles label="Engine">
       <StatTile
@@ -317,8 +326,8 @@ function Engine({ data }: { data: OverviewData }) {
       </StatTile>
       <StatTile
         label="Upstream answers in"
-        value={median ?? "–"}
-        unit={unit}
+        value={median.value}
+        unit={median.unit}
         spark={engine.upstreamHours.filter((ms) => ms !== null)}
         wide
       >
@@ -362,29 +371,14 @@ function StatusLines({
 }) {
   const { reasons, pausedPolicies, checks } = data;
   const lines: { state: State; title: string; detail: ReactNode }[] = [];
-  const now = outage
-    ? { ...outage, title: withoutStop(outage.title), detail: outage.sub }
-    : message(data);
+  const now = outage ?? message(data);
   if (now) lines.push(now);
   // Whatever else there is to say must not hide that more may go unseen.
   if (reasons.length > 0 || data.state === "degraded")
     lines.push({
       state: "warn",
       title: "Detection is limited",
-      detail: (
-        <>
-          {reasons.map(withoutStop).join(". ")}
-          {/* As the server words it. */}
-          {reasons.some((reason) =>
-            reason.startsWith("No model is set up"),
-          ) && (
-            <>
-              {" "}
-              <Link to="/settings?tab=detection">Set up a model</Link>
-            </>
-          )}
-        </>
-      ),
+      detail: <LimitedBy reasons={reasons} />,
     });
   const wrong = checks.filter((check) => check.state !== "ok");
   const unsaid = wrong.filter((check) => !isSaid(check, data));
@@ -551,20 +545,6 @@ function listsSentence({ total, current, failed }: OverviewData["lists"]) {
   return failed > 0
     ? `${upToDate}, ${counted(failed, "download")} failed`
     : upToDate;
-}
-
-/** As it starts a line and ends without a full stop. */
-function withoutStop(text: string): string {
-  return (text.charAt(0).toUpperCase() + text.slice(1)).replace(/\.$/, "");
-}
-
-function LegendItem({ color, children }: { color: string; children: string }) {
-  return (
-    <li className="flex items-center gap-[7px]">
-      <span className={`size-[9px] rounded-[2px] ${color}`} aria-hidden />
-      {children}
-    </li>
-  );
 }
 
 function BusiestDevices({ data: { topDevices } }: { data: OverviewData }) {

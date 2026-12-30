@@ -129,6 +129,11 @@ afterEach(() => {
 
 const region = async (name: string) =>
   within(await screen.findByRole("region", { name }));
+/** Label, value and note of each. */
+const tiles = (section: Awaited<ReturnType<typeof region>>) =>
+  section
+    .getAllByRole("group")
+    .map((tile) => [...tile.children].map((line) => line.textContent));
 const asked = () =>
   vi
     .mocked(fetch)
@@ -166,28 +171,25 @@ test("shows every section in its order", async () => {
     "Response time",
     "Query types",
     "Response codes",
-    "Names and lists",
+    "Most asked names",
+    "Blocks per list",
     "Upstreams",
     "Rate limit",
   ]);
-  expect(screen.getAllByText("last 24 hours")).toHaveLength(2);
+  expect(screen.getAllByText(/, last 24 hours$/)).toHaveLength(2);
   expect(screen.queryByText(/^since /)).not.toBeInTheDocument();
 });
 
 test("the cache with its hit rate", async () => {
   const { container } = show();
   const cache = await region("Cache");
-  const figures = cache
-    .getAllByRole("term")
-    .map((term) => [term.textContent, term.nextSibling?.textContent]);
-  expect(figures).toEqual([
-    ["Hit rate", "61%"],
-    ["Entries", "6,412 of 10,000"],
-    ["Evicted", "1,204"],
-    ["Served stale", "318"],
-    ["Refreshed in the background", "2,967"],
+  expect(tiles(cache)).toEqual([
+    ["Hit rate", "61%", "20,095 of 32,942 answers"],
+    ["Entries", "6,412", "64.1% of 10,000"],
+    ["Evicted", "1,204", "to make room"],
+    ["Served stale", "318", "already expired"],
+    ["Refreshed", "2,967", "in the background"],
   ]);
-  expect(cache.getByRole("img", { name: "64.1% full" })).toBeInTheDocument();
   expect(
     cache.getByText(
       `Evicted, served stale and refreshed count since the start, ${formatDateTime(full.startedAt)}, whatever the range.`,
@@ -202,46 +204,72 @@ test("the cache with its hit rate", async () => {
 test("response time in classes", async () => {
   show();
   const time = await region("Response time");
-  expect(
-    time.getAllByRole("term").map((term) => term.nextSibling?.textContent),
-  ).toEqual(["≤ 1 ms", "≤ 2 ms", "≤ 20 ms", "> 5 s"]);
+  expect(tiles(time)).toEqual([
+    ["From cache", "≤ 1 ms", "median"],
+    ["Slow from cache", "≤ 2 ms", "95th percentile"],
+    ["From upstream", "≤ 20 ms", "median"],
+    ["Slow from upstream", "> 5 s", "95th percentile"],
+  ]);
   expect(time.getByRole("img")).toHaveAccessibleName(/: ≤ 20 ms$/);
-  expect(time.getByText("Median from upstream, per hour.")).toBeInTheDocument();
+  expect(time.getByText("Median from upstream, per hour")).toBeInTheDocument();
 });
+
+test("the courses skip the hours without data", async () => {
+  show({
+    buckets: buckets(24, (index) =>
+      index < 3
+        ? {
+            fromCache: 10 * index,
+            fromUpstream: 20 - 10 * index,
+            upstreamClassMs: index < 2 ? 10 * (index + 1) : null,
+          }
+        : {},
+    ),
+  });
+  const points = async (section: string, name: string) =>
+    within((await region(section)).getByRole("group", { name }))
+      .getByText(name)
+      .parentElement!.querySelector("polyline")!
+      .getAttribute("points");
+  expect(await points("Cache", "Hit rate")).toBe("4.0,16.0 42.0,10.0 80.0,4.0");
+  expect(await points("Response time", "From upstream")).toBe(
+    "4.0,16.0 80.0,4.0",
+  );
+});
+
+const rows = (section: Awaited<ReturnType<typeof region>>) =>
+  section.getAllByRole("listitem").map((row) => row.textContent);
+const barOf = (name: string) =>
+  screen.getByText(name).closest("li")!.querySelector("i");
 
 test("types and codes with share and count", async () => {
   show();
-  const rows = (section: Awaited<ReturnType<typeof region>>) =>
-    section.getAllByRole("listitem").map((row) => row.textContent);
   expect(rows(await region("Query types"))).toEqual([
-    "A  75% 750",
-    "AAAA  20% 200",
-    "other  5% 50",
+    "A 750 75%",
+    "AAAA 200 20%",
+    "other 50 5%",
   ]);
+  expect(barOf("AAAA")).toHaveClass("bg-s1");
+  expect(barOf("other")).toHaveClass("bg-other");
   expect(rows(await region("Response codes"))).toEqual([
-    "NOERROR  99% 990",
-    "NXDOMAIN  1% 10",
+    "NOERROR 990 99%",
+    "NXDOMAIN 10 1%",
   ]);
 });
 
 test("names, and lists that are removed or the owner's own", async () => {
   show();
-  await region("Names and lists");
-  expect(
-    screen
-      .getAllByRole<HTMLTableRowElement>("row")
-      .map((row) => [...row.cells].map((cell) => cell.textContent)),
-  ).toEqual([
-    ["Name", "Count"],
-    ["www.example.com", "1,842"],
-    ["List", "Class", "Count"],
-    ["Tracking servers", "Ads & tracking", "200"],
-    ["Own rules", "Ads & tracking", "12"],
-    ["Own rules", "Threat", "2"],
-    ["removed list", "Threat", "1"],
+  expect(rows(await region("Most asked names"))).toEqual([
+    "www.example.com 1,842 ",
   ]);
-  const removed = within(screen.getByRole("row", { name: /^removed list/ }));
-  expect(removed.getByText("Threat")).toHaveClass("bad");
+  expect(rows(await region("Blocks per list"))).toEqual([
+    "Tracking servers 200 93%",
+    "Own rules 12 5.6%",
+    "Own rules (threats) 2 0.9%",
+    "removed list (threats) 1 0.5%",
+  ]);
+  expect(barOf("Own rules")).toHaveClass("bg-s1");
+  expect(barOf("removed list (threats)")).toHaveClass("bg-danger");
 });
 
 test("blocks of Safe Search are not the owner's own rules", async () => {
@@ -251,13 +279,10 @@ test("blocks of Safe Search are not the owner's own rules", async () => {
       { id: 0, name: "", class: "ads", count: 3 },
     ],
   });
-  await region("Names and lists");
-  expect(
-    screen.getByRole("row", { name: "Safe Search Ads & tracking 7" }),
-  ).toBeInTheDocument();
-  expect(
-    screen.getByRole("row", { name: "Own rules Ads & tracking 3" }),
-  ).toBeInTheDocument();
+  expect(rows(await region("Blocks per list"))).toEqual([
+    "Safe Search 7 70%",
+    "Own rules 3 30%",
+  ]);
 });
 
 test("upstreams and the rate limit", async () => {
@@ -276,8 +301,9 @@ test("upstreams and the rate limit", async () => {
   expect(
     limit.getByText("546 queries dropped, in 2 of 24 hours"),
   ).toBeInTheDocument();
-  expect(limit.getByText("192.168.1.47")).toBeInTheDocument();
-  expect(limit.getByText("498 of 546")).toBeInTheDocument();
+  expect(limit.getByText("192.168.1.47").parentElement).toHaveTextContent(
+    "Dropped most: 192.168.1.47, 498 of 546",
+  );
   expect(limit.getByRole("img")).toHaveAccessibleName(
     "Dropped queries per hour over the last 24 hours: 546 dropped",
   );
@@ -323,22 +349,21 @@ test("7 days are bundled into days of local time", async () => {
     (title) => title.split(": ")[1],
   );
   expect(medians).toEqual(["–", "≤ 200 ms", "–", "–", "–", "–", "–", "–"]);
-  expect(time.getByText("Median from upstream, per day.")).toBeInTheDocument();
+  expect(time.getByText("Median from upstream, per day")).toBeInTheDocument();
   expect(
     screen.getByText("546 queries dropped, in 8 of 8 days"),
   ).toBeInTheDocument();
-  expect(screen.getAllByText("last 7 days")).toHaveLength(2);
+  expect(screen.getAllByText(/, last 7 days$/)).toHaveLength(2);
 });
 
 test("only what starts late says since when", async () => {
   const names = day[8]!.start;
   const { unmount } = show({ since: { ...full.since, names } });
-  expect(await screen.findByText(/^since /)).toHaveTextContent(
-    `since ${formatDateTime(names)}`,
-  );
-  expect(screen.getByText(/^since /).parentElement).toHaveTextContent(
-    /^Most asked names/,
-  );
+  const asked = await region("Most asked names");
+  expect(asked.getByText(`since ${formatDateTime(names)}`)).toBeInTheDocument();
+  expect(screen.getAllByText(/^since /)).toHaveLength(1);
+  // Not from the range's beginning.
+  expect(asked.queryByText(/last 24 hours/)).not.toBeInTheDocument();
   unmount();
 
   const answers = day[2]!.start;
@@ -352,7 +377,7 @@ test("only what starts late says since when", async () => {
   await has("Response time", answers);
   await has("Query types", answers);
   await has("Response codes", answers);
-  await has("Names and lists", answers); // the blocks per list
+  await has("Blocks per list", answers);
   await has("Upstreams", upstreams);
   await has("Rate limit", upstreams);
   expect(screen.getAllByText(/^since /)).toHaveLength(7);
@@ -360,20 +385,24 @@ test("only what starts late says since when", async () => {
 
 test("a section without data says so and draws nothing", async () => {
   const { container } = show(empty);
-  const says = async (name: string, ...texts: string[]) => {
-    const section = await region(name);
-    for (const text of texts)
-      expect(section.getByText(text)).toHaveClass("empty");
-  };
+  const says = async (name: string, text: string) =>
+    expect((await region(name)).getByText(text)).toBeInTheDocument();
   await says("Cache", "No answers yet.");
   await says("Response time", "Nothing measured yet.");
   await says("Query types", "No queries yet.");
   await says("Response codes", "No queries yet.");
-  await says("Names and lists", "No names yet.", "Nothing blocked yet.");
+  await says("Most asked names", "No names yet.");
+  await says("Blocks per list", "Nothing blocked yet.");
   await says("Upstreams", "No upstream was asked yet.");
   await says("Rate limit", "No queries dropped.");
   expect(container.querySelector("svg")).toBeNull();
-  expect(screen.getByText("Hit rate").nextSibling).toHaveTextContent("–");
+  expect(tiles(await region("Cache"))[0]).toEqual([
+    "Hit rate",
+    "–",
+    "0 of 0 answers",
+  ]);
+  // A legend explains a chart.
+  expect(screen.queryByText("From upstream")).not.toBeInTheDocument();
 });
 
 test("answers from the cache alone have no chart of the upstreams", async () => {

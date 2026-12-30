@@ -206,7 +206,7 @@ test("old data does not read as calm while nothing answers", async () => {
   const outage = await line("Homeguard is not answering");
   expect(outage.querySelector(".dot")).toHaveClass("warn");
   expect(outage).toHaveTextContent(
-    "Last answer at 14:32. What is shown may be out of date.",
+    "Last answer at 14:32. What is shown may be out of date",
   );
   noLine("No anomalies detected");
   expect(screen.queryByText("All checks fine")).not.toBeInTheDocument();

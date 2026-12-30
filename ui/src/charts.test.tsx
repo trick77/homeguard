@@ -155,8 +155,46 @@ test("the label goes where there is room, or away", () => {
   // Two hours to the mark before: the name alone fits.
   rerender(day({ marks: [mark(20), mark(23)] }));
   expect(label()).toHaveTextContent(/^vacuum$/);
-  rerender(day({ marks: [mark(22), mark(23)] }));
+  expect(label()).toHaveAttribute("text-anchor", "end");
+  // Across the whole lane, no room on either side.
+  rerender(day({ marks: Array.from({ length: 24 }, (_, hour) => mark(hour)) }));
   expect(label()).toBeNull();
+});
+
+test("the label stands left of the marks of adjacent hours", () => {
+  const { container, rerender } = render(day({ marks: [mark(22), mark(23)] }));
+  const x = (of: Element) => Number(of.getAttribute("x"));
+  const label = () => screen.getByText(/^(vacuum|tv)/, { selector: "text" });
+  const ring = (index: number) =>
+    Number(marked(container, "signal")[index]!.getAttribute("cx"));
+  expect(label()).toHaveTextContent("vacuum: new destination");
+  expect(label()).toHaveAttribute("text-anchor", "end");
+  expect(x(label())).toBeLessThan(ring(0));
+
+  // The hours after it have a threat too, nobody knows whose.
+  rerender(
+    day({
+      hours: hours((index) => ({ threatBlocked: index > 9 ? 1 : 0 })),
+      marks: [10, 11].map((hour) => mark(hour, { kind: "threat" })),
+    }),
+  );
+  expect(label()).toHaveTextContent("vacuum: new destination");
+  expect(label()).toHaveAttribute("text-anchor", "end");
+  expect(x(label())).toBeLessThan(x(marked(container, "threat")[0]!));
+
+  // Several devices: the latest one is named, the others are counted.
+  const tv = { deviceId: 2, deviceName: "tv" };
+  rerender(
+    day({
+      marks: [mark(3), mark(20, { deviceId: 3 }), mark(21), mark(22, tv)],
+    }),
+  );
+  expect(label()).toHaveTextContent(/^tv and 2 more$/);
+  // One without a name or an address names nobody.
+  const nobody = { deviceId: 4, deviceName: "", deviceIp: "" };
+  rerender(day({ marks: [mark(12, tv), mark(13, nobody)] }));
+  expect(label()).toHaveTextContent(/^tv and 1 more$/);
+  expect(x(label())).toBeLessThan(ring(0));
 });
 
 test("a long device name is cut short", () => {
@@ -216,8 +254,9 @@ test("the tooltip goes with the mouse, and stays for a finger", () => {
 });
 
 test("says when Homeguard started within the day", () => {
-  const at = (hour: number) => ({
+  const at = (hour: number, first = hour) => ({
     startedAt: new Date(2026, 11, 27, hour, 2).toISOString(),
+    hours: hours((index) => ({ allowed: index >= first ? 10 : 0 })),
   });
   const { rerender } = render(day(at(14)));
   expect(screen.getByText("Homeguard started at 14:02")).toHaveAttribute(
@@ -230,6 +269,12 @@ test("says when Homeguard started within the day", () => {
     "start",
   );
   rerender(day());
+  expect(screen.queryByText(/started at/)).toBeNull();
+  // An update: there are queries from before it.
+  rerender(day(at(14, 13)));
+  expect(screen.queryByText(/started at/)).toBeNull();
+  // Nothing of the chart lies before it.
+  rerender(day(at(0)));
   expect(screen.queryByText(/started at/)).toBeNull();
 });
 

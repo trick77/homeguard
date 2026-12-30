@@ -14,6 +14,7 @@ import {
   formatTime,
   formatTimeClass,
   formatUntil,
+  timeClassMeasure,
 } from "./format";
 
 // Local time, so the tests hold in every time zone.
@@ -66,6 +67,9 @@ test("time class", () => {
   expect(formatTimeClass(5_000)).toBe("≤ 5 s");
   expect(formatTimeClass(5_001)).toBe("> 5 s");
   expect(formatTimeClass(null)).toBe("–");
+  expect(timeClassMeasure(20)).toEqual({ value: "≤ 20", unit: "ms" });
+  expect(timeClassMeasure(5_001)).toEqual({ value: "> 5", unit: "s" });
+  expect(timeClassMeasure(null)).toEqual({ value: "–" });
 });
 
 test("short numbers keep a digit only where it says something", () => {

@@ -23,7 +23,7 @@ import {
 test("head, section and panel name their content", () => {
   render(
     <>
-      <PageHead title="All calm." sub="Checked just now" state="ok" />
+      <PageHead title="Overview" lead="2 lists on." sub="Checked just now" />
       <Section title="Lists" lead="All of them" more={<a href="/lists">All</a>}>
         <Panel title="Threats" note="last 24 hours" padded>
           <Pill variant="bad" dot>
@@ -36,9 +36,9 @@ test("head, section and panel name their content", () => {
       </Section>
     </>,
   );
-  expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent(
-    "All calm.",
-  );
+  const head = screen.getByRole("heading", { level: 1, name: "Overview" });
+  expect(head).toHaveClass("sr-only");
+  expect(head.nextSibling).toHaveTextContent("2 lists on. Checked just now");
   expect(screen.getByRole("region", { name: "Lists" })).toHaveTextContent(
     "None.",
   );

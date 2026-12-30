@@ -321,31 +321,13 @@ body {
   }
 
   /* Page head and sections */
-  .page-head h1 {
-    max-width: 26ch;
-    font: 500 38px/1.1 var(--font-serif);
-    letter-spacing: -0.01em;
-    @media (max-width: 560px) {
-      font-size: 30px;
-    }
-  }
-  .page-head h1 .dot {
-    width: 12px;
-    height: 12px;
-    margin-right: 14px;
-    vertical-align: 0.14em;
-  }
   .page-head p {
     max-width: 80ch;
-    margin-top: 10px;
     color: var(--color-muted);
   }
   .page-head strong {
     color: var(--color-ink);
     font-weight: 500;
-  }
-  .page-head .sr-only + p {
-    margin-top: 0;
   }
   .section {
     margin-top: 44px;

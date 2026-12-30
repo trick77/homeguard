@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 
-import { formatInteger } from "./format";
+import { formatInteger, withoutStop } from "./format";
+import { Link } from "./router";
 import type { State } from "./ui";
 
 /** A row of StatTiles; on a narrower page they wrap. */
@@ -115,6 +116,41 @@ export function StatusLine({
       </p>
       {right}
     </div>
+  );
+}
+
+/** Every reason why detection is limited, and what the owner can do about it. */
+export function LimitedBy({ reasons }: { reasons: string[] }) {
+  return (
+    <>
+      {reasons.map(withoutStop).join(". ")}
+      {/* As the server words it. */}
+      {reasons.some((reason) => /^no model is set up/i.test(reason)) && (
+        <>
+          {" "}
+          <Link to="/settings?tab=detection">Set up a model</Link>
+        </>
+      )}
+    </>
+  );
+}
+
+/** What a chart's colours mean, for the end of its section's title line. */
+export function Legend({
+  items,
+}: {
+  /** The background's class, and what it stands for. */
+  items: [color: string, label: string][];
+}) {
+  return (
+    <ul className="flex flex-wrap gap-x-4 gap-y-1 text-[13px] text-ink-dim">
+      {items.map(([color, label]) => (
+        <li key={label} className="flex items-center gap-[7px]">
+          <span className={`size-[9px] rounded-[2px] ${color}`} aria-hidden />
+          {label}
+        </li>
+      ))}
+    </ul>
   );
 }
 
