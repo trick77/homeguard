@@ -7,6 +7,7 @@ import (
 
 	"github.com/trick77/homeguard/internal/dnsconf"
 	"github.com/trick77/homeguard/internal/filter"
+	"github.com/trick77/homeguard/internal/lists"
 	"github.com/trick77/homeguard/internal/stats"
 	"github.com/trick77/homeguard/internal/store"
 )
@@ -64,8 +65,8 @@ type nameCount struct {
 }
 
 type listCount struct {
-	ID    int64        `json:"id"`   // 0: the owner's own rules, negative: see noList
-	Name  string       `json:"name"` // "" for those and for a removed list
+	ID    int64        `json:"id"`   // 0: the owner's own rules, negative: see noList and unusedLists
+	Name  string       `json:"name"` // "" for those
 	Class filter.Class `json:"class"`
 	Count int64        `json:"count"`
 }
@@ -78,6 +79,10 @@ var noList = map[int64]int64{
 	store.StatOwnDNSID:     -3,
 	store.StatServiceID:    -4,
 }
+
+// unusedLists is the id of the lists switched off or removed since, summed up per class: without them the rows would
+// not add up to what was blocked.
+const unusedLists = -5
 
 type upstreamStatsBody struct {
 	upstreamBody
@@ -135,7 +140,7 @@ func (a api) statistics(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return fmt.Errorf("read the statistics: %w", err)
 	}
-	names, err := a.listNames(r.Context())
+	ls, err := a.Lists.Lists(r.Context())
 	if err != nil {
 		return err
 	}
@@ -159,7 +164,7 @@ func (a api) statistics(w http.ResponseWriter, r *http.Request) error {
 		Codes:        []codeCount{},
 		TopNames:     make([]nameCount, 0, len(rep.Names)),
 		HiddenNames:  hidden,
-		Lists:        make([]listCount, 0, len(rep.Lists)),
+		Lists:        listCountsOf(ls, rep.Lists),
 		Upstreams:    upstreamStats(ups, rep.Upstreams),
 		RateLimit:    rateLimitBody{Dropped: rep.Limited},
 	}
@@ -177,17 +182,6 @@ func (a api) statistics(w http.ResponseWriter, r *http.Request) error {
 	}
 	for _, n := range rep.Names {
 		b.TopNames = append(b.TopNames, nameCount(n))
-	}
-	for _, l := range rep.Lists {
-		class := filter.Ads
-		if l.Threat {
-			class = filter.Threat
-		}
-		id := l.ListID
-		if shown, ok := noList[id]; ok {
-			id = shown
-		}
-		b.Lists = append(b.Lists, listCount{ID: id, Name: names[id], Class: class, Count: l.Count})
 	}
 	if t := rep.TopLimited; t != nil {
 		b.RateLimit.Top = &clientCount{Address: t.Address, Count: t.Count}
@@ -216,6 +210,41 @@ func topCounts(cs []stats.Count, name func(int) string) []nameCount {
 	}
 	if rest > 0 {
 		out = append(out, nameCount{Name: "other", Count: rest})
+	}
+	return out
+}
+
+// listCountsOf has a row per list in use and per source that is no list, in the order of counts, then those of
+// unusedLists.
+func listCountsOf(ls []lists.List, counts []stats.ListCount) []listCount {
+	names := make(map[int64]string, len(ls)) // of those in use
+	for _, l := range ls {
+		if l.Enabled {
+			names[l.ID] = l.Name
+		}
+	}
+	out := make([]listCount, 0, len(counts))
+	unused := make(map[filter.Class]int64)
+	for _, c := range counts {
+		class := filter.Ads
+		if c.Threat {
+			class = filter.Threat
+		}
+		id, special := noList[c.ListID]
+		if !special {
+			id = c.ListID
+		}
+		name, used := names[id]
+		if id > 0 && !used {
+			unused[class] += c.Count
+			continue
+		}
+		out = append(out, listCount{ID: id, Name: name, Class: class, Count: c.Count})
+	}
+	for _, class := range []filter.Class{filter.Threat, filter.Ads} {
+		if n := unused[class]; n > 0 {
+			out = append(out, listCount{ID: unusedLists, Class: class, Count: n})
+		}
 	}
 	return out
 }

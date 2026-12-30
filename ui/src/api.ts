@@ -634,10 +634,11 @@ export interface StatisticsTimes {
 export interface StatisticsList {
   /**
    * 0: the owner's own rules, -1: Safe Search, -2: frozen devices, -3: "DNS
-   * stays here".
+   * stays here", -4: blocked services, -5: all lists switched off or removed
+   * since.
    */
   id: number;
-  /** "": a list removed since. */
+  /** "" for those. */
   name: string;
   class: "ads" | "threat";
   count: number;

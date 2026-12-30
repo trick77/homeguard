@@ -125,7 +125,12 @@ func TestStatistics(t *testing.T) {
 		f.count(2, store.StatName, fmt.Sprintf("n%02d.example", i), 100-i)
 	}
 	f.count(1, store.StatBlockedThreats, fmt.Sprint(own.ID), 30)
-	f.count(1, store.StatBlockedAds, "999", 20)
+	off, err := f.lists.Add(t.Context(), lists.NewList{Content: "ads.example", Name: "Off", Class: filter.Ads})
+	f.ok(err)
+	f.ok(f.lists.SetEnabled(t.Context(), off.ID, false))
+	f.count(1, store.StatBlockedAds, fmt.Sprint(off.ID), 4)
+	f.count(1, store.StatBlockedAds, "999", 20) // removed
+	f.count(1, store.StatBlockedThreats, "998", 3)
 	f.count(1, store.StatBlockedAds, "0", 10)
 	f.count(1, store.StatBlockedAds, fmt.Sprint(store.StatSafeSearchID), 9)
 	f.count(1, store.StatTimeCache, "1", 7)
@@ -171,8 +176,8 @@ func TestStatistics(t *testing.T) {
 		t.Errorf("top names = %+v", b.TopNames)
 	}
 	equal("lists", b.Lists, []listCount{
-		{own.ID, "Mine", filter.Threat, 30}, {999, "", filter.Ads, 20}, {0, "", filter.Ads, 10},
-		{-1, "", filter.Ads, 9},
+		{own.ID, "Mine", filter.Threat, 30}, {0, "", filter.Ads, 10}, {-1, "", filter.Ads, 9},
+		{unusedLists, "", filter.Threat, 3}, {unusedLists, "", filter.Ads, 20 + 4},
 	})
 	equal("upstreams", b.Upstreams, []upstreamStatsBody{
 		{upstreamBody: upstreamBody{doh, true}, Queries: 9, Failed: 2, MedianMs: ms(50)},
