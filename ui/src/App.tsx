@@ -129,7 +129,10 @@ function TopBar({ onLoggedOut }: { onLoggedOut: () => void }) {
   return (
     <>
       <header className="topbar">
-        <div className="wordmark">Homeguard</div>
+        {/* The menu says which page is open, not the name as well. */}
+        <Link to="/" className="wordmark" aria-current={undefined}>
+          Homeguard
+        </Link>
         <nav aria-label="Main menu">
           {paths.map((path) => (
             <Link key={path} to={path}>
