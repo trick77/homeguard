@@ -14,7 +14,8 @@ import (
 // queryHour counts n queries in the hour that lies hours before the running one.
 func (f *fixture) queryHour(hours int, n int64) {
 	f.t.Helper()
-	f.exec(`INSERT INTO query_hour (hour, result, cached, count) VALUES (?, 'allowed', 0, ?)`,
+	f.exec(`INSERT INTO query_hour (hour, result, cached, count) VALUES (?, 'allowed', 0, ?)
+		ON CONFLICT DO UPDATE SET count = count + excluded.count`,
 		t0.Truncate(time.Hour).Add(-time.Duration(hours)*time.Hour).UnixMilli(), n)
 }
 
@@ -52,7 +53,9 @@ func TestOverview_engine(t *testing.T) {
 	f.query(49*time.Hour, nil, "a.example", "allowed", "", nil)
 	f.queryHour(0, 10)
 	f.queryHour(23, 1)
-	f.queryHour(48, 5) // the day between has none
+	f.queryHour(48, 5)  // the day between has none
+	f.queryHour(49, 2)  // the oldest query's
+	f.queryHour(80, 90) // its queries are deleted
 	hour := t0.Truncate(time.Hour).UnixMilli()
 	f.exec(`INSERT INTO stat_hour (hour, kind, key, count) VALUES (?1, 'time_upstream', '20', 9),
 		(?1, 'time_upstream', '200', 1), (?2, 'time_upstream', '50', 1)`, hour, hour-(23*time.Hour).Milliseconds())
@@ -68,10 +71,10 @@ func TestOverview_engine(t *testing.T) {
 	if h := e.UpstreamHours; len(h) != 24 || h[0] == nil || *h[0] != 50 || h[1] != nil || h[23] == nil || *h[23] != 20 {
 		t.Errorf("upstream hours = %v", h)
 	}
-	if e.LogQueries != 2 || e.LogSince == nil || !e.LogSince.Equal(t0.Add(-49*time.Hour)) {
+	if e.LogQueries != 18 || e.LogSince == nil || !e.LogSince.Equal(t0.Add(-49*time.Hour)) {
 		t.Errorf("log = %d since %v", e.LogQueries, e.LogSince)
 	}
-	if !slices.Equal(e.LogDays, []int64{5, 0, 11}) {
+	if !slices.Equal(e.LogDays, []int64{90, 7, 0, 11}) {
 		t.Errorf("log days = %v", e.LogDays)
 	}
 }
@@ -85,7 +88,7 @@ func TestOverview_logDaysEndAfterThirty(t *testing.T) {
 	}
 }
 
-// Counting the log walks all of it, so that happens once a minute; the proxy's own figures are live.
+// The database is read once a minute, the proxy's own figures are live.
 func TestOverview_keepsTheStoredFiguresAMinute(t *testing.T) {
 	f := signedIn(t)
 	want := func(queries int64) {
@@ -94,7 +97,10 @@ func TestOverview_keepsTheStoredFiguresAMinute(t *testing.T) {
 			t.Errorf("%d queries in the log, want %d", got, queries)
 		}
 	}
-	add := func() { f.query(0, nil, "a.example", "allowed", "", nil) }
+	add := func() {
+		f.query(0, nil, "a.example", "allowed", "", nil)
+		f.queryHour(0, 1)
+	}
 	want(0)
 	add()
 	want(1) // nothing kept of the empty start
@@ -131,12 +137,14 @@ func TestOverview_marks(t *testing.T) {
 	first := t0.Truncate(time.Hour).Add(-23 * time.Hour)
 	reason := func(kind, subject, detail string) string { return behaviour.Reason(kind, subject, detail) }
 	want := []markBody{
-		{t0.Add(-2 * time.Hour), "threat", 1, "laptop", "2001:db8::10", "old.example"}, // resolved
-		{t0.Add(-10 * time.Minute), "behaviour", 2, "", "192.168.1.20", "Shows several unusual signals"},
-		{t0.Add(-10 * time.Minute), "signal", 2, "", "192.168.1.20", reason("lookup_data", "tunnel.example", `{"count":30}`)},
-		{t0.Add(-10 * time.Minute), "signal", 1, "laptop", "2001:db8::10", reason("nx_burst", "", `{"count":47}`)},
-		{t0.Add(-2 * time.Minute), "signal", 1, "laptop", "2001:db8::10", reason("new_destination", "fresh.example", `{}`)},
-		{t0.Add(-time.Minute), "threat", 1, "laptop", "2001:db8::10", "bad.example"},
+		{t0.Add(-2 * time.Hour), "threat", 1, "laptop", "2001:db8::10", "old.example", true}, // resolved
+		{t0.Add(-10 * time.Minute), "behaviour", 2, "", "192.168.1.20", "Shows several unusual signals", false},
+		{t0.Add(-10 * time.Minute), "signal", 2, "", "192.168.1.20",
+			reason("lookup_data", "tunnel.example", `{"count":30}`), false},
+		{t0.Add(-10 * time.Minute), "signal", 1, "laptop", "2001:db8::10", reason("nx_burst", "", `{"count":47}`), false},
+		{t0.Add(-2 * time.Minute), "signal", 1, "laptop", "2001:db8::10",
+			reason("new_destination", "fresh.example", `{}`), false},
+		{t0.Add(-time.Minute), "threat", 1, "laptop", "2001:db8::10", "bad.example", true},
 	}
 	if got := marks(); !slices.Equal(got, want) {
 		t.Errorf("marks = %+v, want %+v", got, want)
@@ -164,6 +172,64 @@ func TestOverview_marks(t *testing.T) {
 	if got := marks(); len(got) != 2 || got[0].Text != "bad.example" || !got[0].At.Equal(first) ||
 		got[1].Kind != "behaviour" {
 		t.Errorf("marks at the edge = %+v", got)
+	}
+}
+
+// A look-back find is of when the device asked, not of when the list learned the name.
+func TestOverview_lookbackFind(t *testing.T) {
+	f := signedIn(t)
+	f.exec(`INSERT INTO device (id, name, first_seen, last_seen) VALUES (1, 'laptop', 1, 1)`)
+	f.exec(`INSERT INTO incident (device_id, indicator, class, state, count, first_seen, last_seen, origin, asked_at)
+		VALUES (1, 'bad.example', 'threat', 'open', 1, ?1, ?1, 'lookback', ?2)`, at(time.Minute), at(3*time.Hour))
+	want := func(marks int, asked time.Duration, blocked bool) {
+		t.Helper()
+		b := get[overviewBody](f, "overview")
+		if b.LastThreatAt == nil || !b.LastThreatAt.Equal(t0.Add(-asked)) {
+			t.Errorf("last threat = %v, want %v ago", b.LastThreatAt, asked)
+		}
+		if len(b.Marks) != marks || marks > 0 && (!b.Marks[0].At.Equal(t0.Add(-asked)) || b.Marks[0].Blocked != blocked) {
+			t.Errorf("marks = %+v", b.Marks)
+		}
+	}
+	want(1, 3*time.Hour, false)
+	f.exec(`UPDATE incident SET asked_at = ?`, at(12*24*time.Hour))
+	want(0, 12*24*time.Hour, false)
+	f.exec(`UPDATE incident SET count = 2`) // asked for again
+	want(1, time.Minute, true)
+	f.exec(`UPDATE incident SET passed_at = 1`)
+	want(1, time.Minute, false)
+}
+
+func TestOverview_behaviourIsNoThreat(t *testing.T) {
+	f := signedIn(t)
+	f.household()
+	f.signals()
+	f.exec(`DELETE FROM incident WHERE kind = 'list'`)
+	if b := get[overviewBody](f, "overview"); b.OpenBehaviourIncidentCount != 1 || b.LastThreatAt != nil {
+		t.Errorf("%d behaviour incidents, last threat %v", b.OpenBehaviourIncidentCount, b.LastThreatAt)
+	}
+}
+
+// The lists and the totals cover the same hours, also right after one began.
+func TestOverview_topListsOfTheHoursShown(t *testing.T) {
+	f := signedIn(t)
+	f.household()
+	hour := t0.Truncate(time.Hour)
+	f.query(t0.Sub(hour)+23*time.Hour, 1, "in.example", "ad_blocked", "x", 1)
+	f.query(t0.Sub(hour)+23*time.Hour+time.Millisecond, 1, "before.example", "ad_blocked", "x", 1)
+	names := func() (names []string) {
+		for _, n := range get[overviewBody](f, "overview").TopBlocked {
+			names = append(names, n.Name)
+		}
+		return names
+	}
+	f.now = hour.Add(time.Hour - time.Millisecond)
+	if got := names(); !slices.Equal(got, []string{"in.example"}) {
+		t.Errorf("top blocked = %v", got)
+	}
+	f.now = hour.Add(time.Hour)
+	if got := names(); len(got) != 0 {
+		t.Errorf("top blocked = %v, kept from the hours before", got)
 	}
 }
 

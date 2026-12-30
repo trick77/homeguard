@@ -35,6 +35,7 @@ const mark = (hour: number, change: Partial<Mark> = {}): Mark => ({
   deviceName: "vacuum",
   deviceIp: "192.0.2.7",
   text: "new destination",
+  blocked: false,
   ...change,
 });
 

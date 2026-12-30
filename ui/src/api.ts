@@ -151,6 +151,8 @@ export interface Mark {
   deviceName: string;
   deviceIp: string;
   text: string;
+  /** A threat of which nothing got through. */
+  blocked: boolean;
 }
 
 export interface Incident {

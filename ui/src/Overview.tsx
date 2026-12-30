@@ -161,6 +161,10 @@ function howOften({ kind, origin, passed, count }: Incident): string {
 function IncidentCard({ incident }: { incident: Incident }) {
   const behaviour = isBehaviour(incident);
   const device = deviceLabel(incident.deviceName, incident.deviceIp);
+  // A look-back find has the time it was found, not when the device asked.
+  const before = incident.origin === "lookback" ? incident.askedAt : undefined;
+  const first = before ?? incident.firstSeen;
+  const last = before && incident.count === 1 ? before : incident.lastSeen;
   return (
     <article className={behaviour ? "incident unusual" : "incident"}>
       <div className="device">
@@ -177,14 +181,14 @@ function IncidentCard({ incident }: { incident: Incident }) {
           )}
         </p>
         <small>
-          {howOften(incident)}, first {formatUntil(incident.firstSeen)}
+          {howOften(incident)}, first {formatUntil(first)}
           {!behaviour && incident.listName && (
             <span className="name">, on {incident.listName}</span>
           )}
         </small>
       </div>
-      <span className="last" title={formatDateTime(incident.lastSeen)}>
-        last {formatRelative(incident.lastSeen)}
+      <span className="last" title={formatDateTime(last)}>
+        last {formatRelative(last)}
       </span>
       <Link
         to={`/incidents?id=${incident.id}`}
@@ -208,7 +212,7 @@ const queriesOf = (hour: HourCounts) =>
 
 function Protection({ data }: { data: OverviewData }) {
   const { totals, hours, lists } = data;
-  const lastThreat = data.marks.filter(({ kind }) => kind === "threat").pop();
+  const lastBlocked = data.marks.filter(({ blocked }) => blocked).pop();
   const devices = data.watchedDevices + data.learningDevices;
   return (
     <Tiles label="Protection">
@@ -232,8 +236,8 @@ function Protection({ data }: { data: OverviewData }) {
         threat={totals.threatBlocked > 0}
       >
         {totals.threatBlocked > 0
-          ? lastThreat
-            ? `last ${formatRelative(lastThreat.at)}`
+          ? lastBlocked
+            ? `last ${formatRelative(lastBlocked.at)}`
             : "last 24 hours"
           : data.lastThreatAt
             ? `last one ${formatRelative(data.lastThreatAt)}`
@@ -355,8 +359,8 @@ function Engine({ data }: { data: OverviewData }) {
         wide
       >
         {dropped > 0
-          ? `${counted(dropped, "log entry", "log entries")} dropped`
-          : "no log entry dropped"}
+          ? `${counted(dropped, "log entry", "log entries")} dropped in the last hour`
+          : "no log entry dropped in the last hour"}
       </StatTile>
     </Tiles>
   );

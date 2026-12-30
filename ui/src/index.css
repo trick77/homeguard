@@ -502,6 +502,10 @@ body {
   .status-line p {
     flex: 1 1 0;
     min-width: min(100%, 420px);
+    /* The checks below it, at the left: their menu opens to the right there. */
+    @media (width <= 720px) {
+      min-width: 100%;
+    }
   }
   .status-line p .dot {
     margin-right: 10px;

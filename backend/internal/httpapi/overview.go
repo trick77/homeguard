@@ -135,7 +135,8 @@ func (a api) overview(w http.ResponseWriter, r *http.Request) error {
 		count(DISTINCT device_id) FILTER (WHERE state = ?1),
 		count(*) FILTER (WHERE state = ?1 AND kind = ?2),
 		count(DISTINCT device_id) FILTER (WHERE state = ?1 AND kind = ?2),
-		count(DISTINCT device_id) FILTER (WHERE state = ?1 AND kind = ?3), max(last_seen) FROM incident`,
+		count(DISTINCT device_id) FILTER (WHERE state = ?1 AND kind = ?3),
+		max(`+incidentAsked+`) FILTER (WHERE kind = ?2) FROM incident i`,
 		store.IncidentOpen, store.IncidentKindList, store.IncidentKindBehaviour).
 		Scan(&open, &openDevices, &names, &nameDevices, &unusual, &lastThreat); err != nil {
 		return fmt.Errorf("count incidents: %w", err)
@@ -175,7 +176,7 @@ func (a api) overview(w http.ResponseWriter, r *http.Request) error {
 	if b.Marks, err = a.marks(ctx, b.Hours); err != nil {
 		return err
 	}
-	if b.TopDevices, b.TopBlocked, err = a.tops(ctx, now); err != nil {
+	if b.TopDevices, b.TopBlocked, err = a.tops(ctx, now, b.Hours[0].Hour); err != nil {
 		return err
 	}
 	if b.Engine, err = a.engine(ctx, now); err != nil {
@@ -250,21 +251,22 @@ func overviewState(b overviewBody) string {
 type topLists struct {
 	mu      sync.Mutex
 	at      time.Time // zero before the first one
+	since   int64
 	devices []topDevice
 	blocked []topBlocked
 }
 
-// tops returns the top lists of the last 24 hours, up to topsFor old. The lock is held over the queries, so that
-// requests at the same time run them once.
-func (a api) tops(ctx context.Context, now time.Time) ([]topDevice, []topBlocked, error) {
-	t := a.topLists
+// tops returns the top lists of what was asked from first on, the start of the hours shown: the UI relates them to the
+// totals of those. They are up to topsFor old. The lock is held over the queries, so that requests at the same time run
+// them once.
+func (a api) tops(ctx context.Context, now, first time.Time) ([]topDevice, []topBlocked, error) {
+	t, since := a.topLists, first.UnixMilli()
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	// Abs: after the clock was set back, a time in the future must not keep the lists until then.
-	if now.Sub(t.at).Abs() < topsFor {
+	if t.since == since && now.Sub(t.at).Abs() < topsFor {
 		return t.devices, t.blocked, nil
 	}
-	since := now.Add(-overviewHours * time.Hour).UnixMilli()
 	devices, err := a.topDevices(ctx, since)
 	if err != nil {
 		return nil, nil, err
@@ -275,7 +277,7 @@ func (a api) tops(ctx context.Context, now time.Time) ([]topDevice, []topBlocked
 	}
 	// Empty ones cost nothing to read, and kept they would deny a fresh start's first queries for a minute.
 	if len(devices) > 0 || len(blocked) > 0 {
-		t.at, t.devices, t.blocked = now, devices, blocked
+		t.at, t.since, t.devices, t.blocked = now, since, devices, blocked
 	}
 	return devices, blocked, nil
 }
