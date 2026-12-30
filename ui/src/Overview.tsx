@@ -1,4 +1,4 @@
-import { type ReactNode, useRef } from "react";
+import { Fragment, type ReactNode, useRef } from "react";
 
 import {
   type Check,
@@ -38,12 +38,10 @@ import {
 } from "./format";
 import { Link } from "./router";
 import {
-  Empty,
   ErrorBox,
   notAnswering,
   PageHead,
   Panel,
-  Pill,
   Section,
   type State,
   usePauseChanged,
@@ -64,6 +62,7 @@ export function Overview() {
         <PageHead title="Overview" sub={!error && "Loading …"} />
       </>
     );
+  const outage = notAnswering({ error, at });
   return (
     <>
       <PageHead title="Overview" />
@@ -76,10 +75,10 @@ export function Overview() {
       <OpenIncidents data={data} />
       <Protection data={data} />
       <Engine data={data} />
-      <StatusLines data={data} outage={notAnswering({ error, at })} />
+      <StatusLines data={data} outage={outage} />
       <Section
         title="Last 24 hours"
-        lead="Queries per hour, allowed upwards, blocked downwards"
+        lead="Queries per hour"
         more={
           <Legend
             items={[
@@ -101,7 +100,7 @@ export function Overview() {
         <MostBlocked data={data} />
       </div>
       {data.summary && <LastWeek summary={data.summary} />}
-      <Status data={data} />
+      <Foot data={data} outage={outage !== undefined} />
     </>
   );
 }
@@ -224,6 +223,7 @@ function Protection({ data }: { data: OverviewData }) {
     <Tiles label="Protection">
       <StatTile
         label="Queries"
+        to="/queries"
         value={formatInteger(totals.queries)}
         spark={course(hours, queriesOf)}
       >
@@ -231,6 +231,7 @@ function Protection({ data }: { data: OverviewData }) {
       </StatTile>
       <StatTile
         label="Ads blocked"
+        to="/queries"
         value={formatInteger(totals.adBlocked)}
         spark={course(hours, (hour) => hour.adBlocked)}
       >
@@ -238,6 +239,7 @@ function Protection({ data }: { data: OverviewData }) {
       </StatTile>
       <StatTile
         label="Threats blocked"
+        to="/incidents"
         value={formatInteger(totals.threatBlocked)}
         threat={totals.threatBlocked > 0}
       >
@@ -251,18 +253,29 @@ function Protection({ data }: { data: OverviewData }) {
       </StatTile>
       <StatTile
         label="Open signals"
+        to="/signals"
         value={formatInteger(data.openSignalCount)}
       >
         {signalsNote(data)}
       </StatTile>
-      <StatTile label="Devices" value={formatInteger(devices)} wide>
+      <StatTile
+        label="Devices"
+        to="/devices"
+        value={formatInteger(devices)}
+        wide
+      >
         {devices === 0
           ? "none seen yet"
           : data.learningDevices > 0
             ? `${formatInteger(data.learningDevices)} still learning`
             : "all learned"}
       </StatTile>
-      <StatTile label="List rules" value={formatCompact(lists.rules)} wide>
+      <StatTile
+        label="List rules"
+        to="/lists"
+        value={formatCompact(lists.rules)}
+        wide
+      >
         {lists.total === 0
           ? "no list is switched on"
           : `${formatInteger(lists.current)} of ${counted(lists.total, "list")} up to date`}
@@ -297,6 +310,7 @@ function Engine({ data }: { data: OverviewData }) {
     <Tiles label="Engine">
       <StatTile
         label="Queries per minute"
+        to="/statistics"
         value={
           minutes > 0
             ? formatShort(perMinute.reduce((sum, n) => sum + n, 0) / minutes)
@@ -312,6 +326,7 @@ function Engine({ data }: { data: OverviewData }) {
       </StatTile>
       <StatTile
         label="From cache"
+        to="/statistics"
         value={formatPercent(totals.cached, totals.queries)}
         // The share, as the figure: an hour without queries has none.
         spark={course(
@@ -326,6 +341,7 @@ function Engine({ data }: { data: OverviewData }) {
       </StatTile>
       <StatTile
         label="Cache size"
+        to="/settings?tab=dns"
         value={cache.value}
         unit={cache.unit}
         about={engine.cacheBytes > 0}
@@ -336,6 +352,7 @@ function Engine({ data }: { data: OverviewData }) {
       </StatTile>
       <StatTile
         label="Upstream answers in"
+        to="/statistics"
         value={median.value}
         unit={median.unit}
         spark={engine.upstreamHours.filter((ms) => ms !== null)}
@@ -349,6 +366,7 @@ function Engine({ data }: { data: OverviewData }) {
       </StatTile>
       <StatTile
         label="Database"
+        to="/settings?tab=system"
         value={database.value}
         unit={database.unit}
         spark={engine.logDays}
@@ -360,6 +378,7 @@ function Engine({ data }: { data: OverviewData }) {
       </StatTile>
       <StatTile
         label="Running for"
+        to="/settings?tab=system"
         value={running.value}
         unit={running.unit}
         wide
@@ -670,40 +689,51 @@ function LastWeek({ summary: { week, text, facts } }: { summary: Summary }) {
   );
 }
 
-function Status({ data }: { data: OverviewData }) {
+/** The check is fine as well when no upstream was asked. */
+function upstreamState({ checks, engine, upstreams }: OverviewData): {
+  dot?: State;
+  text: string;
+} {
+  const check = checks.find(({ id }) => id === "upstream");
+  if (check && check.state !== "ok")
+    return { dot: check.state, text: withoutStop(check.text) };
+  // The running hour may have just begun.
+  if (!check || engine.upstreamHours.slice(-2).every((ms) => ms === null))
+    return { text: "Upstream not asked lately" };
+  return {
+    dot: "ok",
+    // One that stands in for another hides that the other is down.
+    text:
+      upstreams.length > 1 ? "An upstream is answering" : "Upstream answering",
+  };
+}
+
+function Foot({ data, outage }: { data: OverviewData; outage: boolean }) {
+  const { upstreams } = data;
+  // Nobody knows it of an old answer.
+  const state = outage ? { text: "Upstream" } : upstreamState(data);
   return (
-    <Section
-      title="Status"
-      lead={`${listsSentence(data.lists)}.`}
-      more={<Link to="/lists">View lists</Link>}
-    >
-      <Panel title="Upstreams">
-        {data.upstreams.length === 0 ? (
-          <Empty>No upstream is set.</Empty>
+    <footer className="page-foot">
+      <p className="min-w-0">
+        {upstreams.length === 0 ? (
+          "No upstream is set"
         ) : (
-          <ul className="rows">
-            {data.upstreams.map((upstream) => (
-              <li key={upstream.address}>
-                <span className="mono name min-w-0">{upstream.address}</span>
-                <Pill variant={upstream.encrypted ? "plain" : "muted"}>
-                  {upstream.encrypted ? "encrypted" : "not encrypted"}
-                </Pill>
-              </li>
+          <>
+            {state.dot && <span className={`dot ${state.dot}`} aria-hidden />}
+            <b>{state.text}</b>{" "}
+            {upstreams.map(({ address, encrypted }, index) => (
+              <Fragment key={address}>
+                {index > 0 && "; "}
+                <span className="mono name">{address}</span>
+                {encrypted ? ", encrypted" : ", not encrypted"}
+              </Fragment>
             ))}
-          </ul>
+          </>
         )}
-      </Panel>
-      {data.dropped > 0 && (
-        <p className="note">
-          <span className="text-ochre">
-            {counted(data.dropped, "log entry", "log entries")} dropped in the
-            last hour.
-          </span>
-        </p>
-      )}
-      <p className="note">
-        Version {data.version}, started {formatDateTime(data.startedAt)}.
       </p>
-    </Section>
+      <p>
+        Version {data.version}, started {formatDateTime(data.startedAt)}
+      </p>
+    </footer>
   );
 }

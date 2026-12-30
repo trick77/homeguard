@@ -23,7 +23,7 @@ import {
   setOnUnauthorized,
 } from "./api";
 import { Devices } from "./Devices";
-import { formatUntil } from "./format";
+import { counted, formatUntil } from "./format";
 import { Incidents } from "./Incidents";
 import { Lists } from "./Lists";
 import { Login, SetPassword } from "./Login";
@@ -109,12 +109,9 @@ function TopBar({ onLoggedOut }: { onLoggedOut: () => void }) {
     pollEvery,
   );
   useIncidentsChanged(incidents.reload);
-  const signals = usePoll(
-    // Not the total of the open signals: that one holds the damped ones too.
-    async (signal) => (await getOverview(signal)).openSignalCount,
-    pollEvery,
-  );
-  useSignalsChanged(signals.reload);
+  const overview = usePoll(getOverview, pollEvery);
+  useSignalsChanged(overview.reload);
+  usePauseChanged(overview.reload);
   const [problem, setProblem] = useState<string>();
 
   async function leave() {
@@ -145,16 +142,22 @@ function TopBar({ onLoggedOut }: { onLoggedOut: () => void }) {
               )}
               {path === "/signals" && (
                 <OpenBadge
-                  count={signals.data}
+                  // Not the total of the open signals: that one holds the
+                  // damped ones too.
+                  count={overview.data?.openSignalCount}
                   variant="warn"
-                  unknown={signals.error !== undefined}
+                  unknown={overview.error !== undefined}
                 />
               )}
             </Link>
           ))}
         </nav>
         <div className="flex items-center gap-2">
-          <PauseControl pause={pause} button={pauseButton} />
+          <PauseControl
+            pause={pause}
+            pausedProfiles={overview.data?.pausedPolicies.length ?? 0}
+            button={pauseButton}
+          />
           <Button variant="plain" onClick={() => void leave()}>
             Log out
           </Button>
@@ -183,6 +186,8 @@ function TopBar({ onLoggedOut }: { onLoggedOut: () => void }) {
 interface PauseState {
   /** undefined: not known yet; null: not paused. */
   until: string | null | undefined;
+  /** The server is not answering: until may be out of date. */
+  stale: boolean;
   busy: boolean;
   problem: string | undefined;
   start: (minutes: PauseMinutes) => void;
@@ -191,7 +196,7 @@ interface PauseState {
 
 /** Another browser may pause or resume as well, so the server is asked. */
 function usePause(): PauseState {
-  const { data, reload } = usePoll(getPause, pollEvery);
+  const { data, error, reload } = usePoll(getPause, pollEvery);
   const action = useAction();
   // The answer at hand when its end came. Only that one is over: a later one
   // that is still paused means that the two clocks differ.
@@ -223,6 +228,7 @@ function usePause(): PauseState {
   };
   return {
     until: data && over === data ? null : until,
+    stale: error !== undefined,
     busy: action.busy,
     problem: action.problem,
     start: (minutes) => void run(() => pauseBlocking(minutes)),
@@ -230,12 +236,18 @@ function usePause(): PauseState {
   };
 }
 
-/** One button that opens the choice, and resumes while blocking is paused. */
+/**
+ * Says whether blocking is on, on every page. One button that opens the choice
+ * of a pause, and resumes while blocking is paused.
+ */
 function PauseControl({
   pause,
+  pausedProfiles,
   button,
 }: {
   pause: PauseState;
+  /** Those with a pause of their own. */
+  pausedProfiles: number;
   /** Takes the focus when what had it goes away, so it is never disabled. */
   button: RefObject<HTMLButtonElement | null>;
 }) {
@@ -245,6 +257,14 @@ function PauseControl({
   const paused = pause.until !== null;
   // Paused elsewhere: the choice must not come back when that pause ends.
   if (paused && open) setOpen(false);
+  const state = paused
+    ? "Blocking paused"
+    : pause.stale
+      ? "Blocking unknown"
+      : pausedProfiles > 0
+        ? `${counted(pausedProfiles, "profile")} paused`
+        : "Blocking on";
+  const good = !paused && !pause.stale && pausedProfiles === 0;
 
   const close = () => {
     setOpen(false);
@@ -266,14 +286,28 @@ function PauseControl({
       <Button
         ref={button}
         variant="plain"
+        className={good ? "blocking" : "blocking warn"}
+        title={paused ? "Resume blocking" : "Pause blocking"}
         aria-expanded={paused ? undefined : open}
         aria-controls={open ? menuId : undefined}
         onClick={paused ? pause.resume : () => setOpen(!open)}
       >
-        {paused ? "Resume blocking" : "Pause blocking"}
+        <span className={good ? "dot" : "dot warn"} aria-hidden />
+        {state}
+        {!paused && (
+          <svg viewBox="0 0 9 6" aria-hidden="true">
+            <path d="M1 1l3.5 3.5L8 1" />
+          </svg>
+        )}
       </Button>
       {open && (
-        <div id={menuId} role="group" aria-label="Pause for" className="menu">
+        <div
+          id={menuId}
+          role="group"
+          aria-labelledby={`${menuId}-title`}
+          className="menu"
+        >
+          <p id={`${menuId}-title`}>Pause blocking for</p>
           {pauses.map(({ minutes, label }) => (
             <button
               key={minutes}

@@ -12,7 +12,14 @@ const points = (container: HTMLElement) =>
 test("a tile names its figure, with a unit and a note", () => {
   render(
     <Tiles label="Engine">
-      <StatTile label="Cache size" value="1.9" unit="MB" about spark={[1, 2]}>
+      <StatTile
+        label="Cache size"
+        to="/settings?tab=dns"
+        value="1.9"
+        unit="MB"
+        about
+        spark={[1, 2]}
+      >
         2,140 of 10,000 entries
       </StatTile>
       <StatTile label="Threats blocked" value="14" threat wide>
@@ -25,6 +32,12 @@ test("a tile names its figure, with a unit and a note", () => {
   expect(cache).toHaveTextContent(
     "Cache sizeabout 1.9 MB2,140 of 10,000 entries",
   );
+  expect(screen.getByRole("link", { name: "Cache size" })).toHaveAttribute(
+    "href",
+    "/settings?tab=dns",
+  );
+  // One without a page of its own is no link.
+  expect(screen.getAllByRole("link")).toHaveLength(1);
   expect(cache).not.toHaveClass("wide");
   expect(cache.querySelector("svg")).toBeInTheDocument();
   const threats = screen.getByRole("group", { name: "Threats blocked" });

@@ -24,6 +24,7 @@ import { counted, formatUntil } from "./format";
 import { DomainPanels, SaveOrCancel } from "./Lists";
 import { Link } from "./router";
 import {
+  announcePauseChanged,
   Button,
   ErrorBox,
   PageHead,
@@ -150,6 +151,10 @@ function Profile({
     if (done) reload();
     return done;
   };
+  const changePause = async (send: () => Promise<unknown>) => {
+    // The top bar tells of it.
+    if (await run(send)) announcePauseChanged();
+  };
 
   const safeSearchSwitch = useSwitch(policy.safeSearch, at, action, {
     send: (on) => setPolicySafeSearch(id, on),
@@ -202,7 +207,7 @@ function Profile({
             aria-controls={choosing ? choiceId : undefined}
             onClick={() => {
               if (!paused) setChoosing(!choosing);
-              else if (!action.busy) void run(() => resumePolicy(id));
+              else if (!action.busy) void changePause(() => resumePolicy(id));
             }}
           >
             {paused ? "Resume" : "Pause"}
@@ -245,7 +250,7 @@ function Profile({
                 onClick={() => {
                   setChoosing(false);
                   pauseButton.current?.focus();
-                  void run(() => pausePolicy(id, minutes));
+                  void changePause(() => pausePolicy(id, minutes));
                 }}
               >
                 {label}
