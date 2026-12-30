@@ -273,6 +273,17 @@ func (w *World) TV() *Device { return w.Devices[2] }
 // Sensor returns the device that asks for the scenarios' NewDestination.
 func (w *World) Sensor() *Device { return w.Devices[3] }
 
+// Outcast returns the device to ban, nil in a world so small that every one is in another scenario.
+func (w *World) Outcast() *Device {
+	earlier, _ := w.Earlier()
+	for _, d := range slices.Backward(w.Devices[minDevices:]) {
+		if d != w.Kid() && d != earlier {
+			return d
+		}
+	}
+	return nil
+}
+
 // Kid returns the device of the profile with Safe Search, which asks for Search: the first tablet. A world too small
 // for one gives another device that is not quiet and in no other scenario, and without that the TV, whose beacon the
 // search names do not touch.

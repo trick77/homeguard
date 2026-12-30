@@ -92,6 +92,8 @@ Scenarios:
   decoy            a laptop asks for the decoy name, once: an incident and a notification
   lookback         the threat list learns a domain a device asked for last week: an incident, once per database
   freeze           the TV is frozen, then asks for a new domain: refused, a signal; with safe_search from 7 devices on
+  ban              a device in no other scenario is banned: refused all it asks, a listed threat is still an incident;
+                   left out in a small home
   bypass           the phone looks up iCloud Private Relay: no signal; the device of the profile Kids another resolver:
                    refused, a signal
   service          the device of the profile Kids asks for a service its profile blocks: refused, no signal
@@ -399,6 +401,7 @@ func simulate(ctx context.Context, cfg config, out *printer, stderr io.Writer) e
 		GuestKnown: guestKnown,
 		Rotate:     cfg.rotate,
 		Freeze:     func(d *world.Device) error { return c.freeze(trafficCtx, d.Name+"."+world.LocalDomain) },
+		Ban:        func(d *world.Device) error { return c.ban(trafficCtx, d.Name+"."+world.LocalDomain) },
 		ListThreat: func(domain string) error {
 			lists.AddThreat(domain)
 			return c.refreshList(trafficCtx, listsAt(listsURL).ThreatURL)
