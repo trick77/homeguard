@@ -139,7 +139,7 @@ func same(t *testing.T, got, want any) {
 
 func defaults() Settings {
 	return Settings{
-		RateLimit: 20, CacheSize: 4096, CacheMaxTTL: 24 * time.Hour, CacheOptimistic: true,
+		RateLimit: 50, CacheSize: 4096, CacheMaxTTL: 24 * time.Hour, CacheOptimistic: true,
 		KeepQueries: 30 * day, KeepHistory: 90 * day,
 	}
 }
