@@ -330,7 +330,8 @@ export type SignalKind =
   | "lookup_data"
   | "young_destination"
   | "frozen"
-  | "bypass";
+  | "bypass"
+  | "vpn";
 
 export type SignalState =
   "open" | "dismissed" | "normal" | "escalated" | "expired";
@@ -344,7 +345,7 @@ export interface Signal {
   deviceName: string;
   deviceIp: string;
   kind: SignalKind;
-  /** The domain; "" for nx_burst, a provider's id for bypass. */
+  /** The domain; "" for nx_burst, a provider's id for bypass and vpn. */
   subject: string;
   /** Of that provider; "" or missing for the other kinds. */
   subjectName?: string;
@@ -381,7 +382,7 @@ export interface Normal {
   deviceName: string;
   deviceIp: string;
   kind: SignalKind;
-  /** The domain; "" for nx_burst, a provider's id for bypass. */
+  /** The domain; "" for nx_burst, a provider's id for bypass and vpn. */
   subject: string;
   /** Of that provider; "" or missing for the other kinds. */
   subjectName?: string;

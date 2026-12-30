@@ -231,6 +231,21 @@ test("names the provider of a resolver elsewhere, not its id", async () => {
   ).toBeInTheDocument();
 });
 
+test("names the VPN a device may use", async () => {
+  stubBackend([
+    signal({
+      deviceName: "phone",
+      kind: "vpn",
+      subject: "nordvpn",
+      subjectName: "NordVPN",
+    }),
+  ]);
+  render(<Signals />);
+  const row = within(await screen.findByRole("row", { name: /^phone/ }));
+  expect(row.getByText("Possible VPN")).toHaveClass("warn");
+  expect(row.getByText("NordVPN")).not.toHaveClass("mono");
+});
+
 test("the filter asks for its signals, closed ones say how they ended", async () => {
   const backend = stubBackend([
     signal(),
