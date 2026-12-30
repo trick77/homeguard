@@ -53,7 +53,7 @@
     "description": "Blocks phishing domains gathered from several public reporting services.",
     "class": "threat",
     "url": "https://phishing.army/download/phishing_army_blocklist_extended.txt",
-    "recommended": true
+    "recommended": false
   },
   {
     "id": "urlhaus-filter",
