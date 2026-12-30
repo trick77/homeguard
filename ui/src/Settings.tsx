@@ -1667,7 +1667,7 @@ function AddressDetails() {
             >
               <PasswordField
                 label={data.keySet ? "New API key" : "API key"}
-                // Browsers ignore "off" and fill in the sign-in password.
+                // Browsers ignore "off" and fill in the login password.
                 autoComplete="new-password"
                 value={key}
                 onChange={(typed) => {

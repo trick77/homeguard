@@ -14,7 +14,7 @@ export type QueryNote =
 export interface AuthState {
   /** A password exists. */
   setup: boolean;
-  signedIn: boolean;
+  loggedIn: boolean;
 }
 
 export interface Check {
@@ -840,15 +840,15 @@ function query(params: Record<string, string | number | undefined>): string {
 export const getAuthState = (signal?: AbortSignal) =>
   request<AuthState>("auth/state", { signal });
 
-/** Sets the first password and signs in. */
+/** Sets the first password and logs in. */
 export const setUpPassword = (password: string) =>
   request<void>("auth/setup", { method: "POST", body: { password } });
 
 /** ApiError 401: wrong password, 429: too many attempts. */
-export const signIn = (password: string) =>
+export const logIn = (password: string) =>
   request<void>("auth/login", { method: "POST", body: { password } });
 
-export const signOut = () => request<void>("auth/logout", { method: "POST" });
+export const logOut = () => request<void>("auth/logout", { method: "POST" });
 
 export const changePassword = (oldPassword: string, newPassword: string) =>
   request<void>("auth/password", {

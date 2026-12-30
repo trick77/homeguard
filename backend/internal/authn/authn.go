@@ -1,4 +1,4 @@
-// Package authn is the UI's sign-in: one account whose password is set on the first visit, kept as a bcrypt hash in
+// Package authn is the UI's login:one account whose password is set on the first visit, kept as a bcrypt hash in
 // the settings, with the session in a signed cookie.
 package authn
 
@@ -28,7 +28,7 @@ import (
 const (
 	// userName is the only account: the UI asks for a password alone.
 	userName = "admin"
-	// cookieName never carries the product's name: a rename would sign everyone out.
+	// cookieName never carries the product's name: a rename would log everyone out.
 	cookieName = "app_session"
 	sessionTTL = 30 * 24 * time.Hour
 
@@ -66,7 +66,7 @@ type Options struct {
 	Log      *slog.Logger
 }
 
-// Auth is the sign-in.
+// Auth is the login.
 type Auth struct {
 	st       *store.Store
 	log      *slog.Logger
@@ -87,7 +87,7 @@ type Auth struct {
 
 type credential struct {
 	verify auth.Verifier
-	// generation is carried by every session; one with another generation is signed out.
+	// generation is carried by every session; one with another generation is logged out.
 	generation string
 }
 
@@ -175,7 +175,7 @@ func (a *Auth) Guard(next http.Handler) http.Handler {
 			if ok {
 				a.warnRefused(r)
 			}
-			httpx.WriteError(w, http.StatusUnauthorized, "not signed in")
+			httpx.WriteError(w, http.StatusUnauthorized, "not logged in")
 			return
 		}
 		if r.Method != http.MethodGet && r.Method != http.MethodHead {
@@ -222,12 +222,12 @@ func (a *Auth) session(r *http.Request) (auth.Claims, bool) {
 
 type stateBody struct {
 	Setup    bool `json:"setup"`
-	SignedIn bool `json:"signedIn"`
+	LoggedIn bool `json:"loggedIn"`
 }
 
 func (a *Auth) state(w http.ResponseWriter, r *http.Request) {
 	_, ok := a.session(r)
-	httpx.WriteJSON(w, http.StatusOK, stateBody{Setup: a.cred.Load() != nil, SignedIn: ok})
+	httpx.WriteJSON(w, http.StatusOK, stateBody{Setup: a.cred.Load() != nil, LoggedIn: ok})
 }
 
 type passwordBody struct {
@@ -259,7 +259,7 @@ func (a *Auth) setup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a.log.InfoContext(r.Context(), "password set", "ip", clientIP(r))
-	a.signIn(w, r, cred)
+	a.startSession(w, r, cred)
 }
 
 func (a *Auth) login(w http.ResponseWriter, r *http.Request) {
@@ -286,7 +286,7 @@ func (a *Auth) login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a.log.InfoContext(r.Context(), "login", "ip", clientIP(r))
-	a.signIn(w, r, cred)
+	a.startSession(w, r, cred)
 }
 
 func (a *Auth) logout(w http.ResponseWriter, _ *http.Request) {
@@ -321,11 +321,11 @@ func (a *Auth) password(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a.log.InfoContext(r.Context(), "password changed", "ip", clientIP(r))
-	a.signIn(w, r, cred) // the new generation ended this session too
+	a.startSession(w, r, cred) // the new generation ended this session too
 }
 
-// signIn answers 204 with a session of cred's generation.
-func (a *Auth) signIn(w http.ResponseWriter, r *http.Request, cred *credential) {
+// startSession answers 204 with a session of cred's generation.
+func (a *Auth) startSession(w http.ResponseWriter, r *http.Request, cred *credential) {
 	err := a.sessions.Issue(w, auth.Claims{Subject: userName, Name: userName, Groups: []string{cred.generation}})
 	if err != nil {
 		httpx.ServerError(w, r, err, "session not created")

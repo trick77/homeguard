@@ -135,7 +135,7 @@ func listsAt(base string) seed.Lists {
 	return seed.Lists{AdsURL: base + "/ads.txt", ThreatURL: base + "/threat.txt"}
 }
 
-// setUpWhenReady waits for the server, signs in with password, adds the lists and the notification channel of the
+// setUpWhenReady waits for the server, logs in with password, adds the lists and the notification channel of the
 // server at listsURL, switches the registry lookups off, adds the decoy name, puts the device named kid into the Kids
 // profile and waits for the lists. The lists and the channel that are there already are left alone: the seeded database has the lists, and
 // homeguard loads one that never was at its start.
@@ -145,7 +145,7 @@ func (c *client) setUpWhenReady(
 	if err := c.waitReady(ctx); err != nil {
 		return err
 	}
-	if err := c.signIn(ctx, password); err != nil {
+	if err := c.logIn(ctx, password); err != nil {
 		return err
 	}
 	listsURL = strings.TrimSuffix(listsURL, "/")
@@ -176,8 +176,8 @@ func (c *client) waitReady(ctx context.Context) error {
 	}, func() error { return fmt.Errorf("no answer within %s: %w", hangGuard, last) })
 }
 
-// signIn sets the password of a new server and logs in to one that has a password.
-func (c *client) signIn(ctx context.Context, password string) error {
+// logIn sets the password of a new server and logs in to one that has a password.
+func (c *client) logIn(ctx context.Context, password string) error {
 	var state struct {
 		Setup bool `json:"setup"`
 	}

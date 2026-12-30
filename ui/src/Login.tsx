@@ -1,6 +1,6 @@
 import { type FormEvent, type ReactNode, useState } from "react";
 
-import { ApiError, errorMessage, setUpPassword, signIn } from "./api";
+import { ApiError, errorMessage, logIn, setUpPassword } from "./api";
 import { Button, ErrorBox } from "./ui";
 
 const minLength = 10;
@@ -39,14 +39,14 @@ export function SetPassword({ onDone }: { onDone: () => void }) {
   );
 }
 
-export function SignIn({ onDone }: { onDone: () => void }) {
+export function Login({ onDone }: { onDone: () => void }) {
   const [password, setPassword] = useState("");
   return (
     <Gate
-      title="Sign in"
-      action="Sign in"
+      title="Log in"
+      action="Log in"
       check={() => (password ? undefined : "Enter the password.")}
-      send={() => signIn(password)}
+      send={() => logIn(password)}
       describe={(error) => {
         const status = error instanceof ApiError ? error.status : 0;
         if (status === 401) return "Wrong password.";

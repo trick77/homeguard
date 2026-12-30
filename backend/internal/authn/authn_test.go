@@ -94,15 +94,15 @@ func (a *app) guarded(t *testing.T, ck *http.Cookie, want int) {
 	}
 }
 
-func (a *app) wantState(t *testing.T, ck *http.Cookie, setup, signedIn bool) {
+func (a *app) wantState(t *testing.T, ck *http.Cookie, setup, loggedIn bool) {
 	t.Helper()
 	w := a.do("GET", "/api/v1/auth/state", "", ck)
 	var got map[string]bool
 	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
 		t.Fatal(err)
 	}
-	if w.Code != http.StatusOK || len(got) != 2 || got["setup"] != setup || got["signedIn"] != signedIn {
-		t.Errorf("state = %d %s, want setup %v, signedIn %v", w.Code, w.Body, setup, signedIn)
+	if w.Code != http.StatusOK || len(got) != 2 || got["setup"] != setup || got["loggedIn"] != loggedIn {
+		t.Errorf("state = %d %s, want setup %v, loggedIn %v", w.Code, w.Body, setup, loggedIn)
 	}
 }
 
