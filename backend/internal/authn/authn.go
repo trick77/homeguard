@@ -223,11 +223,14 @@ func (a *Auth) session(r *http.Request) (auth.Claims, bool) {
 type stateBody struct {
 	Setup    bool `json:"setup"`
 	LoggedIn bool `json:"loggedIn"`
+	// SignedIn is LoggedIn for a tab still running the UI of 0.13.0 or older: without it that one asks for the
+	// password again and again until it is reloaded.
+	SignedIn bool `json:"signedIn"`
 }
 
 func (a *Auth) state(w http.ResponseWriter, r *http.Request) {
 	_, ok := a.session(r)
-	httpx.WriteJSON(w, http.StatusOK, stateBody{Setup: a.cred.Load() != nil, LoggedIn: ok})
+	httpx.WriteJSON(w, http.StatusOK, stateBody{Setup: a.cred.Load() != nil, LoggedIn: ok, SignedIn: ok})
 }
 
 type passwordBody struct {
