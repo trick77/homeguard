@@ -35,7 +35,7 @@ import {
   useAddressDetails,
 } from "./Queries";
 import { Link } from "./router";
-import { KindPill, SignalActions } from "./Signals";
+import { KindPill, SignalActions, SignalHelp } from "./Signals";
 import {
   announceIncidentsChanged,
   Button,
@@ -420,6 +420,7 @@ function IncidentSignals({ signals }: { signals: IncidentDetail["signals"] }) {
           ) : (
             signal.subject && <p className="mono name">{signal.subject}</p>
           )}
+          <SignalHelp signal={signal} />
           <SignalActions signal={signal} />
         </li>
       ))}

@@ -62,6 +62,47 @@ const kindLabels: Record<SignalKind, string> = {
   vpn: "Possible VPN",
 };
 
+/** An ordinary explanation of each kind, and what to do about it. */
+const help: Record<SignalKind, { harmless: string; next: string }> = {
+  new_destination: {
+    harmless: "An update or a new feature brings a device to a new service.",
+    next: "Think of what changed on the device: an update, a new app, a new setting. If that explains it, mark the signal as normal.",
+  },
+  beacon: {
+    harmless:
+      "Many apps and appliances check for updates or messages at a fixed interval.",
+    next: "See whether the domain belongs to the maker of the device or to an app on it. If nobody at home knows it, take the device off the network and check what runs on it.",
+  },
+  nx_burst: {
+    harmless:
+      "A broken app, or one whose service was shut down, keeps asking for names that do not exist.",
+    next: "Look at the names in the query log. Readable ones point to a broken app; random letters are a reason to check the device for malware.",
+  },
+  lookup_data: {
+    harmless:
+      "Virus scanners, spam filters and some content networks put long codes into the names they ask for.",
+    next: "Find out who runs the domain. If it is no service you use, block the domain and check the device.",
+  },
+  young_destination: {
+    harmless: "A new shop, campaign or project has a new domain as well.",
+    next: "Ask whoever uses the device whether they know the site. If not, block the domain, and change any password entered there.",
+  },
+  frozen: {
+    harmless:
+      "After an update a device may use another address of the same maker.",
+    next: "If the device still works, dismiss the signal: it stays refused. If something stopped working and the domain belongs to its maker, allow it.",
+  },
+  bypass: {
+    harmless:
+      "Some browsers and phones bring encrypted DNS of their own, or somebody chose it in the settings.",
+    next: "Switch off private or secure DNS on the device, or switch on “DNS stays here” in its profile.",
+  },
+  vpn: {
+    harmless: "Many use a VPN for work or while travelling.",
+    next: "Ask whose device it is. While the VPN is on, Homeguard neither sees nor blocks what the device looks up. If it is wanted, mark the signal as normal, otherwise remove the app.",
+  },
+};
+
 const closedLabels: Record<Exclude<SignalState, "open">, string> = {
   dismissed: "dismissed",
   normal: "marked normal",
@@ -78,6 +119,41 @@ const registered = new Intl.DateTimeFormat("en-GB", {
 
 export function KindPill({ kind }: { kind: SignalKind }) {
   return <Pill variant="warn">{kindLabels[kind]}</Pill>;
+}
+
+/**
+ * What may explain a signal and what to do about it, folded away; nothing once
+ * it is dealt with.
+ */
+export function SignalHelp({ signal }: { signal: Signal }) {
+  const [open, setOpen] = useState(false);
+  if (!isActionable(signal)) return null;
+  const { harmless, next } = help[signal.kind];
+  return (
+    <div className="mt-1">
+      <Button
+        variant="plain"
+        aria-label={`What to do: ${describe(signal)}`}
+        aria-expanded={open}
+        onClick={() => setOpen(!open)}
+      >
+        What to do
+      </Button>
+      {open && (
+        // Contained: unfolded, it must not widen its column of the table.
+        <dl className="mt-1 grid max-w-prose gap-1.5 text-[13px] contain-inline-size">
+          <div>
+            <dt className="text-muted">Often harmless</dt>
+            <dd>{harmless}</dd>
+          </div>
+          <div>
+            <dt className="text-muted">Next step</dt>
+            <dd>{next}</dd>
+          </div>
+        </dl>
+      )}
+    </div>
+  );
 }
 
 function subscribe(onChange: () => void) {
@@ -282,6 +358,7 @@ function SignalRow({ signal }: { signal: Signal }) {
       </td>
       <td className="min-w-56 [grid-area:name]">
         <span className="name">{signal.reason}</span>
+        <SignalHelp signal={signal} />
       </td>
       <td className="min-w-40 [grid-area:list]">
         <Subject of={signal} />
@@ -335,9 +412,11 @@ function SignalRow({ signal }: { signal: Signal }) {
  * incident is dealt with there, but it may be a false alarm all the same.
  */
 export function SignalActions({ signal }: { signal: Signal }) {
-  const actionable = signal.state === "open" || signal.state === "escalated";
-  return actionable && <Actions signal={signal} />;
+  return isActionable(signal) && <Actions signal={signal} />;
 }
+
+const isActionable = ({ state }: Signal) =>
+  state === "open" || state === "escalated";
 
 function Actions({ signal }: { signal: Signal }) {
   const action = useAction();
