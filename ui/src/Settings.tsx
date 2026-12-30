@@ -186,7 +186,7 @@ export function Settings() {
         </Section>
         <Section
           title="Address details"
-          lead="Who an answer address belongs to and what is known about its network. The answer addresses of an incident you open and the addresses you click in the query log go to gateway.ipverse.net, no others. The free plan has 1,000 lookups a month; the key comes from console.ipverse.net."
+          lead="Who an answer address belongs to and what is known about its network."
         >
           <AddressDetails />
         </Section>
@@ -1677,7 +1677,10 @@ function AddressDetails() {
       <Panel>
         <ul className="rows">
           <li>
-            <p className="name min-w-0 flex-[1_1_220px]">{text(data)}</p>
+            <div className="min-w-0 flex-[1_1_220px]">
+              <p>Lens by ipverse</p>
+              <p className="name text-[13px] text-muted">{text(data)}</p>
+            </div>
             <Pill variant={variant} dot={variant !== "muted"}>
               {label}
             </Pill>
@@ -1712,6 +1715,27 @@ function AddressDetails() {
                 />
               )}
             </form>
+            {(!data.keySet || data.status === "key_refused") && (
+              <p className="basis-full text-[13px] text-muted">
+                Get a key at{" "}
+                <a
+                  href="https://console.ipverse.net"
+                  target="_blank"
+                  rel="noreferrer"
+                  className="font-medium"
+                >
+                  console.ipverse.net
+                  {/* inline-block: the underline on hover stops before it. */}
+                  <span
+                    aria-hidden="true"
+                    className="relative -top-[0.45em] ml-px inline-block text-[0.65em]"
+                  >
+                    ↗
+                  </span>
+                </a>{" "}
+                (free for 1,000 lookups a month).
+              </p>
+            )}
             <Problem of={action} />
             <span
               role="status"
@@ -1722,6 +1746,10 @@ function AddressDetails() {
           </li>
         </ul>
       </Panel>
+      <p className="note mt-0">
+        Only the answer addresses of an incident you open and the addresses you
+        click in the query log go to gateway.ipverse.net.
+      </p>
     </div>
   );
 }
