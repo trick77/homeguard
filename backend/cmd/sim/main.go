@@ -92,8 +92,8 @@ Scenarios:
   decoy            a laptop asks for the decoy name, once: an incident and a notification
   lookback         the threat list learns a domain a device asked for last week: an incident, once per database
   freeze           the TV is frozen, then asks for a new domain: refused, a signal; with safe_search from 7 devices on
-  bypass           the phone looks up iCloud Private Relay, the device of the profile Kids another resolver: two signals,
-                   the second one refused
+  bypass           the phone looks up iCloud Private Relay: no signal; the device of the profile Kids another resolver:
+                   refused, a signal
   service          the device of the profile Kids asks for a service its profile blocks: refused, no signal
   flood            a laptop asks 400000 questions within seconds: the rate limit drops most, the overview says so
 

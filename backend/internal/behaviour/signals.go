@@ -106,19 +106,14 @@ func reason(kind, subject, raw string, clean func(string) string) string {
 
 // bypassReason is the sentence of a bypass; id is the provider's, an unknown one stands for its name.
 func bypassReason(id string, refused bool) string {
-	target, does := id, "it may ask its questions there"
+	name := id
 	if p, ok := owndns.ByID(id); ok {
-		target = p.Name
-	}
-	if id == owndns.PrivateRelay {
-		does = "its traffic may go there"
-	} else {
-		target += "'s encrypted DNS"
+		name = p.Name
 	}
 	if refused {
-		return fmt.Sprintf("Tried to reach %s and was refused.", target)
+		return fmt.Sprintf("Tried to reach %s's encrypted DNS and was refused.", name)
 	}
-	return fmt.Sprintf("Looks up %s: %s, past this server.", target, does)
+	return fmt.Sprintf("Looks up %s's encrypted DNS: it may ask its questions there, past this server.", name)
 }
 
 // span says a duration in the largest unit that keeps it fairly exact.
