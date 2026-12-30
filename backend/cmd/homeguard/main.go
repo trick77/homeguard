@@ -44,6 +44,7 @@ import (
 	"github.com/trick77/homeguard/internal/ownaddr"
 	"github.com/trick77/homeguard/internal/querylog"
 	"github.com/trick77/homeguard/internal/rdap"
+	"github.com/trick77/homeguard/internal/redirect"
 	"github.com/trick77/homeguard/internal/safesearch"
 	"github.com/trick77/homeguard/internal/services"
 	"github.com/trick77/homeguard/internal/stats"
@@ -209,10 +210,12 @@ func wire(
 		OnServices:    func(by map[int64]services.Choice) { proxy.SetServices(by) },
 		OnThreats:     func() { earlier.Wake() },
 	})
+	redirects := redirect.New(nil)
 	proxy = dnsproxy.New(dnsproxy.Options{
 		Local: cfg.Local, Clients: cfg.Clients, CacheSize: cfg.CacheSize,
 		Matcher: f, Policy: func(client netip.Addr) int64 { return devices.Policy(client) },
 		Frozen:   func(client netip.Addr, name string) (string, bool) { return devices.Refused(client, name) },
+		Check:    redirects.Asked,
 		Recorder: event.Func(func(e event.Event) { recorder.Record(e) }), Log: log,
 	})
 	// The notification library takes no dialer, it dials with the default resolver.
@@ -292,7 +295,7 @@ func wire(
 			Log: log, Dist: web.Dist(), DB: st.DB, Auth: login, Filter: f, Lists: manager, Devices: devices,
 			Incidents: tracker, Behaviour: engine, DNSConf: conf, Proxy: proxy, DNSSEC: prober.State, DNS: proxy.Stats,
 			Dropped: queries.Dropped, Model: models.State, AddrInfo: addresses, OwnAddr: own.State,
-			Update:  updates,
+			Update: updates, Redirect: redirects,
 			Version: version.String(), StartedAt: time.Now(), Logs: ring, Activity: proxy.Activity,
 			Backup: backup.New(backup.Options{
 				DB: st.DB, Log: log, Lists: manager, DNSConf: conf, Devices: devices, Behaviour: engine, Incidents: tracker,

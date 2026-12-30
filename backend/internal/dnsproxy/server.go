@@ -51,8 +51,11 @@ type Options struct {
 	Policy func(client netip.Addr) int64
 	// Frozen reports whether a client is a frozen device and a normalized name outside what it may ask for, and the
 	// domain that would have to be added. From memory only, like Policy; nil: never.
-	Frozen   func(client netip.Addr, name string) (domain string, refused bool)
-	Recorder event.Recorder // gets every query of a served client; nil: nothing is reported
+	Frozen func(client netip.Addr, name string) (domain string, refused bool)
+	// Check takes a normalized name and reports whether it belongs to the redirect check: answered with NXDOMAIN, neither
+	// counted nor reported. The owner asks for it, it says nothing about the device. nil: never.
+	Check    func(name string, qtype uint16) bool
+	Recorder event.Recorder // gets every other query of a served client; nil: nothing is reported
 	Log      *slog.Logger
 	Now      func() time.Time // for the pause, the rate limit, the cache and Activity; nil: time.Now
 }
@@ -340,6 +343,11 @@ func (s *Server) ServeDNS(w dns.ResponseWriter, req *dns.Msg) {
 	}
 	if !s.limit.allow(client) {
 		return // an answer, even a refusal, would keep a client that asks in a loop going
+	}
+	if s.opt.Check != nil && len(req.Question) == 1 &&
+		s.opt.Check(filter.Normalize(req.Question[0].Name), req.Question[0].Qtype) {
+		_ = w.WriteMsg(finish(req, status(req, dns.RcodeNameError)))
+		return
 	}
 	s.queries.Add(1)
 	policy := s.opt.Policy(client)

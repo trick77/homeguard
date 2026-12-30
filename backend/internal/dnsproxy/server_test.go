@@ -512,6 +512,31 @@ func TestReport_source(t *testing.T) {
 }
 
 // Whoever is not to be reported asks first, a served client after: its event comes first only if theirs is missing.
+func TestCheck_answeredHereAndNotReported(t *testing.T) {
+	up := &fake{fn: reply(dns.RcodeSuccess)}
+	events, report := reportTo()
+	var asked []string
+	s := newTestServer(up, nil, report, func(o *Options) {
+		o.Check = func(name string, qtype uint16) bool {
+			asked = append(asked, name+" "+dns.TypeToString[qtype])
+			return name == "check.example"
+		}
+	})
+	if m := ask(s, query("Check.example.")); m.Rcode != dns.RcodeNameError {
+		t.Errorf("answer = %v", m)
+	}
+	if up.calls != 0 || s.Stats().Queries != 0 {
+		t.Errorf("%d upstream calls, %d queries counted", up.calls, s.Stats().Queries)
+	}
+	ask(s, query("other.example."))
+	if got := nextEvent(t, events); got.Name != "other.example" { // the check's own would have come first
+		t.Errorf("event = %+v", got)
+	}
+	if want := []string{"check.example A", "other.example A"}; !slices.Equal(asked, want) {
+		t.Errorf("asked = %q, want %q", asked, want)
+	}
+}
+
 func TestReport_onlyServedClients(t *testing.T) {
 	up := &fake{fn: func(q *dns.Msg) (*dns.Msg, error) {
 		m := new(dns.Msg).SetReply(q)

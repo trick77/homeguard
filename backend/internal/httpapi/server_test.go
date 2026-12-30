@@ -31,6 +31,7 @@ import (
 	"github.com/trick77/homeguard/internal/llm"
 	"github.com/trick77/homeguard/internal/logring"
 	"github.com/trick77/homeguard/internal/ownaddr"
+	"github.com/trick77/homeguard/internal/redirect"
 	"github.com/trick77/homeguard/internal/safesearch"
 	"github.com/trick77/homeguard/internal/services"
 	"github.com/trick77/homeguard/internal/store"
@@ -66,6 +67,7 @@ type fixture struct {
 	sendErr  error
 	gateway  fakeGateway
 	updates  *update.Checker // asks only in a test that runs it
+	redirect *redirect.Checker
 	ownAddr  ownaddr.State
 	bodies   bytes.Buffer // every answer so far
 
@@ -197,6 +199,7 @@ func newTokenFixture(t *testing.T, apiToken string) *fixture {
 	f.updates = update.New(update.Options{
 		DB: st.DB, Log: log, Version: "0.1.0", HTTP: &http.Client{Transport: newRelease{}},
 	})
+	f.redirect = redirect.New(now)
 	f.h = New(Options{
 		Log: log, Logs: f.logs, Dist: fstest.MapFS{"index.html": {Data: []byte("INDEX")}}, DB: st.DB, Auth: auth,
 		Filter: f.filter, Lists: f.lists, Devices: f.devices, Incidents: tracker, Behaviour: f.engine,
@@ -215,7 +218,7 @@ func newTokenFixture(t *testing.T, apiToken string) *fixture {
 		Dropped: func() (uint64, time.Time) { return f.dropped, t0 },
 		Model:   func(context.Context) (llm.State, error) { return f.model, nil }, AddrInfo: addresses,
 		OwnAddr: func(context.Context) (ownaddr.State, error) { return f.ownAddr, nil },
-		Update:  f.updates,
+		Update:  f.updates, Redirect: f.redirect,
 		Version: "v1", StartedAt: t0.Add(-time.Hour), Now: now,
 	})
 	return f
@@ -413,6 +416,8 @@ var dataRoutes = []struct {
 	{"POST", "upstreams", `{"address":"tls://192.0.2.3"}`, 201},
 	{"PUT", "upstreams/order", `{"ids":[3,1,2]}`, 204},
 	{"DELETE", "upstreams/1", "", 204},
+	{"POST", "redirect-check", "", 201},
+	{"GET", "redirect-check/unknown", "", 404},
 	{"GET", "backup", "", 200},
 	{"POST", "backup", backupJSON, 200},
 }
