@@ -245,6 +245,13 @@ test("the menu changes the view and the path", async () => {
     expect(window.location.pathname).toBe(`/${name.toLowerCase()}`);
     expect(nav.getByRole("link", { current: "page" })).toHaveTextContent(name);
   }
+  const wordmark = screen.getByRole("link", { name: "Homeguard" });
+  fireEvent.click(wordmark);
+  expect(
+    await screen.findByRole("heading", { level: 1, name: "Overview" }),
+  ).toBeInTheDocument();
+  expect(window.location.pathname).toBe("/");
+  expect(wordmark).not.toHaveAttribute("aria-current");
 });
 
 test("the badge counts the open incidents", async () => {

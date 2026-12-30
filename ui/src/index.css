@@ -209,6 +209,9 @@ body {
   .topbar .wordmark {
     margin-right: 16px;
   }
+  .topbar .wordmark:hover {
+    text-decoration: none;
+  }
   .topbar nav {
     display: flex;
     flex-wrap: wrap;
