@@ -657,6 +657,24 @@ body {
   .status-line .detail a {
     margin-left: 4px;
   }
+  .own-address {
+    margin-right: 14px;
+    color: var(--color-ink-dim);
+    font-variant-numeric: tabular-nums;
+    overflow-wrap: anywhere;
+  }
+  .own-address-off {
+    color: var(--color-muted);
+  }
+  /* Under the words of the line, not under its dot. */
+  .own-address-help {
+    display: grid;
+    gap: 6px;
+    max-width: 72ch;
+    margin: 6px 0 4px;
+    padding-left: 18px;
+    color: var(--color-ink-dim);
+  }
   .checks {
     position: relative;
   }

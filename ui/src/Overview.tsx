@@ -36,6 +36,7 @@ import {
   timeClassMeasure,
   withoutStop,
 } from "./format";
+import { PublicAddress } from "./PublicAddress";
 import { Link } from "./router";
 import {
   ErrorBox,
@@ -449,6 +450,7 @@ function StatusLines({
       {unsaid.length > 0 && (
         <CheckItems checks={unsaid} className="flex flex-wrap gap-x-6" />
       )}
+      <PublicAddress state={data.publicAddress} />
     </div>
   );
 }

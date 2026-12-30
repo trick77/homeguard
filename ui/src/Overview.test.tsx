@@ -136,6 +136,12 @@ const calm: OverviewData = {
     { name: "ads.example", class: "ads", count: 2_114 },
     { name: "update-node7.invalid", class: "threat", count: 37 },
   ],
+  publicAddress: {
+    keySet: true,
+    failing: false,
+    addresses: [{ address: "203.0.113.24", threat: "clean", feedCount: 0 }],
+    checkedAt: minutesAgo(180),
+  },
   upstreams: [
     { address: "192.0.2.53:853", encrypted: true },
     { address: "198.51.100.53:53", encrypted: false },
@@ -904,4 +910,11 @@ test("shows why nothing could be loaded", async () => {
   await waitFor(() =>
     expect(screen.queryByText("Loading …")).not.toBeInTheDocument(),
   );
+});
+
+test("the home's own address has its line", async () => {
+  show();
+  expect(
+    await line("Your public IPv4 address is on no threat list"),
+  ).toHaveTextContent("203.0.113.24");
 });

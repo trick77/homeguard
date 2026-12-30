@@ -19,6 +19,24 @@ export type QueryNote =
   | "bypass"
   | "service";
 
+export interface OwnAddress {
+  address: string;
+  /** How many threat feeds name it. */
+  feedCount: number;
+  threat: "clean" | "suspicious" | "malicious" | "unknown";
+}
+
+export interface PublicAddressState {
+  /** Without a key nothing can be checked. */
+  keySet: boolean;
+  /** A check ended and there is nothing recent to show. */
+  failing: boolean;
+  /** IPv4 before IPv6; a home without one has only the other. IPv6 is Homeguard's own. */
+  addresses: OwnAddress[];
+  /** Of the oldest of them. */
+  checkedAt: string | null;
+}
+
 export interface AuthState {
   /** A password exists. */
   setup: boolean;
@@ -120,6 +138,7 @@ export interface Overview {
   topDevices: TopDevice[];
   topBlocked: TopBlocked[];
   upstreams: Upstream[];
+  publicAddress: PublicAddressState;
   /** rules: how many names and patterns the lists switched on hold. */
   lists: { total: number; current: number; failed: number; rules: number };
   engine: Engine;
