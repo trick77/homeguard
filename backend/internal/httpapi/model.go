@@ -35,7 +35,10 @@ type deviceBody struct {
 	FrozenDomains int          `json:"frozenDomains"` // how many it may ask for while frozen
 	// Freeze is why it cannot be frozen now, learning or mac (not visible here), "" when it can. Of a frozen one mac says
 	// that nothing is refused here.
-	Freeze string `json:"freeze"`
+	Freeze   string     `json:"freeze"`
+	BannedAt *time.Time `json:"bannedAt,omitempty"`
+	// MACVisible is whether its MAC is visible here: only then it can be banned, and only then a ban is enforced.
+	MACVisible bool `json:"macVisible"`
 }
 
 // deviceMAC is one MAC of a device.
@@ -64,6 +67,7 @@ type mergeTarget struct {
 	Address  string    `json:"address"`  // the latest one, "" for none
 	LastSeen time.Time `json:"lastSeen"` // 1970 for never
 	Frozen   bool      `json:"frozen"`
+	Banned   bool      `json:"banned"`
 }
 
 // frozenDomain is a domain a frozen device may ask for, with everything below it.

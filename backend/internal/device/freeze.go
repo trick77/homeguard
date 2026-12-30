@@ -17,20 +17,21 @@ import (
 var (
 	// ErrLearning is a device that cannot be frozen yet.
 	ErrLearning = errors.New("the device is still learning")
-	// ErrNoMAC is a device that cannot be frozen here: only a MAC freezes.
+	// ErrNoMAC is a device that cannot be frozen or banned here: that goes by MAC only.
 	ErrNoMAC = errors.New("its MAC address is not visible here")
 	// ErrNotFrozen is a device that has no frozen domains to add to.
 	ErrNotFrozen = errors.New("the device is not frozen")
 )
 
-// frozenSet is what a frozen device may ask for. Never changed once in use, its MACs share it.
+// frozenSet is what a frozen or banned device may ask for. Never changed once in use, its MACs share it.
 type frozenSet struct {
 	device  int64
-	domains map[string]struct{}
+	domains map[string]struct{} // nil: it is not frozen
+	banned  bool                // nothing at all, whatever domains says
 }
 
-// frozen answers Devices.Refused from memory, with a lock of its own for the reason policies has one. By MAC only: an
-// address may be another device's by now, and that one must not be refused anything.
+// frozen answers Devices.Refused and Devices.Banned from memory, with a lock of its own for the reason policies has
+// one. By MAC only: an address may be another device's by now, and that one must not be refused anything.
 type frozen struct {
 	mu       sync.RWMutex
 	byMAC    map[string]*frozenSet
@@ -41,19 +42,19 @@ func newFrozen() *frozen {
 	return &frozen{byMAC: map[string]*frozenSet{}, byDevice: map[int64]*frozenSet{}}
 }
 
-// set replaces what is held of a device by domains, nil for not frozen, under all of its MACs. Whatever device had
-// those before has lost them.
-func (f *frozen) set(device int64, domains map[string]struct{}, macs []string) {
+// set replaces what is held of a device by domains, nil for not frozen, and whether it is banned, under all of its MACs.
+// Whatever device had those before has lost them.
+func (f *frozen) set(device int64, domains map[string]struct{}, banned bool, macs []string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.dropLocked(device)
 	for _, mac := range macs {
 		delete(f.byMAC, mac)
 	}
-	if domains == nil {
+	if domains == nil && !banned {
 		return
 	}
-	s := &frozenSet{device: device, domains: domains}
+	s := &frozenSet{device: device, domains: domains, banned: banned}
 	f.byDevice[device] = s
 	for _, mac := range macs {
 		f.byMAC[mac] = s
@@ -96,26 +97,32 @@ func (f *frozen) dropLocked(device int64) {
 // for it. From memory only: it is called on every DNS query. While the neighbour table does not know the MAC, nothing
 // is refused.
 func (d *Devices) Refused(ip netip.Addr, name string) (domain string, refused bool) {
-	if d.opt.MAC == nil {
+	s := d.heldAt(ip)
+	if s == nil || s.domains == nil {
 		return "", false
 	}
-	mac, ok := d.opt.MAC(ip.Unmap().WithZone(""))
+	domain, ok := behaviour.Registrable(name)
 	if !ok {
-		return "", false
-	}
-	d.frozen.mu.RLock()
-	s := d.frozen.byMAC[mac]
-	d.frozen.mu.RUnlock()
-	if s == nil {
-		return "", false
-	}
-	if domain, ok = behaviour.Registrable(name); !ok {
 		return "", false
 	}
 	if _, ok := s.domains[domain]; ok {
 		return "", false
 	}
 	return domain, true
+}
+
+// heldAt is what is held of the device that asks from ip, nil for nothing or while its MAC is not known.
+func (d *Devices) heldAt(ip netip.Addr) *frozenSet {
+	if d.opt.MAC == nil {
+		return nil
+	}
+	mac, ok := d.opt.MAC(ip.Unmap().WithZone(""))
+	if !ok {
+		return nil
+	}
+	d.frozen.mu.RLock()
+	defer d.frozen.mu.RUnlock()
+	return d.frozen.byMAC[mac]
 }
 
 // Freeze limits a device to the domains in its profile, until Unfreeze. One that is frozen already stays as it is.
@@ -236,7 +243,7 @@ func (d *Devices) changeFrozen(ctx context.Context, id int64, what string, chang
 	case err != nil:
 		return fmt.Errorf("%s: %w", what, err)
 	}
-	d.frozen.set(id, k.frozen, k.macs)
+	d.frozen.set(id, k.frozen, k.banned, k.macs)
 	return nil
 }
 
@@ -308,7 +315,8 @@ func (d *Devices) FrozenDomains(ctx context.Context, id int64) ([]FrozenDomain, 
 	return out, nil
 }
 
-// Visible returns the devices whose MAC is visible here now: only those can be frozen, and only for them it counts.
+// Visible returns the devices whose MAC is visible here now: only those can be frozen or banned, and only for them
+// it counts.
 func (d *Devices) Visible(ctx context.Context) (map[int64]bool, error) {
 	visible, err := d.visible(ctx, d.opt.DB, 0)
 	if err != nil {
@@ -383,14 +391,14 @@ func frozenDomains(ctx context.Context, tx *sql.Tx, id int64) (map[string]struct
 	return out, rows.Err()
 }
 
-// loadFrozen reads the frozen devices from the database. Called with mu held.
+// loadFrozen reads the frozen and the banned devices from the database. Called with mu held.
 func (d *Devices) loadFrozen(ctx context.Context) error {
 	tx, err := d.opt.DB.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
-	rows, err := tx.QueryContext(ctx, `SELECT id FROM device WHERE frozen_at IS NOT NULL`)
+	rows, err := tx.QueryContext(ctx, `SELECT id FROM device WHERE frozen_at IS NOT NULL OR banned_at IS NOT NULL`)
 	if err != nil {
 		return err
 	}
@@ -412,7 +420,7 @@ func (d *Devices) loadFrozen(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		fresh.set(id, k.frozen, k.macs)
+		fresh.set(id, k.frozen, k.banned, k.macs)
 	}
 	d.frozen.replace(fresh)
 	return nil

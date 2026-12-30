@@ -408,6 +408,8 @@ var dataRoutes = []struct {
 	{"PUT", "devices/1/frozen/a.example", "", 409},
 	{"DELETE", "devices/1/frozen/a.example", "", 404},
 	{"DELETE", "devices/1/freeze", "", 204},
+	{"PUT", "devices/1/ban", "", 409}, // its MAC is not visible
+	{"DELETE", "devices/1/ban", "", 204},
 	{"POST", "devices/2/merge", `{"into":1}`, 204},
 	{"DELETE", "devices/1", "", 204},
 	{"GET", "update", "", 200},
@@ -572,12 +574,13 @@ func TestDevices_mergeTargets(t *testing.T) {
 		t.Fatalf("listed = %+v, want the two seen lately", ds)
 	}
 	f.exec(`UPDATE device SET frozen_at = 1 WHERE id = 3`)
+	f.exec(`UPDATE device SET banned_at = 1 WHERE id = 2`)
 	got := get[mergeTargetsBody](f, "devices/merge-targets").Devices
 	want := []mergeTarget{
-		{1, "laptop", "2001:db8::10", fromMillis(at(time.Minute)), false},
-		{2, "", "192.168.1.20", fromMillis(at(time.Hour)), false},
-		{3, "phone", "", fromMillis(at(8 * 24 * time.Hour)), true},
-		{4, "restored", "", fromMillis(0), false},
+		{1, "laptop", "2001:db8::10", fromMillis(at(time.Minute)), false, false},
+		{2, "", "192.168.1.20", fromMillis(at(time.Hour)), false, true},
+		{3, "phone", "", fromMillis(at(8 * 24 * time.Hour)), true, false},
+		{4, "restored", "", fromMillis(0), false, false},
 	}
 	if !slices.Equal(got, want) {
 		t.Errorf("targets = %+v, want %+v", got, want)
@@ -638,6 +641,40 @@ func TestDevices_declineSameAs(t *testing.T) {
 	}
 	f.call("DELETE", "devices/99/same-as", "", 404)
 	f.call("DELETE", "devices/x/same-as", "", 404)
+}
+
+func TestDevices_ban(t *testing.T) {
+	f := signedIn(t)
+	f.household()
+	f.macs()
+	want := func(visible, banned bool) {
+		t.Helper()
+		d := get[devicesBody](f, "devices").Devices[0]
+		if d.ID != 1 || d.MACVisible != visible || (d.BannedAt != nil) != banned || d.FrozenAt != nil {
+			t.Errorf("device = %+v", d)
+		}
+	}
+	want(false, false)
+	if body := f.call("PUT", "devices/1/ban", "", 409).Body.String(); !strings.Contains(body, "not visible here") {
+		t.Errorf("answer = %s", body)
+	}
+	f.visible = map[netip.Addr]string{netip.MustParseAddr("192.168.1.10"): "02:00:00:00:00:01"}
+	want(true, false)
+	f.call("PUT", "devices/1/ban", "", 204)
+	want(true, true)
+	f.visible = nil
+	want(false, true)
+	f.call("DELETE", "devices/1/ban", "", 204)
+	want(false, false)
+	for _, r := range [][2]string{{"PUT", "devices/99/ban"}, {"DELETE", "devices/99/ban"}, {"PUT", "devices/x/ban"}} {
+		f.call(r[0], r[1], "", 404)
+	}
+
+	// Not asked for long, and still in the list: else nobody could lift it.
+	f.exec(`UPDATE device SET banned_at = 1 WHERE id = 3`)
+	if ds := get[devicesBody](f, "devices").Devices; len(ds) != 3 || ds[2].ID != 3 || ds[2].BannedAt == nil {
+		t.Errorf("devices = %+v", ds)
+	}
 }
 
 func TestDevices_freeze(t *testing.T) {

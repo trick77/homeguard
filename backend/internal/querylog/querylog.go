@@ -310,6 +310,8 @@ func countStats(stats map[statKey]int, hour int64, e event.Event) {
 // of note.
 func adBlocker(e event.Event) int64 {
 	switch {
+	case e.Banned:
+		return store.StatBannedID
 	case e.Frozen:
 		return store.StatFrozenID
 	case e.OwnDNS:
@@ -348,6 +350,8 @@ func note(e event.Event) string {
 		return store.NotePaused
 	case e.Rewritten:
 		return store.NoteRewritten
+	case e.Banned:
+		return store.NoteBanned
 	case e.Frozen:
 		return store.NoteFrozen
 	case e.OwnDNS && e.Result == event.AdBlocked:

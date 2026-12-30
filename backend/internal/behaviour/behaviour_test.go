@@ -1703,6 +1703,25 @@ func TestVPN(t *testing.T) {
 	})
 }
 
+func TestRecord_banned(t *testing.T) {
+	inBubble(t, func(t *testing.T, r *rig) {
+		r.start()
+		// Each would raise a signal on any other device; the last one, from another device, shows they were handled.
+		for _, name := range []string{"api.nordvpn.com", "dns.google"} {
+			ev := query(3, name, time.Now())
+			ev.Result, ev.Banned = event.AdBlocked, true
+			r.record(ev)
+		}
+		other := query(1, "api.nordvpn.com", time.Now())
+		other.Result = event.AdBlocked
+		r.record(other)
+		r.wantSignals(1, "vpn nordvpn open 1")
+		r.wantSignals(3)
+		r.must(r.e.Flush(t.Context()))
+		r.want(0, `SELECT count(*) FROM device_domain WHERE device_id = 3`)
+	})
+}
+
 func TestVPN_neverEscalatesNorIsRated(t *testing.T) {
 	inBubble(t, func(t *testing.T, r *rig) {
 		r.opt.Registered = nil

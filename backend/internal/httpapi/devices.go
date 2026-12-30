@@ -56,12 +56,12 @@ func (a api) devices(w http.ResponseWriter, r *http.Request) error {
 			learned         sql.NullInt64
 			sameID, sameAt  sql.NullInt64
 			sameName        sql.NullString
-			frozen          sql.NullInt64
+			frozen, banned  sql.NullInt64
 		)
 		if err := rows.Scan(&d.ID, &d.Name, &d.MAC, &d.Kind, &first, &last, &d.Queries, &d.Blocked, &muted,
 			&learned, &d.Learning.ActiveDays, &d.OpenIncidents, &d.OpenSignals, &addresses, &d.Policy,
 			&d.NameOwner, &d.AutoName, &macs, &sameID, &sameName, &sameAt, &frozen,
-			&d.FrozenDomains); err != nil {
+			&d.FrozenDomains, &banned); err != nil {
 			return d, err
 		}
 		d.FirstSeen, d.LastSeen = fromMillis(first), fromMillis(last)
@@ -71,7 +71,7 @@ func (a api) devices(w http.ResponseWriter, r *http.Request) error {
 		if learned.Valid {
 			d.Learning.State = stateWatching
 		}
-		d.FrozenAt = nullTime(frozen)
+		d.FrozenAt, d.BannedAt, d.MACVisible = nullTime(frozen), nullTime(banned), visible[d.ID]
 		switch {
 		case !learned.Valid && !frozen.Valid:
 			d.Freeze = freezeLearning
@@ -100,10 +100,11 @@ func (a api) devices(w http.ResponseWriter, r *http.Request) error {
 			(SELECT json_group_array(json_object('mac', mac, 'first', first_seen, 'last', last_seen, 'joined', joined)) FROM
 				(SELECT * FROM device_mac WHERE device_id = d.id ORDER BY last_seen DESC, mac = d.mac DESC, mac)),
 			o.id, o.name, o.last_seen,
-			d.frozen_at, (SELECT count(*) FROM frozen_domain f WHERE f.device_id = d.id)
+			d.frozen_at, (SELECT count(*) FROM frozen_domain f WHERE f.device_id = d.id),
+			d.banned_at
 		FROM device d LEFT JOIN device o ON o.id = d.same_as
 		WHERE d.last_seen >= ?3 OR d.policy_id IS NOT NULL OR d.name_owner = 1 OR d.muted_until > ?7
-			OR d.frozen_at IS NOT NULL OR open_incidents > 0 OR open_signals > 0
+			OR d.frozen_at IS NOT NULL OR d.banned_at IS NOT NULL OR open_incidents > 0 OR open_signals > 0
 		ORDER BY d.last_seen DESC, d.id DESC LIMIT ?4`,
 		store.IncidentOpen, maxAddresses, now.Add(-deviceAge).UnixMilli(), maxDevices, store.SignalOpen,
 		filter.DefaultPolicy, now.UnixMilli())
@@ -143,10 +144,11 @@ func (a api) mergeTargets(w http.ResponseWriter, r *http.Request) error {
 			d    mergeTarget
 			last int64
 		)
-		err := rows.Scan(&d.ID, &d.Name, &d.Address, &last, &d.Frozen)
+		err := rows.Scan(&d.ID, &d.Name, &d.Address, &last, &d.Frozen, &d.Banned)
 		d.LastSeen = fromMillis(last)
 		return d, err
-	}, `SELECT d.id, d.name, `+deviceIP+`, d.last_seen, d.frozen_at IS NOT NULL FROM device d
+	}, `SELECT d.id, d.name, `+deviceIP+`, d.last_seen, d.frozen_at IS NOT NULL,
+			d.banned_at IS NOT NULL FROM device d
 		ORDER BY d.last_seen DESC, d.id DESC LIMIT ?`, maxDevices)
 	if err != nil {
 		return fmt.Errorf("read merge targets: %w", err)
@@ -233,6 +235,22 @@ func (a api) unfreezeDevice(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	return done(w, a.Devices.Unfreeze(r.Context(), id))
+}
+
+func (a api) banDevice(w http.ResponseWriter, r *http.Request) error {
+	id, err := pathID(r)
+	if err != nil {
+		return err
+	}
+	return done(w, a.Devices.Ban(r.Context(), id))
+}
+
+func (a api) unbanDevice(w http.ResponseWriter, r *http.Request) error {
+	id, err := pathID(r)
+	if err != nil {
+		return err
+	}
+	return done(w, a.Devices.Unban(r.Context(), id))
 }
 
 type frozenBody struct {

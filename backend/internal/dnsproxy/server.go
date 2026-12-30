@@ -53,6 +53,8 @@ type Options struct {
 	// Frozen reports whether a client is a frozen device and a normalized name outside what it may ask for, and the
 	// domain that would have to be added. From memory only, like Policy; nil: never.
 	Frozen func(client netip.Addr, name string) (domain string, refused bool)
+	// Banned reports whether a client is refused every name. From memory only, like Policy; nil: never.
+	Banned func(client netip.Addr) bool
 	// Check gets every query, those of clients not served too, and reports whether it belongs to the redirect check:
 	// answered with NXDOMAIN, neither counted nor reported. The owner asks, it says nothing about the device. nil: never.
 	Check    func(redirect.Query) bool
@@ -388,6 +390,7 @@ type decision struct {
 	frozen     bool // rule is the domain a frozen device was refused, or would have been without the pause
 	ownDNS     bool // the name of another encrypted resolver; rule is its host if that is why it was refused, or passed
 	service    bool // rule is the domain of a service the policy blocks, and why the name was refused, or passed
+	banned     bool // the device is refused every name
 	cached     bool // the upstream's answer came from the cache, even if a block replaced it
 	upstream   bool // an upstream was asked, even if a block replaced its answer
 	listID     int64
@@ -423,7 +426,7 @@ func pass(resp *dns.Msg, v filter.Verdict, cached, asked bool) (*dns.Msg, decisi
 func newEvent(req, resp *dns.Msg, d decision) event.Event {
 	e := event.Event{
 		Result: d.result, Passed: d.passed, Rewritten: d.rewritten, SafeSearch: d.safeSearch, Decoy: d.decoy,
-		Frozen: d.frozen, OwnDNS: d.ownDNS, Service: d.service, Cached: d.cached, Upstream: d.upstream,
+		Frozen: d.frozen, OwnDNS: d.ownDNS, Service: d.service, Banned: d.banned, Cached: d.cached, Upstream: d.upstream,
 		Rcode: resp.Rcode, ListID: d.listID, Rule: d.rule,
 	}
 	if len(req.Question) > 0 {
@@ -569,6 +572,9 @@ func (s *Server) resolve(
 	}
 	// Before the rewrites and the local names: nothing should ever ask for a decoy, wherever it would be answered.
 	decoy := s.decoyOf(name, by, policy)
+	if s.opt.Banned != nil && client.IsValid() && s.opt.Banned(client) {
+		return s.refuseBanned(req, name, decoy, by.Match(policy, name))
+	}
 	if decoy == "" {
 		return s.answerOwn(ctx, deadline, req, name, client, by, policy, safe)
 	}
@@ -581,6 +587,32 @@ func (s *Server) resolve(
 		d.passed, d.decoy, d.frozen, d.service, d.rule, d.listID = event.ThreatBlocked, true, false, false, decoy, 0
 	}
 	return m, d
+}
+
+// refuseBanned is the answer to req for a banned device, whatever a pause or the owner's own rules say: they are about
+// names, the ban is about the device. A threat stays one, or nobody would hear that the device is infected.
+func (s *Server) refuseBanned(req *dns.Msg, name, decoy string, v filter.Verdict) (*dns.Msg, decision) {
+	if decoy != "" {
+		return s.block(req), decision{result: event.ThreatBlocked, decoy: true, rule: decoy}
+	}
+	// A list counts only where it does for every other device: not for a name the owner answers, nor for the home's own.
+	counts := true
+	if s.rewrites.Load().match(name) != nil {
+		counts = false
+	} else if privateReverse(name) || s.isLocal(name) {
+		v, counts = ownBlock(v)
+	}
+	if counts && v.Blocked && v.Class == filter.Threat {
+		return s.block(req), blockedBy(v, false, false)
+	}
+	d := decision{result: event.AdBlocked, banned: true}
+	if _, _, known := owndns.Find(name); known {
+		// As with "DNS stays here": only NXDOMAIN tells an Apple device to do without its relay.
+		s.blocked.Add(1)
+		return status(req, dns.RcodeNameError), d
+	}
+	// Not REFUSED: a client would turn to its other resolver.
+	return s.block(req), d
 }
 
 // answerOwn is the answer to req, a question for name, whatever the decoys say.

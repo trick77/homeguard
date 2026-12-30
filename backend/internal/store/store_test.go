@@ -238,6 +238,7 @@ func TestDecoyFreezeBypassMigration(t *testing.T) {
 		`SELECT name FROM sqlite_sequence WHERE name LIKE 'query%'`: {"[query]"},
 		`SELECT origin, asked_at FROM incident`:                     {"[ <nil>]"},
 		`SELECT frozen_at FROM device`:                              {"[<nil>]"},
+		`SELECT banned_at FROM device`:                              {"[<nil>]"},
 		`SELECT keep_dns FROM policy`:                               {"[0]"},
 	} {
 		if got := st.rows(t, query); !slices.Equal(got, want) {

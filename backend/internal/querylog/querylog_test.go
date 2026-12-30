@@ -637,6 +637,7 @@ func TestRefusedWithoutList(t *testing.T) {
 			store.NoteBypass, ads, store.StatOwnDNSID},
 		{"resolver and Safe Search", event.AdBlocked, func(e *event.Event) { e.OwnDNS, e.SafeSearch = true, true },
 			store.NoteBypass, ads, store.StatOwnDNSID},
+		{"banned", event.AdBlocked, func(e *event.Event) { e.Banned = true }, store.NoteBanned, ads, store.StatBannedID},
 		{"service", event.AdBlocked, func(e *event.Event) { e.Service = true }, store.NoteService, ads, store.StatServiceID},
 		{"service, paused", event.Allowed, func(e *event.Event) { e.Service, e.Passed = true, event.AdBlocked },
 			store.NotePaused, "", 0},

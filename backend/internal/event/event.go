@@ -57,6 +57,9 @@ type Event struct {
 	// Result is then AdBlocked, or during a pause Allowed with Passed
 	// AdBlocked. Rule is the service's domain. Not set in a free time.
 	Service bool
+	// Banned is set when the device is refused every name. Result is then
+	// AdBlocked, also during a pause. Not set for a threat or a decoy.
+	Banned bool
 	// Cached is set when the upstream's answer came from the cache. It is a
 	// trait and not a Result: a cached answer can be allowed or blocked.
 	Cached bool

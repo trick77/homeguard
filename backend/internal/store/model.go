@@ -26,7 +26,7 @@ const (
 
 // Notes on a query, most have none (""): a rule would have blocked it but blocking was paused, a rewrite answered it,
 // Safe Search made the answer, the name is a decoy, it is outside a frozen device's snapshot, the profile's "DNS stays
-// here" refused it, or it belongs to a service the profile blocks.
+// here" refused it, it belongs to a service the profile blocks, or the device is banned.
 const (
 	NotePaused     = "paused"
 	NoteRewritten  = "rewritten"
@@ -35,6 +35,7 @@ const (
 	NoteFrozen     = "frozen"
 	NoteBypass     = "bypass"
 	NoteService    = "service"
+	NoteBanned     = "banned"
 )
 
 // Kinds of stat_hour, the hourly counters, and what the key of each holds.
@@ -59,6 +60,7 @@ const (
 	StatFrozenID     int64 = math.MaxInt64 - 1 // a frozen device was refused a name
 	StatOwnDNSID     int64 = math.MaxInt64 - 2 // a profile's "DNS stays here" refused a name
 	StatServiceID    int64 = math.MaxInt64 - 3 // a name of a service the profile blocks
+	StatBannedID     int64 = math.MaxInt64 - 4 // a banned device was refused a name
 )
 
 // StatKinds are all kinds of stat_hour. Old rows are deleted by kind: one missing here would be kept forever.
