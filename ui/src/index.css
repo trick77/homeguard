@@ -397,6 +397,300 @@ body {
     background: var(--color-danger);
   }
 
+  /* Tiles: one row however many there are, until the page is too narrow. */
+  .tiles {
+    display: grid;
+    grid-auto-columns: minmax(0, 1fr);
+    grid-auto-flow: column;
+    border-bottom: 1px solid var(--color-border);
+  }
+  .tile {
+    min-width: 0;
+    padding: 10px 18px 14px;
+    border-left: 1px solid var(--color-border);
+  }
+  .tile-label {
+    color: var(--color-muted);
+    font-size: 13px;
+    white-space: nowrap;
+  }
+  /* The figure left, its course right. */
+  .tile-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+  }
+  .tile-value {
+    font: 500 30px/1.25 var(--font-serif);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+  .tile-value small {
+    color: var(--color-muted);
+    font: 400 13px var(--font-sans);
+  }
+  /* One line whatever it says: it changes by itself. */
+  .tile-note {
+    overflow: hidden;
+    color: var(--color-muted);
+    font-size: 12.5px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .tile-spark {
+    flex: 0 1 84px;
+    min-width: 0;
+    height: 20px;
+    overflow: visible;
+  }
+  .tile-spark polyline {
+    fill: none;
+    stroke: var(--color-faint);
+    stroke-width: 2;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+  }
+  .tile-spark circle {
+    fill: var(--color-accent-strong);
+    stroke: var(--color-bg);
+    stroke-width: 2;
+  }
+  /* The first of a line stands level with what is below the row. */
+  @media (width > 1180px) {
+    .tile:first-child {
+      padding-left: 2px;
+      border-left: 0;
+    }
+  }
+  @media (width <= 1180px) {
+    .tiles {
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      grid-auto-flow: row;
+    }
+  }
+  @media (720px < width <= 1180px) {
+    .tile:nth-child(3n + 1) {
+      padding-left: 2px;
+      border-left: 0;
+    }
+    .tile:nth-child(n + 4) {
+      border-top: 1px solid var(--color-border);
+    }
+  }
+  @media (width <= 720px) {
+    .tiles {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+    .tile {
+      padding: 10px 12px 12px;
+    }
+    .tile.wide {
+      display: none;
+    }
+    .tile:nth-child(odd of :not(.wide)) {
+      padding-left: 2px;
+      border-left: 0;
+    }
+    .tile:nth-child(n + 3 of :not(.wide)) {
+      border-top: 1px solid var(--color-border);
+    }
+    .tile-value {
+      font-size: 23px;
+    }
+    .tile-spark {
+      flex-basis: 60px;
+    }
+  }
+
+  /* The state of things in small text; .status holds what belongs together. */
+  .status {
+    display: grid;
+    gap: 6px;
+    padding: 13px 2px 0;
+    font-size: 14px;
+  }
+  .status-line {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 4px 24px;
+  }
+  .status-line p {
+    flex: 1 1 0;
+    min-width: min(100%, 420px);
+  }
+  .status-line p .dot {
+    margin-right: 10px;
+    vertical-align: 0.1em;
+  }
+  .status-line b {
+    margin-right: 8px;
+    font-weight: 500;
+  }
+  .status-line .detail {
+    color: var(--color-muted);
+  }
+  .status-line .detail a {
+    margin-left: 4px;
+  }
+  .checks {
+    position: relative;
+  }
+  .checks summary {
+    color: var(--color-muted);
+    cursor: pointer;
+    list-style: none;
+  }
+  .checks summary::-webkit-details-marker {
+    display: none;
+  }
+  .checks summary:hover {
+    color: var(--color-ink);
+  }
+  .checks summary::after {
+    content: "";
+    display: inline-block;
+    width: 6px;
+    height: 6px;
+    margin: 0 3px 3px 8px;
+    border: solid currentColor;
+    border-width: 0 1.5px 1.5px 0;
+    transform: rotate(45deg);
+  }
+  .checks ul {
+    position: absolute;
+    z-index: 5;
+    top: calc(100% + 8px);
+    right: 0;
+    width: 340px;
+    max-width: calc(100vw - 32px);
+    padding: 8px 16px;
+    border: 1px solid var(--color-elevated-border);
+    border-radius: var(--radius-ui);
+    background: var(--color-elevated);
+    color: var(--color-elevated-ink);
+    box-shadow: var(--shadow-menu);
+    @media (width <= 720px) {
+      right: auto;
+      left: 0;
+    }
+  }
+
+  /* An open incident: a known threat, or .unusual behaviour, never red. */
+  .incident {
+    --tint: var(--color-danger);
+    display: grid;
+    grid-template-columns: minmax(0, 1.1fr) minmax(0, 2fr) auto auto;
+    align-items: center;
+    gap: 4px 28px;
+    padding: 14px 18px;
+    border: 1px solid color-mix(in srgb, var(--tint) 55%, transparent);
+    border-radius: 12px;
+    background: color-mix(in srgb, var(--tint) 9%, var(--color-bg));
+  }
+  .incident.unusual {
+    --tint: var(--color-ochre);
+  }
+  .incident h2 {
+    font: 500 19px/1.3 var(--font-serif);
+  }
+  .incident small {
+    display: block;
+    color: var(--color-muted);
+    font-size: 13px;
+  }
+  .incident .last {
+    color: var(--color-muted);
+    font-size: 14px;
+    white-space: nowrap;
+  }
+  .incident .btn {
+    color: var(--color-ink);
+    text-decoration: none;
+  }
+  @media (width < 820px) {
+    .incident {
+      grid-template:
+        "device view" auto "what what" auto "last last" auto / minmax(0, 1fr)
+        auto;
+      padding: 14px 16px;
+    }
+    .incident .what {
+      grid-area: what;
+    }
+    .incident .last {
+      grid-area: last;
+      font-size: 13px;
+    }
+    .incident .btn {
+      grid-area: view;
+    }
+  }
+
+  /* Names with a count, a share and a thin bar below them. */
+  .bar-list {
+    font-size: 14px;
+  }
+  .bar-list li {
+    padding: 9px 2px 0;
+  }
+  .bar-list li:first-child {
+    padding-top: 0;
+  }
+  .bar-list .line {
+    display: flex;
+    align-items: baseline;
+    gap: 14px;
+  }
+  .bar-list .name {
+    flex: 1;
+    min-width: 0;
+  }
+  .bar-list :is(.count, .share) {
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+  .bar-list .share {
+    width: 54px;
+    color: var(--color-muted);
+  }
+  .bar-list .track {
+    display: flex;
+    gap: 2px;
+    height: 4px;
+    margin-top: 7px;
+    overflow: hidden;
+    border-radius: 2px;
+    background: var(--color-border-soft);
+  }
+  .bar-list i {
+    /* The smallest share is still one. */
+    min-width: 2px;
+  }
+
+  /* Beside the hour of a chart the pointer is on. */
+  .chart-tip {
+    position: absolute;
+    z-index: 5;
+    top: 58px;
+    display: grid;
+    padding: 8px 12px;
+    border: 1px solid var(--color-elevated-border);
+    border-radius: var(--radius-ui-sm);
+    background: var(--color-elevated);
+    color: var(--color-elevated-ink);
+    font-size: 13px;
+    font-variant-numeric: tabular-nums;
+    overflow-wrap: anywhere;
+    pointer-events: none;
+  }
+  .chart-tip b {
+    font-weight: 500;
+  }
+
   /* Panels */
   .panel {
     min-width: 0;

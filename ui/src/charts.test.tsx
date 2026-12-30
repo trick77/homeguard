@@ -1,9 +1,9 @@
-import { act, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 
-import type { HourCounts, StatisticsBucket } from "./api";
+import type { HourCounts, Mark, StatisticsBucket } from "./api";
 import {
   AnswersChart,
-  HoursChart,
+  DayChart,
   LimitedChart,
   UpstreamTimeChart,
 } from "./charts";
@@ -22,45 +22,215 @@ const hours = (change: (index: number) => Partial<HourCounts> = () => ({})) =>
     ...change(index),
   }));
 
+/** Of the bars, not of the marks above them. */
 const heights = (container: HTMLElement, fill: string) =>
-  [...container.querySelectorAll(`rect.${fill}`)].map((rect) =>
+  [...container.querySelectorAll(`rect.${fill}:not([data-mark])`)].map((rect) =>
     Number(rect.getAttribute("height")),
   );
 
-test("draws a bar with its numbers for every hour", () => {
-  const { container } = render(
-    <HoursChart hours={hours(() => ({ allowed: 1_000, adBlocked: 250 }))} />,
+const mark = (hour: number, change: Partial<Mark> = {}): Mark => ({
+  at: new Date(2026, 11, 27, hour, 26).toISOString(),
+  kind: "signal",
+  deviceId: 1,
+  deviceName: "vacuum",
+  deviceIp: "192.0.2.7",
+  text: "new destination",
+  ...change,
+});
+
+/** On a day Homeguard ran through. */
+function day(change: Partial<Parameters<typeof DayChart>[0]> = {}) {
+  return (
+    <DayChart
+      hours={hours(() => ({ allowed: 1_000, adBlocked: 250 }))}
+      marks={[]}
+      startedAt={new Date(2026, 11, 1).toISOString()}
+      {...change}
+    />
   );
-  expect(heights(container, "fill-other")).toHaveLength(24);
-  expect(heights(container, "fill-s1")).toHaveLength(24);
+}
+
+const marked = (container: HTMLElement, kind: "threat" | "signal") =>
+  container.querySelectorAll(`[data-mark=${kind}]`);
+const hover = (container: HTMLElement, hour: number) =>
+  fireEvent.pointerEnter(container.querySelectorAll("[data-hour]")[hour]!);
+const tip = (container: HTMLElement) => container.querySelector(".chart-tip");
+
+test("draws allowed upwards and blocked downwards at the same scale", () => {
+  const { container } = render(day());
+  const allowed = heights(container, "fill-other");
+  const ads = heights(container, "fill-s1");
+  expect(allowed).toHaveLength(24);
+  expect(ads).toHaveLength(24);
   expect(heights(container, "fill-danger")).toHaveLength(0);
-  expect(container.querySelectorAll("line.stroke-grid")).toHaveLength(3);
-  const titles = [...container.querySelectorAll("title")];
-  expect(titles).toHaveLength(24);
-  expect(titles[9]).toHaveTextContent(
-    "09:00: 1,000 allowed, 250 ads blocked, 0 threats blocked",
-  );
+  expect(allowed[0]! / ads[0]!).toBeCloseTo(4);
+  const [upper, lower] = [
+    ...container.querySelectorAll("line.stroke-axis"),
+  ].map((axis) => Number(axis.getAttribute("y1")));
+  const bar = container.querySelector("rect.fill-other")!;
+  expect(Number(bar.getAttribute("y")) + allowed[0]!).toBeCloseTo(upper!);
+  expect(
+    Number(container.querySelector("rect.fill-s1")!.getAttribute("y")),
+  ).toBe(lower);
   expect(
     screen.getByRole("img", {
       name: "Queries per hour over the last 24 hours: 24,000 allowed, 6,000 ads blocked, 0 threats blocked",
     }),
   ).toBeInTheDocument();
-  for (const label of ["500", "1,000", "1,500", "00:00", "06:00", "18:00"])
+  for (const label of ["400", "800", "00:00", "03:00", "18:00", "21:00"])
     expect(screen.getByText(label)).toBeInTheDocument();
+  expect(screen.getAllByText("None")).toHaveLength(2);
 });
 
-test("one threat among many queries stays visible", () => {
+test("one threat among many queries stays visible, and gets its mark", () => {
   const { container } = render(
-    <HoursChart
-      hours={hours((index) => ({
+    day({
+      hours: hours((index) => ({
         allowed: 90_000,
         threatBlocked: index === 5 ? 1 : 0,
-      }))}
-    />,
+      })),
+    }),
   );
   const threats = heights(container, "fill-danger");
   expect(threats).toHaveLength(1);
   expect(threats[0]).toBeGreaterThanOrEqual(3);
+  expect(marked(container, "threat")).toHaveLength(1);
+  // Nobody knows whose it was.
+  expect(screen.getAllByText("None")).toHaveLength(1);
+});
+
+test("a day of blocked queries only is no wall of grid lines", () => {
+  const { container } = render(
+    day({
+      hours: hours((index) => ({
+        allowed: index === 3 ? 1 : 0,
+        adBlocked: 9_000,
+      })),
+    }),
+  );
+  expect(
+    screen.getAllByText(/^\d,000$/, { selector: "text" }).length,
+  ).toBeLessThanOrEqual(3);
+  const height = Number(
+    container.querySelector("svg")!.getAttribute("viewBox")!.split(" ")[3],
+  );
+  const ads = container.querySelector("rect.fill-s1")!;
+  expect(
+    Number(ads.getAttribute("y")) + Number(ads.getAttribute("height")),
+  ).toBeLessThanOrEqual(height);
+});
+
+test("behaviour is a signal in the lanes, never a threat", () => {
+  const { container } = render(
+    day({
+      marks: [
+        // Before the first hour.
+        { ...mark(0), at: new Date(2026, 11, 26, 23, 59).toISOString() },
+        mark(4),
+        mark(9, { kind: "behaviour", text: "several unusual signals" }),
+        mark(12, { kind: "threat", text: "asked for a known threat" }),
+      ],
+    }),
+  );
+  expect(marked(container, "signal")).toHaveLength(2);
+  for (const ring of marked(container, "signal"))
+    expect(ring).toHaveClass("stroke-ochre");
+  expect(marked(container, "threat")).toHaveLength(1);
+  expect(
+    screen.getByText("vacuum: several unusual signals"),
+  ).toBeInTheDocument();
+  expect(
+    screen.getByText("vacuum: asked for a known threat"),
+  ).toBeInTheDocument();
+  // Only the latest of each lane is named.
+  expect(screen.queryByText("vacuum: new destination")).toBeNull();
+});
+
+test("the label goes where there is room, or away", () => {
+  const label = () => screen.queryByText(/^vacuum/, { selector: "text" });
+  const { rerender } = render(day({ marks: [mark(12)] }));
+  expect(label()).toHaveAttribute("text-anchor", "start");
+  rerender(day({ marks: [mark(23)] }));
+  expect(label()).toHaveAttribute("text-anchor", "end");
+  // Two hours to the mark before: the name alone fits.
+  rerender(day({ marks: [mark(20), mark(23)] }));
+  expect(label()).toHaveTextContent(/^vacuum$/);
+  rerender(day({ marks: [mark(22), mark(23)] }));
+  expect(label()).toBeNull();
+});
+
+test("a long device name is cut short", () => {
+  const { container } = render(
+    day({ marks: [mark(12, { deviceName: "n".repeat(200) })] }),
+  );
+  const cut = `${"n".repeat(23)}…`;
+  expect(screen.getByText(`${cut}: new destination`)).toBeInTheDocument();
+  hover(container, 12);
+  expect(tip(container)).toHaveTextContent(`12:26 ${cut}: new destination`);
+});
+
+test("several marks in one hour are one, the tooltip lists them", () => {
+  const { container } = render(
+    day({
+      marks: [
+        ...Array.from({ length: 6 }, () => mark(9)),
+        mark(9, {
+          kind: "threat",
+          deviceName: "",
+          text: "asked for a known threat",
+        }),
+      ],
+    }),
+  );
+  expect(marked(container, "signal")).toHaveLength(1);
+  expect(marked(container, "threat")).toHaveLength(1);
+  expect(tip(container)).toBeNull();
+  hover(container, 9);
+  const text = tip(container)!;
+  expect(text).toHaveTextContent(
+    /09:001,000 allowed250 ads blocked0 threats blocked/,
+  );
+  expect(screen.getAllByText("09:26 vacuum: new destination")).toHaveLength(3);
+  // First, however many signals there are.
+  expect(
+    screen.getByText("09:26 192.0.2.7: asked for a known threat"),
+  ).toHaveClass("text-danger-ink");
+  expect(text).toHaveTextContent(/and 3 more$/);
+  hover(container, 10);
+  expect(tip(container)).toHaveTextContent(/10:00.*0 threats blocked$/);
+});
+
+test("the tooltip goes with the mouse, and stays for a finger", () => {
+  const { container } = render(day());
+  const svg = screen.getByRole("img");
+  hover(container, 3);
+  fireEvent.pointerOut(svg, { pointerType: "touch" });
+  expect(tip(container)).toBeInTheDocument();
+  fireEvent.pointerDown(svg);
+  expect(tip(container)).toBeInTheDocument();
+  fireEvent.pointerDown(document.body);
+  expect(tip(container)).toBeNull();
+  hover(container, 3);
+  fireEvent.pointerOut(svg, { pointerType: "mouse" });
+  expect(tip(container)).toBeNull();
+});
+
+test("says when Homeguard started within the day", () => {
+  const at = (hour: number) => ({
+    startedAt: new Date(2026, 11, 27, hour, 2).toISOString(),
+  });
+  const { rerender } = render(day(at(14)));
+  expect(screen.getByText("Homeguard started at 14:02")).toHaveAttribute(
+    "text-anchor",
+    "end",
+  );
+  rerender(day(at(2)));
+  expect(screen.getByText("Homeguard started at 02:02")).toHaveAttribute(
+    "text-anchor",
+    "start",
+  );
+  rerender(day());
+  expect(screen.queryByText(/started at/)).toBeNull();
 });
 
 test("is drawn for the width it has, down to the current hour", () => {
@@ -81,11 +251,11 @@ test("is drawn for the width it has, down to the current hour", () => {
     ...hour,
     hour: new Date(2026, 11, 26, 19 + index).toISOString(),
   }));
-  const { container, unmount } = render(<HoursChart hours={late} />);
+  const { container, unmount } = render(day({ hours: late }));
   resize(326.4);
   resize(0); // hidden: keeps the last one
   const svg = screen.getByRole("img");
-  expect(svg).toHaveAttribute("viewBox", "0 0 326 230");
+  expect(svg).toHaveAttribute("viewBox", "0 0 326 330");
   const bars = [...container.querySelectorAll("rect.fill-other")];
   expect(bars).toHaveLength(24);
   const last = bars[23]!;
@@ -99,13 +269,18 @@ test("is drawn for the width it has, down to the current hour", () => {
   expect(disconnect).toHaveBeenCalled();
 });
 
-test("without queries only the axis stands", () => {
-  const { container } = render(<HoursChart hours={hours()} />);
-  const note = screen.getByText("No queries yet");
-  expect(note).toHaveAttribute("text-anchor", "middle");
-  expect(note).toHaveAttribute("x", "420");
-  expect(container.querySelectorAll("line.stroke-axis")).toHaveLength(1);
-  expect(container.querySelectorAll("line.stroke-grid")).toHaveLength(0);
+test("without queries only the lanes and the axes stand", () => {
+  const { container } = render(day({ hours: hours() }));
+  expect(screen.getByText("No queries yet")).toHaveAttribute(
+    "text-anchor",
+    "middle",
+  );
+  expect(
+    screen.getByRole("img", { name: /24 hours: no queries yet$/ }),
+  ).toBeInTheDocument();
+  expect(container.querySelectorAll("line.stroke-axis")).toHaveLength(2);
+  expect(container.querySelectorAll("line.stroke-grid-minor")).toHaveLength(2);
+  expect(container.innerHTML).not.toContain("NaN");
 });
 
 const buckets = (

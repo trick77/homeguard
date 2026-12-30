@@ -132,9 +132,7 @@ test("old data does not read as calm while nothing answers", async () => {
   });
   expect(head.querySelector(".dot")).toHaveClass("warn");
   expect(
-    screen.getByText(
-      "Last answer at 14:32. What is shown below may be out of date.",
-    ),
+    screen.getByText("Last answer at 14:32. What is shown may be out of date."),
   ).toBeInTheDocument();
   expect(screen.queryByText("Nothing looks unusual.")).not.toBeInTheDocument();
   expect(screen.queryByRole("alert")).not.toBeInTheDocument();

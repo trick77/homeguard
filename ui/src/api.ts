@@ -112,11 +112,45 @@ export interface Overview {
   topDevices: TopDevice[];
   topBlocked: TopBlocked[];
   upstreams: Upstream[];
-  lists: { total: number; current: number; failed: number };
+  /** rules: how many names and patterns the lists switched on hold. */
+  lists: { total: number; current: number; failed: number; rules: number };
+  engine: Engine;
+  /** Of the last 24 hours, oldest first. */
+  marks: Mark[];
   dropped: number;
   lastThreatAt: string | null;
   version: string;
   startedAt: string;
+}
+
+/** Every series is oldest first and may be empty right after a start. */
+export interface Engine {
+  /** Queries in each of the last full minutes. */
+  perMinute: number[];
+  cacheEntries: number;
+  cacheSize: number;
+  /** An estimate, and so is its history. */
+  cacheBytes: number;
+  cacheHistory: number[];
+  upstreamMedianMs: TimeClassMs;
+  upstreamP95Ms: TimeClassMs;
+  /** The median of each hour. */
+  upstreamHours: TimeClassMs[];
+  /** Queries in the log, and since when. */
+  logQueries: number;
+  logSince: string | null;
+  logDays: number[];
+  databaseBytes: number;
+}
+
+/** Something that stood out: a known threat, unusual behaviour, a signal. */
+export interface Mark {
+  at: string;
+  kind: "threat" | "behaviour" | "signal";
+  deviceId: number;
+  deviceName: string;
+  deviceIp: string;
+  text: string;
 }
 
 export interface Incident {

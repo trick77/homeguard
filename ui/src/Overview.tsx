@@ -1,24 +1,30 @@
-import type { ReactNode } from "react";
+import { type ReactNode, useRef } from "react";
 
 import {
   type Check,
   errorMessage,
   getOverview,
+  type HourCounts,
   type Incident,
   type Overview as OverviewData,
   type Summary,
-  type TopBlocked,
-  type TopDevice,
-  type Totals,
 } from "./api";
-import { HoursChart } from "./charts";
+import { DayChart } from "./charts";
+import { BarList, StatTile, StatusLine, Tiles } from "./figures";
 import {
   counted,
   deviceLabel,
+  formatAge,
+  formatBytes,
+  formatCompact,
   formatDateTime,
+  formatDay,
+  formatDuration,
   formatInteger,
   formatPercent,
   formatRelative,
+  formatShort,
+  formatTimeClass,
   formatUntil,
 } from "./format";
 import { Link } from "./router";
@@ -33,7 +39,11 @@ import {
   type State,
   usePauseChanged,
   usePoll,
+  usePressOutside,
 } from "./ui";
+
+/** So many incidents have a card, the others are behind a link. */
+const incidentCards = 3;
 
 export function Overview() {
   const { data, at, error, reload } = usePoll(getOverview, 5_000);
@@ -47,160 +57,492 @@ export function Overview() {
     );
   return (
     <>
-      <PageHead {...(notAnswering({ error, at }) ?? headline(data))} />
-      {/* What is open must not hide that more may go unseen. */}
-      {(data.state === "alarm" || data.state === "notice") &&
-        data.reasons.length > 0 && (
-          <p className="mt-2 max-w-[80ch] text-ochre">
-            {data.reasons.map(asSentence).join(" ")}
-          </p>
-        )}
-      {data.pausedPolicies.length > 0 && (
-        <div role="status" className="mt-2 text-ochre">
-          {data.pausedPolicies.map(({ id, name, pausedUntil }) => (
-            <p key={id} className="name">
-              Profile {name} is paused until {formatUntil(pausedUntil)}.
-            </p>
-          ))}
-        </div>
-      )}
-      <Checks checks={data.checks} />
-      <Section
-        title="Open incidents"
-        more={<Link to="/incidents">All incidents</Link>}
-      >
-        {data.openIncidents.length > 0 ? (
-          <OpenIncidents incidents={data.openIncidents} />
-        ) : (
-          <p className="text-muted">No open incidents.</p>
-        )}
-      </Section>
+      <PageHead title="Overview" />
+      <OpenIncidents data={data} />
+      <Protection data={data} />
+      <Engine data={data} />
+      <StatusLines data={data} outage={notAnswering({ error, at })} />
       <Section
         title="Last 24 hours"
-        lead="One bar per hour, labelled by time of day."
+        lead="Queries per hour, allowed upwards, blocked downwards"
+        more={
+          <ul className="flex flex-wrap gap-x-4 gap-y-1 text-[13px] text-ink-dim">
+            <LegendItem color="bg-other">Allowed</LegendItem>
+            <LegendItem color="bg-s1">Ads blocked</LegendItem>
+            <LegendItem color="bg-danger">Threats blocked</LegendItem>
+          </ul>
+        }
       >
-        <Panel padded>
-          <div className="grid grid-cols-1 items-center gap-5 lg:grid-cols-[minmax(0,1.7fr)_minmax(0,1fr)]">
-            <HoursChart hours={data.hours} />
-            <div className="min-w-0">
-              <TotalsSentence totals={data.totals} />
-              <ul className="mt-3.5 flex flex-wrap gap-x-4 gap-y-1.5 text-[13px] text-ink-dim">
-                <LegendItem color="bg-other">allowed</LegendItem>
-                <LegendItem color="bg-s1">ads blocked</LegendItem>
-                <LegendItem color="bg-danger">threats blocked</LegendItem>
-              </ul>
-            </div>
-          </div>
-        </Panel>
-        <div className="mt-5 grid grid-cols-1 gap-5 lg:grid-cols-2">
-          <BusiestDevices devices={data.topDevices} />
-          <MostBlocked names={data.topBlocked} />
-        </div>
+        <DayChart
+          hours={data.hours}
+          marks={data.marks}
+          startedAt={data.startedAt}
+        />
       </Section>
+      <div className="grid grid-cols-1 gap-x-14 lg:grid-cols-2">
+        <BusiestDevices data={data} />
+        <MostBlocked data={data} />
+      </div>
       {data.summary && <LastWeek summary={data.summary} />}
       <Status data={data} />
     </>
   );
 }
 
-function headline(data: OverviewData): {
-  title: string;
-  sub?: ReactNode;
-  state: State;
-} {
+const isBehaviour = ({ kind }: Incident) => kind === "behaviour";
+
+/** Known threats first: newer behaviour must not push them off the page. */
+const shownIncidents = ({ openIncidents }: OverviewData) =>
+  [
+    ...openIncidents.filter((incident) => !isBehaviour(incident)),
+    ...openIncidents.filter(isBehaviour),
+  ].slice(0, incidentCards);
+
+function OpenIncidents({ data }: { data: OverviewData }) {
+  const {
+    openIncidentCount: open,
+    openBehaviourIncidentCount: behaviour,
+    openDeviceCount: devices,
+  } = data;
+  const shown = shownIncidents(data);
+  if (open === 0 && shown.length === 0) return null;
+  return (
+    <section aria-label="Open incidents" className="mb-3.5 grid gap-2.5">
+      {shown.map((incident) => (
+        <IncidentCard key={incident.id} incident={incident} />
+      ))}
+      {/* The answer has only the latest: the counts come on their own. */}
+      {open > shown.length && (
+        <p className="flex flex-wrap gap-x-3 px-0.5 text-sm text-muted">
+          <Link to="/incidents">
+            {open === 1
+              ? "1 open incident"
+              : `All ${formatInteger(open)} incidents`}
+          </Link>
+          <span>
+            on {counted(devices, "device")}
+            {behaviour > 0 &&
+              open > behaviour &&
+              `, ${counted(open - behaviour, "known threat")} among them`}
+          </span>
+        </p>
+      )}
+    </section>
+  );
+}
+
+function asked({ kind, origin }: Incident): string {
+  if (kind === "behaviour") return "Shows several unusual signals";
+  if (origin === "decoy") return "Asked for a decoy name";
+  if (origin === "lookback")
+    return "Asked for a name that is now on a threat list";
+  return "Asked for a known threat";
+}
+
+/** "Blocked 37 times" only when none got through. */
+function howOften({ kind, origin, passed, count }: Incident): string {
+  const times = counted(count, "time");
+  if (kind === "behaviour") return `Seen ${times}`;
+  if (passed) return `Asked ${times}, not blocked`;
+  return origin === "lookback" ? `Asked ${times}` : `Blocked ${times}`;
+}
+
+function IncidentCard({ incident }: { incident: Incident }) {
+  const behaviour = isBehaviour(incident);
+  const device = deviceLabel(incident.deviceName, incident.deviceIp);
+  return (
+    <article className={behaviour ? "incident unusual" : "incident"}>
+      <div className="device">
+        <h2 className="name">{device}</h2>
+        {incident.deviceName && <small>{incident.deviceIp}</small>}
+      </div>
+      <div className="what">
+        <p>
+          {asked(incident)}
+          {!behaviour && (
+            <>
+              : <span className="name">{incident.indicator}</span>
+            </>
+          )}
+        </p>
+        <small>
+          {howOften(incident)}, first {formatUntil(incident.firstSeen)}
+          {!behaviour && incident.listName && (
+            <span className="name">, on {incident.listName}</span>
+          )}
+        </small>
+      </div>
+      <span className="last" title={formatDateTime(incident.lastSeen)}>
+        last {formatRelative(incident.lastSeen)}
+      </span>
+      <Link
+        to={`/incidents?id=${incident.id}`}
+        className="btn"
+        aria-label={`View incident of ${device}`}
+      >
+        View
+      </Link>
+    </article>
+  );
+}
+
+/** Without the running hour, which would always end in a drop. */
+function course(hours: HourCounts[], of: (hour: HourCounts) => number) {
+  const values = hours.slice(0, -1).map(of);
+  return values.some((value) => value > 0) ? values : [];
+}
+
+const queriesOf = (hour: HourCounts) =>
+  hour.allowed + hour.adBlocked + hour.threatBlocked;
+
+function Protection({ data }: { data: OverviewData }) {
+  const { totals, hours, lists } = data;
+  const lastThreat = data.marks.filter(({ kind }) => kind === "threat").pop();
+  const devices = data.watchedDevices + data.learningDevices;
+  return (
+    <Tiles label="Protection">
+      <StatTile
+        label="Queries"
+        value={formatInteger(totals.queries)}
+        spark={course(hours, queriesOf)}
+      >
+        last 24 hours
+      </StatTile>
+      <StatTile
+        label="Ads blocked"
+        value={formatInteger(totals.adBlocked)}
+        spark={course(hours, (hour) => hour.adBlocked)}
+      >
+        {formatPercent(totals.adBlocked, totals.queries)} of all queries
+      </StatTile>
+      <StatTile
+        label="Threats blocked"
+        value={formatInteger(totals.threatBlocked)}
+        threat={totals.threatBlocked > 0}
+      >
+        {totals.threatBlocked > 0
+          ? lastThreat
+            ? `last ${formatRelative(lastThreat.at)}`
+            : "last 24 hours"
+          : data.lastThreatAt
+            ? `last one ${formatRelative(data.lastThreatAt)}`
+            : "none so far"}
+      </StatTile>
+      <StatTile
+        label="Open signals"
+        value={formatInteger(data.openSignalCount)}
+      >
+        {signalsNote(data)}
+      </StatTile>
+      <StatTile label="Devices" value={formatInteger(devices)} wide>
+        {devices === 0
+          ? "none seen yet"
+          : data.learningDevices > 0
+            ? `${formatInteger(data.learningDevices)} still learning`
+            : "all learned"}
+      </StatTile>
+      <StatTile label="List rules" value={formatCompact(lists.rules)} wide>
+        {lists.total === 0
+          ? "no list is switched on"
+          : `${formatInteger(lists.current)} of ${counted(lists.total, "list")} up to date`}
+      </StatTile>
+    </Tiles>
+  );
+}
+
+function signalsNote({
+  openSignalCount,
+  signalDeviceCount,
+  latestSignal,
+  reasons,
+}: OverviewData): string {
+  // Blind in part, nobody knows whether nothing is unusual.
+  if (openSignalCount === 0)
+    return reasons.length > 0 ? "detection is limited" : "nothing unusual";
+  return signalDeviceCount === 1 && latestSignal
+    ? deviceLabel(latestSignal.deviceName, latestSignal.deviceIp)
+    : `on ${counted(signalDeviceCount, "device")}`;
+}
+
+function Engine({ data }: { data: OverviewData }) {
+  const { engine, totals, hours, dropped } = data;
+  const { perMinute, upstreamP95Ms: p95 } = engine;
+  const minutes = perMinute.length;
+  const cache = formatBytes(engine.cacheBytes);
+  const database = formatBytes(engine.databaseBytes);
+  const running = formatAge(data.startedAt);
+  // A class ends at a bound: "≤ 20 ms" is all that is known.
+  const [, median, unit] =
+    /^(.*) (\S+)$/.exec(formatTimeClass(engine.upstreamMedianMs)) ?? [];
+  return (
+    <Tiles label="Engine">
+      <StatTile
+        label="Queries per minute"
+        value={
+          minutes > 0
+            ? formatShort(perMinute.reduce((sum, n) => sum + n, 0) / minutes)
+            : "–"
+        }
+        spark={perMinute}
+      >
+        {minutes === 0
+          ? "just started"
+          : minutes === 1
+            ? "last minute"
+            : `last ${formatInteger(minutes)} minutes`}
+      </StatTile>
+      <StatTile
+        label="From cache"
+        value={formatPercent(totals.cached, totals.queries)}
+        // The share, as the figure: an hour without queries has none.
+        spark={course(
+          hours.filter(
+            (hour, index) => queriesOf(hour) > 0 || index === hours.length - 1,
+          ),
+          (hour) => hour.cached / Math.max(1, queriesOf(hour)),
+        )}
+        wide
+      >
+        {counted(totals.cached, "answer")}
+      </StatTile>
+      <StatTile
+        label="Cache size"
+        value={cache.value}
+        unit={cache.unit}
+        about={engine.cacheBytes > 0}
+        spark={engine.cacheHistory}
+      >
+        {formatInteger(engine.cacheEntries)} of{" "}
+        {counted(engine.cacheSize, "entry", "entries")}
+      </StatTile>
+      <StatTile
+        label="Upstream answers in"
+        value={median ?? "–"}
+        unit={unit}
+        spark={engine.upstreamHours.filter((ms) => ms !== null)}
+        wide
+      >
+        {p95 === null
+          ? "not asked yet"
+          : formatTimeClass(p95).startsWith(">")
+            ? `median, slowest ${formatTimeClass(p95)}`
+            : `median, 95% within ${formatDuration(p95)}`}
+      </StatTile>
+      <StatTile
+        label="Database"
+        value={database.value}
+        unit={database.unit}
+        spark={engine.logDays}
+        wide
+      >
+        {engine.logSince
+          ? `${counted(engine.logQueries, "query", "queries")} since ${formatDay(engine.logSince)}`
+          : "no query logged yet"}
+      </StatTile>
+      <StatTile
+        label="Running for"
+        value={running.value}
+        unit={running.unit}
+        wide
+      >
+        {dropped > 0
+          ? `${counted(dropped, "log entry", "log entries")} dropped`
+          : "no log entry dropped"}
+      </StatTile>
+    </Tiles>
+  );
+}
+
+function StatusLines({
+  data,
+  outage,
+}: {
+  data: OverviewData;
+  outage: ReturnType<typeof notAnswering>;
+}) {
+  const { reasons, pausedPolicies, checks } = data;
+  const lines: { state: State; title: string; detail: ReactNode }[] = [];
+  const now = outage
+    ? { ...outage, title: withoutStop(outage.title), detail: outage.sub }
+    : message(data);
+  if (now) lines.push(now);
+  // Whatever else there is to say must not hide that more may go unseen.
+  if (reasons.length > 0 || data.state === "degraded")
+    lines.push({
+      state: "warn",
+      title: "Detection is limited",
+      detail: (
+        <>
+          {reasons.map(withoutStop).join(". ")}
+          {/* As the server words it. */}
+          {reasons.some((reason) =>
+            reason.startsWith("No model is set up"),
+          ) && (
+            <>
+              {" "}
+              <Link to="/settings?tab=detection">Set up a model</Link>
+            </>
+          )}
+        </>
+      ),
+    });
+  const wrong = checks.filter((check) => check.state !== "ok");
+  const unsaid = wrong.filter((check) => !isSaid(check, data));
+  return (
+    <div className="status">
+      {lines.map(({ state, title, detail }, index) => (
+        <StatusLine
+          key={title}
+          state={state}
+          title={title}
+          right={
+            index === 0 &&
+            checks.length > 0 && (
+              <Checks
+                checks={checks}
+                title={
+                  wrong.length > 0 || outage
+                    ? "All checks"
+                    : reasons.length > 0
+                      ? "Other checks fine"
+                      : "All checks fine"
+                }
+              />
+            )
+          }
+        >
+          {detail}
+        </StatusLine>
+      ))}
+      {pausedPolicies.length > 0 && (
+        <div role="status" className="text-ochre">
+          {pausedPolicies.map(({ id, name, pausedUntil }) => (
+            <p key={id} className="name">
+              Profile {name} is paused until {formatUntil(pausedUntil)}
+            </p>
+          ))}
+        </div>
+      )}
+      {unsaid.length > 0 && (
+        <CheckItems checks={unsaid} className="flex flex-wrap gap-x-6" />
+      )}
+    </div>
+  );
+}
+
+/** What there is to say besides that detection is limited. */
+function message(
+  data: OverviewData,
+): { state: State; title: string; detail: ReactNode } | undefined {
+  const { latestSignal: latest, reasons, lists } = data;
   switch (data.state) {
     case "calm":
+      if (reasons.length > 0) return undefined;
       return {
-        title: "No anomalies detected.",
-        sub: `${sinceThreat(data.lastThreatAt)} ${listsSentence(data.lists)}.`,
         state: "ok",
+        title: "No anomalies detected",
+        detail: sinceThreat(data.lastThreatAt),
       };
     case "paused":
       return {
-        title: "Blocking is paused.",
-        sub: "Nothing is blocked. Detection goes on and threats are still reported. Safe Search stays on.",
         state: "warn",
+        title: "Blocking is paused",
+        detail:
+          "Nothing is blocked. Detection goes on and threats are still reported. Safe Search stays on",
       };
     case "degraded":
-      return {
-        title: "Detection is limited.",
-        sub: data.reasons.map(asSentence).join(" "),
-        state: "warn",
-      };
+      return undefined;
     case "notice":
-      return { ...notice(data), state: "warn" };
+      return {
+        state: "warn",
+        title: counted(data.openSignalCount, "unusual signal"),
+        detail: (
+          <>
+            {latest && (
+              <span className="name">
+                {deviceLabel(latest.deviceName, latest.deviceIp)}:{" "}
+                {withoutStop(latest.reason)}{" "}
+              </span>
+            )}
+            <Link to="/signals">All signals</Link>
+          </>
+        ),
+      };
     case "alarm":
-      return { ...alarm(data), state: "bad" };
+      if (reasons.length > 0) return undefined;
+      return {
+        state: "ok",
+        title: "Detection is running",
+        detail: listsSentence(lists),
+      };
   }
 }
 
-function notice({ openSignalCount: open, latestSignal: latest }: OverviewData) {
-  return {
-    title: `Nothing blocked, but ${counted(open, "thing looks", "things look")} unusual.`,
-    sub: (
-      <>
-        {latest &&
-          `${deviceLabel(latest.deviceName, latest.deviceIp)}: ${asSentence(latest.reason)} `}
-        <Link to="/signals">All signals</Link>
-      </>
-    ),
-  };
+/** Whether the page says without the check what it found. */
+function isSaid({ id }: Check, data: OverviewData): boolean {
+  const cards = shownIncidents(data);
+  switch (id) {
+    case "blocking":
+      return data.pausedUntil
+        ? data.state === "paused"
+        : data.pausedPolicies.length > 0;
+    case "names":
+      return cards.some((incident) => !isBehaviour(incident));
+    case "behaviour":
+      return data.state === "notice" || cards.some(isBehaviour);
+    default:
+      return false;
+  }
 }
 
-/** The incidents are only the latest: the counts come on their own. */
-function alarm({
-  openIncidents: incidents,
-  openIncidentCount: open,
-  openBehaviourIncidentCount: behaviour,
-  openDeviceCount: devices,
-}: OverviewData): { title: string; sub?: string } {
-  if (incidents.length === 0)
-    return { title: "A device is asking for a known threat." };
-  const latest = incidents.reduce((a, b) =>
-    Date.parse(b.lastSeen) > Date.parse(a.lastSeen) ? b : a,
+function Checks({ checks, title }: { checks: Check[]; title: string }) {
+  const ref = useRef<HTMLDetailsElement>(null);
+  const close = () => {
+    if (ref.current) ref.current.open = false;
+  };
+  usePressOutside(ref, close);
+  return (
+    <details
+      ref={ref}
+      className="checks"
+      onKeyDown={(event) => {
+        if (event.key !== "Escape") return;
+        close();
+        ref.current?.querySelector("summary")?.focus();
+      }}
+    >
+      <summary>{title}</summary>
+      <CheckItems checks={checks} />
+    </details>
   );
-  const device = deviceLabel(latest.deviceName, latest.deviceIp);
-  const names = open - behaviour;
-  // Only when none of those cut off could be a known threat.
-  const only = (wanted: Incident["origin"]) =>
-    names > 0 &&
-    incidents.filter(({ origin }) => origin === wanted).length === names;
-  const one = names === 1;
-  const threats = one ? "a known threat" : "known threats";
-  let asked: string | undefined;
-  if (only("decoy"))
-    asked = one ? "asked for a decoy name" : "asked for decoy names";
-  else if (only("lookback"))
-    asked = one
-      ? "asked for a name that is now on a threat list"
-      : "asked for names that are now on a threat list";
-  const many = `${formatInteger(devices)} devices`;
-  let title: string;
-  if (devices === 1)
-    // A known threat is the graver of the two, also when the other is newer.
-    title =
-      behaviour === open
-        ? `${device} shows several unusual signals.`
-        : `${device} ${asked ?? `is asking for ${threats}`}.`;
-  else if (behaviour === 0)
-    title = `${many} ${asked ?? `are asking for ${threats}`}.`;
-  else if (behaviour === open) title = `${many} show several unusual signals.`;
-  else title = `${many} need attention.`;
-  return {
-    title,
-    sub: `${device}, last ${formatRelative(latest.lastSeen)}. ${counted(open, "open incident")}.`,
-  };
 }
 
-const isBehaviour = ({ kind }: Incident) => kind === "behaviour";
+function CheckItems({
+  checks,
+  className,
+}: {
+  checks: Check[];
+  className?: string;
+}) {
+  return (
+    <ul className={className}>
+      {checks.map(({ id, state, text }) => (
+        <li key={id} className="flex min-w-0 gap-2.5 py-1">
+          <span className={`dot mt-[7px] ${state}`} aria-hidden />
+          <span className="name min-w-0">{withoutStop(text)}</span>
+        </li>
+      ))}
+    </ul>
+  );
+}
 
-/** "No threat for 12 days." */
+/** "No threat for 12 days" */
 function sinceThreat(at: string | null): string {
-  if (!at) return "No threat seen so far.";
+  if (!at) return "No threat seen so far";
   const ago = formatRelative(at);
   // "just now", or a clock slightly ahead of this one.
-  if (!ago.endsWith(" ago")) return "The last threat was just now.";
-  return `No threat for ${ago.slice(0, -" ago".length)}.`;
+  if (!ago.endsWith(" ago")) return "The last threat was just now";
+  return `No threat for ${ago.slice(0, -" ago".length)}`;
 }
 
 function listsSentence({ total, current, failed }: OverviewData["lists"]) {
@@ -211,203 +553,78 @@ function listsSentence({ total, current, failed }: OverviewData["lists"]) {
     : upToDate;
 }
 
-function asSentence(text: string): string {
-  const start = text.charAt(0).toUpperCase() + text.slice(1);
-  return /[.!?]$/.test(start) ? start : `${start}.`;
-}
-
-function Checks({ checks }: { checks: Check[] }) {
-  if (checks.length === 0) return null;
-  return (
-    <section aria-label="What is checked" className="mt-7">
-      <Panel>
-        {/* The lines between them are the background in the gaps. */}
-        <ul className="grid gap-px bg-border-soft text-sm md:grid-cols-2 lg:grid-cols-3">
-          {checks.map((check) => (
-            <li
-              key={check.id}
-              className="flex min-w-0 gap-2.5 bg-panel px-[22px] py-4"
-            >
-              <span className={`dot mt-[7px] ${check.state}`} aria-hidden />
-              <span className="min-w-0">{check.text}</span>
-            </li>
-          ))}
-        </ul>
-      </Panel>
-    </section>
-  );
-}
-
-function OpenIncidents({ incidents }: { incidents: Incident[] }) {
-  return (
-    <Panel>
-      <div className="table-scroll">
-        <table className="t cards">
-          <thead>
-            <tr>
-              <th>Device</th>
-              <th>Name asked</th>
-              <th>List</th>
-              <th className="num">Count</th>
-              <th>First seen</th>
-              <th>Last seen</th>
-              <th aria-label="Details" />
-            </tr>
-          </thead>
-          <tbody>
-            {incidents.map((incident) => (
-              // data-label: the column's title, for a card, which has no head.
-              <tr key={incident.id}>
-                <td className="name [grid-area:device]">
-                  {deviceLabel(incident.deviceName, incident.deviceIp)}
-                  {incident.deviceName && (
-                    <small className="mono">{incident.deviceIp}</small>
-                  )}
-                </td>
-                <td className="[grid-area:name]">
-                  <span className="name">
-                    {isBehaviour(incident)
-                      ? "Unusual behaviour"
-                      : incident.indicator}
-                  </span>
-                </td>
-                {/* Left empty, a card drops the line. */}
-                <td className="name [grid-area:list]" data-label="List">
-                  {!isBehaviour(incident) && incident.listName}
-                </td>
-                <td className="num [grid-area:count]" data-label="Count">
-                  {formatInteger(incident.count)}
-                </td>
-                <td
-                  className="whitespace-nowrap [grid-area:first]"
-                  data-label="First seen"
-                >
-                  {formatDateTime(incident.firstSeen)}
-                </td>
-                <td
-                  className="whitespace-nowrap [grid-area:last]"
-                  data-label="Last seen"
-                  title={formatDateTime(incident.lastSeen)}
-                >
-                  {formatRelative(incident.lastSeen)}
-                </td>
-                <td className="self-end justify-self-end [grid-area:details]">
-                  <Link to={`/incidents?id=${incident.id}`}>View</Link>
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
-    </Panel>
-  );
-}
-
-function TotalsSentence({ totals }: { totals: Totals }) {
-  return (
-    <p className="text-ink-dim">
-      {counted(totals.queries, "query", "queries")},{" "}
-      {counted(totals.adBlocked, "ad")} blocked,{" "}
-      {totals.threatBlocked > 0 ? (
-        <span className="text-danger-ink">
-          {counted(totals.threatBlocked, "threat")} blocked
-        </span>
-      ) : (
-        "no threats"
-      )}
-      , {formatPercent(totals.cached, totals.queries)} from cache
-    </p>
-  );
+/** As it starts a line and ends without a full stop. */
+function withoutStop(text: string): string {
+  return (text.charAt(0).toUpperCase() + text.slice(1)).replace(/\.$/, "");
 }
 
 function LegendItem({ color, children }: { color: string; children: string }) {
   return (
     <li className="flex items-center gap-[7px]">
-      <span className={`size-2.5 rounded-[2px] ${color}`} aria-hidden />
+      <span className={`size-[9px] rounded-[2px] ${color}`} aria-hidden />
       {children}
     </li>
   );
 }
 
-function BusiestDevices({ devices }: { devices: TopDevice[] }) {
+function BusiestDevices({ data: { topDevices } }: { data: OverviewData }) {
   return (
-    <Panel title="Busiest devices" note="last 24 hours">
-      {devices.length === 0 ? (
-        <Empty>No queries yet.</Empty>
+    <Section
+      title="Busiest devices"
+      lead="queries, share blocked"
+      more={<Link to="/devices">All devices</Link>}
+    >
+      {topDevices.length === 0 ? (
+        <p className="text-sm text-muted">No queries yet.</p>
       ) : (
-        <div className="table-scroll">
-          <table className="t min-w-[320px]">
-            <thead>
-              <tr>
-                <th>Device</th>
-                <th className="num">Queries</th>
-                <th className="num">Share blocked</th>
-              </tr>
-            </thead>
-            <tbody>
-              {devices.map((device) => (
-                <tr key={device.id}>
-                  <td className="name">
-                    {deviceLabel(device.name, device.ip)}
-                  </td>
-                  <td className="num">{formatInteger(device.queries)}</td>
-                  <td className="num">
-                    {formatPercent(device.blocked, device.queries)}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+        <BarList
+          items={topDevices.map(({ id, name, ip, queries, blocked }) => ({
+            key: id,
+            name: deviceLabel(name, ip),
+            count: queries,
+            share: formatPercent(blocked, queries),
+            parts: [
+              { value: queries - blocked, color: "other" },
+              { value: blocked, color: "ads" },
+            ],
+          }))}
+        />
       )}
-    </Panel>
+    </Section>
   );
 }
 
-function MostBlocked({ names }: { names: TopBlocked[] }) {
+function MostBlocked({ data: { topBlocked, totals } }: { data: OverviewData }) {
+  const all = totals.adBlocked + totals.threatBlocked;
   return (
-    <Panel title="Most blocked names" note="last 24 hours">
-      {names.length === 0 ? (
-        <Empty>Nothing blocked yet.</Empty>
+    <Section
+      title="Most blocked names"
+      lead="count, share of blocked"
+      more={<Link to="/queries">All queries</Link>}
+    >
+      {topBlocked.length === 0 ? (
+        <p className="text-sm text-muted">Nothing blocked yet.</p>
       ) : (
-        <div className="table-scroll">
-          <table className="t min-w-[320px]">
-            <thead>
-              <tr>
-                <th>Name</th>
-                <th>Class</th>
-                <th className="num">Count</th>
-              </tr>
-            </thead>
-            <tbody>
-              {names.map((blocked) => (
-                <tr key={`${blocked.class} ${blocked.name}`}>
-                  <td>
-                    <span className="name">{blocked.name}</span>
-                  </td>
-                  <td>
-                    {blocked.class === "threat" ? (
-                      <Pill variant="bad" dot>
-                        Threat
-                      </Pill>
-                    ) : (
-                      <Pill variant="muted">Ads &amp; tracking</Pill>
-                    )}
-                  </td>
-                  <td
-                    className={
-                      blocked.class === "threat" ? "num text-danger-ink" : "num"
-                    }
-                  >
-                    {formatInteger(blocked.count)}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+        <BarList
+          items={topBlocked.map((blocked) => {
+            const threat = blocked.class === "threat";
+            return {
+              key: `${blocked.class} ${blocked.name}`,
+              name: threat ? (
+                <span className="text-danger-ink">{blocked.name} (threat)</span>
+              ) : (
+                blocked.name
+              ),
+              count: blocked.count,
+              share: formatPercent(blocked.count, all),
+              parts: [
+                { value: blocked.count, color: threat ? "threat" : "ads" },
+              ],
+            };
+          })}
+        />
       )}
-    </Panel>
+    </Section>
   );
 }
 

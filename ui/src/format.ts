@@ -107,6 +107,38 @@ export function formatDuration(ms: number): string {
   return `${oneDigit.format(ms / 1_000)} s`;
 }
 
+/** A figure and its unit, which stands smaller beside it. */
+export interface Measure {
+  value: string;
+  unit?: string;
+}
+
+/** 1.4 → "1.4", 128.4 → "128": a digit only where it says something */
+export function formatShort(n: number): string {
+  return (Math.abs(n) < 99.95 ? oneDigit : integer).format(n);
+}
+
+/** 1_912_000 → 1.9 MB */
+export function formatBytes(bytes: number): Measure {
+  const mb = bytes / 1e6;
+  if (mb > 0 && mb < 0.1) return { value: "< 0.1", unit: "MB" };
+  return mb < 999.5
+    ? { value: formatShort(mb), unit: "MB" }
+    : { value: formatShort(mb / 1_000), unit: "GB" };
+}
+
+/** How long ago iso was: 19 days, 3 hours, 45 min */
+export function formatAge(iso: string, now: Date = new Date()): Measure {
+  const passed = (now.getTime() - new Date(iso).getTime()) / 60_000;
+  if (passed < 1) return { value: "< 1", unit: "min" };
+  if (passed < 60)
+    return { value: formatInteger(Math.floor(passed)), unit: "min" };
+  const [count, unit] =
+    passed < 24 * 60 ? [passed / 60, "hour"] : [passed / (24 * 60), "day"];
+  const whole = Math.floor(count);
+  return { value: formatInteger(whole), unit: whole === 1 ? unit : `${unit}s` };
+}
+
 /** The last class of response times with an upper bound, in ms. */
 const longestClass = 5_000;
 
