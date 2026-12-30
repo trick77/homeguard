@@ -399,6 +399,26 @@ func (a *Auth) write(ctx context.Context, hash, generation string, first bool) e
 	return nil
 }
 
+// ErrNoPassword is Reset's answer when there is nothing to reset.
+var ErrNoPassword = errors.New("no password is set")
+
+// Reset removes the password from st: the next start asks for a new one, which comes with a new generation, so no
+// session of before is valid again. A running server keeps the old password until it is restarted.
+func Reset(ctx context.Context, st *store.Store) error {
+	res, err := st.DB.ExecContext(ctx, `DELETE FROM setting WHERE key = ?`, keyHash)
+	if err != nil {
+		return fmt.Errorf("remove password: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("remove password: %w", err)
+	}
+	if n == 0 {
+		return ErrNoPassword
+	}
+	return nil
+}
+
 // newGeneration is a random number, not a counter: a counter starts over with a new database, and cookies signed
 // with the same secret before it would be valid again.
 func newGeneration() string {

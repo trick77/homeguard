@@ -3,11 +3,13 @@ package main
 import (
 	"context"
 	"errors"
+	"io/fs"
 	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -18,6 +20,7 @@ import (
 	"github.com/miekg/dns"
 	"github.com/trick77/ship/kit/waittest"
 
+	"github.com/trick77/homeguard/internal/authn"
 	"github.com/trick77/homeguard/internal/config"
 	"github.com/trick77/homeguard/internal/dnsproxy"
 	"github.com/trick77/homeguard/internal/store"
@@ -144,6 +147,37 @@ func TestProcessResolver(t *testing.T) {
 				t.Errorf("the host's resolver was asked: %v, want %v", asked, tc.asked)
 			}
 		})
+	}
+}
+
+func TestResetPassword(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, store.FileName)
+	getenv := func(name string) string { return map[string]string{"BACKEND_DATA_DIR": dir}[name] }
+
+	if err := resetPassword(t.Context(), getenv); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("without a database: %v, want fs.ErrNotExist", err)
+	}
+	if _, err := os.Stat(path); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("a database was created: %v", err)
+	}
+
+	st, err := store.Open(t.Context(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() }) // open meanwhile, like the running server's
+	if err := resetPassword(t.Context(), getenv); !errors.Is(err, authn.ErrNoPassword) {
+		t.Errorf("without a password: %v, want ErrNoPassword", err)
+	}
+	if err := st.SetSetting(t.Context(), "password_hash", "x"); err != nil {
+		t.Fatal(err)
+	}
+	if err := resetPassword(t.Context(), getenv); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, err := st.Setting(t.Context(), "password_hash"); ok || err != nil {
+		t.Errorf("the password is still there: %v, %v", ok, err)
 	}
 }
 

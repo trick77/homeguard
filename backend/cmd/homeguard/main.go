@@ -60,6 +60,14 @@ func main() {
 		addr := env.New(os.Getenv).String("BACKEND_ADDR", config.DefaultAddr)
 		os.Exit(httpx.Healthcheck(httpx.LocalURL(addr, "/healthz")))
 	}
+	if len(os.Args) > 1 && os.Args[1] == "reset-password" {
+		if err := resetPassword(context.Background(), os.Getenv); err != nil {
+			fmt.Fprintln(os.Stderr, "homeguard: "+err.Error())
+			os.Exit(1)
+		}
+		fmt.Println("Password removed. Restart homeguard, then open the UI at once: whoever comes first sets the new one.")
+		return
+	}
 	// A bad BACKEND_LOG_LEVEL fails boot instead of logging at info.
 	log, err := logging.Setup(logging.Options{Level: os.Getenv("BACKEND_LOG_LEVEL"), LevelVar: "BACKEND_LOG_LEVEL"})
 	if err == nil {
@@ -73,6 +81,26 @@ func main() {
 		slog.Error("fatal", logging.Err(err))
 		os.Exit(1)
 	}
+}
+
+// resetPassword removes the password from the database of BACKEND_DATA_DIR. It needs none of the server's other
+// settings: on OPNsense a shell does not have them.
+func resetPassword(ctx context.Context, getenv func(string) string) (err error) {
+	path := filepath.Join(env.New(getenv).String("BACKEND_DATA_DIR", config.DefaultDataDir), store.FileName)
+	// Opening would create it: a wrong directory must not look like a success.
+	if _, err := os.Stat(path); err != nil {
+		return fmt.Errorf("no database, is BACKEND_DATA_DIR right? %w", err)
+	}
+	st, err := store.Open(ctx, path)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if cerr := st.Close(); err == nil {
+			err = cerr
+		}
+	}()
+	return authn.Reset(ctx, st)
 }
 
 func serve(log *slog.Logger, ring *logring.Ring) (err error) {
