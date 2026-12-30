@@ -14,6 +14,7 @@ import (
 	"github.com/trick77/homeguard/internal/oui"
 	"github.com/trick77/homeguard/internal/owndns"
 	"github.com/trick77/homeguard/internal/safesearch"
+	"github.com/trick77/homeguard/internal/vpnapi"
 )
 
 func mustNew(t *testing.T, seed int64, devices int) *World {
@@ -387,6 +388,9 @@ func TestOwnDNS(t *testing.T) {
 		if _, _, ok := owndns.Find(name); !ok || !w.Exists(name) {
 			t.Errorf("%s: known to the product %v, exists %v", name, ok, w.Exists(name))
 		}
+	}
+	if _, ok := vpnapi.Find(VPN); !ok || !w.Exists(VPN) {
+		t.Errorf("%s: known to the product %v, exists %v", VPN, ok, w.Exists(VPN))
 	}
 }
 
