@@ -59,6 +59,7 @@ const kindLabels: Record<SignalKind, string> = {
   young_destination: "Young destination",
   frozen: "Outside frozen profile",
   bypass: "Asks elsewhere",
+  vpn: "Possible VPN",
 };
 
 const closedLabels: Record<Exclude<SignalState, "open">, string> = {
