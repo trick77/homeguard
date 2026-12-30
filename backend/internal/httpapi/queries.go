@@ -55,6 +55,7 @@ func (a api) queries(w http.ResponseWriter, r *http.Request) error {
 			&q.Rule, &q.AnswerIP, &q.DurationMS, &q.Note,
 		}, info.Dest()...)...)
 		q.TS, q.Qtype, q.Rcode, q.List = fromMillis(ts), qtypeName(qtype), rcodeName(rcode), names[list]
+		q.Service = blockedService(q.Note, q.Rule)
 		q.AnswerInfo, q.AnswerPublic = info.Info(), publicAnswer(q.AnswerIP)
 		return q, err
 	}, queriesStatement(where), append(args, limit+1)...) // one more than a page tells whether it ends

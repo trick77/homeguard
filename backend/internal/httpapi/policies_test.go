@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/trick77/homeguard/internal/filter"
+	"github.com/trick77/homeguard/internal/services"
 )
 
 func (f *fixture) paste(class filter.Class, rule string) listBody {
@@ -37,13 +38,14 @@ func TestPolicies(t *testing.T) {
 	f.household()
 	if raw := f.call("GET", "policies", "", 200).Body.String(); strings.TrimSpace(raw) != `{"policies":[{"id":1,`+
 		`"name":"Default","default":true,"allow":[],"block":[],"lists":[],"safeSearch":false,"youtube":"",`+
-		`"keepDns":false,"pausedUntil":null,"devices":2}]}` {
+		`"keepDns":false,"pausedUntil":null,"devices":2,"services":[],"freeTimes":[],"servicesFreeUntil":null}]}` {
 		t.Errorf("policies = %s", raw)
 	}
 	list := f.paste(filter.Ads, "games.example")
 	threat := f.paste(filter.Threat, "bad.example")
 	kids := parse[policyBody](t, f.call("POST", "policies", `{"name":"Kids"}`, 201))
-	copied := policyBody{ID: 2, Name: "Kids", Allow: []string{}, Block: []string{}, Lists: []int64{list.ID}}
+	copied := policyBody{ID: 2, Name: "Kids", Allow: []string{}, Block: []string{}, Lists: []int64{list.ID},
+		Services: []string{}, FreeTimes: services.Schedule{}}
 	if !reflect.DeepEqual(kids, copied) {
 		t.Errorf("new policy = %+v, want %+v", kids, copied)
 	}
@@ -55,9 +57,10 @@ func TestPolicies(t *testing.T) {
 	f.call("PUT", "devices/1/policy", `{"policy":2}`, 204)
 
 	want := []policyBody{
-		{ID: 1, Name: "Default", Default: true, Allow: []string{}, Block: []string{}, Lists: []int64{}, Devices: 1},
+		{ID: 1, Name: "Default", Default: true, Allow: []string{}, Block: []string{}, Lists: []int64{}, Devices: 1,
+			Services: []string{}, FreeTimes: services.Schedule{}},
 		{ID: 2, Name: "Children", Allow: []string{"good.example"}, Block: []string{"chat.example"},
-			Lists: []int64{list.ID}, Devices: 1},
+			Lists: []int64{list.ID}, Devices: 1, Services: []string{}, FreeTimes: services.Schedule{}},
 	}
 	if got := f.policies(); !reflect.DeepEqual(got, want) {
 		t.Errorf("policies = %+v\nwant %+v", got, want)

@@ -192,6 +192,9 @@ type lookupBody struct {
 	// Both count only without a rewrite and unless Blocked, but before SafeSearch; "" for none.
 	KeepDNS     string `json:"keepDns,omitempty"`
 	KeepDNSName string `json:"keepDnsName,omitempty"`
+	// Service is the one of the policy's blocked services the name belongs to. It counts only without a rewrite and
+	// unless Blocked, but before SafeSearch; missing for none.
+	Service *serviceLookup `json:"service,omitempty"`
 }
 
 type targetBody struct { // as in lookupBody
@@ -217,6 +220,7 @@ func (a api) lookup(w http.ResponseWriter, r *http.Request) error {
 	b := lookupBody{
 		Domain: d, Blocked: v.Blocked, Rule: v.Rule, Source: v.Source, Class: v.Class, Rewrite: []string{},
 		SafeSearch: a.lookupSafeSearch(policy, d), Decoy: a.Proxy.LookupDecoy(policy, d),
+		Service: a.lookupService(policy, d),
 	}
 	if b.KeepDNS, b.KeepDNSName, err = a.lookupKeepDNS(r.Context(), policy, d); err != nil {
 		return err

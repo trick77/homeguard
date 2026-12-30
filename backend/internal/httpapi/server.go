@@ -157,6 +157,7 @@ func (a api) patterns() map[string]handler {
 		"PUT /api/v1/policies/{id}/pause":     a.pausePolicy,
 		"DELETE /api/v1/policies/{id}/pause":  a.resumePolicy,
 		"GET /api/v1/safesearch":              a.safeSearch,
+		"GET /api/v1/services":                a.services,
 		"GET /api/v1/lists":                   a.lists,
 		"POST /api/v1/lists":                  a.addList,
 		"PUT /api/v1/lists/{id}":              a.changeList,

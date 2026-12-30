@@ -5,6 +5,7 @@ import (
 
 	"github.com/trick77/homeguard/internal/addrinfo"
 	"github.com/trick77/homeguard/internal/behaviour"
+	"github.com/trick77/homeguard/internal/services"
 )
 
 // deviceBody is a device as the API lists it.
@@ -86,6 +87,10 @@ type policyBody struct {
 	KeepDNS     bool       `json:"keepDns"`     // refuses the names of other encrypted resolvers
 	PausedUntil *time.Time `json:"pausedUntil"` // null: not paused
 	Devices     int        `json:"devices"`
+
+	Services          []string          `json:"services"`          // ids of those it blocks, see /services
+	FreeTimes         services.Schedule `json:"freeTimes"`         // when it does not, by the server's clock
+	ServicesFreeUntil *time.Time        `json:"servicesFreeUntil"` // null: no free time is running
 }
 
 // pausedPolicy is a policy whose own pause is running.
@@ -221,7 +226,8 @@ type queryBody struct {
 	Rule       string    `json:"rule"`
 	AnswerIP   string    `json:"answerIp"`
 	DurationMS int64     `json:"durationMs"`
-	Note       string    `json:"note"` // paused, rewritten or ""
+	Note       string    `json:"note"`              // a Note of package store, "" for none
+	Service    string    `json:"service,omitempty"` // the name of the blocked service with note service
 
 	AnswerInfo   *addrinfo.Info `json:"answerInfo"`   // of answerIp, stale or not, null when nothing is stored
 	AnswerPublic bool           `json:"answerPublic"` // answerIp can be looked up
