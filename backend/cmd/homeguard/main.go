@@ -27,6 +27,7 @@ import (
 	"github.com/trick77/homeguard/internal/backup"
 	"github.com/trick77/homeguard/internal/behaviour"
 	"github.com/trick77/homeguard/internal/config"
+	"github.com/trick77/homeguard/internal/detectiontest"
 	"github.com/trick77/homeguard/internal/device"
 	"github.com/trick77/homeguard/internal/dnsconf"
 	"github.com/trick77/homeguard/internal/dnsproxy"
@@ -211,13 +212,13 @@ func wire(
 		OnServices:    func(by map[int64]services.Choice) { proxy.SetServices(by) },
 		OnThreats:     func() { earlier.Wake() },
 	})
-	redirects := redirect.New(nil)
+	redirects, tests := redirect.New(nil), detectiontest.New(nil)
 	proxy = dnsproxy.New(dnsproxy.Options{
 		Local: cfg.Local, Clients: cfg.Clients, CacheSize: cfg.CacheSize,
-		Matcher: f, Policy: func(client netip.Addr) int64 { return devices.Policy(client) },
+		Matcher: tests.Matcher(f), Policy: func(client netip.Addr) int64 { return devices.Policy(client) },
 		Frozen:   func(client netip.Addr, name string) (string, bool) { return devices.Refused(client, name) },
 		Banned:   func(client netip.Addr) bool { return devices.Banned(client) },
-		Check:    redirects.Asked,
+		Check:    func(q redirect.Query) bool { return redirects.Asked(q) || tests.Asked(q) },
 		Recorder: event.Func(func(e event.Event) { recorder.Record(e) }), Log: log,
 	})
 	// The notification library takes no dialer, it dials with the default resolver.
@@ -236,7 +237,7 @@ func wire(
 	queries := querylog.New(querylog.Options{DB: st.DB, Device: devices.Resolve, Log: log})
 	tracker, err := incident.New(incident.Options{
 		DB: st.DB, Log: log, Device: devices.Resolve, Key: auth.DeriveKey(cfg.Secret, "channel-urls"),
-		Refresh: cfg.Refresh,
+		Refresh: cfg.Refresh, Tested: tests.Reported,
 		RulesChanged: func() {
 			// Not the request's context: the rule is written, the filter has to follow.
 			rctx, cancel := context.WithTimeout(context.Background(), reloadTimeout)
@@ -261,7 +262,7 @@ func wire(
 		return nil, err
 	}
 	engine = behaviour.New(opt)
-	recorder = event.Multi(queries, tracker, engine)
+	recorder = tests.Recorder(event.Multi(queries, tracker, engine), tracker)
 
 	if err := devices.Load(ctx); err != nil {
 		return nil, err
@@ -300,7 +301,7 @@ func wire(
 			Log: log, Dist: web.Dist(), DB: st.DB, Auth: login, Filter: f, Lists: manager, Devices: devices,
 			Silent: quiet, Incidents: tracker, Behaviour: engine, DNSConf: conf, Proxy: proxy, DNSSEC: prober.State, DNS: proxy.Stats,
 			Dropped: queries.Dropped, Model: models.State, AddrInfo: addresses, OwnAddr: own.State,
-			Update: updates, Redirect: redirects,
+			Update: updates, Redirect: redirects, Detection: tests,
 			Version: version.String(), StartedAt: time.Now(), Logs: ring, Activity: proxy.Activity,
 			Backup: backup.New(backup.Options{
 				DB: st.DB, Log: log, Lists: manager, DNSConf: conf, Devices: devices, Behaviour: engine, Incidents: tracker,

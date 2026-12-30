@@ -50,6 +50,7 @@ import {
   testChannel,
   type UpdateState,
 } from "./api";
+import { DetectionTest } from "./DetectionTest";
 import {
   counted,
   formatDateTime,
@@ -161,6 +162,12 @@ export function Settings() {
           lead="Threats and unusual behaviour are reported to every channel that is on. Ads are never reported."
         >
           <Channels restored={restored} />
+        </Section>
+        <Section
+          title="Detection test"
+          lead="Checks the whole way, from a query on a device to the message about it."
+        >
+          <DetectionTest />
         </Section>
         <Section title="What is reported">
           <Panel>

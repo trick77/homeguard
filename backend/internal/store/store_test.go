@@ -363,6 +363,37 @@ func TestVPNSignalMigration(t *testing.T) {
 	st.refused(t, sqlite3.CONSTRAINT_UNIQUE, addVPN)
 }
 
+// 0009 rebuilds delivery: every column of a row survives, and the index that finds what is due.
+func TestDeliveryTestMigration(t *testing.T) {
+	path := filepath.Join(t.TempDir(), FileName)
+	old := openAt(t, path, "0001_schema.sql", "0002_decoy_freeze_bypass.sql", "0003_services.sql",
+		"0004_relay_no_signal.sql", "0005_device_auto_name.sql", "0006_vpn_signal.sql", "0007_device_ban.sql",
+		"0008_neighbour.sql")
+	const (
+		deliveries = `SELECT * FROM delivery ORDER BY id`
+		index      = `SELECT sql FROM sqlite_schema WHERE type = 'index' AND tbl_name = 'delivery'`
+	)
+	old.exec(t, addDevice, 1)
+	old.exec(t, addIncident, 1, "x", ClassThreat, IncidentOpen)
+	old.exec(t, `INSERT INTO channel (id, name, url_enc) VALUES (1, 'c', x'00')`)
+	old.exec(t, `INSERT INTO delivery (id, incident_id, kind, channel_id, title, body, state, attempts, created_at,
+		next_at, sent_at, error) VALUES
+		(3, (SELECT max(id) FROM incident), 'incident', 1, 'a', 'b', 'sent', 2, 4, 5, 6, 'c'),
+		(4, NULL, 'digest', 1, 'd', 'e', 'pending', 0, 7, 8, NULL, '')`)
+	want, wantIndex := old.rows(t, deliveries), old.rows(t, index)
+	if err := old.DB.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	st := open(t, path)
+	if got := st.rows(t, deliveries); len(got) != 2 || !slices.Equal(got, want) {
+		t.Errorf("deliveries = %v, want %v", got, want)
+	}
+	if got := st.rows(t, index); len(got) != 1 || !slices.Equal(got, wantIndex) {
+		t.Errorf("indexes = %v, want %v", got, wantIndex)
+	}
+}
+
 // A deleted policy takes its domains and the use of its lists along and leaves its devices to the default one.
 func TestDeletePolicy(t *testing.T) {
 	st := fresh(t)
@@ -518,6 +549,7 @@ func TestEnumerations(t *testing.T) {
 		st.exec(t, addDelivery, nil, DeliveryIncident, v)
 		st.exec(t, addDelivery, nil, DeliveryStaleList, v)
 		st.exec(t, addDelivery, nil, DeliveryDigest, v)
+		st.exec(t, addDelivery, nil, DeliveryTest, v)
 	}
 	st.refused(t, sqlite3.CONSTRAINT_CHECK, addDelivery, nil, "other", DeliveryPending)
 	st.refused(t, sqlite3.CONSTRAINT_CHECK, addDelivery, nil, DeliveryIncident, "other")

@@ -180,6 +180,7 @@ const (
 	DeliveryIncident  = "incident"
 	DeliveryStaleList = "stale_list"
 	DeliveryDigest    = "digest"
+	DeliveryTest      = "test" // of the detection
 )
 
 // States of a delivery.

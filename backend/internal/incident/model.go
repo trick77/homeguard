@@ -29,6 +29,14 @@ type delivery struct {
 	enc           []byte
 }
 
+// TestDelivery is what became of a detection test's message on one channel.
+// Table: delivery
+type TestDelivery struct {
+	Channel string
+	State   string // as stored: "pending", "sent" or "failed"
+	Error   string
+}
+
 // heldIncident is an incident whose notification waited for the device's window.
 // Table: incident
 type heldIncident struct {

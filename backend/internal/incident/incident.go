@@ -20,6 +20,7 @@ import (
 	"github.com/trick77/ship/kit/logging"
 	"github.com/trick77/toolkit/notify"
 
+	"github.com/trick77/homeguard/internal/detectiontest"
 	"github.com/trick77/homeguard/internal/event"
 	"github.com/trick77/homeguard/internal/filter"
 	"github.com/trick77/homeguard/internal/sealbox"
@@ -78,6 +79,8 @@ type Options struct {
 	Send func(ctx context.Context, url string, m notify.Message) error
 	// RulesChanged is called after Allow wrote a rule, so that the caller reloads the filter. May be nil.
 	RulesChanged func()
+	// Tested is told what became of a detection test's question, by its name. May be nil.
+	Tested func(name string, r detectiontest.Report)
 	// Refresh is how often the lists are downloaded: none is stale before that.
 	Refresh time.Duration
 	Now     func() time.Time // nil for time.Now
@@ -129,6 +132,7 @@ func (t *Tracker) Record(e event.Event) {
 	case t.queue <- e:
 	default:
 		t.drop(1) // logged by Run, a line per event would only add to the load
+		t.lostTest(e)
 	}
 }
 
@@ -232,6 +236,7 @@ func (t *Tracker) track(ctx, work context.Context, e event.Event) bool {
 		}
 		if i == len(t.pauses) {
 			t.drop(1)
+			t.lostTest(e)
 			t.opt.Log.Error("recording a threat failed", logging.Err(err))
 			return true
 		}
@@ -259,6 +264,9 @@ func (t *Tracker) handle(ctx context.Context, e event.Event, now time.Time) erro
 	deviceID, err := t.opt.Device(ctx, e.Client, at)
 	if err != nil {
 		return fmt.Errorf("find device: %w", err)
+	}
+	if e.Test {
+		return t.handleTest(ctx, e, deviceID, at, now)
 	}
 	indicator := e.Rule
 	if indicator == "" {

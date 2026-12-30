@@ -22,6 +22,7 @@ import (
 	"github.com/trick77/homeguard/internal/authn"
 	"github.com/trick77/homeguard/internal/backup"
 	"github.com/trick77/homeguard/internal/behaviour"
+	"github.com/trick77/homeguard/internal/detectiontest"
 	"github.com/trick77/homeguard/internal/device"
 	"github.com/trick77/homeguard/internal/dnsconf"
 	"github.com/trick77/homeguard/internal/dnsproxy"
@@ -58,19 +59,20 @@ type fixture struct {
 	log     *bytes.Buffer
 	logs    *logring.Ring // the same lines
 
-	now      time.Time // t0 unless a test moves it
-	dropped  uint64
-	dns      dnsproxy.Stats
-	activity dnsproxy.Activity
-	proxy    *countingProxy
-	conf     []dnsconf.Settings // every one handed on
-	model    llm.State          // answering unless a test changes it
-	sendErr  error
-	gateway  fakeGateway
-	updates  *update.Checker // asks only in a test that runs it
-	redirect *redirect.Checker
-	ownAddr  ownaddr.State
-	bodies   bytes.Buffer // every answer so far
+	now       time.Time // t0 unless a test moves it
+	dropped   uint64
+	dns       dnsproxy.Stats
+	activity  dnsproxy.Activity
+	proxy     *countingProxy
+	conf      []dnsconf.Settings // every one handed on
+	model     llm.State          // answering unless a test changes it
+	sendErr   error
+	gateway   fakeGateway
+	updates   *update.Checker // asks only in a test that runs it
+	redirect  *redirect.Checker
+	detection *detectiontest.Tester
+	ownAddr   ownaddr.State
+	bodies    bytes.Buffer // every answer so far
 
 	probeErr error                      // of a new upstream
 	dnssec   map[string]dnsproxy.DNSSEC // by full address, probed at t0
@@ -200,7 +202,7 @@ func newTokenFixture(t *testing.T, apiToken string) *fixture {
 	f.updates = update.New(update.Options{
 		DB: st.DB, Log: log, Version: "0.1.0", HTTP: &http.Client{Transport: newRelease{}},
 	})
-	f.redirect = redirect.New(now)
+	f.redirect, f.detection = redirect.New(now), detectiontest.New(now)
 	f.h = New(Options{
 		Log: log, Logs: f.logs, Dist: fstest.MapFS{"index.html": {Data: []byte("INDEX")}}, DB: st.DB, Auth: auth,
 		Filter: f.filter, Lists: f.lists, Devices: f.devices, Incidents: tracker, Behaviour: f.engine,
@@ -219,7 +221,7 @@ func newTokenFixture(t *testing.T, apiToken string) *fixture {
 		Dropped: func() (uint64, time.Time) { return f.dropped, t0 },
 		Model:   func(context.Context) (llm.State, error) { return f.model, nil }, AddrInfo: addresses,
 		OwnAddr: func(context.Context) (ownaddr.State, error) { return f.ownAddr, nil },
-		Update:  f.updates, Redirect: f.redirect,
+		Update:  f.updates, Redirect: f.redirect, Detection: f.detection,
 		Version: "v1", StartedAt: t0.Add(-time.Hour), Now: now,
 	})
 	return f
@@ -424,6 +426,8 @@ var dataRoutes = []struct {
 	{"DELETE", "upstreams/1", "", 204},
 	{"POST", "redirect-check", "", 201},
 	{"GET", "redirect-check/unknown", "", 404},
+	{"POST", "detection-test", "", 201},
+	{"GET", "detection-test/unknown", "", 404},
 	{"GET", "backup", "", 200},
 	{"POST", "backup", backupJSON, 200},
 }
