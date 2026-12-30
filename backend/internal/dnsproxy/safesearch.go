@@ -140,3 +140,12 @@ func engineBlock(domain string) filter.Verdict {
 
 // ownAllow reports whether v comes from an allow domain of the owner's, not from the exception of a list.
 func ownAllow(v filter.Verdict) bool { return v.Allowed && v.Source == "allow" }
+
+// ownBlock is the verdict of the owner's block domain alone, also where a threat list's went before it; ok is false for
+// none.
+func ownBlock(v filter.Verdict) (own filter.Verdict, ok bool) {
+	if v.OwnBlock != "" {
+		return filter.Verdict{Blocked: true, Rule: v.OwnBlock, Source: "block"}, true
+	}
+	return v, v.Blocked && v.Source == "block"
+}

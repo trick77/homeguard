@@ -88,6 +88,8 @@ type Verdict struct {
 	Source  string // "allow", "block" or the list's ListState.URL, so "" for a pasted one
 	Class   Class  // of the list that decided, "" for a configured rule
 	ListID  int64  // of the list that decided, 0 for a configured rule
+	// OwnBlock is the configured block domain that matched too when a threat list decided, else "".
+	OwnBlock string
 }
 
 // ListState describes one blocklist.
@@ -360,13 +362,12 @@ func (f *Filter) Match(policy int64, name string) Verdict {
 		if r := f.allow.match(name); r != "" {
 			return Verdict{Allowed: true, Rule: r, Source: "allow"}
 		}
+		blocked = f.block.match(name)
 	}
 	threat := decide(f.threats, name)
 	if threat.Blocked {
+		threat.OwnBlock = blocked
 		return threat
-	}
-	if blocked == "" {
-		blocked = f.block.match(name)
 	}
 	if blocked != "" {
 		return Verdict{Blocked: true, Rule: blocked, Source: "block"}

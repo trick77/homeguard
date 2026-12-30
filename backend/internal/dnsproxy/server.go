@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net"
 	"net/netip"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -590,17 +591,11 @@ func (s *Server) answer(
 func (s *Server) answerSafe(
 	ctx context.Context, deadline time.Time, req *dns.Msg, name string, client netip.Addr, by Matcher, policy int64, safe *safeTable,
 ) (*dns.Msg, decision) {
-	allowed := decision{result: event.Allowed}
-	if privateReverse(name) || s.isLocal(name) {
-		if s.local == nil {
-			return status(req, dns.RcodeNameError), allowed
-		}
-		resp, cached, asked := s.forward(ctx, deadline, s.local, req, name)
-		allowed.cached, allowed.upstream = cached, asked
-		return resp, allowed
-	}
 	// The filter comes before the cache: a name blocked meanwhile never comes out of it.
 	v, paused := by.Match(policy, name), s.paused(policy)
+	if privateReverse(name) || s.isLocal(name) {
+		return s.answerLocal(ctx, deadline, req, name, v, paused)
+	}
 	if v.Blocked && !paused {
 		return s.block(req), blockedBy(v, false, false)
 	}
@@ -622,6 +617,29 @@ func (s *Server) answerSafe(
 		d.passed, d.frozen, d.rule, d.listID = held.result, held.frozen, held.rule, 0
 	}
 	return m, d
+}
+
+// answerLocal is the answer to req for a name of the home network's own, whose verdict is v. Only the owner's own blocks
+// count: a list, somebody else's text, must not cut the home off from itself.
+func (s *Server) answerLocal(
+	ctx context.Context, deadline time.Time, req *dns.Msg, name string, v filter.Verdict, paused bool,
+) (*dns.Msg, decision) {
+	own, blocked := ownBlock(v)
+	if blocked && !paused {
+		return s.block(req), blockedBy(own, false, false)
+	}
+	// A device that calls itself wpad gets that name from many routers, and browsers that look for a proxy would send it
+	// their traffic. Also while paused: nobody misses the answer. The owner's rewrite brings it back, or an allow domain
+	// that names wpad itself: one for the whole home is not meant for this.
+	wanted := ownAllow(v) && s.isProxyDiscovery(v.Rule)
+	if s.local == nil || s.isProxyDiscovery(name) && !wanted {
+		return status(req, dns.RcodeNameError), decision{result: event.Allowed}
+	}
+	resp, cached, asked := s.forward(ctx, deadline, s.local, req, name)
+	if blocked {
+		return pass(resp, own, cached, asked)
+	}
+	return resp, decision{result: event.Allowed, cached: cached, upstream: asked}
 }
 
 // held is the decision on what client may ask for, whatever a pause says: event.Allowed, or why name, whose verdict is
@@ -766,6 +784,18 @@ func blockedAnswer(req *dns.Msg) *dns.Msg {
 func (s *Server) isLocal(name string) bool {
 	for _, d := range s.opt.Local.Domains {
 		if below(name, d) {
+			return true
+		}
+	}
+	return false
+}
+
+// isProxyDiscovery reports the names a browser asks for to find a proxy by itself (WPAD): wpad in a local domain, in any
+// part of it that has a search domain of its own, and all below.
+func (s *Server) isProxyDiscovery(name string) bool {
+	for _, d := range s.opt.Local.Domains {
+		host, ok := strings.CutSuffix(name, "."+d)
+		if ok && slices.Contains(strings.Split(host, "."), "wpad") {
 			return true
 		}
 	}

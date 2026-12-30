@@ -556,6 +556,85 @@ func TestLocalNames(t *testing.T) {
 	}
 }
 
+func TestLocalNames_ownBlocks(t *testing.T) {
+	const kid, adult = "192.168.1.20", "192.168.1.21"
+	own := filter.Verdict{Blocked: true, Rule: "tv.home.arpa", Source: "block"}
+	local := records(t, "tv.home.arpa. 60 IN A 192.168.1.9")
+	events, report := reportTo()
+	s := newTestServer(records(t), nil, report, func(o *Options) {
+		o.Local = Local{Domains: []string{"home.arpa"}, Upstream: local}
+		o.Matcher = policies{7: {
+			"tv.home.arpa": own,
+			"both.home.arpa": {
+				Blocked: true, Class: filter.Threat, Rule: "home.arpa", Source: "https://list.example", ListID: 2,
+				OwnBlock: "both.home.arpa",
+			},
+			"nas.home.arpa": {Blocked: true, Class: filter.Threat, Source: "https://list.example"},
+		}}
+		o.Policy = func(client netip.Addr) int64 { return map[string]int64{kid: 7, adult: 8}[client.String()] }
+	})
+	check := func(what, client, name, answer string, want event.Event) {
+		t.Helper()
+		r := &recorder{addr: udp(client)}
+		s.ServeDNS(r, query(name))
+		wantAnswer(t, what, r.msg, answer)
+		got := nextEvent(t, events)
+		if got.Result != want.Result || got.Passed != want.Passed || got.Rule != want.Rule {
+			t.Errorf("%s: event = %+v, want %+v", what, got, want)
+		}
+	}
+	check("blocked", kid, "tv.home.arpa.", "0.0.0.0 10", event.Event{Result: event.AdBlocked, Rule: own.Rule})
+	check("on a threat list too", kid, "both.home.arpa.", "0.0.0.0 10",
+		event.Event{Result: event.AdBlocked, Rule: "both.home.arpa"})
+	if local.calls != 0 {
+		t.Error("the local upstream was asked for a blocked name")
+	}
+	check("another policy", adult, "tv.home.arpa.", "192.168.1.9 60", event.Event{Result: event.Allowed})
+	check("on a list", kid, "nas.home.arpa.", "192.168.1.9 60", event.Event{Result: event.Allowed})
+	s.SetPause(time.Now().Add(time.Hour))
+	check("paused", kid, "tv.home.arpa.", "192.168.1.9 10",
+		event.Event{Result: event.Allowed, Passed: event.AdBlocked, Rule: own.Rule})
+}
+
+func TestLocalNames_proxyDiscovery(t *testing.T) {
+	local := records(t, "wpad.home.arpa. 60 IN A 192.168.1.66")
+	m := matcher{}
+	s := newTestServer(records(t), m, func(o *Options) {
+		o.Local = Local{Domains: []string{"home.arpa"}, Upstream: local}
+	})
+	refused := func(what string) {
+		t.Helper()
+		for _, name := range []string{
+			"wpad.home.arpa.", "WPAD.home.arpa.", "a.wpad.home.arpa.", "wpad.iot.home.arpa.",
+		} {
+			if got := ask(s, query(name)); got.Rcode != dns.RcodeNameError || len(got.Answer) != 0 {
+				t.Errorf("%s: %s = %v, want NXDOMAIN", what, name, got)
+			}
+		}
+	}
+	refused("by default")
+	m["wpad.home.arpa"] = filter.Verdict{Allowed: true, Source: "https://list.example"}
+	refused("a list's exception")
+	m["wpad.home.arpa"] = filter.Verdict{Blocked: true, Source: "block"}
+	s.SetPause(time.Now().Add(time.Hour))
+	refused("the owner's block, paused")
+	s.SetPause(time.Time{})
+	m["wpad.home.arpa"] = filter.Verdict{Allowed: true, Rule: "home.arpa", Source: "allow"}
+	refused("the owner's allow of the whole home")
+	if local.calls != 0 {
+		t.Errorf("the local upstream was asked %d times", local.calls)
+	}
+	m["wpad.home.arpa"] = filter.Verdict{Allowed: true, Rule: "wpad.home.arpa", Source: "allow"}
+	wantAnswer(t, "the owner's allow", ask(s, query("wpad.home.arpa.")), "192.168.1.66 60")
+	delete(m, "wpad.home.arpa")
+	s.SetRewrites([]Rewrite{{"wpad.home.arpa", "192.168.1.5"}})
+	wantAnswer(t, "the owner's rewrite", ask(s, query("wpad.home.arpa.")), "192.168.1.5 10")
+	ask(s, query("wpad2.home.arpa."))
+	if local.calls != 2 {
+		t.Errorf("the local upstream was asked %d times, want also for wpad2", local.calls)
+	}
+}
+
 func TestAnsweredHere(t *testing.T) {
 	up := records(t)
 	s := newTestServer(up, nil)
