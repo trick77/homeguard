@@ -283,6 +283,31 @@ func TestServicesMigration(t *testing.T) {
 	}
 }
 
+// 0004 takes away what Private Relay raised, and nothing else.
+func TestRelayNoSignalMigration(t *testing.T) {
+	path := filepath.Join(t.TempDir(), FileName)
+	old := openAt(t, path, "0001_schema.sql", "0002_decoy_freeze_bypass.sql", "0003_services.sql")
+	old.exec(t, addDevice, 1)
+	old.exec(t, `INSERT INTO signal (id, device_id, kind, subject, state, first_seen, last_seen) VALUES
+		(1, 1, 'bypass', 'private-relay', 'open', 1, 1), (2, 1, 'bypass', 'private-relay', 'dismissed', 1, 1),
+		(3, 1, 'bypass', 'google', 'open', 1, 1), (4, 1, 'beacon', 'private-relay', 'open', 1, 1)`)
+	old.exec(t, `INSERT INTO normal (id, device_id, kind, subject, source, created_at, last_seen) VALUES
+		(1, 1, 'bypass', 'private-relay', 'owner', 1, 1), (2, 1, 'bypass', 'google', 'owner', 1, 1)`)
+	if err := old.DB.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	st := open(t, path)
+	for query, want := range map[string][]string{
+		`SELECT id FROM signal ORDER BY id`: {"[3]", "[4]"},
+		`SELECT id FROM normal ORDER BY id`: {"[2]"},
+	} {
+		if got := st.rows(t, query); !slices.Equal(got, want) {
+			t.Errorf("%s = %v, want %v", query, got, want)
+		}
+	}
+}
+
 // A deleted policy takes its domains and the use of its lists along and leaves its devices to the default one.
 func TestDeletePolicy(t *testing.T) {
 	st := fresh(t)

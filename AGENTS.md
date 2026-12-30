@@ -41,7 +41,8 @@ Filtering DNS proxy for a home network. Go backend (`backend/`), React UI (`ui/`
 - Freeze is enforced by MAC only, never by IP: an address moves to another device (owner's decision). MAC not visible → not enforced. Frozen devices never merge by themselves: a device's own reported name must not lift or move a block.
 - A pause lifts freeze and "DNS stays here", unlike Safe Search (owner's decision).
 - A dismissed `frozen` signal stays quiet for 7 days: the device keeps retrying, the owner said keep refusing.
-- `bypass` never escalates and is raised while learning too: it says something about visibility, not danger; else every phone with Private Relay would open an incident.
+- `bypass` never escalates and is raised while learning too: it says something about visibility, not danger.
+- Private Relay raises no `bypass`: Apple devices look up its names with the relay switched off too, the lookup proves nothing (seen on every one in the owner's home). "DNS stays here" still refuses them.
 - "DNS stays here" answers NXDOMAIN, not 0.0.0.0: the documented way to make Private Relay stand down. Resolver names ship in the binary, no filtering services among them (naming rule above).
 - Safe Search redirects, never inspects: only the exact names a provider documents, never those below (a provider warns its subdomains break). They ship in the binary, never downloaded: a foreign file would redirect answers.
 - Search engines without a safe-search name are blocked while it is on, else switching the engine bypasses it (owner's decision).

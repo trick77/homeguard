@@ -1534,17 +1534,18 @@ func TestBypass(t *testing.T) {
 		r.start()
 		now := time.Now()
 		// Also while it learns, once for each provider.
-		r.record(elsewhere(3, "mask.icloud.com", false, now), elsewhere(3, "mask-h2.icloud.com", false, now),
+		r.record(elsewhere(3, "cloudflare-dns.com", false, now), elsewhere(3, "one.one.one.one", false, now),
 			elsewhere(3, "dns.google", false, now))
-		r.wantSignals(3, "bypass private-relay open 1", "bypass google open 1")
+		r.wantSignals(3, "bypass cloudflare open 1", "bypass google open 1")
 		r.want(0, `SELECT count(*) FROM normal`)
 		r.record(elsewhere(1, "dns.quad9.net", true, now))
 		r.wantSignals(1, "bypass quad9 open 1")
 
 		// What was answered is learned, what was refused is not.
 		r.must(r.e.Flush(t.Context()))
-		r.want(2, `SELECT count(*) FROM device_domain WHERE device_id = 3 AND domain IN ('icloud.com', 'dns.google')`)
-		r.want(2, `SELECT count(*) FROM device_domain`)
+		r.want(3, `SELECT count(*) FROM device_domain WHERE device_id = 3
+			AND domain IN ('cloudflare-dns.com', 'one.one', 'dns.google')`)
+		r.want(3, `SELECT count(*) FROM device_domain`)
 
 		toHour(8)
 		if sent := r.sent.all(); len(sent) != 1 || sent[0].title != "3 unusual things on your network" ||
@@ -1565,6 +1566,20 @@ func TestBypass(t *testing.T) {
 	})
 }
 
+// Every Apple device looks up Private Relay, also with the relay switched off: no signal, answered or refused.
+func TestBypass_notForPrivateRelay(t *testing.T) {
+	inBubble(t, func(t *testing.T, r *rig) {
+		r.start()
+		now := time.Now()
+		r.record(elsewhere(3, "mask.icloud.com", false, now), elsewhere(3, "mask-h2.icloud.com", false, now),
+			elsewhere(3, "mask.icloud.com", true, now), elsewhere(3, "dns.google", false, now))
+		r.wantSignals(3, "bypass google open 1")
+		// What was answered is learned like any other name.
+		r.must(r.e.Flush(t.Context()))
+		r.want(1, `SELECT count(*) FROM device_domain WHERE device_id = 3 AND domain = 'icloud.com'`)
+	})
+}
+
 func TestBypass_neverEscalates(t *testing.T) {
 	inBubble(t, func(t *testing.T, r *rig) {
 		r.opt.Registered = nil
@@ -1572,8 +1587,8 @@ func TestBypass_neverEscalates(t *testing.T) {
 		now := time.Now()
 		r.record(elsewhere(1, "dns.google", true, now))
 		r.record(burst(1, now)...)
-		r.record(elsewhere(1, "dns.google", true, now), elsewhere(1, "mask.icloud.com", true, now))
-		r.wantSignals(1, "bypass google open 1", "nx_burst  open 1", "bypass private-relay open 1")
+		r.record(elsewhere(1, "dns.google", true, now), elsewhere(1, "dns.quad9.net", true, now))
+		r.wantSignals(1, "bypass google open 1", "nx_burst  open 1", "bypass quad9 open 1")
 		if got := r.opened.all(); len(got) != 0 {
 			t.Errorf("incidents = %q", got)
 		}
@@ -1615,8 +1630,8 @@ func TestBypass_normal(t *testing.T) {
 		r.record(elsewhere(3, "dns.google", false, now))
 		r.must(r.e.MarkNormal(t.Context(), r.signalID(store.SignalBypass)))
 		r.record(elsewhere(3, "dns.google", false, now.Add(time.Second)), elsewhere(3, "dns.google", true, now),
-			elsewhere(3, "mask.icloud.com", false, now), elsewhere(1, "dns.google", true, now))
-		r.wantSignals(3, "bypass google normal 1", "bypass private-relay open 1")
+			elsewhere(3, "dns.quad9.net", false, now), elsewhere(1, "dns.google", true, now))
+		r.wantSignals(3, "bypass google normal 1", "bypass quad9 open 1")
 		r.wantSignals(1, "bypass google open 1")
 		// After a dismissal the next one tells again.
 		r.must(r.e.Dismiss(t.Context(), r.signalID(store.SignalBypass)))
@@ -1650,8 +1665,6 @@ func TestBypass_reason(t *testing.T) {
 	for _, c := range []struct{ id, detail, want string }{
 		{"google", `{}`, "Looks up Google's encrypted DNS: it may ask its questions there, past this server."},
 		{"google", `{"refused":true}`, "Tried to reach Google's encrypted DNS and was refused."},
-		{"private-relay", `{}`, "Looks up iCloud Private Relay: its traffic may go there, past this server."},
-		{"private-relay", `{"refused":true}`, "Tried to reach iCloud Private Relay and was refused."},
 		{"gone", `{"refused":true}`, "Tried to reach gone's encrypted DNS and was refused."},
 	} {
 		if got := Reason(store.SignalBypass, c.id, c.detail); got != c.want {

@@ -439,7 +439,7 @@ func (r *runner) freeze(ctx context.Context) {
 func (r *runner) bypass(ctx context.Context) {
 	r.single(ctx, stage{
 		scenario: Bypass, from: stable(r.world.Phone()), start: bypassStart,
-		expect: "an answer and a bypass signal, no incident",
+		expect: "an answer and no signal: Apple devices look it up with the relay switched off too",
 	}, world.PrivateRelay)
 	r.single(ctx, stage{
 		scenario: Bypass, from: stable(r.world.Kid()),
