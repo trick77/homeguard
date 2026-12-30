@@ -778,6 +778,7 @@ func TestBadInput(t *testing.T) {
 		{"POST", "incidents/99/allow", "", 404},
 		{"GET", "signals?state=escalated", "", 400},
 		{"GET", "signals?device=x", "", 400},
+		{"GET", "signals?kind=ads", "", 400},
 		{"POST", "signals/99/dismiss", "", 404},
 		{"POST", "signals/x/dismiss", "", 404},
 		{"POST", "signals/99/normal", "", 404},

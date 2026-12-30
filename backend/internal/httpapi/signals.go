@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
+	"strings"
 
 	"github.com/trick77/homeguard/internal/behaviour"
 	"github.com/trick77/homeguard/internal/owndns"
@@ -20,6 +22,12 @@ const (
 
 // signalCounts is met by the signals s that are neither waiting for the model's verdict nor damped by it.
 const signalCounts = `s.counted_at IS NOT NULL AND s.damped = 0`
+
+// signalKinds is what the signals can be filtered by.
+var signalKinds = []string{
+	store.SignalNewDestination, store.SignalBeacon, store.SignalNXBurst, store.SignalLookupData,
+	store.SignalYoungDestination, store.SignalFrozen, store.SignalBypass,
+}
 
 // readSignals returns at most limit signals that match cond, latest first.
 func (a api) readSignals(ctx context.Context, limit int, cond string, args ...any) ([]signalBody, error) {
@@ -106,6 +114,12 @@ func signalFilter(params url.Values) (cond string, args []any, err error) {
 			return "", nil, badRequest("device is not a number")
 		}
 		cond, args = cond+" AND s.device_id = ?", append(args, id)
+	}
+	if kind := params.Get("kind"); kind != "" {
+		if !slices.Contains(signalKinds, kind) {
+			return "", nil, badRequest("kind is " + strings.Join(signalKinds, ", "))
+		}
+		cond, args = cond+" AND s.kind = ?", append(args, kind)
 	}
 	return cond, args, nil
 }

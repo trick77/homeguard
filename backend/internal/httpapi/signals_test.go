@@ -30,6 +30,7 @@ func TestSignals(t *testing.T) {
 	for params, want := range map[string][]int64{
 		"": {1, 2}, "?state=open": {1, 2}, "?state=closed": {3}, "?state=all": {1, 3, 2}, "?device=2": {},
 		"?state=all&device=2": {3}, "?device=1": {1, 2}, "?state=all&device=99": {},
+		"?kind=nx_burst": {2}, "?kind=lookup_data": {}, "?state=all&kind=lookup_data": {3}, "?device=2&kind=nx_burst": {},
 	} {
 		if got := f.signalIDs(params); !slices.Equal(got, want) {
 			t.Errorf("%q = %v, want %v", params, got, want)

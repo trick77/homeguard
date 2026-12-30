@@ -74,10 +74,12 @@ function stubBackend(signals: Signal[], normals: Normal[] = []) {
       if (route === "GET signals") {
         const state = url.searchParams.get("state");
         const device = url.searchParams.get("device");
+        const kind = url.searchParams.get("kind");
         const found = backend.signals.filter(
           (s) =>
             (state === "all" || (state === "open") === (s.state === "open")) &&
-            (!device || s.deviceId === Number(device)),
+            (!device || s.deviceId === Number(device)) &&
+            (!kind || s.kind === kind),
         );
         return Response.json({
           signals: found,
@@ -267,6 +269,31 @@ test("the filter asks for its signals, closed ones say how they ended", async ()
     "GET signals?state=closed",
     "GET signals?state=all",
   ]);
+});
+
+test("one kind only, which says nothing of the others", async () => {
+  const backend = stubBackend([
+    signal(),
+    signal({ id: 2, deviceName: "phone", kind: "bypass" }),
+  ]);
+  render(<Signals />);
+  await screen.findByText("2 things look unusual");
+
+  const kind = screen.getByRole("combobox", { name: "Kind" });
+  fireEvent.change(kind, { target: { value: "bypass" } });
+  expect(await screen.findByText("1 open signal.")).toBeInTheDocument();
+  expect(screen.getByRole("row", { name: /^phone/ })).toBeInTheDocument();
+  expect(screen.queryByText("garden-camera")).not.toBeInTheDocument();
+  expect(backend.calls).toContain("GET signals?state=open&kind=bypass");
+
+  fireEvent.change(kind, { target: { value: "frozen" } });
+  expect(
+    await screen.findByText("No open signals of this kind."),
+  ).toBeInTheDocument();
+  expect(screen.queryByText("Nothing looks unusual")).not.toBeInTheDocument();
+
+  fireEvent.change(kind, { target: { value: "" } });
+  expect(await screen.findByText("2 things look unusual")).toBeInTheDocument();
 });
 
 test("?device= shows one device until all are asked for", async () => {
