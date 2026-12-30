@@ -2,7 +2,7 @@
 
 # Database schema
 
-29 tables; the diagram is at the end. Go types are the `model.go` structs whose rows they hold.
+30 tables; the diagram is at the end. Go types are the `model.go` structs whose rows they hold.
 
 ## addr_info
 
@@ -388,6 +388,25 @@ Go types:
 | `day` | INTEGER | no |  | 1 |
 | `calls` | INTEGER | no | `0` |  |
 | `tokens` | INTEGER | no | `0` |  |
+
+## neighbour
+
+Go types:
+
+- `silent.Device` (internal/silent): Device is somebody online who does not ask.
+
+| Column | Type | Null | Default | PK |
+| --- | --- | --- | --- | --- |
+| `mac` | TEXT | no |  | 1 |
+| `ip` | TEXT | no |  |  |
+| `name` | TEXT | no | `''` |  |
+| `first_seen` | INTEGER | no |  |  |
+| `last_seen` | INTEGER | no |  |  |
+| `expected` | INTEGER | no | `0` |  |
+
+Checks:
+
+- `CHECK (expected IN (0, 1))`
 
 ## normal
 
@@ -905,6 +924,14 @@ erDiagram
         INTEGER day PK
         INTEGER calls
         INTEGER tokens
+    }
+    neighbour {
+        TEXT mac PK
+        TEXT ip
+        TEXT name
+        INTEGER first_seen
+        INTEGER last_seen
+        INTEGER expected
     }
     normal {
         INTEGER id PK

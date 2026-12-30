@@ -176,6 +176,14 @@ func (a api) overview(w http.ResponseWriter, r *http.Request) error {
 		blockingCheck(b.PausedUntil != nil, b.PausedPolicies), namesCheck(names, nameDevices), listsCheck(b.Lists),
 		upstreamCheck(stats.FailedLately), limited, behaviourCheck(b, unusual),
 	}
+	silent, err := a.Silent.List(ctx)
+	if err != nil {
+		return err
+	}
+	// No reason for limited detection: a printer that never asks would leave it so for ever.
+	if c, some := silentCheck(silent); some {
+		b.Checks = append(b.Checks, c)
+	}
 	if b.Summary, err = a.latestSummary(ctx, now); err != nil {
 		return err
 	}

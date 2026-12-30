@@ -242,6 +242,11 @@ func (d *Devices) remove(ctx context.Context, id int64) error {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
+	// When it asked goes with it: without this it would count at once as one that is online and never asked.
+	if _, err := tx.ExecContext(ctx, `UPDATE neighbour SET first_seen = last_seen
+		WHERE mac IN (SELECT mac FROM device_mac WHERE device_id = ?)`, id); err != nil {
+		return err
+	}
 	// The foreign keys take the rest along.
 	res, err := tx.ExecContext(ctx, `DELETE FROM device WHERE id = ?`, id)
 	if err != nil {

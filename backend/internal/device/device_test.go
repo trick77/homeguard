@@ -889,6 +889,17 @@ func TestRemove(t *testing.T) {
 	f.setPolicy(id, kids)
 	f.exec(`UPDATE device SET learned_at = 5, name = 'tv', name_owner = 1`)
 	f.exec(`INSERT INTO channel (id, name, url_enc) VALUES (1, 'phone', x'00')`)
+	f.exec(`INSERT INTO neighbour (mac, ip, first_seen, last_seen) VALUES (?, '192.0.2.1', 1, 9), (?, '192.0.2.2', 1, 9)`,
+		macA, macB)
+	defer func() {
+		// It has asked until now: only from here on may it count as one that does not.
+		if n := query[int64](f, `SELECT first_seen FROM neighbour WHERE mac = ?`, macA); n != 9 {
+			t.Errorf("the removed device's neighbour is there since %d, want 9", n)
+		}
+		if n := query[int64](f, `SELECT first_seen FROM neighbour WHERE mac = ?`, macB); n != 1 {
+			t.Errorf("another neighbour is there since %d, want 1", n)
+		}
+	}()
 	for i, device := range []int64{id, other} {
 		f.exec(`INSERT INTO device_domain (device_id, domain, first_seen, last_seen) VALUES (?, 'a.example', 1, 1)`, device)
 		f.exec(`INSERT INTO normal (device_id, kind, source, created_at, last_seen)

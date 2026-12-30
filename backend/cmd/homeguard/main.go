@@ -47,6 +47,7 @@ import (
 	"github.com/trick77/homeguard/internal/redirect"
 	"github.com/trick77/homeguard/internal/safesearch"
 	"github.com/trick77/homeguard/internal/services"
+	"github.com/trick77/homeguard/internal/silent"
 	"github.com/trick77/homeguard/internal/stats"
 	"github.com/trick77/homeguard/internal/store"
 	"github.com/trick77/homeguard/internal/update"
@@ -284,17 +285,20 @@ func wire(
 		return nil, err
 	}
 	own = ownaddr.New(ownaddr.Options{HTTP: client, Gateway: addresses, Networks: cfg.Clients, Log: log})
+	quiet := silent.New(silent.Options{
+		DB: st.DB, Neighbours: neigh.List, Own: neigh.Own, PTR: proxy.LookupPTR, Log: log,
+	})
 	updates := update.New(update.Options{DB: st.DB, HTTP: client, Version: version.String(), Log: log})
 	return &app{
 		proxy: proxy, incidents: tracker,
 		background: []func(context.Context){
 			f.Run, devices.Run, queries.Run, tracker.Run, engine.Run, models.Run, addresses.Run, prober.Run,
-			earlier.Run, updates.Run, own.Run,
+			earlier.Run, updates.Run, own.Run, quiet.Run,
 		},
 		statistics: stats.New(stats.Options{DB: st.DB, Take: proxy.TakeCounters, Log: log}).Run,
 		handler: httpapi.New(httpapi.Options{
 			Log: log, Dist: web.Dist(), DB: st.DB, Auth: login, Filter: f, Lists: manager, Devices: devices,
-			Incidents: tracker, Behaviour: engine, DNSConf: conf, Proxy: proxy, DNSSEC: prober.State, DNS: proxy.Stats,
+			Silent: quiet, Incidents: tracker, Behaviour: engine, DNSConf: conf, Proxy: proxy, DNSSEC: prober.State, DNS: proxy.Stats,
 			Dropped: queries.Dropped, Model: models.State, AddrInfo: addresses, OwnAddr: own.State,
 			Update: updates, Redirect: redirects,
 			Version: version.String(), StartedAt: time.Now(), Logs: ring, Activity: proxy.Activity,

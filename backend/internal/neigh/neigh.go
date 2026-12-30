@@ -19,6 +19,50 @@ const maxAge = 30 * time.Second
 // Not at once: some hosts never list their clients, and each query would miss.
 const missAge = 2 * time.Second
 
+// Neighbour is one entry of the host's neighbour table.
+type Neighbour struct {
+	IP        netip.Addr
+	MAC       string // as Lookup returns it
+	Interface int    // the index of the host's interface it is behind
+	// Online is set when the neighbour showed itself lately. An entry alone does
+	// not say so: the table keeps those of devices that are long gone.
+	Online bool
+}
+
+// List reads the host's neighbour table. Unlike Lookup it always asks the
+// kernel, so it is not for the DNS path. Empty where the system is not
+// supported.
+func List() ([]Neighbour, error) { return readNeighbours() }
+
+// Own returns the link-layer addresses of the host's own interfaces: some
+// systems list the host among its neighbours.
+func Own() ([]string, error) {
+	interfaces, err := net.Interfaces()
+	if err != nil {
+		return nil, err
+	}
+	var macs []string
+	for _, i := range interfaces {
+		if len(i.HardwareAddr) > 0 {
+			macs = append(macs, i.HardwareAddr.String())
+		}
+	}
+	return macs, nil
+}
+
+// readTable is what a Table reads.
+func readTable() (map[netip.Addr]string, error) {
+	neighbours, err := readNeighbours()
+	if err != nil {
+		return nil, err
+	}
+	entries := make(map[netip.Addr]string, len(neighbours))
+	for _, n := range neighbours {
+		entries[n.IP] = n.MAC
+	}
+	return entries, nil
+}
+
 // Table caches the host's neighbour table: lookups happen on the DNS path,
 // which must not make a system call per query.
 type Table struct {

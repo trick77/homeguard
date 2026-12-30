@@ -19,6 +19,7 @@ import (
 	"github.com/trick77/homeguard/internal/behaviour"
 	"github.com/trick77/homeguard/internal/device"
 	"github.com/trick77/homeguard/internal/filter"
+	"github.com/trick77/homeguard/internal/silent"
 	"github.com/trick77/homeguard/internal/sim/world"
 	"github.com/trick77/homeguard/internal/store"
 )
@@ -161,6 +162,15 @@ func write(ctx context.Context, db *sql.DB, w *world.World, now time.Time, lists
 	}
 	if err := insertStats(ctx, tx, all, adsList); err != nil {
 		return fmt.Errorf("count statistics: %w", err)
+	}
+	// Around for days and seen just now: without that homeguard would take a day to say that it never asks.
+	if _, err := tx.ExecContext(ctx, `INSERT INTO neighbour (mac, ip, first_seen, last_seen) VALUES (?, ?, ?, ?)`,
+		world.Silent.MAC, world.Silent.V4.String(), now.AddDate(0, 0, -pastDays).UnixMilli(), now.UnixMilli()); err != nil {
+		return fmt.Errorf("insert the silent device: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO setting (key, value) VALUES (?, ?)`,
+		silent.KeyLooked, strconv.FormatInt(now.UnixMilli(), 10)); err != nil {
+		return fmt.Errorf("insert when somebody looked last: %w", err)
 	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("commit: %w", err)

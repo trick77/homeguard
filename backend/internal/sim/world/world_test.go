@@ -119,8 +119,8 @@ func TestDevices_kinds(t *testing.T) {
 func TestDevices_namesAndAddresses(t *testing.T) {
 	label := regexp.MustCompile(`^[a-z0-9]([a-z0-9-]*[a-z0-9])?$`)
 	eachWorld(t, func(t *testing.T, w *World, _ int) {
-		names, macs := map[string]bool{}, map[string]bool{}
-		addrs := map[netip.Addr]bool{Router4: true, Router6: true}
+		names, macs := map[string]bool{Silent.Name: true}, map[string]bool{Silent.MAC: true}
+		addrs := map[netip.Addr]bool{Router4: true, Router6: true, Silent.V4: true}
 		for _, d := range w.withGuest() {
 			if names[d.Name] || macs[d.MAC] {
 				t.Errorf("%s with %s: name or MAC given twice", d.Name, d.MAC)
@@ -490,7 +490,7 @@ func TestKid(t *testing.T) {
 
 func TestPTR(t *testing.T) {
 	eachWorld(t, func(t *testing.T, w *World, _ int) {
-		for _, d := range w.withGuest() {
+		for _, d := range append(w.withGuest(), &Silent) {
 			for _, addr := range []netip.Addr{d.V4, netip.AddrFrom16(d.V4.As16())} {
 				if got, ok := w.PTR(addr); !ok || got != d.Name+".lan" {
 					t.Errorf("PTR(%s) = %q, %v, want %s.lan", addr, got, ok, d.Name)

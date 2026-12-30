@@ -15,11 +15,13 @@ import {
   type Device,
   type DeviceMAC,
   errorMessage,
+  expectSilent,
   freezeDevice,
   frozenDomains,
   getDevices,
   getMergeTargets,
   getPolicies,
+  getSilentDevices,
   mergeDevice,
   type MergeTarget,
   muteDevice,
@@ -53,6 +55,7 @@ import {
   Pill,
   Problem,
   Remove,
+  Section,
   stamped,
   TextField,
   useAction,
@@ -181,7 +184,79 @@ export function Devices() {
           </p>
         </div>
       )}
+      <SilentDevices />
     </>
+  );
+}
+
+/** Who is online but never asks, so nothing it does is seen. Nothing without one. */
+function SilentDevices() {
+  const { data: devices, error, reload } = usePoll(getSilentDevices, 60_000);
+  const action = useAction();
+  if (error && !devices) return <ErrorBox>{errorMessage(error)}</ErrorBox>;
+  if (!devices?.length) return null;
+
+  async function expect(mac: string, expected: boolean) {
+    await action.run(() => expectSilent(mac, expected));
+    reload();
+  }
+
+  return (
+    <Section
+      title="Online but not asking"
+      lead="In the network for a day or longer without a lookup through Homeguard."
+    >
+      <Panel>
+        <ul className="rows">
+          {devices.map((device) => {
+            const { mac, address, name, askedAt, expected } = device;
+            const label = deviceLabel(name, address);
+            return (
+              <li key={mac} className={expected ? "text-muted" : undefined}>
+                <div className="min-w-0 flex-[1_1_220px]">
+                  <span className="name">{label}</span>
+                  <p className="name text-[13px] text-muted">
+                    {[
+                      device.randomMac ? "Private address" : device.vendor,
+                      name && address,
+                      mac,
+                    ]
+                      .filter(Boolean)
+                      .join(" · ")}
+                  </p>
+                </div>
+                <span
+                  className="text-[13px] text-muted"
+                  title={askedAt ? formatDateTime(askedAt) : undefined}
+                >
+                  {askedAt
+                    ? `Last asked ${formatRelative(askedAt)}`
+                    : "Never asked"}
+                </span>
+                <Button
+                  variant="plain"
+                  aria-label={
+                    expected
+                      ? `Not expected: ${label}`
+                      : `That is expected: ${label}`
+                  }
+                  disabled={action.busy}
+                  onClick={() => void expect(mac, !expected)}
+                >
+                  {expected ? "Not expected" : "That is expected"}
+                </Button>
+              </li>
+            );
+          })}
+        </ul>
+        <Problem of={action} />
+      </Panel>
+      <p className="note">
+        Such a device uses another resolver or needs none, as many printers and
+        switches do. Homeguard sees nothing of what it does. Once marked as
+        expected, it no longer counts in the overview.
+      </p>
+    </Section>
   );
 }
 

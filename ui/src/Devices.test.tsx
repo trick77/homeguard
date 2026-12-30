@@ -6,7 +6,13 @@ import {
   within,
 } from "@testing-library/react";
 
-import type { Device, FrozenDomain, MergeTarget, Policy } from "./api";
+import type {
+  Device,
+  FrozenDomain,
+  MergeTarget,
+  Policy,
+  SilentDevice,
+} from "./api";
 import { Devices } from "./Devices";
 import { useIncidentsChanged, useSignalsChanged } from "./ui";
 
@@ -91,6 +97,7 @@ function stubBackend(devices: Device[], policies = [policy(1, "Default")]) {
     /** The next answer to a change of the profile waits for it. */
     gate: undefined as Promise<void> | undefined,
     calls: [] as string[],
+    silent: [] as SilentDevice[],
   };
   vi.stubGlobal(
     "fetch",
@@ -98,6 +105,8 @@ function stubBackend(devices: Device[], policies = [policy(1, "Default")]) {
       const call = `${init.method} ${path.replace("/api/v1/", "")}`;
       if (call === "GET devices")
         return Response.json({ devices: backend.devices });
+      if (call === "GET silent-devices")
+        return Response.json({ devices: backend.silent });
       if (call === "GET devices/merge-targets") {
         await backend.targetsGate;
         if (backend.targetsFail)
@@ -124,6 +133,18 @@ function stubBackend(devices: Device[], policies = [policy(1, "Default")]) {
           })),
         });
       backend.calls.push(init.body ? `${call} ${init.body as string}` : call);
+      const silent = /^(PUT|DELETE) silent-devices\/(.+)\/expected$/.exec(call);
+      if (silent) {
+        if (backend.refusal)
+          return Response.json({ error: backend.refusal }, { status: 404 });
+        const [, method, mac] = silent;
+        backend.silent = backend.silent.map((device) =>
+          device.mac === decodeURIComponent(mac!)
+            ? { ...device, expected: method === "PUT" }
+            : device,
+        );
+        return new Response(null, { status: 204 });
+      }
       const own = /^(?:DELETE devices\/(\d+)|PUT devices\/(\d+)\/name)$/.exec(
         call,
       );
@@ -222,6 +243,71 @@ function stubBackend(devices: Device[], policies = [policy(1, "Default")]) {
 
 afterEach(() => {
   vi.unstubAllGlobals();
+});
+
+test("lists who is online but does not ask", async () => {
+  const backend = stubBackend([device({})]);
+  backend.silent = [
+    {
+      mac: "00:80:77:00:00:02",
+      address: "192.168.1.8",
+      name: "printer.lan",
+      vendor: "Brother",
+      randomMac: false,
+      askedAt: null,
+      lastSeen: new Date().toISOString(),
+      expected: false,
+    },
+    {
+      mac: "02:00:00:00:00:01",
+      address: "192.168.1.7",
+      name: "",
+      vendor: "",
+      randomMac: true,
+      askedAt: new Date(Date.now() - 3 * 86_400_000 - 10_000).toISOString(),
+      lastSeen: new Date().toISOString(),
+      expected: false,
+    },
+  ];
+  render(<Devices />);
+  const section = within(
+    await screen.findByRole("region", { name: "Online but not asking" }),
+  );
+  const [printer, phone] = section.getAllByRole("listitem");
+  expect(printer).toHaveTextContent(
+    "printer.lanBrother · 192.168.1.8 · 00:80:77:00:00:02Never asked",
+  );
+  expect(phone).toHaveTextContent(
+    "192.168.1.7Private address · 02:00:00:00:00:01Last asked 3 days ago",
+  );
+
+  fireEvent.click(
+    section.getByRole("button", { name: "That is expected: printer.lan" }),
+  );
+  const undo = await section.findByRole("button", {
+    name: "Not expected: printer.lan",
+  });
+  backend.refusal = "not found";
+  await waitFor(() => expect(undo).toBeEnabled());
+  fireEvent.click(undo);
+  expect(await section.findByText(/not found/i)).toBeInTheDocument();
+  expect(backend.calls).toEqual([
+    "PUT silent-devices/00%3A80%3A77%3A00%3A00%3A02/expected",
+    "DELETE silent-devices/00%3A80%3A77%3A00%3A00%3A02/expected",
+  ]);
+});
+
+test("says nothing of silent devices when all ask", async () => {
+  stubBackend([device({})]);
+  render(<Devices />);
+  await screen.findByText("1 device");
+  await waitFor(() =>
+    expect(fetch).toHaveBeenCalledWith(
+      "/api/v1/silent-devices",
+      expect.anything(),
+    ),
+  );
+  expect(screen.queryByText("Online but not asking")).not.toBeInTheDocument();
 });
 
 test("lists what is known about each device", async () => {

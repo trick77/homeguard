@@ -722,7 +722,7 @@ func TestWrite_lists(t *testing.T) {
 		}
 	}
 	for _, query := range []string{
-		`SELECT * FROM list ORDER BY id`, `SELECT * FROM policy_list`, `SELECT * FROM setting ORDER BY key`,
+		`SELECT * FROM list ORDER BY id`, `SELECT * FROM policy_list`, `SELECT * FROM setting WHERE key = 'last_list_id'`,
 	} {
 		if got, want := dump(t, db, query), dump(t, added, query); !slices.Equal(got, want) {
 			t.Errorf("%s: %v, the product writes %v", query, got, want)

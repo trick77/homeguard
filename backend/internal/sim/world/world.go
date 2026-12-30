@@ -29,6 +29,12 @@ var (
 	Router6 = netip.MustParseAddr("fd7a:6c61:6e00:1::1")
 )
 
+// Silent is a printer that is online and never asks, in every world the same and in no World.Devices. Its address is
+// below those of the others.
+var Silent = Device{
+	Name: "drucker-estrich", Kind: Printer, Quiet: true, MAC: "00:80:77:5e:00:01", V4: netip.MustParseAddr("192.168.1.10"),
+}
+
 const (
 	minDevices = 4 // the scenarios need a laptop, a phone, a TV and a sensor
 	maxDevices = 200
@@ -346,11 +352,11 @@ func (w *World) Exists(name string) bool {
 	return ok && w.known[domain]
 }
 
-// PTR returns the host name of the device, or the guest, with that IPv4 address ("wohnzimmer-tv.lan"), false for any
+// PTR returns the host name of the device, the guest or Silent with that IPv4 address ("wohnzimmer-tv.lan"), false for any
 // other address. IPv6 ones are unknown as they are to a router: its DHCP never handed them out.
 func (w *World) PTR(addr netip.Addr) (string, bool) {
 	addr = addr.Unmap()
-	for _, d := range w.withGuest() {
+	for _, d := range append(w.withGuest(), &Silent) {
 		if d.V4 == addr {
 			return d.Name + "." + LocalDomain, true
 		}
@@ -358,14 +364,14 @@ func (w *World) PTR(addr netip.Addr) (string, bool) {
 	return "", false
 }
 
-// LocalAddr returns the addresses of a device, or the guest, by its name in the home network ("wohnzimmer-tv.lan");
+// LocalAddr returns the addresses of a device, the guest or Silent by its name in the home network ("wohnzimmer-tv.lan");
 // v6 is the zero Addr when it has none. ok is false for any other name.
 func (w *World) LocalAddr(name string) (v4, v6 netip.Addr, ok bool) {
 	host, ok := strings.CutSuffix(name, "."+LocalDomain)
 	if !ok {
 		return netip.Addr{}, netip.Addr{}, false
 	}
-	for _, d := range w.withGuest() {
+	for _, d := range append(w.withGuest(), &Silent) {
 		if d.Name == host {
 			return d.V4, d.V6, true
 		}
