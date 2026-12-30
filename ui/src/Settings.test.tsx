@@ -840,7 +840,7 @@ test("without a known tab in the address the channels are open", async () => {
 test("the open tab is in the address, back and forward switch it", async () => {
   stubBackend([]);
   renderTab("dns");
-  expect(sections()).toEqual(["DNS"]);
+  expect(sections()).toEqual(["DNS", "Redirect"]);
   press("System");
   expect(window.location.pathname + window.location.search).toBe(
     "/settings?tab=system",

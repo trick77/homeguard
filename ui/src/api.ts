@@ -1021,6 +1021,29 @@ export const getUpdate = (signal?: AbortSignal) =>
 export const setUpdateCheck = (enabled: boolean) =>
   request<void>("update", { method: "PUT", body: { enabled } });
 
+/**
+ * What became of a query for a foreign resolver. unanswered: it came here more
+ * than once, so no answer gets back to the device.
+ */
+export type Arrival = "missing" | "redirected" | "unanswered";
+
+export interface RedirectCheck {
+  id: string;
+  /** To ask for: at a foreign resolver, and direct at the device's usual one. */
+  names: { ipv4: string; ipv6: string; direct: string };
+  ipv4: Arrival;
+  ipv6: Arrival;
+  /** What is missing now stays missing. */
+  finished: boolean;
+}
+
+export const startRedirectCheck = () =>
+  request<RedirectCheck>("redirect-check", { method: "POST" });
+
+/** Fails once the check is over, 15 minutes after its start. */
+export const getRedirectCheck = (id: string, signal?: AbortSignal) =>
+  request<RedirectCheck>(`redirect-check/${id}`, { signal });
+
 /** Per call. */
 export const maxLookupAddresses = 25;
 

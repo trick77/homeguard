@@ -1,0 +1,228 @@
+import { useRef, useState } from "react";
+
+import {
+  type Arrival,
+  errorMessage,
+  getRedirectCheck,
+  type RedirectCheck as Check,
+  startRedirectCheck,
+} from "./api";
+import {
+  Button,
+  ErrorBox,
+  Panel,
+  Pill,
+  Problem,
+  useAction,
+  usePoll,
+} from "./ui";
+
+/** Somebody waits in front of it. */
+const pollEvery = 2_000;
+
+const guide =
+  "https://github.com/trick77/homeguard/blob/master/docs/opnsense.md#redirecting-queries-for-other-resolvers";
+
+/**
+ * One line for a POSIX shell and PowerShell. The usual resolver comes last: its
+ * query proves that the others were sent. The dot at the end keeps the device's
+ * search domain out.
+ */
+const commandOf = ({ names }: Check) =>
+  [
+    `nslookup ${names.ipv4}. 1.1.1.1`,
+    `nslookup ${names.ipv6}. 2606:4700:4700::1111`,
+    `nslookup ${names.direct}.`,
+  ].join("; ");
+
+/** Whether the router sends queries for other resolvers here. */
+export function RedirectCheck() {
+  const action = useAction();
+  const [check, setCheck] = useState<Check>();
+
+  const start = () =>
+    void action.run(async () => setCheck(await startRedirectCheck()));
+
+  return (
+    <div className="grid gap-4">
+      <Panel>
+        <ul className="rows">
+          <li>
+            <div className="min-w-0 flex-[1_1_220px]">
+              <p>Do queries for other resolvers arrive here?</p>
+              <p className="text-[13px] text-muted">
+                Only a device in the home network can find out, so the check is
+                a command to run on one. It holds for the network that device is
+                in.
+              </p>
+            </div>
+            <Button
+              variant={check ? "default" : "primary"}
+              disabled={action.busy}
+              onClick={start}
+            >
+              {check ? "Start again" : "Start check"}
+            </Button>
+            <Problem of={action} />
+          </li>
+          {check && <Running key={check.id} started={check} />}
+        </ul>
+      </Panel>
+    </div>
+  );
+}
+
+function Running({ started }: { started: Check }) {
+  // Nothing changes any more once it is finished, and later the server forgets it.
+  const last = useRef(started);
+  const { data = started, error } = usePoll(async (signal) => {
+    if (!last.current.finished)
+      last.current = await getRedirectCheck(started.id, signal);
+    return last.current;
+  }, pollEvery);
+  const { ipv4, ipv6, finished } = data;
+  return (
+    <>
+      {!finished && (
+        <li>
+          <div className="min-w-0 grow">
+            <p>
+              Run this on a computer in the home network, in a terminal or in
+              PowerShell, with any VPN off
+            </p>
+            <code className="name mt-2 block rounded-ui border border-border bg-bg p-3 font-mono text-[13px] select-all">
+              {commandOf(started)}
+            </code>
+            <p role="status" className="mt-2 text-[13px] text-muted">
+              Waiting for its last query. If the command is done and this stays,
+              the computer does not use Homeguard as its resolver.
+            </p>
+          </div>
+          {error && (
+            <ErrorBox>
+              {errorMessage(error)} A check ends after 15 minutes, then start
+              again.
+            </ErrorBox>
+          )}
+        </li>
+      )}
+      {(finished || ipv4 !== "missing") && (
+        <Result version="IPv4" arrival={ipv4} />
+      )}
+      {(finished || ipv6 !== "missing") && (
+        <Result version="IPv6" arrival={ipv6} />
+      )}
+      {finished && (ipv4 === "missing" || ipv6 === "missing") && (
+        <Guide
+          versions={[
+            ...(ipv4 === "missing" ? (["IPv4"] as const) : []),
+            ...(ipv6 === "missing" ? (["IPv6"] as const) : []),
+          ]}
+        />
+      )}
+    </>
+  );
+}
+
+type Version = "IPv4" | "IPv6";
+
+const results: Record<
+  Arrival,
+  { variant: "ok" | "warn"; label: string; text: string }
+> = {
+  redirected: {
+    variant: "ok",
+    label: "Redirected",
+    text: "A query for another resolver arrived here and was answered.",
+  },
+  unanswered: {
+    variant: "warn",
+    label: "No answer gets back",
+    text: "The query arrived here, but more than once: the device seems to get no answer. The guide says why that happens.",
+  },
+  missing: {
+    variant: "warn",
+    label: "Not redirected",
+    text: "A query for another resolver did not arrive here. It went past Homeguard, or something on the way blocked it.",
+  },
+};
+
+function Result({ version, arrival }: { version: Version; arrival: Arrival }) {
+  const { variant, label, text } = results[arrival];
+  // Without IPv6 on the device its query was never sent: no reason to warn.
+  const unsure = version === "IPv6" && arrival === "missing";
+  return (
+    <li>
+      <div className="min-w-0 flex-[1_1_220px]">
+        <p>{version}</p>
+        <p className="text-[13px] text-muted">
+          {unsure
+            ? "No query arrived. Either it is not redirected, or this device has no IPv6: then there is nothing to do."
+            : text}
+          {arrival === "unanswered" && (
+            <>
+              {" "}
+              <GuideLink />
+            </>
+          )}
+        </p>
+      </div>
+      <Pill variant={unsure ? "muted" : variant} dot={!unsure}>
+        {unsure ? "Did not arrive" : label}
+      </Pill>
+    </li>
+  );
+}
+
+const GuideLink = () => (
+  <a href={guide} target="_blank" rel="noreferrer">
+    Guide
+  </a>
+);
+
+function Guide({ versions }: { versions: Version[] }) {
+  const fields = [
+    ["Interface", "the home network's, for example LAN"],
+    ["Version", versions.join(", and a second rule for ")],
+    ["Protocol", "TCP/UDP"],
+    ["Invert Destination", "on"],
+    ["Destination Address", "This Firewall"],
+    ["Destination Port", "53"],
+    [
+      "Redirect Target IP",
+      `the router's own ${versions.join(" or ")} address in that network`,
+    ],
+    ["Redirect Target Port", "53"],
+    ["Firewall rule", "Pass"],
+  ];
+  return (
+    <li>
+      <div className="min-w-0 grow">
+        <p>
+          {versions.includes("IPv4")
+            ? "Redirect them on OPNsense"
+            : "If this network has IPv6, redirect it on OPNsense too"}
+        </p>
+        <p className="text-[13px] text-muted">
+          With Homeguard on the router: Firewall &gt; NAT &gt; Destination NAT,
+          add a rule, save and apply. Every further network, a guest network for
+          example, needs one of its own.
+        </p>
+        <dl className="mt-3 grid gap-y-1 text-[13px]">
+          {fields.map(([name, value]) => (
+            <div key={name} className="flex flex-wrap gap-x-3">
+              <dt className="w-[170px] flex-none text-muted">{name}</dt>
+              <dd className="min-w-0">{value}</dd>
+            </div>
+          ))}
+        </dl>
+        <p className="mt-3 text-[13px] text-muted">
+          Then start the check again. With Homeguard on another machine the rule
+          needs more, or DNS stops working: <GuideLink />. Encrypted DNS is not
+          caught by a redirect; &quot;DNS stays here&quot; in a profile refuses
+          the known resolvers by name.
+        </p>
+      </div>
+    </li>
+  );
+}

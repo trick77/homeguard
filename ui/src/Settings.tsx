@@ -56,6 +56,7 @@ import {
   formatInteger,
   formatRelative,
 } from "./format";
+import { RedirectCheck } from "./RedirectCheck";
 import { navigate } from "./router";
 import {
   type Action,
@@ -211,6 +212,12 @@ export function Settings() {
               )}
             </DnsLoaded>
           </div>
+        </Section>
+        <Section
+          title="Redirect"
+          lead="Some devices ask a resolver of their own choice. A rule on the router sends those queries here."
+        >
+          <RedirectCheck />
         </Section>
       </TabPanel>
       <TabPanel open={tab === "system"}>
