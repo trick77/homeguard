@@ -44,6 +44,7 @@ type Document struct {
 type Report struct {
 	SkippedChannels []string `json:"skippedChannels"` // names: another key encrypted their URL
 	SkippedLists    []string `json:"skippedLists"`    // ids of catalogue lists this version does not know
+	SkippedServices []string `json:"skippedServices"` // the same of blocked services, each with its profile
 	SkippedDevices  []string `json:"skippedDevices"`  // names or addresses: another device has their address here
 	// NotReloaded says which parts of the server still run on the old configuration, "lists", "devices" or "dns". The
 	// new one is stored, a restart brings it in.
@@ -160,7 +161,10 @@ func (s *Service) Restore(ctx context.Context, d Document) (Report, error) {
 	}
 	// From here on a caller that goes away must not leave the running state behind the database.
 	ctx = context.WithoutCancel(ctx)
-	r := Report{SkippedChannels: []string{}, SkippedLists: []string{}, SkippedDevices: []string{}, NotReloaded: []string{}}
+	r := Report{
+		SkippedChannels: []string{}, SkippedLists: []string{}, SkippedServices: []string{}, SkippedDevices: []string{},
+		NotReloaded: []string{},
+	}
 	restored, err := s.store(ctx, c, &r)
 	if err != nil {
 		return Report{}, fmt.Errorf("restore: %w", err)
@@ -181,7 +185,7 @@ func (s *Service) Restore(ctx context.Context, d Document) (Report, error) {
 	s.opt.Behaviour.AfterRestore()
 	s.opt.Updates.AfterRestore()
 	s.opt.Log.Info("configuration restored", "skipped_channels", len(r.SkippedChannels),
-		"skipped_lists", len(r.SkippedLists), "skipped_devices", len(r.SkippedDevices))
+		"skipped_lists", len(r.SkippedLists), "skipped_services", len(r.SkippedServices), "skipped_devices", len(r.SkippedDevices))
 	return r, nil
 }
 
@@ -216,6 +220,7 @@ func (s *Service) store(ctx context.Context, c checked, r *Report) (lists.Restor
 		return restored, err
 	}
 	r.SkippedLists = append(r.SkippedLists, restored.Skipped...)
+	r.SkippedServices = append(r.SkippedServices, restored.SkippedServices...)
 	r.SkippedDevices = append(r.SkippedDevices, devices...)
 	r.SkippedChannels = append(r.SkippedChannels, channels...)
 	return restored, tx.Commit()

@@ -22,6 +22,7 @@ import (
 	"github.com/trick77/homeguard/internal/catalog"
 	"github.com/trick77/homeguard/internal/filter"
 	"github.com/trick77/homeguard/internal/safesearch"
+	"github.com/trick77/homeguard/internal/services"
 	"github.com/trick77/homeguard/internal/store"
 )
 
@@ -62,6 +63,8 @@ type Options struct {
 	OnSafeSearch func(by map[int64]safesearch.Choice)
 	// OnKeepDNS is told in the same way which policies refuse the names of other encrypted resolvers.
 	OnKeepDNS func(on map[int64]bool)
+	// OnServices is told in the same way which services each policy blocks, and when not.
+	OnServices func(by map[int64]services.Choice)
 	// OnThreats is called when the filter may know threats it did not before: after the download of a threat list and
 	// after every Reload. It must not wait, Reload holds a lock. nil: not called.
 	OnThreats func()
@@ -113,6 +116,9 @@ func New(o Options) *Manager {
 	}
 	if o.OnKeepDNS == nil {
 		o.OnKeepDNS = func(map[int64]bool) {}
+	}
+	if o.OnServices == nil {
+		o.OnServices = func(map[int64]services.Choice) {}
 	}
 	if o.OnThreats == nil {
 		o.OnThreats = func() {}
@@ -679,8 +685,8 @@ func writeRules(ctx context.Context, tx *sql.Tx, policy int64, allow, block []st
 	return nil
 }
 
-// Reload hands the lists in use, the rules and the policies to the filter, and the policies' pauses, safe search and
-// whether DNS stays here on, after every change of them in the database.
+// Reload hands the lists in use, the rules and the policies to the filter, and the policies' pauses, safe search,
+// blocked services and whether DNS stays here on, after every change of them in the database.
 func (m *Manager) Reload(ctx context.Context) error {
 	m.reload.Lock()
 	defer m.reload.Unlock()
@@ -703,10 +709,12 @@ func (m *Manager) Reload(ctx context.Context) error {
 	policies := make([]filter.PolicySpec, 0, len(ps))
 	choices := make(map[int64]safesearch.Choice, len(ps))
 	keepDNS := make(map[int64]bool, len(ps))
+	blocked := make(map[int64]services.Choice, len(ps))
 	for _, p := range ps {
 		policies = append(policies, filter.PolicySpec{ID: p.ID, Allow: p.Allow, Block: p.Block, Lists: p.Lists})
 		choices[p.ID] = safesearch.Choice{Search: p.SafeSearch, YouTube: p.YouTube}
 		keepDNS[p.ID] = p.KeepDNS
+		blocked[p.ID] = services.Choice{Blocked: p.Services, Free: p.FreeTimes}
 	}
 	var specs []filter.ListSpec
 	for _, r := range rows {
@@ -722,6 +730,7 @@ func (m *Manager) Reload(ctx context.Context) error {
 	m.opt.Filter.SetLists(specs)
 	m.opt.OnSafeSearch(choices)
 	m.opt.OnKeepDNS(keepDNS)
+	m.opt.OnServices(blocked)
 	for _, p := range ps {
 		m.opt.OnPolicyPause(p.ID, p.PausedUntil)
 	}

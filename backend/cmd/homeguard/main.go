@@ -44,6 +44,7 @@ import (
 	"github.com/trick77/homeguard/internal/querylog"
 	"github.com/trick77/homeguard/internal/rdap"
 	"github.com/trick77/homeguard/internal/safesearch"
+	"github.com/trick77/homeguard/internal/services"
 	"github.com/trick77/homeguard/internal/stats"
 	"github.com/trick77/homeguard/internal/store"
 	"github.com/trick77/homeguard/internal/update"
@@ -204,6 +205,7 @@ func wire(
 		OnPolicyPause: func(policy int64, until time.Time) { proxy.SetPolicyPause(policy, until) },
 		OnSafeSearch:  func(by map[int64]safesearch.Choice) { proxy.SetSafeSearch(safeSearch(by)) },
 		OnKeepDNS:     func(on map[int64]bool) { proxy.SetKeepDNS(on) },
+		OnServices:    func(by map[int64]services.Choice) { proxy.SetServices(by) },
 		OnThreats:     func() { earlier.Wake() },
 	})
 	proxy = dnsproxy.New(dnsproxy.Options{

@@ -47,8 +47,15 @@ func (m *Manager) Policies(ctx context.Context) ([]Policy, error) {
 	if err != nil {
 		return nil, err
 	}
+	chosen, err := readServices(ctx, m.opt.DB)
+	if err != nil {
+		return nil, err
+	}
 	for i := range out {
 		p := &out[i]
+		p.Services = append([]string{}, chosen[p.ID].Blocked...)
+		p.FreeTimes = chosen[p.ID].Free.Sorted()
+		p.ServicesFreeUntil, _ = p.FreeTimes.Until(m.opt.Now())
 		p.Allow, p.Block = rules[p.ID].both()
 		for _, u := range used {
 			if u.policy == p.ID {
@@ -173,8 +180,8 @@ func policyChanged(res sql.Result, err error) error {
 	return err
 }
 
-// AddPolicy adds a policy that starts as a copy of the default one: its lists, its own domains, its safe search and
-// whether DNS stays here, not its pause.
+// AddPolicy adds a policy that starts as a copy of the default one: its lists, its own domains, its safe search,
+// whether DNS stays here and the services it blocks with their free times, not its pause.
 func (m *Manager) AddPolicy(ctx context.Context, name string) (Policy, error) {
 	name, err := checkPolicyName(name)
 	if err != nil {
@@ -200,6 +207,9 @@ func (m *Manager) AddPolicy(ctx context.Context, name string) (Policy, error) {
 		for _, q := range []string{
 			`INSERT INTO policy_list (policy_id, list_id) SELECT ?1, list_id FROM policy_list WHERE policy_id = ?2`,
 			`INSERT INTO rule (policy_id, domain, action) SELECT ?1, domain, action FROM rule WHERE policy_id = ?2`,
+			`INSERT INTO policy_service (policy_id, service) SELECT ?1, service FROM policy_service WHERE policy_id = ?2`,
+			`INSERT INTO policy_free_time (policy_id, weekday, from_min, to_min)
+				SELECT ?1, weekday, from_min, to_min FROM policy_free_time WHERE policy_id = ?2`,
 		} {
 			if _, err := tx.ExecContext(ctx, q, id, filter.DefaultPolicy); err != nil {
 				return err
@@ -285,7 +295,7 @@ func (m *Manager) RemovePolicy(ctx context.Context, id int64) error {
 		return ErrDefaultPolicy
 	}
 	err := m.change(ctx, "remove policy", func(ctx context.Context, tx *sql.Tx) error {
-		// The foreign keys take its rules and policy_list rows along and clear device.policy_id.
+		// The foreign keys take its rules, services and policy_list rows along and clear device.policy_id.
 		if err := policyChanged(tx.ExecContext(ctx, `DELETE FROM policy WHERE id = ?`, id)); err != nil {
 			return err
 		}

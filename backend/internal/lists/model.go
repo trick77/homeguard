@@ -4,6 +4,7 @@ import (
 	"time"
 
 	"github.com/trick77/homeguard/internal/filter"
+	"github.com/trick77/homeguard/internal/services"
 )
 
 // row is a list as it is stored.
@@ -33,8 +34,27 @@ type Policy struct {
 	YouTube      string // a level of package safesearch, "" for off
 	KeepDNS      bool   // refuses the names of package owndns
 	Devices      int
+
+	Services          []string          // ids of package services it blocks, sorted, never nil
+	FreeTimes         services.Schedule // when it lets them through, by start, never nil
+	ServicesFreeUntil time.Time         // zero: they are blocked now
 }
 
 // use is a list that a policy uses.
 // Table: policy_list
 type use struct{ policy, list int64 }
+
+// policyService is a service a policy blocks.
+// Table: policy_service
+type policyService struct {
+	policy  int64
+	service string // an id of package services, maybe one of a later or older version
+}
+
+// policyFreeTime is a time a policy lets its services through.
+// Table: policy_free_time
+type policyFreeTime struct {
+	policy   int64
+	weekday  int // 1 is Monday
+	from, to services.Clock
+}

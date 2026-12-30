@@ -10,6 +10,7 @@ import (
 
 	"github.com/trick77/homeguard/internal/filter"
 	"github.com/trick77/homeguard/internal/safesearch"
+	"github.com/trick77/homeguard/internal/services"
 )
 
 // Backup is what a backup holds of the lists, the own domains and the policies. A nil slice or pointer is a part that is
@@ -47,6 +48,10 @@ type PolicyBackup struct {
 	SafeSearch *bool     `json:"safeSearch"`
 	YouTube    *string   `json:"youtube"`           // as Policy.YouTube
 	KeepDNS    *bool     `json:"keepDns,omitempty"` // nil is off, no fault: older files lack it
+	// Services and FreeTimes are as in Policy; nil is none, no fault: older files lack them. A service this version does
+	// not know is left out on a restore.
+	Services  []string          `json:"services,omitempty"`
+	FreeTimes services.Schedule `json:"freeTimes,omitempty"`
 }
 
 // UpgradeBackup returns b, from a document of the given version, with what that version did not have filled in. b itself
@@ -141,6 +146,10 @@ func (m *Manager) Backup(ctx context.Context, tx *sql.Tx) (Backup, error) {
 	if err != nil {
 		return Backup{}, err
 	}
+	chosen, err := readServices(ctx, tx)
+	if err != nil {
+		return Backup{}, err
+	}
 	for name, id := range ids {
 		var safeSearch, keepDNS bool
 		var youTube string
@@ -151,6 +160,7 @@ func (m *Manager) Backup(ctx context.Context, tx *sql.Tx) (Backup, error) {
 		p := PolicyBackup{
 			Name: name, Default: id == filter.DefaultPolicy, Lists: []ListRef{},
 			SafeSearch: &safeSearch, YouTube: &youTube, KeepDNS: &keepDNS,
+			Services: chosen[id].Blocked, FreeTimes: chosen[id].Free,
 		}
 		p.Allow, p.Block = domains[id].both()
 		for _, u := range used {
@@ -223,6 +233,7 @@ type CheckedBackup struct {
 	own          []ownList
 	allow, block []string
 	policies     []PolicyBackup
+	unknown      []string // as in Restored.SkippedServices
 }
 
 type ownList struct {
@@ -290,6 +301,11 @@ func CheckBackup(b Backup) (CheckedBackup, error) {
 			defaults++
 		}
 		c.policies = append(c.policies, q)
+		for _, id := range p.Services {
+			if !services.Known(id) {
+				c.unknown = append(c.unknown, fmt.Sprintf("%.80s (%s)", id, q.Name))
+			}
+		}
 	}
 	if defaults != 1 {
 		return c, fmt.Errorf("profiles: %w: exactly one is the default", ErrInvalid)
@@ -317,6 +333,10 @@ func checkPolicy(p PolicyBackup, known map[ListRef]filter.Class) (PolicyBackup, 
 	if p.Name, err = checkPolicyName(p.Name); err != nil {
 		return p, err
 	}
+	p.Services = slices.DeleteFunc(slices.Clone(p.Services), func(id string) bool { return !services.Known(id) })
+	if err = CheckServices(p.Services, p.FreeTimes); err != nil {
+		return p, err
+	}
 	if p.Allow, err = normalize(p.Allow); err != nil {
 		return p, err
 	}
@@ -339,6 +359,8 @@ func checkPolicy(p PolicyBackup, known map[ListRef]filter.Class) (PolicyBackup, 
 type Restored struct {
 	Policies map[string]int64 // ids by name
 	Skipped  []string         // ids of catalogue lists this version does not know
+	// SkippedServices are the ids of blocked services this version does not know, each with its policy: "tiktok (Kids)".
+	SkippedServices []string
 
 	removedPolicies []int64
 	removedURLs     []string
@@ -347,7 +369,7 @@ type Restored struct {
 // RestoreTx makes the lists, the own domains and the policies what c says. What is there already keeps its id: an own
 // list by URL, a pasted one by name and class, a policy by name. Nothing in memory follows before AfterRestore.
 func (m *Manager) RestoreTx(ctx context.Context, tx *sql.Tx, c CheckedBackup) (Restored, error) {
-	var out Restored
+	out := Restored{SkippedServices: c.unknown}
 	ls, err := restoreLists(ctx, tx, c, &out)
 	if err == nil {
 		err = restorePolicies(ctx, tx, c.policies, &out)
@@ -488,6 +510,10 @@ func restorePolicies(ctx context.Context, tx *sql.Tx, ps []PolicyBackup, out *Re
 		}
 		if _, err := tx.ExecContext(ctx, `UPDATE policy SET safe_search = ?, youtube = ?, keep_dns = coalesce(?, 0) WHERE id = ?`,
 			p.SafeSearch, p.YouTube, p.KeepDNS, id); err != nil {
+			return err
+		}
+		// Never nil: that would keep what is there.
+		if err := writeServices(ctx, tx, id, append([]string{}, p.Services...), p.FreeTimes.Sorted()); err != nil {
 			return err
 		}
 	}

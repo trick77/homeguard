@@ -283,7 +283,8 @@ func TestRoundTrip_emptyInstance(t *testing.T) {
 	from.same(d)
 
 	to := newInstance(t, key)
-	if r := to.restore(carried(t, d)); !reflect.DeepEqual(r, Report{[]string{}, []string{}, []string{}, []string{}}) {
+	nothing := Report{[]string{}, []string{}, []string{}, []string{}, []string{}}
+	if r := to.restore(carried(t, d)); !reflect.DeepEqual(r, nothing) {
 		t.Errorf("report = %+v", r)
 	}
 	to.same(d)
@@ -579,6 +580,20 @@ func TestRestore_unknownCatalogueList(t *testing.T) {
 	d.Lists.Policies[1].Lists = append(d.Lists.Policies[1].Lists, lists.ListRef{CatalogID: "from-the-future"})
 	if r := i.restore(d); !slices.Equal(r.SkippedLists, []string{"from-the-future"}) {
 		t.Errorf("report = %+v", r)
+	}
+}
+
+func TestRestore_unknownService(t *testing.T) {
+	i := newInstance(t, key)
+	i.furnish()
+	d := carried(t, i.export())
+	p := &d.Lists.Policies[1]
+	p.Services = []string{"tiktok", "from-the-future"}
+	if r := i.restore(d); !slices.Equal(r.SkippedServices, []string{"from-the-future (" + p.Name + ")"}) {
+		t.Errorf("report = %+v", r)
+	}
+	if got := i.export().Lists.Policies[1].Services; !slices.Equal(got, []string{"tiktok"}) {
+		t.Errorf("services = %v", got)
 	}
 }
 
