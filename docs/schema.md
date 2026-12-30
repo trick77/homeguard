@@ -2,7 +2,7 @@
 
 # Database schema
 
-27 tables; the diagram is at the end. Go types are the `model.go` structs whose rows they hold.
+29 tables; the diagram is at the end. Go types are the `model.go` structs whose rows they hold.
 
 ## addr_info
 
@@ -443,6 +443,25 @@ Checks:
 - `CHECK (youtube IN ('', 'moderate', 'strict'))`
 - `CHECK (keep_dns IN (0, 1))`
 
+## policy_free_time
+
+| Column | Type | Null | Default | PK |
+| --- | --- | --- | --- | --- |
+| `policy_id` | INTEGER | no |  | 1 |
+| `weekday` | INTEGER | no |  | 2 |
+| `from_min` | INTEGER | no |  | 3 |
+| `to_min` | INTEGER | no |  |  |
+
+Foreign keys:
+
+- `policy_id` → `policy` (`id`), on delete CASCADE
+
+Checks:
+
+- `CHECK (weekday BETWEEN 1 AND 7)`
+- `CHECK (from_min BETWEEN 0 AND 1439)`
+- `CHECK (to_min BETWEEN 0 AND 1440 AND to_min <> from_min)`
+
 ## policy_list
 
 Go types:
@@ -462,6 +481,17 @@ Foreign keys:
 Indexes:
 
 - `policy_list_list` (`list_id`)
+
+## policy_service
+
+| Column | Type | Null | Default | PK |
+| --- | --- | --- | --- | --- |
+| `policy_id` | INTEGER | no |  | 1 |
+| `service` | TEXT | no |  | 2 |
+
+Foreign keys:
+
+- `policy_id` → `policy` (`id`), on delete CASCADE
 
 ## query
 
@@ -880,9 +910,19 @@ erDiagram
         TEXT youtube
         INTEGER keep_dns
     }
+    policy_free_time {
+        INTEGER policy_id PK, FK
+        INTEGER weekday PK
+        INTEGER from_min PK
+        INTEGER to_min
+    }
     policy_list {
         INTEGER policy_id PK, FK
         INTEGER list_id PK, FK
+    }
+    policy_service {
+        INTEGER policy_id PK, FK
+        TEXT service PK
     }
     query {
         INTEGER id PK
@@ -974,8 +1014,10 @@ erDiagram
     incident }o--o| incident : "notified_with"
     incident }o--|| device : "device_id"
     normal }o--|| device : "device_id"
+    policy_free_time }o--|| policy : "policy_id"
     policy_list }o--|| list : "list_id"
     policy_list }o--|| policy : "policy_id"
+    policy_service }o--|| policy : "policy_id"
     query }o--o| device : "device_id"
     rule }o--o| policy : "policy_id"
     signal }o--o| incident : "incident_id"
