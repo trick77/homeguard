@@ -102,6 +102,7 @@ type Server struct {
 	decoys      atomic.Pointer[decoys]
 	safeSearch  atomic.Pointer[safeTables]
 	keepDNS     atomic.Pointer[keepDNS]
+	services    atomic.Pointer[serviceTables]
 	pausedUntil atomic.Pointer[time.Time]
 
 	pauseMu      sync.RWMutex
@@ -137,6 +138,7 @@ func New(o Options) *Server {
 	s.SetDecoys(nil)
 	s.SetSafeSearch(nil)
 	s.SetKeepDNS(nil)
+	s.SetServices(nil)
 	s.SetPause(time.Time{})
 	if o.Local.Upstream != nil {
 		s.local = &pool{ups: []Upstream{o.Local.Upstream}, log: o.Log}
@@ -373,10 +375,13 @@ type decision struct {
 	decoy      bool // rule is the decoy that covers the name
 	frozen     bool // rule is the domain a frozen device was refused, or would have been without the pause
 	ownDNS     bool // the name of another encrypted resolver; rule is its host if that is why it was refused, or passed
+	service    bool // rule is the domain of a service the policy blocks, and why the name was refused, or passed
 	cached     bool // the upstream's answer came from the cache, even if a block replaced it
 	upstream   bool // an upstream was asked, even if a block replaced its answer
 	listID     int64
 	rule       string
+
+	freeUntil time.Time // of held: the end of the free time that lets the name of a blocked service through
 }
 
 // blockedBy is the decision of a blocking verdict; cached and asked are what forward returned.
@@ -406,8 +411,8 @@ func pass(resp *dns.Msg, v filter.Verdict, cached, asked bool) (*dns.Msg, decisi
 func newEvent(req, resp *dns.Msg, d decision) event.Event {
 	e := event.Event{
 		Result: d.result, Passed: d.passed, Rewritten: d.rewritten, SafeSearch: d.safeSearch, Decoy: d.decoy,
-		Frozen: d.frozen, OwnDNS: d.ownDNS, Cached: d.cached, Upstream: d.upstream, Rcode: resp.Rcode, ListID: d.listID,
-		Rule: d.rule,
+		Frozen: d.frozen, OwnDNS: d.ownDNS, Service: d.service, Cached: d.cached, Upstream: d.upstream,
+		Rcode: resp.Rcode, ListID: d.listID, Rule: d.rule,
 	}
 	if len(req.Question) > 0 {
 		e.Name, e.Qtype = filter.Normalize(req.Question[0].Name), req.Question[0].Qtype
@@ -561,7 +566,7 @@ func (s *Server) resolve(
 	m, d := s.answerOwn(ctx, deadline, req, name, client, by, policy, safe)
 	if d.result == event.Allowed {
 		cutTTLs(m)
-		d.passed, d.decoy, d.frozen, d.rule, d.listID = event.ThreatBlocked, true, false, decoy, 0
+		d.passed, d.decoy, d.frozen, d.service, d.rule, d.listID = event.ThreatBlocked, true, false, false, decoy, 0
 	}
 	return m, d
 }
@@ -587,7 +592,8 @@ func (s *Server) answer(
 }
 
 // answerSafe is answer with the Safe Search of safe, nil for none, and held to what client may ask for: a frozen device
-// its own domains, and in a policy that keeps DNS here no other encrypted resolver. The zero Addr is no client.
+// its own domains, in a policy that keeps DNS here no other encrypted resolver, and no service the policy blocks. The
+// zero Addr is no client.
 func (s *Server) answerSafe(
 	ctx context.Context, deadline time.Time, req *dns.Msg, name string, client netip.Addr, by Matcher, policy int64, safe *safeTable,
 ) (*dns.Msg, decision) {
@@ -603,7 +609,7 @@ func (s *Server) answerSafe(
 	held := s.held(client, name, v, policy, safe)
 	refused := held.result != event.Allowed
 	if refused && !paused {
-		if held.frozen {
+		if held.frozen || held.service {
 			return s.block(req), held
 		}
 		s.blocked.Add(1)
@@ -611,10 +617,13 @@ func (s *Server) answerSafe(
 	}
 	m, d := s.answerUnlisted(ctx, deadline, req, name, by, policy, safe, v, paused)
 	d.ownDNS = held.ownDNS && d.result == event.Allowed
+	if !held.freeUntil.IsZero() {
+		endWith(m, held.freeUntil.Sub(s.opt.Now()))
+	}
 	// What a list would have done comes first, as without the pause; so does a threat found behind the name.
 	if refused && !v.Blocked && d.passed != event.ThreatBlocked {
 		cutTTLs(m)
-		d.passed, d.frozen, d.rule, d.listID = held.result, held.frozen, held.rule, 0
+		d.passed, d.frozen, d.service, d.rule, d.listID = held.result, held.frozen, held.service, held.rule, 0
 	}
 	return m, d
 }
@@ -658,6 +667,15 @@ func (s *Server) held(client netip.Addr, name string, v filter.Verdict, policy i
 	if known && s.keepDNS.Load().of(policy) {
 		d.result, d.rule = event.AdBlocked, host
 		return d
+	}
+	// Before the freeze too: the owner blocked the service, a signal for every try would say nothing new.
+	if blocked := s.services.Load().of(policy); blocked.find(name) != "" {
+		until, free := blocked.free.Until(s.opt.Now())
+		if !free {
+			d.result, d.service, d.rule = event.AdBlocked, true, blocked.find(name)
+			return d
+		}
+		d.freeUntil = until
 	}
 	// The profile never learns a name Safe Search redirects, so a freeze would cut the device off from it.
 	if s.opt.Frozen == nil || safe.find(name).Redirect != "" {
