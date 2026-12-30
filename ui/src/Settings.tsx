@@ -1755,10 +1755,11 @@ function AddressDetails() {
       </Panel>
       <p className="note mt-0">
         Only the answer addresses of an incident you open, the addresses you
-        click in the query log and once a day your own public addresses go to
-        gateway.ipverse.net. ipv4.o11.net and ipv6.o11.net tell which addresses
-        are your own, or icanhazip.com when they fail. Without a key none of
-        them is asked.
+        click in the query log and, once a day or when they change, your own
+        public addresses and your IPv6 network go to gateway.ipverse.net.
+        ipv4.o11.net and ipv6.o11.net tell every hour which addresses are your
+        own, or icanhazip.com when they fail. Without a key none of them is
+        asked.
       </p>
     </div>
   );

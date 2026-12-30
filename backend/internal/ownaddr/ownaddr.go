@@ -1,5 +1,5 @@
-// Package ownaddr finds out once a day which public addresses the home has and what the address gateway says about them
-// and about the home's IPv6 network.
+// Package ownaddr finds out every hour which public addresses the home has, and once a day or when they changed what the
+// address gateway says about them and about the home's IPv6 network.
 // For display only: nothing here opens an incident, notifies or blocks.
 package ownaddr
 
@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -20,15 +21,20 @@ import (
 )
 
 const (
-	checkEvery  = 24 * time.Hour
-	retryAfter  = time.Hour
+	// lookEvery is how often the home's addresses are asked for: nobody tells when a provider changes them. The gateway
+	// is asked only about what it has not rated lately.
+	lookEvery = time.Hour
+	rateEvery = 24 * time.Hour
+	// maxChanges is how many changes within rateEvery the gateway hears of: behind a provider's address pool or two
+	// uplinks every look may find another address, which would use up the month's quota.
+	maxChanges  = 3
 	callTimeout = 15 * time.Second
 	maxAnswer   = 256 // bytes, an address and a line break
 
-	// ratedWithin is below checkEvery: the daily check must not be answered with the rating of the day before.
-	ratedWithin = checkEvery - time.Hour
+	// ratedWithin is between two looks: the one a day later asks again, however long the calls took, the one before not.
+	ratedWithin = rateEvery - lookEvery/2
 	// shownFor is how long a rating counts while no newer one is to be had.
-	shownFor = 2 * checkEvery
+	shownFor = 2 * rateEvery
 )
 
 // family is a version of IP and who tells the home's address in it. The next one is asked when the one before fails.
@@ -89,6 +95,7 @@ type Checker struct {
 	mu      sync.Mutex // guards what follows
 	own     [len(families)]own
 	network *addrinfo.Network // nil: none yet
+	changes []time.Time       // within rateEvery, at most maxChanges
 	checked bool
 }
 
@@ -163,18 +170,16 @@ func (c *Checker) expected(n int) bool {
 	return n == 0 || c.own[n].addr != "" && !c.own[n].foundAt.Before(c.opt.Now().Add(-shownFor))
 }
 
-// Run checks at once, then every day and after Wake, until ctx ends. Without a key it asks nobody.
+// Run checks at once, then every hour and after Wake, until ctx ends. Without a key it asks nobody.
 func (c *Checker) Run(ctx context.Context) {
 	for {
-		wait := checkEvery
 		if err := c.check(ctx); err != nil {
 			if ctx.Err() != nil {
 				return
 			}
 			c.opt.Log.Warn("checking the home's public address failed", "err", err)
-			wait = retryAfter
 		}
-		t := time.NewTimer(wait)
+		t := time.NewTimer(lookEvery)
 		select {
 		case <-ctx.Done():
 			t.Stop()
@@ -214,6 +219,9 @@ func (c *Checker) check(ctx context.Context) error {
 		c.keep(found, nil, nil)
 		return errors.Join(errs...)
 	}
+	if !c.mayAsk(found) {
+		return errors.Join(errs...) // what is known stays, for a day at most
+	}
 	infos, gateway, err := c.opt.Gateway.LookupWithin(ctx, wanted, ratedWithin)
 	if err != nil {
 		return err
@@ -237,6 +245,26 @@ func (c *Checker) check(ctx context.Context) error {
 			"the gateway rated %d of %d addresses, its state is %s", fresh, len(wanted), gateway.Status))
 	}
 	return errors.Join(errs...)
+}
+
+// mayAsk says whether the gateway may be asked about found, and counts it when an address is another than before.
+func (c *Checker) mayAsk(found [len(families)]string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	changed := false
+	for n, addr := range found {
+		changed = changed || addr != "" && c.own[n].addr != "" && c.own[n].addr != addr
+	}
+	if !changed {
+		return true
+	}
+	now := c.opt.Now()
+	c.changes = slices.DeleteFunc(c.changes, func(at time.Time) bool { return now.Sub(at) >= rateEvery })
+	if len(c.changes) >= maxChanges {
+		return false
+	}
+	c.changes = append(c.changes, now)
+	return true
 }
 
 // checkNetwork asks which addresses are listed in the home's IPv6 network, the one around addr. What it returns with an

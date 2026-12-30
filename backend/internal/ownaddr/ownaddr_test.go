@@ -157,7 +157,7 @@ func TestOnceADay(t *testing.T) {
 	w := newWorld()
 	running(t, w, func(t *testing.T, c *Checker) {
 		want(t, c, "at the start", false, v4, v6)
-		time.Sleep(checkEvery - time.Second)
+		time.Sleep(rateEvery - time.Second)
 		synctest.Wait()
 		if w.lookups != 1 {
 			t.Errorf("%d lookups before a day, want 1", w.lookups)
@@ -168,8 +168,72 @@ func TestOnceADay(t *testing.T) {
 		if w.lookups != 2 || s.Addresses[0].FeedCount != 4 || !s.Addresses[0].CheckedAt.Equal(time.Now()) {
 			t.Errorf("after a day: %d lookups, %+v", w.lookups, s.Addresses)
 		}
-		if !slices.Equal(w.asked, []string{"ipv4.o11.net", "ipv6.o11.net", "ipv4.o11.net", "ipv6.o11.net"}) {
-			t.Errorf("asked %v", w.asked)
+		if want := slices.Repeat([]string{"ipv4.o11.net", "ipv6.o11.net"}, 25); !slices.Equal(w.asked, want) {
+			t.Errorf("asked %v, want both every hour", w.asked)
+		}
+	})
+}
+
+// The gateway is asked at once about what is new, and about nothing else.
+func TestAddressChanges(t *testing.T) {
+	const newV4, newV6, moved = "198.51.100.9", "2001:db8:4a1:1::77", "2001:db8:7::1"
+	w := newWorld()
+	running(t, w, func(t *testing.T, c *Checker) {
+		start := time.Now()
+		for _, step := range []struct {
+			name, v4, v6      string
+			lookups, networks int
+		}{
+			{"nothing", v4, v6, 1, 1},
+			{"IPv4", newV4, v6, 2, 1},
+			{"IPv6 in the same network", newV4, newV6, 3, 1},
+			{"the network", newV4, moved, 4, 2},
+			{"nothing again", newV4, moved, 4, 2},
+		} {
+			w.change(func() { w.answers = map[string]string{"ipv4.o11.net": step.v4, "ipv6.o11.net": step.v6} })
+			time.Sleep(lookEvery)
+			s := want(t, c, step.name, false, step.v4, step.v6)
+			if w.lookups != step.lookups || len(w.networks) != step.networks {
+				t.Errorf("%s: %d lookups, networks %v, want %d and %d",
+					step.name, w.lookups, w.networks, step.lookups, step.networks)
+			}
+			if p := netip.MustParsePrefix(s.Network.Prefix); !p.Contains(netip.MustParseAddr(step.v6)) {
+				t.Errorf("%s: network %s", step.name, p)
+			}
+		}
+		if at := w.rated[v6].CheckedAt; !at.Equal(start) {
+			t.Errorf("the first address was rated again at %v", at)
+		}
+	})
+}
+
+// Other addresses at every look: the quota must last, and what is shown must neither vanish nor get too old.
+func TestAddressChangesAllTheTime(t *testing.T) {
+	const days = 5
+	w := newWorld()
+	running(t, w, func(t *testing.T, c *Checker) {
+		for i := range days * 24 {
+			w.change(func() {
+				w.answers = map[string]string{
+					"ipv4.o11.net": netip.AddrFrom4([4]byte{198, 51, 100, byte(i)}).String(),
+					"ipv6.o11.net": []string{"2001:db8:a::1", "2001:db8:b::1"}[i%2],
+				}
+			})
+			time.Sleep(lookEvery)
+			synctest.Wait()
+			s, err := c.State(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(s.Addresses) != 2 || s.Network == nil || s.Failing || s.NetworkFailing {
+				t.Fatalf("after %d hours: %+v", i+1, s)
+			}
+		}
+		if w.lookups != 1+days*maxChanges {
+			t.Errorf("%d lookups in %d days, want %d", w.lookups, days, 1+days*maxChanges)
+		}
+		if len(w.networks) > w.lookups {
+			t.Errorf("%d lookups of networks", len(w.networks))
 		}
 	})
 }
@@ -182,8 +246,7 @@ func TestSecondService(t *testing.T) {
 		w.answers = map[string]string{"ipv4.o11.net": answer, "ipv4.icanhazip.com": v4 + "\n"}
 		running(t, w, func(t *testing.T, c *Checker) {
 			want(t, c, name, false, v4)
-			// No IPv6 at home is nothing to try again for.
-			time.Sleep(checkEvery - time.Second)
+			time.Sleep(lookEvery - time.Second)
 			synctest.Wait()
 			if len(w.asked) != 4 {
 				t.Errorf("%s: asked %v", name, w.asked)
@@ -196,7 +259,7 @@ func TestNoKey_asksNobody(t *testing.T) {
 	w := newWorld()
 	w.noKey = true
 	running(t, w, func(t *testing.T, c *Checker) {
-		time.Sleep(3 * checkEvery)
+		time.Sleep(3 * rateEvery)
 		if s := want(t, c, "without a key", false); s.KeySet || len(w.asked) != 0 {
 			t.Errorf("without a key: %+v, asked %v", s, w.asked)
 		}
@@ -213,12 +276,12 @@ func TestAddressServicesFail(t *testing.T) {
 	w := newWorld()
 	running(t, w, func(t *testing.T, c *Checker) {
 		w.change(func() { w.answers = nil })
-		time.Sleep(checkEvery)
+		time.Sleep(rateEvery)
 		want(t, c, "a day old", false, v4, v6)
-		time.Sleep(checkEvery + time.Second)
+		time.Sleep(rateEvery + time.Second)
 		want(t, c, "too old", true)
 		w.change(func() { w.answers = map[string]string{"ipv4.o11.net": v4} })
-		time.Sleep(retryAfter)
+		time.Sleep(lookEvery)
 		want(t, c, "back within the hour", false, v4)
 	})
 }
@@ -230,7 +293,7 @@ func TestIPv4Missing(t *testing.T) {
 	running(t, w, func(t *testing.T, c *Checker) {
 		want(t, c, "at the start", true, v6)
 		w.change(func() { w.answers["ipv4.o11.net"] = v4 })
-		time.Sleep(retryAfter)
+		time.Sleep(lookEvery)
 		want(t, c, "back within the hour", false, v4, v6)
 	})
 }
@@ -239,9 +302,9 @@ func TestIPv6Gone(t *testing.T) {
 	w := newWorld()
 	running(t, w, func(t *testing.T, c *Checker) {
 		w.change(func() { delete(w.answers, "ipv6.o11.net") })
-		time.Sleep(checkEvery)
+		time.Sleep(rateEvery)
 		want(t, c, "a day old", false, v4, v6)
-		time.Sleep(checkEvery + time.Second)
+		time.Sleep(rateEvery + time.Second)
 		want(t, c, "the home has none anymore", false, v4)
 	})
 }
@@ -271,16 +334,16 @@ func TestNetwork_onceADay(t *testing.T) {
 	w := newWorld()
 	running(t, w, func(t *testing.T, c *Checker) {
 		want(t, c, "at the start", false, v4, v6)
-		time.Sleep(checkEvery)
+		time.Sleep(rateEvery)
 		if s := want(t, c, "after a day", false, v4, v6); len(w.networks) != 2 || !s.Network.CheckedAt.Equal(time.Now()) {
 			t.Errorf("after a day: asked %v, %+v", w.networks, s.Network)
 		}
 		w.change(func() { delete(w.answers, "ipv6.o11.net") })
-		time.Sleep(checkEvery)
+		time.Sleep(rateEvery)
 		if s := want(t, c, "IPv6 not found", false, v4, v6); s.Network == nil {
 			t.Error("the network is gone at once")
 		}
-		time.Sleep(checkEvery + time.Second)
+		time.Sleep(rateEvery + time.Second)
 		if s := want(t, c, "the home has none anymore", false, v4); s.Network != nil {
 			t.Errorf("still there: %+v", s.Network)
 		}
@@ -291,8 +354,8 @@ func TestNetwork_gatewayDoesNotLook(t *testing.T) {
 	w := newWorld()
 	w.blind = true
 	running(t, w, func(t *testing.T, c *Checker) {
-		// Nothing to try again for within the hour, and nothing to claim.
-		time.Sleep(checkEvery - time.Second)
+		// Nothing to ask again every hour, and nothing to claim.
+		time.Sleep(rateEvery - time.Second)
 		if s := want(t, c, "blind", false, v4, v6); s.Network != nil || len(w.networks) != 1 {
 			t.Errorf("%+v, asked %v", s.Network, w.networks)
 		}
@@ -304,16 +367,16 @@ func TestNetwork_lookupFails(t *testing.T) {
 	w := newWorld()
 	running(t, w, func(t *testing.T, c *Checker) {
 		w.change(func() { w.networkErr = errors.New("database is locked") })
-		time.Sleep(checkEvery)
+		time.Sleep(rateEvery)
 		if s := want(t, c, "a day old", false, v4, v6); s.Network == nil || s.NetworkFailing {
 			t.Errorf("a day old: %+v, failing %v", s.Network, s.NetworkFailing)
 		}
-		time.Sleep(checkEvery + time.Second)
+		time.Sleep(rateEvery + time.Second)
 		if s := want(t, c, "too old", false, v4, v6); s.Network != nil || !s.NetworkFailing {
 			t.Errorf("too old: %+v, failing %v", s.Network, s.NetworkFailing)
 		}
 		w.change(func() { w.networkErr = nil })
-		time.Sleep(retryAfter)
+		time.Sleep(lookEvery)
 		if s := want(t, c, "back within the hour", false, v4, v6); s.Network == nil || s.NetworkFailing {
 			t.Errorf("back: %+v, failing %v", s.Network, s.NetworkFailing)
 		}
@@ -327,12 +390,12 @@ func TestNetwork_newPrefixNotChecked(t *testing.T) {
 			w.down = true
 			w.answers["ipv6.o11.net"] = "2001:db8:7::1"
 		})
-		time.Sleep(checkEvery)
+		time.Sleep(rateEvery)
 		if s := want(t, c, "moved", true, v4); s.Network != nil || !s.NetworkFailing {
 			t.Errorf("the old network: %+v, failing %v", s.Network, s.NetworkFailing)
 		}
 		w.change(func() { w.down = false })
-		time.Sleep(retryAfter)
+		time.Sleep(lookEvery)
 		if s := want(t, c, "back", false, v4, "2001:db8:7::1"); s.Network == nil || s.Network.Prefix != "2001:db8:7::/64" {
 			t.Errorf("back: %+v", s.Network)
 		}
@@ -346,13 +409,13 @@ func TestGatewayFails(t *testing.T) {
 			w.down = true
 			w.answers["ipv4.o11.net"] = "198.51.100.9"
 		})
-		time.Sleep(checkEvery)
+		time.Sleep(rateEvery)
 		// What is known is about an address that is somebody else's now.
 		want(t, c, "new address, not rated", true, v6)
-		time.Sleep(checkEvery + time.Second)
+		time.Sleep(rateEvery + time.Second)
 		want(t, c, "too old", true)
 		w.change(func() { w.down = false })
-		time.Sleep(retryAfter)
+		time.Sleep(lookEvery)
 		want(t, c, "back within the hour", false, "198.51.100.9", v6)
 	})
 }
