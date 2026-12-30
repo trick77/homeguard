@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"context"
 	"net/http"
 	"net/netip"
 	"time"
@@ -66,4 +67,32 @@ func (a api) lookupAddresses(w http.ResponseWriter, r *http.Request) error {
 func publicAnswer(ip string) bool {
 	a, err := netip.ParseAddr(ip)
 	return err == nil && addrinfo.Public(a)
+}
+
+type publicAddrBody struct {
+	KeySet    bool             `json:"keySet"`    // false: nothing is checked
+	Failing   bool             `json:"failing"`   // the checks bring nothing to show
+	Addresses []ownAddressBody `json:"addresses"` // the home's own, IPv4 first
+	CheckedAt *time.Time       `json:"checkedAt"` // of the oldest of them, null without one
+}
+
+type ownAddressBody struct {
+	Address   string `json:"address"`
+	Threat    string `json:"threat"`
+	FeedCount int64  `json:"feedCount"`
+}
+
+func (a api) publicAddress(ctx context.Context) (publicAddrBody, error) {
+	s, err := a.OwnAddr(ctx)
+	if err != nil {
+		return publicAddrBody{}, err
+	}
+	b := publicAddrBody{KeySet: s.KeySet, Failing: s.Failing, Addresses: []ownAddressBody{}}
+	for _, i := range s.Addresses {
+		b.Addresses = append(b.Addresses, ownAddressBody{Address: i.Address, Threat: i.Threat, FeedCount: i.FeedCount})
+		if at := i.CheckedAt.UTC(); b.CheckedAt == nil || at.Before(*b.CheckedAt) {
+			b.CheckedAt = &at
+		}
+	}
+	return b, nil
 }

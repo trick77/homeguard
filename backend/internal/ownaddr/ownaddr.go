@@ -1,0 +1,243 @@
+// Package ownaddr finds out once a day which public addresses the home has and what the address gateway says about them.
+// For display only: nothing here opens an incident, notifies or blocks.
+package ownaddr
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/netip"
+	"net/url"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/trick77/homeguard/internal/addrinfo"
+)
+
+const (
+	checkEvery  = 24 * time.Hour
+	retryAfter  = time.Hour
+	callTimeout = 15 * time.Second
+	maxAnswer   = 256 // bytes, an address and a line break
+
+	// ratedWithin is below checkEvery: the daily check must not be answered with the rating of the day before.
+	ratedWithin = checkEvery - time.Hour
+	// shownFor is how long a rating counts while no newer one is to be had.
+	shownFor = 2 * checkEvery
+)
+
+// family is a version of IP and who tells the home's address in it. The next one is asked when the one before fails.
+type family struct {
+	name     string
+	services []string
+	is       func(netip.Addr) bool
+}
+
+var families = [...]family{
+	{"IPv4", []string{"https://ipv4.o11.net", "https://ipv4.icanhazip.com"}, netip.Addr.Is4},
+	{"IPv6", []string{"https://ipv6.o11.net", "https://ipv6.icanhazip.com"}, netip.Addr.Is6},
+}
+
+// Gateway rates addresses; addrinfo.Service is one.
+type Gateway interface {
+	State(ctx context.Context) (addrinfo.State, error)
+	LookupWithin(ctx context.Context, addrs []string, maxAge time.Duration) ([]addrinfo.Info, addrinfo.State, error)
+}
+
+// Options configures a Checker.
+type Options struct {
+	HTTP    *http.Client
+	Gateway Gateway
+	Log     *slog.Logger
+	Now     func() time.Time // nil for time.Now
+}
+
+// State is what is known about the home's addresses.
+type State struct {
+	KeySet    bool            // false: nothing is asked
+	Addresses []addrinfo.Info // IPv4 first; without those whose rating is too old
+	Failing   bool            // a check ended and there is nothing to show
+}
+
+// Checker knows the home's public addresses. Safe for concurrent use.
+type Checker struct {
+	opt  Options
+	wake chan struct{}
+
+	mu      sync.Mutex // guards what follows
+	rated   [len(families)]addrinfo.Info
+	checked bool
+}
+
+// New returns a Checker that asks nothing until Run.
+func New(o Options) *Checker {
+	if o.Now == nil {
+		o.Now = time.Now
+	}
+	return &Checker{opt: o, wake: make(chan struct{}, 1)}
+}
+
+// Wake makes Run check now, for a gateway key that changed.
+func (c *Checker) Wake() {
+	select {
+	case c.wake <- struct{}{}:
+	default: // Run has yet to look
+	}
+}
+
+// State returns what the last checks found.
+func (c *Checker) State(ctx context.Context) (State, error) {
+	gateway, err := c.opt.Gateway.State(ctx)
+	if err != nil {
+		return State{}, err
+	}
+	s := State{KeySet: gateway.KeySet}
+	if !s.KeySet {
+		return s, nil
+	}
+	oldest := c.opt.Now().Add(-shownFor)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, i := range c.rated {
+		if i.Address != "" && !i.CheckedAt.Before(oldest) {
+			s.Addresses = append(s.Addresses, i)
+		}
+	}
+	s.Failing = c.checked && len(s.Addresses) == 0
+	return s, nil
+}
+
+// Run checks at once, then every day and after Wake, until ctx ends. Without a key it asks nobody.
+func (c *Checker) Run(ctx context.Context) {
+	for {
+		wait := checkEvery
+		if err := c.check(ctx); err != nil {
+			if ctx.Err() != nil {
+				return
+			}
+			c.opt.Log.Warn("checking the home's public address failed", "err", err)
+			wait = retryAfter
+		}
+		t := time.NewTimer(wait)
+		select {
+		case <-ctx.Done():
+			t.Stop()
+			return
+		case <-c.wake:
+			t.Stop()
+		case <-t.C:
+		}
+	}
+}
+
+// check asks for the addresses and their ratings. A home without IPv6 is no error.
+func (c *Checker) check(ctx context.Context) error {
+	gateway, err := c.opt.Gateway.State(ctx)
+	if err != nil || !gateway.KeySet {
+		return err
+	}
+	var (
+		found  [len(families)]string
+		wanted []string
+		errs   []error
+	)
+	for n, f := range families {
+		addr, err := c.address(ctx, f)
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		found[n] = addr
+		wanted = append(wanted, addr)
+	}
+	if len(wanted) == 0 {
+		c.keep(found, nil)
+		return errors.Join(errs...)
+	}
+	infos, gateway, err := c.opt.Gateway.LookupWithin(ctx, wanted, ratedWithin)
+	if err != nil {
+		return err
+	}
+	c.keep(found, infos)
+	oldest := c.opt.Now().Add(-ratedWithin)
+	fresh := 0
+	for _, i := range infos {
+		if !i.CheckedAt.Before(oldest) {
+			fresh++
+		}
+	}
+	if fresh < len(wanted) {
+		return fmt.Errorf("the gateway rated %d of %d addresses, its state is %s", fresh, len(wanted), gateway.Status)
+	}
+	return nil
+}
+
+// keep takes over infos. A family whose address was not found keeps what it had, until that is too old; one with
+// another address than before does not: the rating is not about this home anymore.
+func (c *Checker) keep(found [len(families)]string, infos []addrinfo.Info) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.checked = true
+	for n, addr := range found {
+		if addr == "" {
+			continue
+		}
+		if c.rated[n].Address != addr {
+			c.rated[n] = addrinfo.Info{}
+		}
+		for _, i := range infos {
+			if i.Address == addr {
+				c.rated[n] = i
+			}
+		}
+	}
+}
+
+// address asks f's services, one after the other, for the home's address.
+func (c *Checker) address(ctx context.Context, f family) (string, error) {
+	var errs []error
+	for _, service := range f.services {
+		addr, err := c.ask(ctx, service)
+		if err == nil && (!f.is(addr) || !addrinfo.Public(addr)) {
+			err = fmt.Errorf("%s answered with no public %s address", service, f.name)
+		}
+		if err == nil {
+			return addr.String(), nil
+		}
+		errs = append(errs, err)
+	}
+	return "", errors.Join(errs...)
+}
+
+func (c *Checker) ask(ctx context.Context, service string) (netip.Addr, error) {
+	ctx, cancel := context.WithTimeout(ctx, callTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, service, nil)
+	if err != nil {
+		return netip.Addr{}, err
+	}
+	resp, err := c.opt.HTTP.Do(req)
+	if err != nil {
+		if ue, ok := errors.AsType[*url.Error](err); ok {
+			err = ue.Err // the service is named already
+		}
+		return netip.Addr{}, fmt.Errorf("%s cannot be reached: %w", service, err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		return netip.Addr{}, fmt.Errorf("%s answered with status %d", service, resp.StatusCode)
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxAnswer))
+	if err != nil {
+		return netip.Addr{}, fmt.Errorf("the answer of %s broke off: %w", service, err)
+	}
+	addr, err := netip.ParseAddr(strings.TrimSpace(string(body)))
+	if err != nil {
+		return netip.Addr{}, fmt.Errorf("%s answered with something else than an address", service)
+	}
+	return addr, nil
+}

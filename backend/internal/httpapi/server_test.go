@@ -30,6 +30,7 @@ import (
 	"github.com/trick77/homeguard/internal/lists"
 	"github.com/trick77/homeguard/internal/llm"
 	"github.com/trick77/homeguard/internal/logring"
+	"github.com/trick77/homeguard/internal/ownaddr"
 	"github.com/trick77/homeguard/internal/safesearch"
 	"github.com/trick77/homeguard/internal/services"
 	"github.com/trick77/homeguard/internal/store"
@@ -65,7 +66,8 @@ type fixture struct {
 	sendErr  error
 	gateway  fakeGateway
 	updates  *update.Checker // asks only in a test that runs it
-	bodies   bytes.Buffer    // every answer so far
+	ownAddr  ownaddr.State
+	bodies   bytes.Buffer // every answer so far
 
 	probeErr error                      // of a new upstream
 	dnssec   map[string]dnsproxy.DNSSEC // by full address, probed at t0
@@ -212,6 +214,7 @@ func newTokenFixture(t *testing.T, apiToken string) *fixture {
 		DNS: func() dnsproxy.Stats { return f.dns }, Activity: func() dnsproxy.Activity { return f.activity },
 		Dropped: func() (uint64, time.Time) { return f.dropped, t0 },
 		Model:   func(context.Context) (llm.State, error) { return f.model, nil }, AddrInfo: addresses,
+		OwnAddr: func(context.Context) (ownaddr.State, error) { return f.ownAddr, nil },
 		Update:  f.updates,
 		Version: "v1", StartedAt: t0.Add(-time.Hour), Now: now,
 	})

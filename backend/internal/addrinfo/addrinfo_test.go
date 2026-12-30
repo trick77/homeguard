@@ -617,3 +617,35 @@ func TestRun(t *testing.T) {
 		waittest.Done(t, "the end of Run", done)
 	})
 }
+
+func TestLookupWithin(t *testing.T) {
+	r := newRig(t)
+	r.lookup(StatusReady, "8.8.8.8")
+	r.now = t0.Add(day)
+	r.lookup(StatusReady, "8.8.8.8")
+	r.wantCalls(1)
+	infos, _, err := r.LookupWithin(t.Context(), []string{"8.8.8.8"}, day-time.Hour)
+	r.ok(err)
+	r.wantCalls(2)
+	if len(infos) != 1 || !infos[0].CheckedAt.Equal(r.now) {
+		t.Errorf("a day later: %+v", infos)
+	}
+}
+
+func TestKeyChanged(t *testing.T) {
+	r := newRig(t)
+	told := 0
+	r.opt.KeyChanged = func() {
+		told++
+		_, err := r.State(t.Context()) // who is told may ask at once
+		r.ok(err)
+	}
+	s, err := New(r.opt)
+	r.ok(err)
+	r.Service = s
+	r.ok(r.SetKey(t.Context(), "another"))
+	r.ok(r.RemoveKey(t.Context()))
+	if r.SetKey(t.Context(), "") == nil || told != 2 {
+		t.Errorf("told %d times, want 2", told)
+	}
+}

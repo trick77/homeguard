@@ -11,10 +11,12 @@ import (
 
 	"github.com/trick77/ship/kit/waittest"
 
+	"github.com/trick77/homeguard/internal/addrinfo"
 	"github.com/trick77/homeguard/internal/dnsproxy"
 	"github.com/trick77/homeguard/internal/event"
 	"github.com/trick77/homeguard/internal/filter"
 	"github.com/trick77/homeguard/internal/lists"
+	"github.com/trick77/homeguard/internal/ownaddr"
 )
 
 // serveList adds a list of class with one rule and runs the filter until it is loaded.
@@ -407,4 +409,26 @@ func TestOverview_keepsTheTopListsAMinute(t *testing.T) {
 	block()
 	f.now = t0.Add(-time.Hour) // set back
 	want(3, 3)
+}
+
+func TestOverview_publicAddress(t *testing.T) {
+	f := signedIn(t)
+	read := func() publicAddrBody { return get[overviewBody](f, "overview").PublicAddress }
+	if b := read(); b.KeySet || b.Failing || b.Addresses == nil || len(b.Addresses) != 0 || b.CheckedAt != nil {
+		t.Errorf("without a key: %+v", b)
+	}
+	f.ownAddr = ownaddr.State{KeySet: true, Addresses: []addrinfo.Info{
+		{Address: "203.0.113.24", Threat: addrinfo.ThreatMalicious, FeedCount: 4, CheckedAt: t0},
+		{Address: "2001:db8::1", Threat: addrinfo.ThreatClean, CheckedAt: t0.Add(-time.Hour)},
+	}}
+	b := read()
+	if want := []ownAddressBody{
+		{"203.0.113.24", addrinfo.ThreatMalicious, 4}, {"2001:db8::1", addrinfo.ThreatClean, 0},
+	}; !b.KeySet || !slices.Equal(b.Addresses, want) || b.CheckedAt == nil || !b.CheckedAt.Equal(t0.Add(-time.Hour)) {
+		t.Errorf("with both: %+v", b)
+	}
+	f.ownAddr = ownaddr.State{KeySet: true, Failing: true}
+	if b := read(); !b.Failing || len(b.Addresses) != 0 {
+		t.Errorf("failing: %+v", b)
+	}
 }

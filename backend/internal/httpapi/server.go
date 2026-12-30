@@ -26,6 +26,7 @@ import (
 	"github.com/trick77/homeguard/internal/lists"
 	"github.com/trick77/homeguard/internal/llm"
 	"github.com/trick77/homeguard/internal/logring"
+	"github.com/trick77/homeguard/internal/ownaddr"
 	"github.com/trick77/homeguard/internal/update"
 	"github.com/trick77/homeguard/web"
 )
@@ -66,8 +67,10 @@ type Options struct {
 	// Dropped is querylog.Log's: how many log entries were lost, and when the last one was.
 	Dropped func() (total uint64, last time.Time)
 	// Model is llm.Service's State; nil: no model is set up.
-	Model     func(ctx context.Context) (llm.State, error)
-	AddrInfo  *addrinfo.Service
+	Model    func(ctx context.Context) (llm.State, error)
+	AddrInfo *addrinfo.Service
+	// OwnAddr is ownaddr.Checker's State.
+	OwnAddr   func(ctx context.Context) (ownaddr.State, error)
 	Update    *update.Checker
 	Version   string
 	StartedAt time.Time
