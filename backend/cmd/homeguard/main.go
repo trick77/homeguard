@@ -233,7 +233,7 @@ func wire(
 	if err := conf.Start(ctx); err != nil {
 		return nil, err
 	}
-	signIn, err := authn.New(ctx, authn.Options{Store: st, Secret: cfg.Secret, APIToken: cfg.APIToken, Log: log})
+	login, err := authn.New(ctx, authn.Options{Store: st, Secret: cfg.Secret, APIToken: cfg.APIToken, Log: log})
 	if err != nil {
 		return nil, err
 	}
@@ -249,7 +249,7 @@ func wire(
 		},
 		statistics: stats.New(stats.Options{DB: st.DB, Take: proxy.TakeCounters, Log: log}).Run,
 		handler: httpapi.New(httpapi.Options{
-			Log: log, Dist: web.Dist(), DB: st.DB, Auth: signIn, Filter: f, Lists: manager, Devices: devices,
+			Log: log, Dist: web.Dist(), DB: st.DB, Auth: login, Filter: f, Lists: manager, Devices: devices,
 			Incidents: tracker, Behaviour: engine, DNSConf: conf, Proxy: proxy, DNSSEC: prober.State, DNS: proxy.Stats,
 			Dropped: queries.Dropped, Model: models.State, AddrInfo: addresses, Version: version.String(),
 			StartedAt: time.Now(), Logs: ring, Activity: proxy.Activity,

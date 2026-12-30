@@ -587,7 +587,7 @@ func (a *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	open := r.URL.Path == "/healthz" || strings.HasPrefix(r.URL.Path, "/api/v1/auth/")
 	if _, err := r.Cookie("session"); err != nil && !open {
-		httpx.WriteError(w, http.StatusUnauthorized, "not signed in")
+		httpx.WriteError(w, http.StatusUnauthorized, "not logged in")
 		return
 	}
 	switch r.Method + " " + r.URL.Path {
@@ -597,9 +597,9 @@ func (a *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusServiceUnavailable)
 		}
 	case "GET /api/v1/auth/state":
-		httpx.WriteJSON(w, http.StatusOK, map[string]bool{"setup": a.password != "", "signedIn": false})
+		httpx.WriteJSON(w, http.StatusOK, map[string]bool{"setup": a.password != "", "loggedIn": false})
 	case "POST /api/v1/auth/setup", "POST /api/v1/auth/login":
-		a.signIn(w, r)
+		a.logIn(w, r)
 	case "GET /api/v1/lists":
 		a.polls++
 		for _, l := range a.lists {
@@ -661,8 +661,8 @@ func (a *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// signIn takes any first password, later only that one.
-func (a *fakeAPI) signIn(w http.ResponseWriter, r *http.Request) {
+// logIn takes any first password, later only that one.
+func (a *fakeAPI) logIn(w http.ResponseWriter, r *http.Request) {
 	password := body[map[string]string](r)["password"]
 	switch login := strings.HasSuffix(r.URL.Path, "/login"); {
 	case login != (a.password != ""):
@@ -788,8 +788,8 @@ func TestSetUp_decoyRefused(t *testing.T) {
 	}
 }
 
-// signedIn returns a client of s after the setup.
-func signedIn(t *testing.T, s *httptest.Server) *client {
+// loggedIn returns a client of s after the setup.
+func loggedIn(t *testing.T, s *httptest.Server) *client {
 	t.Helper()
 	c, err := newClient(s.URL)
 	if err != nil {
@@ -805,7 +805,7 @@ func signedIn(t *testing.T, s *httptest.Server) *client {
 
 func TestClient_freeze(t *testing.T) {
 	a := &fakeAPI{}
-	c := signedIn(t, startAPI(t, a))
+	c := loggedIn(t, startAPI(t, a))
 	if err := c.freeze(waittest.Context(t), kidDevice); err != nil {
 		t.Error(err)
 	}
@@ -819,7 +819,7 @@ func TestClient_freeze(t *testing.T) {
 
 func TestClient_refreshList(t *testing.T) {
 	a := &fakeAPI{}
-	c := signedIn(t, startAPI(t, a))
+	c := loggedIn(t, startAPI(t, a))
 	url := listsAt(strings.TrimSuffix(listServer, "/")).ThreatURL
 	if err := c.refreshList(waittest.Context(t), url); err != nil {
 		t.Error(err)

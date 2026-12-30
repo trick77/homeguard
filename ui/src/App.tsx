@@ -14,24 +14,24 @@ import {
   getIncidents,
   getOverview,
   getPause,
+  logOut,
   type Pause,
   pauseBlocking,
   type PauseMinutes,
   pauses,
   resumeBlocking,
   setOnUnauthorized,
-  signOut,
 } from "./api";
 import { Devices } from "./Devices";
 import { formatUntil } from "./format";
 import { Incidents } from "./Incidents";
 import { Lists } from "./Lists";
+import { Login, SetPassword } from "./Login";
 import { Overview } from "./Overview";
 import { Profiles } from "./Profiles";
 import { Queries } from "./Queries";
 import { Link, type Path, paths, usePath } from "./router";
 import { Settings } from "./Settings";
-import { SetPassword, SignIn } from "./SignIn";
 import { Signals } from "./Signals";
 import { Statistics } from "./Statistics";
 import {
@@ -61,7 +61,7 @@ const views: Record<Path, { title: string; View: ComponentType }> = {
 };
 
 export function App() {
-  // The server alone says who is signed in: signing in or out and a 401 only
+  // The server alone says who is logged in: logging in or out and a 401 only
   // ask it again.
   const { data: auth, error, reload } = usePoll(getAuthState, pollEvery);
 
@@ -74,10 +74,10 @@ export function App() {
     <ErrorBox>Homeguard is not answering. Trying again.</ErrorBox>
   );
 
-  if (auth?.setup && auth.signedIn)
+  if (auth?.setup && auth.loggedIn)
     return (
       <>
-        <TopBar onSignedOut={reload} />
+        <TopBar onLoggedOut={reload} />
         <main className="page">
           {unreachable}
           <View />
@@ -90,7 +90,7 @@ export function App() {
       {!auth && !error && <p className="text-muted">Loading</p>}
       {auth &&
         (auth.setup ? (
-          <SignIn onDone={reload} />
+          <Login onDone={reload} />
         ) : (
           <SetPassword onDone={reload} />
         ))}
@@ -103,7 +103,7 @@ function View() {
   return <View />;
 }
 
-function TopBar({ onSignedOut }: { onSignedOut: () => void }) {
+function TopBar({ onLoggedOut }: { onLoggedOut: () => void }) {
   const incidents = usePoll(
     async (signal) => (await getIncidents("open", signal)).total,
     pollEvery,
@@ -119,8 +119,8 @@ function TopBar({ onSignedOut }: { onSignedOut: () => void }) {
 
   async function leave() {
     try {
-      await signOut();
-      onSignedOut();
+      await logOut();
+      onLoggedOut();
     } catch (error) {
       setProblem(errorMessage(error));
     }
@@ -156,7 +156,7 @@ function TopBar({ onSignedOut }: { onSignedOut: () => void }) {
         <div className="flex items-center gap-2">
           <PauseControl pause={pause} button={pauseButton} />
           <Button variant="plain" onClick={() => void leave()}>
-            Sign out
+            Log out
           </Button>
         </div>
       </header>
@@ -175,7 +175,7 @@ function TopBar({ onSignedOut }: { onSignedOut: () => void }) {
         </div>
       )}
       {pause.problem && <ErrorBox>{pause.problem}</ErrorBox>}
-      {problem && <ErrorBox>Signing out failed. {problem}</ErrorBox>}
+      {problem && <ErrorBox>Logging out failed. {problem}</ErrorBox>}
     </>
   );
 }

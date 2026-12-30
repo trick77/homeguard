@@ -99,7 +99,7 @@ Then move Unbound back to port 53, or the network has no DNS.
 
 - As delivered, ports 53 and 8080 listen on every interface. Towards the outside OPNsense's default, block inbound on
   WAN, protects them. Whoever opens WAN rules must keep both ports out.
-- Behind a reverse proxy on the router: `BACKEND_ADDR=127.0.0.1:8080`. Every sign-in then comes from 127.0.0.1: the
+- Behind a reverse proxy on the router: `BACKEND_ADDR=127.0.0.1:8080`. Every login then comes from 127.0.0.1: the
   brake on wrong passwords counts all devices as one, and one that keeps guessing locks the others out meanwhile.
 - Known limit of `BACKEND_DNS_ADDR=:53`: it is one socket for all addresses. On FreeBSD a UDP answer may leave with
   another address than the one that was asked, the source cannot be pinned there as on Linux, and the client times out.

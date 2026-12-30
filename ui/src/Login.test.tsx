@@ -1,6 +1,6 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 
-import { SetPassword, SignIn } from "./SignIn";
+import { Login, SetPassword } from "./Login";
 
 function stubFetch(status: number, error = "") {
   const stub = vi.fn(async (_path: string, _init: RequestInit) =>
@@ -60,23 +60,23 @@ test.each([
   [401, "Wrong password."],
   [429, "Too many attempts."],
   [500, "server broke"],
-])("explains a sign-in answered with %i", async (status, text) => {
+])("explains a login answered with %i", async (status, text) => {
   stubFetch(status, "server broke");
   const done = vi.fn();
-  render(<SignIn onDone={done} />);
+  render(<Login onDone={done} />);
   type("Password", "guess");
-  press("Sign in");
+  press("Log in");
   expect(await screen.findByRole("alert")).toHaveTextContent(text);
   await waitFor(() =>
-    expect(screen.getByRole("button", { name: "Sign in" })).toBeEnabled(),
+    expect(screen.getByRole("button", { name: "Log in" })).toBeEnabled(),
   );
   expect(done).not.toHaveBeenCalled();
 });
 
 test("asks for a password when there is none", () => {
   const stub = stubFetch(204);
-  render(<SignIn onDone={vi.fn()} />);
-  press("Sign in");
+  render(<Login onDone={vi.fn()} />);
+  press("Log in");
   expect(screen.getByRole("alert")).toHaveTextContent("Enter the password.");
   expect(stub).not.toHaveBeenCalled();
 });

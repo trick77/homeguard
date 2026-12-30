@@ -30,7 +30,7 @@ const incident: Incident = {
 };
 
 /** A backend with a session: what it answers follows from what was sent. */
-function stubBackend(start: { setup: boolean; signedIn: boolean }) {
+function stubBackend(start: { setup: boolean; loggedIn: boolean }) {
   const backend = {
     ...start,
     up: true,
@@ -53,12 +53,12 @@ function stubBackend(start: { setup: boolean; signedIn: boolean }) {
       if (!backend.up) throw new TypeError("Failed to fetch");
       const call = `${init.method} ${path.replace("/api/v1/", "")}`;
       backend.calls.push(call);
-      const { setup, signedIn } = backend;
+      const { setup, loggedIn } = backend;
       const sent = init.body && JSON.parse(init.body as string);
       if (sent) backend.sent = sent;
       switch (call) {
         case "GET pause":
-          return signedIn
+          return loggedIn
             ? Response.json({ until: backend.pausedUntil })
             : fail(401);
         case "PUT pause":
@@ -69,28 +69,28 @@ function stubBackend(start: { setup: boolean; signedIn: boolean }) {
             : null;
           return Response.json({ until: backend.pausedUntil });
         case "GET auth/state":
-          return Response.json({ setup, signedIn });
+          return Response.json({ setup, loggedIn });
         case "POST auth/setup":
-          Object.assign(backend, { setup: true, signedIn: true });
+          Object.assign(backend, { setup: true, loggedIn: true });
           backend.password = sent.password;
           return none();
         case "POST auth/login":
           if (sent.password !== backend.password) return fail(401);
-          backend.signedIn = true;
+          backend.loggedIn = true;
           return none();
         case "POST auth/logout":
           if (backend.logoutFails) return fail(500);
-          backend.signedIn = false;
+          backend.loggedIn = false;
           return none();
         case "GET incidents?state=open":
-          return signedIn
+          return loggedIn
             ? Response.json({
                 incidents: backend.open ? [incident] : [],
                 total: backend.open,
               })
             : fail(401);
         case "GET signals?state=open":
-          return signedIn
+          return loggedIn
             ? // More than the badge shows: the damped ones are in it.
               Response.json({ signals: [], total: 9, reasons: [] })
             : fail(401);
@@ -132,7 +132,7 @@ const press = (name: string) =>
 const menu = () => screen.findByRole("navigation", { name: "Main menu" });
 
 test("first start sets the password and opens the app", async () => {
-  const backend = stubBackend({ setup: false, signedIn: false });
+  const backend = stubBackend({ setup: false, loggedIn: false });
   render(<App />);
   expect(
     await screen.findByRole("heading", { name: "Set a password" }),
@@ -144,37 +144,37 @@ test("first start sets the password and opens the app", async () => {
   expect(backend.password).toBe("long enough");
 });
 
-test("signs in after a wrong password, and out again", async () => {
-  const backend = stubBackend({ setup: true, signedIn: false });
+test("logs in after a wrong password, and out again", async () => {
+  const backend = stubBackend({ setup: true, loggedIn: false });
   render(<App />);
   expect(
-    await screen.findByRole("heading", { name: "Sign in" }),
+    await screen.findByRole("heading", { name: "Log in" }),
   ).toBeInTheDocument();
   type("Password", "guess");
-  press("Sign in");
+  press("Log in");
   expect(await screen.findByRole("alert")).toHaveTextContent("Wrong password.");
   type("Password", backend.password);
   await waitFor(() =>
-    expect(screen.getByRole("button", { name: "Sign in" })).toBeEnabled(),
+    expect(screen.getByRole("button", { name: "Log in" })).toBeEnabled(),
   );
-  press("Sign in");
+  press("Log in");
   expect(await menu()).toBeInTheDocument();
 
   backend.logoutFails = true;
-  press("Sign out");
+  press("Log out");
   expect(await screen.findByRole("alert")).toHaveTextContent(
-    "Signing out failed.",
+    "Logging out failed.",
   );
   backend.logoutFails = false;
-  press("Sign out");
+  press("Log out");
   expect(
-    await screen.findByRole("heading", { name: "Sign in" }),
+    await screen.findByRole("heading", { name: "Log in" }),
   ).toBeInTheDocument();
 });
 
-test("a 401 from a data call returns to sign-in", async () => {
+test("a 401 from a data call returns to the login", async () => {
   vi.useFakeTimers();
-  const backend = stubBackend({ setup: true, signedIn: true });
+  const backend = stubBackend({ setup: true, loggedIn: true });
   render(<App />);
   await act(() => vi.advanceTimersByTimeAsync(0));
   expect(screen.getByRole("navigation")).toBeInTheDocument();
@@ -186,7 +186,7 @@ test("a 401 from a data call returns to sign-in", async () => {
     "GET overview", // of the signals badge
     "GET pause",
   ]);
-  backend.signedIn = false;
+  backend.loggedIn = false;
   // Hold the app's own look at the session back, so the 401 brings the news.
   const answer = vi.mocked(fetch).getMockImplementation()!;
   let states = 0;
@@ -198,11 +198,11 @@ test("a 401 from a data call returns to sign-in", async () => {
   await act(() => vi.advanceTimersByTimeAsync(5_000));
   await act(() => vi.advanceTimersByTimeAsync(0));
   expect(states).toBe(2);
-  expect(screen.getByRole("heading", { name: "Sign in" })).toBeInTheDocument();
+  expect(screen.getByRole("heading", { name: "Log in" })).toBeInTheDocument();
 });
 
 test("the menu changes the view and the path", async () => {
-  stubBackend({ setup: true, signedIn: true });
+  stubBackend({ setup: true, loggedIn: true });
   render(<App />);
   const nav = within(await menu());
   expect(
@@ -241,7 +241,7 @@ test("the menu changes the view and the path", async () => {
 });
 
 test("the badge counts the open incidents", async () => {
-  const backend = stubBackend({ setup: true, signedIn: true });
+  const backend = stubBackend({ setup: true, loggedIn: true });
   backend.open = 2;
   render(<App />);
   expect(
@@ -251,7 +251,7 @@ test("the badge counts the open incidents", async () => {
 
 test("the badge follows an incident action at once", async () => {
   vi.useFakeTimers(); // no time passes, so no poll can bring the new count
-  const backend = stubBackend({ setup: true, signedIn: true });
+  const backend = stubBackend({ setup: true, loggedIn: true });
   backend.open = 1;
   window.history.replaceState(null, "", "/incidents");
   render(<App />);
@@ -272,7 +272,7 @@ test("the badge follows an incident action at once", async () => {
 
 test("the signals badge is ochre, leaves out damped ones, follows a change at once and goes at 0", async () => {
   vi.useFakeTimers(); // no time passes, so no poll can bring the new count
-  const backend = stubBackend({ setup: true, signedIn: true });
+  const backend = stubBackend({ setup: true, loggedIn: true });
   backend.open = 1;
   backend.openSignals = 3;
   window.history.replaceState(null, "", "/signals");
@@ -297,7 +297,7 @@ test("the signals badge is ochre, leaves out damped ones, follows a change at on
 
 test("the badges show ? while the counts cannot be loaded", async () => {
   vi.useFakeTimers();
-  const backend = stubBackend({ setup: true, signedIn: true });
+  const backend = stubBackend({ setup: true, loggedIn: true });
   backend.open = 2;
   backend.openSignals = 0;
   window.history.replaceState(null, "", "/incidents");
@@ -326,7 +326,7 @@ const band = () => screen.queryByText(/^Blocking is paused until /);
 
 test("pauses from the top bar and resumes from the band", async () => {
   vi.useFakeTimers({ now: new Date(2026, 11, 27, 14, 2) });
-  const backend = stubBackend({ setup: true, signedIn: true });
+  const backend = stubBackend({ setup: true, loggedIn: true });
   window.history.replaceState(null, "", "/incidents");
   render(<App />);
   await settle();
@@ -362,7 +362,7 @@ test("pauses from the top bar and resumes from the band", async () => {
 
 test("a pause into another day names it", async () => {
   vi.useFakeTimers({ now: new Date(2026, 11, 27, 14, 2) });
-  const backend = stubBackend({ setup: true, signedIn: true });
+  const backend = stubBackend({ setup: true, loggedIn: true });
   backend.pausedUntil = new Date(2026, 11, 28, 14, 2).toISOString();
   render(<App />);
   await settle();
@@ -371,7 +371,7 @@ test("a pause into another day names it", async () => {
 
 test("the band goes when the pause ends, without an answer too", async () => {
   vi.useFakeTimers();
-  const backend = stubBackend({ setup: true, signedIn: true });
+  const backend = stubBackend({ setup: true, loggedIn: true });
   backend.pausedUntil = new Date(Date.now() + 60_000).toISOString();
   render(<App />);
   await settle();
@@ -390,7 +390,7 @@ test("the band goes when the pause ends, without an answer too", async () => {
 
 test("a pause made elsewhere shows with the next poll or the focus", async () => {
   vi.useFakeTimers();
-  const backend = stubBackend({ setup: true, signedIn: true });
+  const backend = stubBackend({ setup: true, loggedIn: true });
   render(<App />);
   await settle();
   press("Pause blocking");
@@ -412,7 +412,7 @@ test("a pause made elsewhere shows with the next poll or the focus", async () =>
 });
 
 test("the choice of a pause closes with Escape or when it is left", async () => {
-  stubBackend({ setup: true, signedIn: true });
+  stubBackend({ setup: true, loggedIn: true });
   render(<App />);
   const button = await screen.findByRole("button", { name: "Pause blocking" });
   expect(button).toHaveAttribute("aria-expanded", "false");
@@ -424,12 +424,12 @@ test("the choice of a pause closes with Escape or when it is left", async () => 
   expect(button).toHaveFocus();
   fireEvent.click(button);
   expect(button).toHaveAttribute("aria-expanded", "true");
-  act(() => screen.getByRole("button", { name: "Sign out" }).focus());
+  act(() => screen.getByRole("button", { name: "Log out" }).focus());
   expect(button).toHaveAttribute("aria-expanded", "false");
 });
 
 test("says so when a pause was refused", async () => {
-  const backend = stubBackend({ setup: true, signedIn: true });
+  const backend = stubBackend({ setup: true, loggedIn: true });
   backend.pauseFails = true;
   render(<App />);
   fireEvent.click(
@@ -442,7 +442,7 @@ test("says so when a pause was refused", async () => {
 
 test("keeps trying while the backend is away", async () => {
   vi.useFakeTimers();
-  const backend = stubBackend({ setup: true, signedIn: true });
+  const backend = stubBackend({ setup: true, loggedIn: true });
   backend.up = false;
   render(<App />);
   await act(() => vi.advanceTimersByTimeAsync(0));

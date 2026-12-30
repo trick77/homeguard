@@ -6,7 +6,7 @@ data_dir=/var/db/homeguard
 
 mkdir -p "$data_dir" && chown root:wheel "$data_dir" && chmod 0700 "$data_dir" || exit 1
 
-# Never touch an existing file: a new key makes stored channels unreadable and signs everyone out.
+# Never touch an existing file: a new key makes stored channels unreadable and logs everyone out.
 if [ ! -e "$env_file" ]; then
 	# Written beside it and moved, so that a failure leaves no half file that the next run would keep.
 	(
