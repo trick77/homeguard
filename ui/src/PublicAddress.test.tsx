@@ -8,7 +8,12 @@ const v4: OwnAddress = {
   threat: "clean",
   feedCount: 0,
 };
-const v6: OwnAddress = { ...v4, address: "2001:db8:4a1:1::53" };
+/** As the gateway rates it: hardly any list has IPv6. */
+const v6: OwnAddress = {
+  ...v4,
+  address: "2001:db8:4a1:1::53",
+  threat: "unknown",
+};
 
 const show = (change: Partial<PublicAddressState>) =>
   render(
@@ -25,22 +30,16 @@ const show = (change: Partial<PublicAddressState>) =>
 
 test.each<[string, OwnAddress[], string, string]>([
   [
-    "both fine",
+    "IPv4 fine, IPv6 unknown",
     [v4, v6],
     "ok",
-    "Your public addresses are on no threat list 203.0.113.242001:db8:4a1:1::53 (Homeguard's)checked 3 hours ago",
+    "Your public IPv4 address is on no threat list 203.0.113.24checked 3 hours ago. Nothing is known about Homeguard's IPv6 address",
   ],
   [
-    "IPv4 alone, unknown to the gateway",
-    [{ ...v4, threat: "unknown" }],
+    "both fine",
+    [v4, { ...v6, threat: "clean" }],
     "ok",
-    "Your public IPv4 address is on no threat list 203.0.113.24checked 3 hours ago",
-  ],
-  [
-    "IPv6 alone",
-    [v6],
-    "ok",
-    "Homeguard's IPv6 address is on no threat list 2001:db8:4a1:1::53checked 3 hours ago",
+    "Your public addresses are on no threat list 203.0.113.242001:db8:4a1:1::53checked 3 hours ago",
   ],
   [
     "one listed: the other does not show",
@@ -90,6 +89,24 @@ test("a listed IPv6 address is about Homeguard's machine", () => {
   expect(screen.getByText(/^Somebody reported/)).toHaveTextContent(
     "the machine Homeguard runs on",
   );
+});
+
+test("unknown is not safe", () => {
+  const { container } = show({ addresses: [{ ...v4, threat: "unknown" }, v6] });
+  expect(container).toHaveTextContent(
+    "Nothing is known about your public IPv4 address and Homeguard's IPv6 address",
+  );
+  expect(container.querySelector(".dot")).toBeNull();
+});
+
+test("one address must not look like all of them", () => {
+  const { container, unmount } = show({ failing: true, addresses: [v4] });
+  expect(container).toHaveTextContent("One of your public addresses could not");
+  expect(container.querySelector(".dot")).toBeNull();
+  unmount();
+  // A finding shows all the same.
+  show({ failing: true, addresses: [{ ...v4, feedCount: 2 }] });
+  expect(screen.getByText(/is on 2 threat lists/)).toBeInTheDocument();
 });
 
 test("never green while nothing is checked", () => {

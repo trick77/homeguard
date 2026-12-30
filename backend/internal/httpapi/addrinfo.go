@@ -71,7 +71,7 @@ func publicAnswer(ip string) bool {
 
 type publicAddrBody struct {
 	KeySet    bool             `json:"keySet"`    // false: nothing is checked
-	Failing   bool             `json:"failing"`   // the checks bring nothing to show
+	Failing   bool             `json:"failing"`   // a check ended and addresses is not all there should be
 	Addresses []ownAddressBody `json:"addresses"` // the home's own, IPv4 first
 	CheckedAt *time.Time       `json:"checkedAt"` // of the oldest of them, null without one
 }

@@ -59,8 +59,15 @@ type Options struct {
 // State is what is known about the home's addresses.
 type State struct {
 	KeySet    bool            // false: nothing is asked
-	Addresses []addrinfo.Info // IPv4 first; without those whose rating is too old
-	Failing   bool            // a check ended and there is nothing to show
+	Addresses []addrinfo.Info // IPv4 first; without those whose rating is missing or too old
+	Failing   bool            // a check ended and Addresses is not all there should be
+}
+
+// own is the home's address in a family.
+type own struct {
+	addr    string
+	foundAt time.Time
+	rating  addrinfo.Info // without an address: none yet
 }
 
 // Checker knows the home's public addresses. Safe for concurrent use.
@@ -69,7 +76,7 @@ type Checker struct {
 	wake chan struct{}
 
 	mu      sync.Mutex // guards what follows
-	rated   [len(families)]addrinfo.Info
+	own     [len(families)]own
 	checked bool
 }
 
@@ -102,13 +109,22 @@ func (c *Checker) State(ctx context.Context) (State, error) {
 	oldest := c.opt.Now().Add(-shownFor)
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	for _, i := range c.rated {
-		if i.Address != "" && !i.CheckedAt.Before(oldest) {
-			s.Addresses = append(s.Addresses, i)
+	for n, o := range c.own {
+		switch {
+		case !c.expected(n):
+		case o.rating.Address != "" && !o.rating.CheckedAt.Before(oldest):
+			s.Addresses = append(s.Addresses, o.rating)
+		default:
+			s.Failing = c.checked
 		}
 	}
-	s.Failing = c.checked && len(s.Addresses) == 0
 	return s, nil
+}
+
+// expected says whether the home should have an address in families[n]: IPv4 always, IPv6 when it had one lately. The
+// caller holds mu.
+func (c *Checker) expected(n int) bool {
+	return n == 0 || c.own[n].addr != "" && !c.own[n].foundAt.Before(c.opt.Now().Add(-shownFor))
 }
 
 // Run checks at once, then every day and after Wake, until ctx ends. Without a key it asks nobody.
@@ -134,7 +150,7 @@ func (c *Checker) Run(ctx context.Context) {
 	}
 }
 
-// check asks for the addresses and their ratings. A home without IPv6 is no error.
+// check asks for the addresses and their ratings. A home that never had IPv6 is no error.
 func (c *Checker) check(ctx context.Context) error {
 	gateway, err := c.opt.Gateway.State(ctx)
 	if err != nil || !gateway.KeySet {
@@ -148,7 +164,11 @@ func (c *Checker) check(ctx context.Context) error {
 	for n, f := range families {
 		addr, err := c.address(ctx, f)
 		if err != nil {
-			errs = append(errs, err)
+			c.mu.Lock()
+			if c.expected(n) {
+				errs = append(errs, err)
+			}
+			c.mu.Unlock()
 			continue
 		}
 		found[n] = addr
@@ -171,9 +191,10 @@ func (c *Checker) check(ctx context.Context) error {
 		}
 	}
 	if fresh < len(wanted) {
-		return fmt.Errorf("the gateway rated %d of %d addresses, its state is %s", fresh, len(wanted), gateway.Status)
+		errs = append(errs, fmt.Errorf(
+			"the gateway rated %d of %d addresses, its state is %s", fresh, len(wanted), gateway.Status))
 	}
-	return nil
+	return errors.Join(errs...)
 }
 
 // keep takes over infos. A family whose address was not found keeps what it had, until that is too old; one with
@@ -186,12 +207,13 @@ func (c *Checker) keep(found [len(families)]string, infos []addrinfo.Info) {
 		if addr == "" {
 			continue
 		}
-		if c.rated[n].Address != addr {
-			c.rated[n] = addrinfo.Info{}
+		if c.own[n].addr != addr {
+			c.own[n] = own{addr: addr}
 		}
+		c.own[n].foundAt = c.opt.Now()
 		for _, i := range infos {
 			if i.Address == addr {
-				c.rated[n] = i
+				c.own[n].rating = i
 			}
 		}
 	}
