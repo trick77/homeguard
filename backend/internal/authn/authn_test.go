@@ -102,7 +102,8 @@ func (a *app) wantState(t *testing.T, ck *http.Cookie, setup, loggedIn bool) {
 	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
 		t.Fatal(err)
 	}
-	if w.Code != http.StatusOK || len(got) != 2 || got["setup"] != setup || got["loggedIn"] != loggedIn {
+	if w.Code != http.StatusOK || len(got) != 3 || got["setup"] != setup || got["loggedIn"] != loggedIn ||
+		got["signedIn"] != loggedIn {
 		t.Errorf("state = %d %s, want setup %v, loggedIn %v", w.Code, w.Body, setup, loggedIn)
 	}
 }

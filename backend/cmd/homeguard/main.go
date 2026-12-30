@@ -3,6 +3,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net"
@@ -61,11 +62,15 @@ func main() {
 		os.Exit(httpx.Healthcheck(httpx.LocalURL(addr, "/healthz")))
 	}
 	if len(os.Args) > 1 && os.Args[1] == "reset-password" {
-		if err := resetPassword(context.Background(), os.Getenv); err != nil {
+		err := resetPassword(context.Background(), os.Getenv)
+		// Removed before but not restarted since: the server still asks for the old one. An error here would stop the
+		// documented command line in front of the restart it needs.
+		if err != nil && !errors.Is(err, authn.ErrNoPassword) {
 			fmt.Fprintln(os.Stderr, "homeguard: "+err.Error())
 			os.Exit(1)
 		}
-		fmt.Println("Password removed. Restart homeguard, then open the UI at once: whoever comes first sets the new one.")
+		fmt.Println("No password is set any more. Restart homeguard, then open the UI at once: " +
+			"whoever comes first sets the new one.")
 		return
 	}
 	// A bad BACKEND_LOG_LEVEL fails boot instead of logging at info.
