@@ -619,10 +619,12 @@ func TestMatch_threatBeatsAds(t *testing.T) {
 	threat := func(rule string) Verdict {
 		return Verdict{Blocked: true, Rule: rule, Source: b.URL, Class: Threat, ListID: 2}
 	}
+	mine := threat("mine.example")
+	mine.OwnBlock = "mine.example"
 	for name, want := range map[string]Verdict{
 		"both.example":     threat("both.example"),
 		"x.forced.example": threat("x.forced.example"), // an important rule of the ads list decides first
-		"mine.example":     threat("mine.example"),     // and so does the owner's own
+		"mine.example":     mine,                       // and so does the owner's own
 		"own.example":      {Blocked: true, Rule: "own.example", Source: "block"},
 		"ads.example":      {Blocked: true, Rule: "ads.example", Source: a.URL, Class: Ads, ListID: 1},
 	} {
@@ -856,7 +858,9 @@ func TestMatch_policies(t *testing.T) {
 		{"the allow of all", a, "free.example", allow("free.example")},
 		{"own block beats the allow of all", b, "free.example", block("free.example")},
 		{"the allow of all beats a threat list", a, "worse.example", allow("worse.example")},
-		{"not where the policy blocks: the threat list's", b, "worse.example", listed(2, Threat, "worse.example")},
+		{"not where the policy blocks: the threat list's", b, "worse.example", Verdict{
+			Blocked: true, Rule: "worse.example", Class: Threat, ListID: 2, OwnBlock: "worse.example",
+		}},
 		{"the allow of all beats an ads list", a, "ads.example", allow("ads.example")},
 		{"own block names its rule", b, "x.own.example", block("x.own.example")},
 		{"threat list in every policy", a, "bad.example", listed(2, Threat, "bad.example")},
