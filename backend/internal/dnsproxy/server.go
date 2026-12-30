@@ -363,6 +363,7 @@ func (s *Server) ServeDNS(w dns.ResponseWriter, req *dns.Msg) {
 	m, d := s.resolve(context.Background(), arrived.Add(queryTimeout), req, client, s.opt.Matcher, policy,
 		s.safeSearch.Load().of(policy))
 	resp := finish(req, m)
+	explain(resp, d)
 	// Before Truncate, which may drop the address the client then fetches over TCP.
 	ev := newEvent(req, resp, d)
 	size := dns.MaxMsgSize
