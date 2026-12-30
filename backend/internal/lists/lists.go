@@ -384,6 +384,9 @@ func (m *Manager) Lists(ctx context.Context) ([]List, error) {
 			e := entries[i]
 			l.CatalogID, l.Name, l.Description, l.Recommended = e.ID, e.Name, e.Description, e.Recommended
 			order[r.id] = i
+			if e.Recommended {
+				order[r.id] -= len(entries) // before all others
+			}
 		}
 		out = append(out, l)
 	}

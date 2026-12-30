@@ -42,7 +42,8 @@ func TestIncidents(t *testing.T) {
 	f.query(time.Minute, 2, "bad.example", "threat_blocked", "bad.example", 5)
 
 	d := get[incidentDetail](f, "incidents/1")
-	name := get[listsBody](f, "lists").Lists[4].Name
+	ls := get[listsBody](f, "lists").Lists
+	name := ls[slices.IndexFunc(ls, func(l listBody) bool { return l.ID == 5 })].Name
 	if d.DeviceName != "laptop" || d.DeviceIP != "2001:db8::10" || d.Indicator != "bad.example" || d.ListName != name ||
 		d.Class != "threat" || d.State != "open" || d.Count != 3 || !d.Muted || !d.LastSeen.Equal(t0.Add(-time.Minute)) {
 		t.Errorf("incident = %+v", d.incidentBody)
