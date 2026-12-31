@@ -799,6 +799,43 @@ func TestListed(t *testing.T) {
 	}
 }
 
+// A skipped rule hides no other one, wherever that stands: in another list, in the same one, or above it.
+func TestListedExcept(t *testing.T) {
+	f := New(options(t))
+	f.SetLists([]ListSpec{
+		pasted(1, Engines, "||wide.example^\n||both.example^$important\n||a.both.example^\n||b.above.example^\n"+
+			"@@||wide.fine.example^"),
+		pasted(2, Engines, "||a.wide.example^\n||above.example^\n||wide.fine.example^\nexact.example"),
+	})
+	wide := []string{"wide.example", "both.example", "b.above.example", "wide.fine.example"}
+	skip := func(domain string) bool { return slices.Contains(wide, domain) }
+	blocked := func(rule string, id int64) Verdict {
+		return Verdict{Blocked: true, Rule: rule, Class: Engines, ListID: id}
+	}
+	for _, tc := range []struct {
+		name          string
+		all, narrowed Verdict
+	}{
+		{"x.a.wide.example", blocked("wide.example", 1), blocked("a.wide.example", 2)},
+		{"a.both.example", blocked("both.example", 1), blocked("a.both.example", 1)},
+		{"b.above.example", blocked("b.above.example", 1), blocked("above.example", 2)},
+		{"wide.example", blocked("wide.example", 1), Verdict{}},
+		{"b.wide.example", blocked("wide.example", 1), Verdict{}},
+		{"exact.example", blocked("exact.example", 2), blocked("exact.example", 2)},
+		{"below.exact.example", Verdict{}, Verdict{}},
+		// An exception is never skipped.
+		{"wide.fine.example", Verdict{Allowed: true, Rule: "wide.fine.example", Class: Engines, ListID: 1},
+			Verdict{Allowed: true, Rule: "wide.fine.example", Class: Engines, ListID: 1}},
+	} {
+		if got := f.Listed(Engines, tc.name); got != tc.all {
+			t.Errorf("%s = %+v, want %+v", tc.name, got, tc.all)
+		}
+		if got := f.ListedExcept(Engines, tc.name, skip); got != tc.narrowed {
+			t.Errorf("%s without the wide rules = %+v, want %+v", tc.name, got, tc.narrowed)
+		}
+	}
+}
+
 func TestSetLists_theClassOfAListInUseChanges(t *testing.T) {
 	s := newServer(t, "||ads.example^")
 	f := newFilter(options(t), s.URL)

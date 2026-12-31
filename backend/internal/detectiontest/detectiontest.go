@@ -145,8 +145,8 @@ func (t *Tester) Asked(q redirect.Query) bool {
 // Matcher decides about a normalized name for the clients of a policy.
 type Matcher interface {
 	Match(policy int64, name string) filter.Verdict
-	// Listed is the verdict of the lists Match leaves out; a test's name is on none of them.
-	Listed(class filter.Class, name string) filter.Verdict
+	// ListedExcept is the verdict of the lists Match leaves out; a test's name is on none of them.
+	ListedExcept(class filter.Class, name string, skip func(domain string) bool) filter.Verdict
 }
 
 type matcher struct {

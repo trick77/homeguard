@@ -64,6 +64,7 @@ const lookups: Record<
         | "decoy"
         | "keepDns"
         | "keepDnsName"
+        | "keepDnsList"
         | "service"
       >
     >
@@ -94,6 +95,22 @@ const lookups: Record<
     class: "",
     keepDns: "resolver.example",
     keepDnsName: "Example",
+  },
+  "dns.listed.example": {
+    blocked: false,
+    rule: "",
+    source: "",
+    class: "",
+    keepDns: "listed.example",
+    keepDnsName: "More resolvers",
+    keepDnsList: true,
+  },
+  "listed-search.example": {
+    blocked: false,
+    rule: "",
+    source: "",
+    class: "",
+    safeSearch: { action: "block", provider: "More engines", target: "" },
   },
   "blocked-resolver.example": {
     blocked: true,
@@ -1129,6 +1146,16 @@ test.each([
   [
     "search.example",
     "search.example is answered with Example's Safe Search address (safe.search.example).",
+    "",
+  ],
+  [
+    "dns.listed.example",
+    `Refused by this profile's "DNS stays here": listed.example is on the list More resolvers.`,
+    "",
+  ],
+  [
+    "listed-search.example",
+    "listed-search.example is blocked by Safe Search: it is on the list More engines.",
     "",
   ],
   [

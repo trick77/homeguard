@@ -8,6 +8,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/trick77/homeguard/internal/catalog"
 	"github.com/trick77/homeguard/internal/filter"
 	"github.com/trick77/homeguard/internal/safesearch"
 	"github.com/trick77/homeguard/internal/services"
@@ -358,7 +359,8 @@ func checkPolicy(p PolicyBackup, known map[ListRef]filter.Class) (PolicyBackup, 
 // Restored is what RestoreTx did, for whoever comes after it and for AfterRestore.
 type Restored struct {
 	Policies map[string]int64 // ids by name
-	Skipped  []string         // ids of catalogue lists this version does not know
+	// Skipped are the ids of catalogue lists this version does not know, or whose URL an own list of the file keeps.
+	Skipped []string
 	// SkippedServices are the ids of blocked services this version does not know, each with its policy: "tiktok (Kids)".
 	SkippedServices []string
 
@@ -370,7 +372,7 @@ type Restored struct {
 // list by URL, a pasted one by name and class, a policy by name. Nothing in memory follows before AfterRestore.
 func (m *Manager) RestoreTx(ctx context.Context, tx *sql.Tx, c CheckedBackup) (Restored, error) {
 	out := Restored{SkippedServices: c.unknown}
-	ls, err := restoreLists(ctx, tx, c, &out)
+	ls, err := restoreLists(ctx, tx, c, m.entries(), &out)
 	if err == nil {
 		err = restorePolicies(ctx, tx, c.policies, &out)
 	}
@@ -398,30 +400,33 @@ type restoring struct {
 	on    map[int64]bool // says the file
 }
 
-func restoreLists(ctx context.Context, tx *sql.Tx, c CheckedBackup, out *Restored) (restoring, error) {
+func restoreLists(
+	ctx context.Context, tx *sql.Tx, c CheckedBackup, entries []catalog.Entry, out *Restored,
+) (restoring, error) {
 	ls := restoring{ids: map[ListRef]int64{}, class: map[int64]filter.Class{}, on: map[int64]bool{}}
 	rows, err := readRows(ctx, tx)
 	if err != nil {
 		return ls, err
 	}
+	ownClass := make(map[ListRef]filter.Class, len(c.own))
+	for _, o := range c.own {
+		ownClass[o.ref] = o.class
+	}
 	number, have := refs{}, make(map[ListRef]row, len(rows))
-	for _, r := range rows {
-		have[number.of(r)] = r
+	for i, r := range rows {
 		if r.catalogID != "" {
-			// An own list of the file may have made it into the catalogue since.
-			have[ListRef{URL: r.url}] = r
-			ls.class[r.id] = r.class
+			// An own list of the file may have made it into the catalogue since. One of another kind takes the row over.
+			byURL := ListRef{URL: r.url}
+			if class, ok := ownClass[byURL]; ok && !sameKind(class, r.class) {
+				if _, err := tx.ExecContext(ctx, `UPDATE list SET catalog_id = NULL WHERE id = ?`, r.id); err != nil {
+					return ls, err
+				}
+				r.catalogID, rows[i].catalogID = "", ""
+			}
+			have[byURL] = r
 		}
+		have[number.of(r)] = r
 	}
-	for id, on := range c.catalogue {
-		ref := ListRef{CatalogID: id}
-		if r, ok := have[ref]; ok {
-			ls.ids[ref], ls.on[r.id] = r.id, on
-		} else {
-			out.Skipped = append(out.Skipped, id)
-		}
-	}
-	slices.Sort(out.Skipped)
 
 	kept := make(map[int64]bool)
 	for _, o := range c.own {
@@ -451,6 +456,28 @@ func restoreLists(ctx context.Context, tx *sql.Tx, c CheckedBackup, out *Restore
 		ls.ids[o.ref] = r.id
 		ls.on[r.id] = ls.on[r.id] || o.enabled
 	}
+
+	// An own list that is gone or of another class by now may have kept an entry out of the catalogue until here.
+	if err := syncCatalogue(ctx, tx, entries); err != nil {
+		return ls, err
+	}
+	if rows, err = readRows(ctx, tx); err != nil {
+		return ls, err
+	}
+	catalogued := make(map[string]int64)
+	for _, r := range rows {
+		if r.catalogID != "" {
+			catalogued[r.catalogID], ls.class[r.id] = r.id, r.class
+		}
+	}
+	for id, on := range c.catalogue {
+		if row, ok := catalogued[id]; ok {
+			ls.ids[ListRef{CatalogID: id}], ls.on[row] = row, ls.on[row] || on
+		} else {
+			out.Skipped = append(out.Skipped, id)
+		}
+	}
+	slices.Sort(out.Skipped)
 	return ls, nil
 }
 

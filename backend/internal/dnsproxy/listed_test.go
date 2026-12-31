@@ -16,15 +16,15 @@ import (
 	"github.com/trick77/homeguard/internal/safesearch"
 )
 
-// listing is a filter that notes the names Listed is asked for.
+// listing is a filter that notes the names ListedExcept is asked for.
 type listing struct {
 	*filter.Filter
 	asked []string // "class name"
 }
 
-func (l *listing) Listed(class filter.Class, name string) filter.Verdict {
+func (l *listing) ListedExcept(class filter.Class, name string, skip func(string) bool) filter.Verdict {
 	l.asked = append(l.asked, string(class)+" "+name)
-	return l.Filter.Listed(class, name)
+	return l.Filter.ListedExcept(class, name, skip)
 }
 
 const (
@@ -201,6 +201,40 @@ func TestSafeSearch_listed(t *testing.T) {
 	s.SetSafeSearch(map[int64]SafeSearch{7: search})
 	if got := plainly(ask(s, query("www.google.com."))); got != safe || len(f.asked) != 0 {
 		t.Errorf("www.google.com = %q, lists asked for %q", got, f.asked)
+	}
+}
+
+// A rule above a redirect hides no narrower one, of another list or of its own.
+func TestSafeSearch_listedBelowATooWideRule(t *testing.T) {
+	const narrowList = 23
+	for what, tc := range map[string]struct {
+		wide, narrow string
+		listID       int64
+	}{
+		"in another list": {"||duckduckgo.com^", "||alpha.duckduckgo.com^", narrowList},
+		"an important one": {"||duckduckgo.com^$important\n||alpha.duckduckgo.com^", "||other.example^",
+			engineList},
+	} {
+		t.Run(what, func(t *testing.T) {
+			events, report := reportTo()
+			s, f := listedServer(t, "", "", report)
+			f.SetLists([]filter.ListSpec{
+				{ID: engineList, Pasted: true, Class: filter.Engines, Content: tc.wide},
+				{ID: narrowList, Pasted: true, Class: filter.Engines, Content: tc.narrow},
+			})
+			c := safesearch.Choice{Search: true}
+			s.SetSafeSearch(map[int64]SafeSearch{
+				7: {Redirect: safesearch.Redirects(c), Block: safesearch.Blocked(c), Search: true},
+			})
+			listedCase{client: listedKid, name: "alpha.duckduckgo.com", answer: "0.0.0.0 10",
+				reason: "Blocked: search engine without safe search",
+				want: event.Event{Result: event.AdBlocked, SafeSearch: true, ListID: tc.listID,
+					Rule: "alpha.duckduckgo.com"},
+				asked: []string{"engines alpha.duckduckgo.com"}}.run(t, s, f, events)
+			listedCase{client: listedKid, name: "beta.duckduckgo.com", answer: upstreamsAnswer,
+				want:  event.Event{Result: event.Allowed, Upstream: true},
+				asked: []string{"engines beta.duckduckgo.com"}}.run(t, s, f, events)
+		})
 	}
 }
 

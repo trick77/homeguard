@@ -33,8 +33,9 @@ const (
 // Matcher decides about a normalized name for the clients of a policy.
 type Matcher interface {
 	Match(policy int64, name string) filter.Verdict
-	// Listed is the verdict of the lists of class filter.Resolvers or filter.Engines, which Match leaves out.
-	Listed(class filter.Class, name string) filter.Verdict
+	// ListedExcept is the verdict of the lists of class filter.Resolvers or filter.Engines, which Match leaves out,
+	// without their blocking rules for a domain that skip is true for; nil skips none.
+	ListedExcept(class filter.Class, name string, skip func(domain string) bool) filter.Verdict
 }
 
 // Local sends the home network's own names to the resolver that knows them, usually the router.
@@ -505,7 +506,9 @@ func (blockNothing) Match(int64, string) filter.Verdict {
 	return filter.Verdict{Allowed: true, Source: "allow"}
 }
 
-func (blockNothing) Listed(filter.Class, string) filter.Verdict { return filter.Verdict{} }
+func (blockNothing) ListedExcept(filter.Class, string, func(string) bool) filter.Verdict {
+	return filter.Verdict{}
+}
 
 // clientAddr is the address in a, unmapped and without a zone.
 func clientAddr(a net.Addr) (netip.Addr, bool) {
@@ -728,7 +731,7 @@ func (s *Server) held(
 			d.result, d.rule = event.AdBlocked, host
 			return d
 		}
-		if listed := by.Listed(filter.Resolvers, name); listed.Blocked {
+		if listed := by.ListedExcept(filter.Resolvers, name, nil); listed.Blocked {
 			d.result, d.ownDNS, d.rule, d.listID = event.AdBlocked, true, listed.Rule, listed.ListID
 			return d
 		}

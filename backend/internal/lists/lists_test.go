@@ -3,11 +3,14 @@ package lists
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -186,6 +189,83 @@ func TestStart_urlsMoveBetweenLists(t *testing.T) {
 	f.start()
 	f.want("a|https://own.example/y.txt|ads|on", "t|https://a.example/a.txt|threat|off",
 		"c|https://own.example/x.txt|threat|on")
+}
+
+// storeCopy puts content where the filter finds the last good copy of a list.
+func (f *fixture) storeCopy(url, content string) {
+	f.t.Helper()
+	sum := sha256.Sum256([]byte(url))
+	f.ok(os.WriteFile(filepath.Join(f.dir, "list-"+hex.EncodeToString(sum[:8])+".txt"), []byte(content), 0o600))
+}
+
+// dohEntry is the built-in catalogue's list of resolvers, before is the catalogue without it.
+func dohEntry(t *testing.T) (doh catalog.Entry, before []catalog.Entry) {
+	t.Helper()
+	before = catalog.Entries()
+	i := slices.IndexFunc(before, func(e catalog.Entry) bool { return e.ID == "hagezi-doh" })
+	if i < 0 || before[i].Class != filter.Resolvers {
+		t.Fatal("no such list of resolvers in the catalogue")
+	}
+	return before[i], slices.Delete(slices.Clone(before), i, i+1)
+}
+
+// A blocking list the owner had before the catalogue did goes on blocking when the catalogue's does not.
+func TestStart_keepsAnOwnListOfAnotherKind(t *testing.T) {
+	doh, before := dohEntry(t)
+	f := newFixture(t, before...)
+	f.start()
+	kids := f.addPolicy("Kids")
+	f.storeCopy(doh.URL, "||doh.example^")
+	l, err := f.Add(t.Context(), NewList{URL: doh.URL, Name: "Mine", Class: filter.Ads})
+	f.ok(err)
+	f.ok(f.SetPolicyList(t.Context(), kids.ID, l.ID, true))
+	f.ok(f.SetPolicyList(t.Context(), filter.DefaultPolicy, l.ID, false))
+
+	f.entries = catalog.Entries
+	for range 2 {
+		f.start()
+		if got := f.byID(l.ID); got.CatalogID != "" || got.Class != filter.Ads || got.Name != "Mine" {
+			t.Errorf("own list = %+v", got)
+		}
+		f.wantUsed(l.ID, true, kids.ID)
+		f.wantBlocked(kids.ID, "doh.example", true)
+		f.wantBlocked(filter.DefaultPolicy, "doh.example", false)
+		if slices.ContainsFunc(f.lists(), func(l List) bool { return l.CatalogID == doh.ID }) {
+			t.Error("the catalogue's is there too")
+		}
+	}
+
+	f.ok(f.Remove(t.Context(), l.ID))
+	f.start()
+	f.wantUsed(f.idOf(doh.URL), false)
+	if got := f.byID(f.idOf(doh.URL)); got.CatalogID != doh.ID || got.Class != filter.Resolvers {
+		t.Errorf("the catalogue's = %+v", got)
+	}
+}
+
+// An own list of the entry's very class is adopted. Entries whose new URL an own list of another kind holds give way.
+func TestStart_ownListsAndOtherClasses(t *testing.T) {
+	const x, y, z = "https://own.example/x.txt", "https://own.example/y.txt", "https://own.example/z.txt"
+	off := catalog.Entry{ID: "off", Class: filter.Resolvers, URL: "https://off.example/o.txt"}
+	on := catalog.Entry{ID: "on", Class: filter.Engines, URL: "https://on.example/o.txt"}
+	f := newFixture(t, off, on)
+	f.start()
+	f.ok(f.SetEnabled(t.Context(), f.idOf(on.URL), true))
+	for _, n := range []NewList{
+		{URL: x, Class: filter.Resolvers}, {URL: y, Class: filter.Ads}, {URL: z, Class: filter.Threat},
+	} {
+		_, err := f.Add(t.Context(), n)
+		f.ok(err)
+	}
+	// One takes over the URL another has to keep.
+	next := catalog.Entry{ID: "next", Class: filter.Ads, URL: on.URL}
+	adopts := catalog.Entry{ID: "adopts", Class: filter.Resolvers, URL: x}
+	off.URL, on.URL = y, z
+	f.catalogue(next, off, on, adopts)
+	for range 2 {
+		f.start()
+		f.want("|https://on.example/o.txt|engines|on", "adopts|"+x+"|resolvers|on", "|"+y+"|ads|on", "|"+z+"|threat|on")
+	}
 }
 
 func TestStart_loadsTheOwnRulesAgain(t *testing.T) {
