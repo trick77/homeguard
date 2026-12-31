@@ -152,7 +152,6 @@ function OpenIncidents({ data }: { data: OverviewData }) {
 
 function asked({ kind, origin }: Incident): string {
   if (kind === "behaviour") return "Shows several unusual signals";
-  if (origin === "decoy") return "Asked for a decoy name";
   if (origin === "lookback")
     return "Asked for a name that is now on a threat list";
   return "Asked for a known threat";

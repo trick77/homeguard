@@ -48,7 +48,6 @@ func TestFeatures_allOnAndAllOff(t *testing.T) {
 	f.call("PUT", "addrinfo", `{"key":"`+lensKey+`"}`, http.StatusNoContent)
 	f.call("PUT", "dns", dnsJSON, http.StatusOK)
 	f.call("POST", "channels", `{"name":"phone","url":"ntfy://ntfy.example/topic"}`, http.StatusCreated)
-	f.call("POST", "decoys", `{"name":"trap.example"}`, http.StatusCreated)
 	want(
 		featureBody{"model", "on", "some-model"},
 		featureBody{"addrinfo", "on", ""},
@@ -56,7 +55,6 @@ func TestFeatures_allOnAndAllOff(t *testing.T) {
 		featureBody{"weekly_summary", "on", ""},
 		featureBody{"rebind", "on", ""},
 		featureBody{"channels", "on", "1 of 1 on"},
-		featureBody{"decoys", "on", "1 name"},
 		featureBody{"update_check", "on", ""},
 		featureBody{"api", "on", "read only"},
 	)
@@ -66,7 +64,6 @@ func TestFeatures_allOnAndAllOff(t *testing.T) {
 	f.call("PUT", "behaviour", `{"sensitivity":"low","digestHour":0,"rdap":false,"weeklySummary":false}`, http.StatusOK)
 	f.call("PUT", "dns", strings.Replace(dnsJSON, `"rebindProtection":true`, `"rebindProtection":false`, 1), http.StatusOK)
 	f.call("DELETE", "channels/1", "", http.StatusNoContent)
-	f.call("DELETE", "decoys/1", "", http.StatusNoContent)
 	f.call("PUT", "update", `{"enabled":false}`, http.StatusNoContent)
 	want(
 		featureBody{"model", "off", ""},
@@ -75,7 +72,6 @@ func TestFeatures_allOnAndAllOff(t *testing.T) {
 		featureBody{"weekly_summary", "off", ""},
 		featureBody{"rebind", "off", ""},
 		featureBody{"channels", "off", "none set up"},
-		featureBody{"decoys", "off", ""},
 		featureBody{"update_check", "off", ""},
 		featureBody{"api", "on", "read only"}, // configured, not switched
 	)
@@ -93,9 +89,7 @@ func TestFeatures_counts(t *testing.T) {
 	f := signedIn(t)
 	for _, name := range []string{"a", "b", "c"} {
 		f.call("POST", "channels", `{"name":"`+name+`","url":"ntfy://ntfy.example/`+name+`"}`, http.StatusCreated)
-		f.call("POST", "decoys", `{"name":"`+name+`.example"}`, http.StatusCreated)
 	}
-	f.wantFeature("decoys", "on", "3 names")
 	f.call("PUT", "channels/2", `{"enabled":false}`, http.StatusNoContent)
 	f.wantFeature("channels", "on", "2 of 3 on")
 	f.exec(`UPDATE channel SET enabled = 0`)
@@ -228,6 +222,6 @@ func TestFeatures_updateCheck(t *testing.T) {
 // A source that cannot be read fails the request, it is not shown as off.
 func TestFeatures_sourceFails(t *testing.T) {
 	f := signedIn(t)
-	f.exec(`DROP TABLE decoy`)
+	f.exec(`DROP TABLE channel`)
 	f.call("GET", "features", "", http.StatusInternalServerError)
 }

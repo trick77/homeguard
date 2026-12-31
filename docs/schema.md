@@ -2,7 +2,7 @@
 
 # Database schema
 
-31 tables; the diagram is at the end. Go types are the `model.go` structs whose rows they hold.
+30 tables; the diagram is at the end. Go types are the `model.go` structs whose rows they hold.
 
 ## addr_info
 
@@ -59,22 +59,6 @@ Indexes:
 Checks:
 
 - `CHECK (enabled IN (0, 1))`
-
-## decoy
-
-Go types:
-
-- `dnsconf.Decoy` (internal/dnsconf): Decoy is a name nothing should ever ask for.
-
-| Column | Type | Null | Default | PK |
-| --- | --- | --- | --- | --- |
-| `id` | INTEGER | no |  | 1 |
-| `name` | TEXT | no |  |  |
-| `created_at` | INTEGER | no |  |  |
-
-Indexes:
-
-- `sqlite_autoindex_decoy_1` (`name`) unique
 
 ## delivery
 
@@ -817,11 +801,6 @@ erDiagram
         TEXT last_result
         TEXT last_error
         INTEGER last_at
-    }
-    decoy {
-        INTEGER id PK
-        TEXT name
-        INTEGER created_at
     }
     delivery {
         INTEGER id PK

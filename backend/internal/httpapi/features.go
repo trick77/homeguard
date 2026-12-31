@@ -30,8 +30,7 @@ type featureBody struct {
 func (a api) features(w http.ResponseWriter, r *http.Request) error {
 	b := featuresBody{Features: []featureBody{}}
 	for _, read := range []func(context.Context) ([]featureBody, error){
-		a.modelFeature, a.addrInfoFeature, a.behaviourFeatures, a.rebindFeature, a.channelsFeature, a.decoysFeature,
-		a.updateFeature,
+		a.modelFeature, a.addrInfoFeature, a.behaviourFeatures, a.rebindFeature, a.channelsFeature, a.updateFeature,
 	} {
 		fs, err := read(r.Context())
 		if err != nil {
@@ -119,22 +118,6 @@ func (a api) channelsFeature(ctx context.Context) ([]featureBody, error) {
 	f.Detail = "none set up"
 	if len(cs) > 0 {
 		f.Detail = fmt.Sprintf("%d of %d on", on, len(cs))
-	}
-	return []featureBody{f}, nil
-}
-
-func (a api) decoysFeature(ctx context.Context) ([]featureBody, error) {
-	ds, err := a.DNSConf.Decoys(ctx)
-	if err != nil {
-		return nil, err
-	}
-	f := switched("decoys", len(ds) > 0)
-	switch len(ds) {
-	case 0:
-	case 1:
-		f.Detail = "1 name"
-	default:
-		f.Detail = fmt.Sprintf("%d names", len(ds))
 	}
 	return []featureBody{f}, nil
 }

@@ -108,7 +108,6 @@ type Server struct {
 	limit      *limiter
 	background *background
 	rewrites   atomic.Pointer[rewrites]
-	decoys     atomic.Pointer[decoys]
 	safeSearch atomic.Pointer[safeTables]
 	keepDNS    atomic.Pointer[keepDNS]
 	services   atomic.Pointer[serviceTables]
@@ -147,7 +146,6 @@ func New(o Options) *Server {
 	}
 	s.SetUpstreams(o.Upstreams)
 	s.SetRewrites(nil)
-	s.SetDecoys(nil)
 	s.SetSafeSearch(nil)
 	s.SetKeepDNS(nil)
 	s.SetServices(nil)
@@ -393,7 +391,6 @@ type decision struct {
 	passed     event.Result // what blocking would have made of it, "" when it is not paused or had no objection
 	rewritten  bool
 	safeSearch bool // Safe Search made the answer
-	decoy      bool // rule is the decoy that covers the name
 	frozen     bool // rule is the domain a frozen device was refused, or would have been without the pause
 	ownDNS     bool // the name of another encrypted resolver; rule is its host if that is why it was refused, or passed
 	service    bool // rule is the domain of a service the policy blocks, and why the name was refused, or passed
@@ -433,7 +430,7 @@ func pass(resp *dns.Msg, v filter.Verdict, cached, asked bool) (*dns.Msg, decisi
 // newEvent describes the answer resp to req; who asked and when is left to the caller.
 func newEvent(req, resp *dns.Msg, d decision) event.Event {
 	e := event.Event{
-		Result: d.result, Passed: d.passed, Rewritten: d.rewritten, SafeSearch: d.safeSearch, Decoy: d.decoy,
+		Result: d.result, Passed: d.passed, Rewritten: d.rewritten, SafeSearch: d.safeSearch,
 		Frozen: d.frozen, OwnDNS: d.ownDNS, Service: d.service, Banned: d.banned, Rebind: d.rebind, Cached: d.cached,
 		Upstream: d.upstream, Rcode: resp.Rcode, ListID: d.listID, Rule: d.rule,
 	}
@@ -499,7 +496,7 @@ func serveStream(ctx context.Context, c *dns.Conn, answer func(context.Context, 
 	}
 }
 
-// blockNothing allows every name as the owner's own domains do: that lifts a decoy too.
+// blockNothing allows every name as the owner's own domains do.
 type blockNothing struct{}
 
 func (blockNothing) Match(int64, string) filter.Verdict {
@@ -582,31 +579,19 @@ func (s *Server) resolve(
 		// Discovery of encrypted resolvers: the upstream's answer would send clients there directly (RFC 9462).
 		return status(req, dns.RcodeSuccess), allowed
 	}
-	// Before the rewrites and the local names: nothing should ever ask for a decoy, wherever it would be answered.
-	decoy := s.decoyOf(name, by, policy)
 	if s.opt.Banned != nil && client.IsValid() && s.opt.Banned(client) {
-		return s.refuseBanned(req, name, decoy, by.Match(policy, name))
+		return s.refuseBanned(req, name, by.Match(policy, name))
 	}
-	if decoy == "" {
-		return s.answerOwn(ctx, deadline, req, name, client, by, policy, safe)
+	// Before all but the ban: the owner's own answer wins over every list and over the router's.
+	if rw := s.rewrites.Load().match(name); rw != nil {
+		return s.rewritten(ctx, deadline, req, name, rw, by, policy)
 	}
-	if !s.paused(policy) {
-		return s.block(req), decision{result: event.ThreatBlocked, decoy: true, rule: decoy}
-	}
-	m, d := s.answerOwn(ctx, deadline, req, name, client, by, policy, safe)
-	if d.result == event.Allowed {
-		cutTTLs(m)
-		d.passed, d.decoy, d.frozen, d.service, d.rule, d.listID = event.ThreatBlocked, true, false, false, decoy, 0
-	}
-	return m, d
+	return s.answerSafe(ctx, deadline, req, name, client, by, policy, safe)
 }
 
 // refuseBanned is the answer to req for a banned device, whatever a pause or the owner's own rules say: they are about
 // names, the ban is about the device. A threat stays one, or nobody would hear that the device is infected.
-func (s *Server) refuseBanned(req *dns.Msg, name, decoy string, v filter.Verdict) (*dns.Msg, decision) {
-	if decoy != "" {
-		return s.block(req), decision{result: event.ThreatBlocked, decoy: true, rule: decoy}
-	}
+func (s *Server) refuseBanned(req *dns.Msg, name string, v filter.Verdict) (*dns.Msg, decision) {
 	// A list counts only where it does for every other device: not for a name the owner answers, nor for the home's own.
 	counts := true
 	if s.rewrites.Load().match(name) != nil {
@@ -625,18 +610,6 @@ func (s *Server) refuseBanned(req *dns.Msg, name, decoy string, v filter.Verdict
 	}
 	// Not REFUSED: a client would turn to its other resolver.
 	return s.block(req), d
-}
-
-// answerOwn is the answer to req, a question for name, whatever the decoys say.
-func (s *Server) answerOwn(
-	ctx context.Context, deadline time.Time, req *dns.Msg, name string, client netip.Addr, by Matcher, policy int64,
-	safe *safeTable,
-) (*dns.Msg, decision) {
-	// Before all else: the owner's own answer wins over every list and over the router's.
-	if rw := s.rewrites.Load().match(name); rw != nil {
-		return s.rewritten(ctx, deadline, req, name, rw, by, policy)
-	}
-	return s.answerSafe(ctx, deadline, req, name, client, by, policy, safe)
 }
 
 // answer is the answer to req, a question for name, without the owner's rewrites, without Safe Search, for frozen

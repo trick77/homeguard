@@ -197,9 +197,6 @@ const (
 	ListedEngine   = "www.elsewhere-search.example"
 )
 
-// Decoy is the owner's decoy name; asked by the laptop. No device has the name.
-const Decoy = "backup-nas." + LocalDomain
-
 // World is the simulated home network and the part of the internet it talks to. It is read-only after New and then
 // safe for concurrent use.
 type World struct {
@@ -289,7 +286,7 @@ func (w *World) know(names ...string) {
 	}
 }
 
-// Laptop returns the device that asks for the scenarios' NXDomains and LookupNames, and for Decoy.
+// Laptop returns the device that asks for the scenarios' NXDomains and LookupNames.
 func (w *World) Laptop() *Device { return w.Devices[0] }
 
 // Phone returns the device that asks for the scenarios' Threat, and for PrivateRelay.

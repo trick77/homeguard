@@ -197,7 +197,6 @@ func newTokenFixture(t *testing.T, apiToken string) *fixture {
 			}
 			f.proxy.SetRewrites(out)
 		},
-		OnDecoys: f.proxy.SetDecoys,
 	})
 	f.ok(conf.Start(t.Context()))
 	f.conf = nil // only what the test changes
@@ -402,9 +401,6 @@ var dataRoutes = []struct {
 	{"GET", "rewrites", "", 200},
 	{"POST", "rewrites", `{"domain":"nas.example","answer":"192.0.2.1"}`, 201},
 	{"DELETE", "rewrites/1", "", 204},
-	{"GET", "decoys", "", 200},
-	{"POST", "decoys", `{"name":"trap.example"}`, 201},
-	{"DELETE", "decoys/1", "", 204},
 	{"GET", "addrinfo", "", 200},
 	{"PUT", "addrinfo", `{"key":"k"}`, 204},
 	{"POST", "addrinfo/lookup", `{"addresses":["192.168.1.1"]}`, 200},
@@ -794,7 +790,7 @@ func TestEmptyArrays(t *testing.T) {
 		"overview":  {"openIncidents", "topDevices", "topBlocked", "reasons", "pausedPolicies"},
 		"incidents": {"incidents"}, "queries": {"queries"}, "devices": {"devices"}, "channels": {"channels"},
 		"rules": {"allow", "block"}, "signals": {"signals", "reasons"}, "normals": {"normals"},
-		"dns": {"rateLimitExempt"}, "rewrites": {"rewrites"}, "decoys": {"decoys"}, "lookup?domain=x.example": {"rewrite"},
+		"dns": {"rateLimitExempt"}, "rewrites": {"rewrites"}, "lookup?domain=x.example": {"rewrite"},
 		"devices/merge-targets": {"devices"}, "dns/cache?search=x": {"entries"},
 		"statistics": {"types", "codes", "topNames", "hiddenNames", "lists"}, "logs?q=no-such-line": {"logs"},
 	} {
@@ -908,11 +904,6 @@ func TestBadInput(t *testing.T) {
 		{"POST", "rewrites", `{"domain":"nas.example"}`, 400},
 		{"DELETE", "rewrites/99", "", 404},
 		{"DELETE", "rewrites/x", "", 404},
-		{"POST", "decoys", `{"name":"no name"}`, 400},
-		{"POST", "decoys", `{"name":"co.uk"}`, 400},
-		{"POST", "decoys", `{}`, 400},
-		{"DELETE", "decoys/99", "", 404},
-		{"DELETE", "decoys/x", "", 404},
 		{"POST", "channels", `{"name":"","url":"ntfy://ntfy.example/s3cret"}`, 400},
 		{"POST", "channels", `{"name":"x","url":"nope://ntfy.example/s3cret"}`, 400},
 		{"PUT", "channels/99", `{"enabled":true}`, 404},

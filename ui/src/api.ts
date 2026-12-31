@@ -8,19 +8,17 @@ export type ListClass = "ads" | "threat" | "allow" | "resolvers" | "engines";
 /**
  * Why a query got another answer than usual. paused: a list would have blocked
  * it. rewritten: the owner's own answer. safesearch: answered with the safe
- * address of a search engine, or blocked as one that has none. decoy: one of the
- * owner's decoy names. frozen: refused, outside what the frozen device may ask
- * for. bypass: refused, the name of another encrypted resolver or relay.
- * service: refused, of a service the profile blocks. banned: refused, as is all
- * the device asks for. rebind: refused, a public name that led to an address at
- * home, which is then the rule.
+ * address of a search engine, or blocked as one that has none. frozen: refused,
+ * outside what the frozen device may ask for. bypass: refused, the name of
+ * another encrypted resolver or relay. service: refused, of a service the
+ * profile blocks. banned: refused, as is all the device asks for. rebind:
+ * refused, a public name that led to an address at home, which is then the rule.
  */
 export type QueryNote =
   | ""
   | "paused"
   | "rewritten"
   | "safesearch"
-  | "decoy"
   | "frozen"
   | "bypass"
   | "service"
@@ -256,10 +254,10 @@ export interface Incident {
   passed: boolean;
   muted: boolean;
   /**
-   * decoy: the indicator is a decoy name. lookback: asked for before a list
-   * knew the name. "" for a live hit on a list.
+   * lookback: asked for before a list knew the name. "" for a live hit on a
+   * list.
    */
-  origin?: "" | "decoy" | "lookback";
+  origin?: "" | "lookback";
   /** When the device last asked, for origin lookback. */
   askedAt?: string;
 }
@@ -806,12 +804,6 @@ export interface Rewrite {
   answer: string;
 }
 
-/** A name nothing should ever ask for, and everything below it. */
-export interface Decoy {
-  id: number;
-  name: string;
-}
-
 export interface Rules {
   allow: string[];
   block: string[];
@@ -928,8 +920,6 @@ export interface DomainLookup {
     provider: string;
     target: string;
   } | null;
-  /** The decoy name that covers this one, before all of the above. */
-  decoy?: string;
   /**
    * The resolver's host the profile's "DNS stays here" refuses the name for;
    * counts after a rewrite and a block, before Safe Search.
@@ -1426,17 +1416,6 @@ export const addRewrite = (domain: string, answer: string) =>
 
 export const deleteRewrite = (id: number) =>
   request<void>(`rewrites/${id}`, { method: "DELETE" });
-
-export const decoys = (signal?: AbortSignal) =>
-  request<{ decoys: Decoy[] }>("decoys", { signal }).then(
-    (body) => body.decoys,
-  );
-
-export const addDecoy = (name: string) =>
-  request<Decoy>("decoys", { method: "POST", body: { name } });
-
-export const removeDecoy = (id: number) =>
-  request<void>(`decoys/${id}`, { method: "DELETE" });
 
 export const getPause = (signal?: AbortSignal) =>
   request<Pause>("pause", { signal });

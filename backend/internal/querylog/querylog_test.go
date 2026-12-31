@@ -671,12 +671,8 @@ func TestRefusedWithoutList(t *testing.T) {
 		kind   string // "": not counted as blocked
 		id     int64
 	}{
-		{"decoy", event.ThreatBlocked, func(e *event.Event) { e.Decoy = true }, store.NoteDecoy, threats, 0},
-		{"decoy, paused", event.Allowed, func(e *event.Event) { e.Decoy, e.Passed = true, event.ThreatBlocked },
-			store.NoteDecoy, "", 0},
-		{"decoy, paused and rewritten", event.Allowed, func(e *event.Event) {
-			e.Decoy, e.Passed, e.Rewritten = true, event.ThreatBlocked, true
-		}, store.NoteDecoy, "", 0},
+		{"paused and rewritten", event.Allowed, func(e *event.Event) { e.Passed, e.Rewritten = event.ThreatBlocked, true },
+			store.NotePaused, "", 0},
 		{"frozen", event.AdBlocked, func(e *event.Event) { e.Frozen = true }, store.NoteFrozen, ads, store.StatFrozenID},
 		{"frozen, a resolver", event.AdBlocked, func(e *event.Event) { e.Frozen, e.OwnDNS = true, true },
 			store.NoteFrozen, ads, store.StatFrozenID},

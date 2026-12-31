@@ -359,7 +359,7 @@ func newDNSConf(
 	queries *querylog.Log, engine *behaviour.Engine, devices *device.Devices,
 ) *dnsconf.Conf {
 	return dnsconf.New(dnsconf.Options{
-		DB: st.DB, Log: log, CacheSize: cfg.CacheSize, Upstreams: cfg.Upstreams, Local: cfg.Local.Domains,
+		DB: st.DB, Log: log, CacheSize: cfg.CacheSize, Upstreams: cfg.Upstreams,
 		OnUpstreams: func(ups []dnsproxy.Upstream) {
 			proxy.SetUpstreams(ups)
 			prober.SetUpstreams(ups)
@@ -382,7 +382,6 @@ func newDNSConf(
 			}
 			proxy.SetRewrites(out)
 		},
-		OnDecoys: proxy.SetDecoys,
 	})
 }
 

@@ -28,14 +28,13 @@ const (
 )
 
 // Notes on a query, most have none (""): a rule would have blocked it but blocking was paused, a rewrite answered it,
-// Safe Search made the answer, the name is a decoy, it is outside a frozen device's snapshot, the profile's "DNS stays
-// here" refused it, it belongs to a service the profile blocks, the device is banned, or it is a public name that led
-// into the home network.
+// Safe Search made the answer, the name is outside a frozen device's snapshot, the profile's "DNS stays here" refused
+// it, it belongs to a service the profile blocks, the device is banned, or it is a public name that led into the home
+// network.
 const (
 	NotePaused     = "paused"
 	NoteRewritten  = "rewritten"
 	NoteSafeSearch = "safesearch"
-	NoteDecoy      = "decoy"
 	NoteFrozen     = "frozen"
 	NoteBypass     = "bypass"
 	NoteService    = "service"
@@ -118,12 +117,9 @@ const (
 	IncidentKindBehaviour = "behaviour"
 )
 
-// Origins of an incident, a live hit on a list has none (""): a decoy name was asked for, or a name was asked for before
-// a list knew it.
-const (
-	IncidentOriginDecoy    = "decoy"
-	IncidentOriginLookback = "lookback"
-)
+// IncidentOriginLookback is the origin of an incident about a name asked for before a list knew it. A live hit on a list
+// has none ("").
+const IncidentOriginLookback = "lookback"
 
 // Sources of a frozen device's domains: in its profile when it was frozen, or added by the owner.
 const (

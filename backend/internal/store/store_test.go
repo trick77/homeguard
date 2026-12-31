@@ -245,12 +245,7 @@ func TestDecoyFreezeBypassMigration(t *testing.T) {
 			t.Errorf("%s = %v, want %v", query, got, want)
 		}
 	}
-	const (
-		addDecoy = `INSERT INTO decoy (name, created_at) VALUES ('nas-backup', 1)`
-		keepDNS  = `UPDATE policy SET keep_dns = ?`
-	)
-	st.exec(t, addDecoy)
-	st.refused(t, sqlite3.CONSTRAINT_UNIQUE, addDecoy)
+	const keepDNS = `UPDATE policy SET keep_dns = ?`
 	st.exec(t, keepDNS, 1)
 	st.refused(t, sqlite3.CONSTRAINT_CHECK, keepDNS, 2)
 }
@@ -437,6 +432,48 @@ func TestListClassesMigration(t *testing.T) {
 	}
 }
 
+// 0012 takes the decoy names away and the incidents about one, with what was sent about them; every other incident and
+// its deliveries stay. So does one that a threat list's hits counted on too, and what a lost message would have told is
+// held again.
+func TestDropDecoyMigration(t *testing.T) {
+	path := filepath.Join(t.TempDir(), FileName)
+	old := openAt(t, path, "0001_schema.sql", "0002_decoy_freeze_bypass.sql", "0003_services.sql",
+		"0004_relay_no_signal.sql", "0005_device_auto_name.sql", "0006_vpn_signal.sql", "0007_device_ban.sql",
+		"0008_neighbour.sql", "0009_delivery_test.sql", "0010_list_classes.sql", "0011_stat_slot.sql")
+	old.exec(t, addDevice, 1)
+	old.exec(t, `INSERT INTO decoy (name, created_at) VALUES ('trap.example', 1)`)
+	old.exec(t, `INSERT INTO incident (id, device_id, indicator, origin, class, state, count, first_seen, last_seen,
+		notified_at, notified_with) VALUES
+		(1, 1, 'trap.example', 'decoy', 'threat', 'open', 1, 1, 1, 5, NULL),
+		(2, 1, 'bad.example', '', 'threat', 'open', 1, 1, 1, 5, 1),
+		(3, 1, 'old.example', 'lookback', 'threat', 'resolved', 1, 1, 1, NULL, NULL),
+		(4, 1, 'told.example', 'decoy', 'threat', 'open', 1, 1, 1, 6, NULL),
+		(5, 1, 'worse.example', '', 'threat', 'open', 1, 1, 1, 6, 4),
+		(6, 1, 'listed.example', 'decoy', 'threat', 'open', 2, 1, 1, NULL, NULL)`)
+	old.exec(t, `INSERT INTO channel (id, name, url_enc) VALUES (1, 'c', x'00')`)
+	old.exec(t, `INSERT INTO delivery (id, incident_id, kind, channel_id, title, body, state, created_at, next_at) VALUES
+		(1, 1, 'incident', 1, '', '', 'pending', 5, 5), (2, 2, 'incident', 1, '', '', 'sent', 1, 1),
+		(3, 4, 'incident', 1, '', '', 'sent', 6, 6)`)
+	old.exec(t, `INSERT INTO query (ts, device_id, client_ip, name, qtype, result, cached, rcode, rule, duration_ms, note)
+		VALUES (1, 1, '192.0.2.1', 'trap.example', 1, 'threat_blocked', 0, 0, 'trap.example', 0, 'decoy'),
+		(2, 1, '192.0.2.1', 'listed.example', 1, 'threat_blocked', 0, 0, 'listed.example', 0, '')`)
+	if err := old.DB.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	st := open(t, path)
+	for query, want := range map[string][]string{
+		`SELECT id, origin, held, notified_at, notified_with FROM incident ORDER BY id`: {
+			"[2  1 <nil> <nil>]", "[3 lookback 0 <nil> <nil>]", "[5  0 6 <nil>]", "[6  0 <nil> <nil>]"},
+		`SELECT id FROM delivery`:                                 {"[2]"},
+		`SELECT count(*) FROM sqlite_schema WHERE name = 'decoy'`: {"[0]"},
+	} {
+		if got := st.rows(t, query); !slices.Equal(got, want) {
+			t.Errorf("%s = %v, want %v", query, got, want)
+		}
+	}
+}
+
 // A deleted policy takes its domains and the use of its lists along and leaves its devices to the default one.
 func TestDeletePolicy(t *testing.T) {
 	st := fresh(t)
@@ -560,7 +597,7 @@ func TestEnumerations(t *testing.T) {
 			VALUES (1, 'kind ' || ?1, ?1, 'threat', 'open', 1, 1, 1)`, []string{IncidentKindList, IncidentKindBehaviour}},
 		{`INSERT INTO incident (device_id, indicator, origin, class, state, count, first_seen, last_seen)
 			VALUES (1, 'origin ' || ?1, ?1, 'threat', 'open', 1, 1, 1)`,
-			[]string{"", IncidentOriginDecoy, IncidentOriginLookback}},
+			[]string{"", IncidentOriginLookback}},
 		{`INSERT INTO frozen_domain (device_id, domain, source, added_at) VALUES (1, ?1, ?1, 1)`,
 			[]string{FrozenSnapshot, FrozenOwner}},
 		{`INSERT INTO signal (device_id, kind, state, first_seen, last_seen) VALUES (1, ?, 'open', 1, 1)`, signalKinds},

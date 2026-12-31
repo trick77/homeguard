@@ -1839,7 +1839,6 @@ const features: Record<
   weekly_summary: { name: "Weekly summary", to: "/settings?tab=detection" },
   rebind: { name: "Rebinding protection", to: "/settings?tab=dns" },
   channels: { name: "Notifications", to: "/settings?tab=notifications" },
-  decoys: { name: "Decoys", to: "/lists" },
   update_check: { name: "Update check" },
   api: {
     name: "API access",

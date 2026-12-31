@@ -77,7 +77,7 @@ the machine, and only the UI can be reached from the host.
 
 Starts a fake upstream and a list server, seeds a database with a week of history, starts homeguard on them and sets
 it up: password, one list each of ads, threats, encrypted DNS and search engines, a notification channel that prints
-here, a decoy name, a profile Kids with Safe Search and "DNS stays here" for one device. No model, no registry lookups.
+here, a profile Kids with Safe Search and "DNS stays here" for one device. No model, no registry lookups.
 
 Scenarios:
   ads              names of the ads list: blocked, no incident
@@ -89,7 +89,6 @@ Scenarios:
   rotate           the phone takes a new temporary IPv6 address again and again: the same device
   guest            a phone joins after 3 minutes: a new device, learning
   safe_search      the device of the profile Kids asks search engines and YouTube: safe search answers, some blocked
-  decoy            a laptop asks for the decoy name, once: an incident and a notification
   lookback         the threat list learns a domain a device asked for last week: an incident, once per database
   freeze           the TV is frozen, then asks for a new domain: refused, a signal; with safe_search or listed from 7
                    devices on

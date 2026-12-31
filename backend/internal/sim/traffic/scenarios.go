@@ -29,7 +29,6 @@ const (
 	Rotate         = "rotate"
 	Guest          = "guest"
 	SafeSearch     = "safe_search"
-	Decoy          = "decoy"
 	Lookback       = "lookback"
 	Freeze         = "freeze"
 	Ban            = "ban"
@@ -68,7 +67,6 @@ const (
 	minSafeSearchGap = 10 * time.Second
 	maxSafeSearchGap = 2 * time.Minute // both for Listed too
 
-	decoyStart   = 20 * time.Second
 	bypassStart  = 25 * time.Second
 	vpnStart     = 28 * time.Second
 	listedStart  = 32 * time.Second
@@ -96,8 +94,8 @@ const (
 // DefaultScenarios returns every scenario but Flood.
 func DefaultScenarios() []string {
 	return []string{
-		Ads, Threat, NewDestination, NXBurst, LookupData, Beacon, Rotate, Guest, SafeSearch, Decoy, Lookback, Freeze,
-		Ban, Bypass, Listed, Service, VPN, Rebind, Border,
+		Ads, Threat, NewDestination, NXBurst, LookupData, Beacon, Rotate, Guest, SafeSearch, Lookback, Freeze, Ban,
+		Bypass, Listed, Service, VPN, Rebind, Border,
 	}
 }
 
@@ -247,7 +245,7 @@ func Run(ctx context.Context, o Options) error {
 	for name, script := range map[string]func(context.Context){
 		Ads: r.ads, Threat: r.threat, NewDestination: r.newDestination, NXBurst: r.nxBurst,
 		LookupData: r.lookupData, Beacon: r.beacon, Rotate: r.rotate, Guest: r.guest,
-		SafeSearch: r.safeSearch, Decoy: r.decoy, Lookback: r.lookback, Freeze: r.freeze, Ban: r.ban, Bypass: r.bypass,
+		SafeSearch: r.safeSearch, Lookback: r.lookback, Freeze: r.freeze, Ban: r.ban, Bypass: r.bypass,
 		Listed: r.listed, Service: r.service, VPN: r.vpn, Rebind: r.rebind, Border: r.border,
 		Flood: r.flood,
 	} {
@@ -444,14 +442,6 @@ func (r *runner) listed(ctx context.Context) {
 			}
 		}
 	}
-}
-
-// decoy asks for the decoy name once: the setup made it one.
-func (r *runner) decoy(ctx context.Context) {
-	r.single(ctx, stage{
-		scenario: Decoy, from: stable(r.world.Laptop()), start: decoyStart,
-		expect: "a decoy incident and a notification",
-	}, world.Decoy)
 }
 
 // lookback asks nothing: the device did, in the seeded history.

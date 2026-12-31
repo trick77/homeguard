@@ -34,8 +34,6 @@ func TestFrozen(t *testing.T) {
 	})
 	s.SetRewrites([]Rewrite{{"rewritten.example", "192.168.1.5"}, {"renamed.example", "target.example"}})
 
-	s.SetDecoys([]string{"trap.example"})
-
 	const blocked, answer, passedAnswer = "0.0.0.0 10", "192.0.2.66 60", "192.0.2.66 10"
 	refused := func(name string) event.Event {
 		return event.Event{Result: event.AdBlocked, Frozen: true, Rule: "domain of " + name}
@@ -60,8 +58,6 @@ func TestFrozen(t *testing.T) {
 		{"ad.example", true, passedAnswer, event.Event{
 			Result: event.Allowed, Passed: event.AdBlocked, Upstream: true, ListID: 3, Rule: "ad.example"}},
 		{"own.example", true, answer, event.Event{Result: event.Allowed, Cached: true}},
-		{"trap.example", true, passedAnswer, event.Event{
-			Result: event.Allowed, Passed: event.ThreatBlocked, Decoy: true, Upstream: true, Rule: "trap.example"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if tc.paused {

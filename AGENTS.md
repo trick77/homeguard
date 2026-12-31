@@ -23,7 +23,7 @@ Filtering DNS proxy for a home network. Go backend (`backend/`), React UI (`ui/`
 - Incidents never depend on the query log: it drops under load, an incident must not. Look-back alone reads it too, best effort (owner's decision); a find that ever had an incident never comes back.
 - "No anomalies detected" never while detection is blind (no threat list, list never loaded, entries dropped): then "Detection is limited".
 - Model is not optional, no switch: without it, failing or over budget, DNS and signals go on unrated and it is "Detection is limited".
-- Threat notifications are bundled per device: the first at once, further names within 10 minutes as one message. A page with dozens of listed hosts sent dozens of pushes, which trains the owner to ignore them too. A hit a pause let through still goes out at once. Decoys and look-back finds go by the same window, the message says which is which.
+- Threat notifications are bundled per device: the first at once, further names within 10 minutes as one message. A page with dozens of listed hosts sent dozens of pushes, which trains the owner to ignore them too. A hit a pause let through still goes out at once. Look-back finds go by the same window, the message says which they are.
 - Model only damps, only `new_destination` and `beacon`, only on a domain whose registration date is known and old: names are the attacker's text, one could talk itself harmless, and a registry never knows a name below a private suffix (owner's decision; unknown age never damps, so without the registry lookup nothing is damped). Never opens or raises anything, never makes a figure: text with a digit is dropped.
 - Every choice is spelled out in the prompt, in the schema's enum alone models mix them up. Names go in as JSON data only.
 - Model never on the query path. A signal waits at most 2 minutes for its verdict, then it counts; a late verdict only shows.
@@ -40,7 +40,6 @@ Filtering DNS proxy for a home network. Go backend (`backend/`), React UI (`ui/`
 - Threat lists are never per policy: detection stays the same for every device, "Detection is limited" stays a statement about the whole network.
 - An allow list counts against ads lists only, never a threat list: a third party must not unlock a threat, the owner's own allow domains do.
 - A pause lets everything through but still reports: a threat hit opens its incident and notifies, saying it was not blocked. What a list would have blocked stays out of the device profile.
-- Decoys follow every threat's rules: a pause lets one through and says "not blocked", the owner's allow wins.
 - Freeze is a snapshot of registrable domains, everything below one stays reachable: CDN and update hosts change. Price: a shared parent domain stays open.
 - Freeze is enforced by MAC only, never by IP: an address moves to another device (owner's decision). MAC not visible → not enforced. Frozen devices never merge by themselves: a device's own reported name must not lift or move a block.
 - A pause lifts freeze and "DNS stays here", unlike Safe Search (owner's decision).

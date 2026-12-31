@@ -333,10 +333,6 @@ const passedNotes: Partial<
     label: "allowed, paused",
     title: "A list would have blocked this; blocking was paused.",
   },
-  decoy: {
-    label: "decoy, not blocked",
-    title: "One of your decoy names; blocking was paused.",
-  },
 };
 
 /** What refused a query that no list blocked. */
@@ -403,13 +399,7 @@ export function ResultPill({
       );
     }
     case "threat_blocked":
-      return note === "decoy" ? (
-        <span title="A decoy name: nothing should ever ask for it.">
-          <Pill variant="bad" dot>
-            decoy
-          </Pill>
-        </span>
-      ) : (
+      return (
         <Pill variant="bad" dot>
           threat blocked
         </Pill>
