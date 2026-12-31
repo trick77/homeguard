@@ -52,7 +52,7 @@ const typingPause = 300;
 const results = [
   { value: "all", label: "All" },
   { value: "allowed", label: "Allowed" },
-  { value: "ad_blocked", label: "Ads blocked" },
+  { value: "blocked", label: "Blocked" },
   { value: "threat_blocked", label: "Threat blocked" },
 ] as const satisfies { value: Result | "all"; label: string }[];
 
@@ -507,14 +507,14 @@ export function ResultPill({
         </>
       );
     }
-    case "ad_blocked": {
+    case "blocked": {
       const refused = refusedLabels[note];
       return refused ? (
         <span title={refused.title}>
           <Pill variant="muted">{refused.label}</Pill>
         </span>
       ) : (
-        <Pill variant="muted">ad blocked</Pill>
+        <Pill variant="muted">blocked</Pill>
       );
     }
     case "threat_blocked":

@@ -1,10 +1,11 @@
-export type Result = "allowed" | "ad_blocked" | "threat_blocked";
+export type Result = "allowed" | "blocked" | "threat_blocked";
 /**
- * allow: exceptions from the lists of ads, never from those of threats.
+ * allow: exceptions from the nuisance lists, never from those of threats.
  * resolvers: more names for "DNS stays here". engines: more search engines for
  * Safe Search to block.
  */
-export type ListClass = "ads" | "threat" | "allow" | "resolvers" | "engines";
+export type ListClass =
+  "nuisance" | "threat" | "allow" | "resolvers" | "engines";
 /**
  * Why a query got another answer than usual. paused: a list would have blocked
  * it. rewritten: the owner's own answer. safesearch: answered with the safe
@@ -71,7 +72,7 @@ export interface Check {
 export interface StepCounts {
   start: string;
   allowed: number;
-  adBlocked: number;
+  blocked: number;
   threatBlocked: number;
   /** Part of allowed. */
   cached: number;
@@ -81,7 +82,7 @@ export interface StepCounts {
 
 export interface Totals {
   queries: number;
-  adBlocked: number;
+  blocked: number;
   threatBlocked: number;
   cached: number;
 }
@@ -96,7 +97,7 @@ export interface TopDevice {
 
 export interface TopBlocked {
   name: string;
-  class: Extract<ListClass, "ads" | "threat">;
+  class: Extract<ListClass, "nuisance" | "threat">;
   count: number;
 }
 
@@ -108,7 +109,7 @@ export interface Upstream {
 /** Counted by Homeguard, never by the model. */
 export interface SummaryFacts {
   queries: number;
-  adBlocked: number;
+  blocked: number;
   threatBlocked: number;
   incidentsOpened: number;
   incidentsResolved: number;
@@ -650,7 +651,7 @@ export interface BlockList {
   /** Its content was given, so it is never downloaded. */
   pasted: boolean;
   class: ListClass;
-  /** Of the class ads or allow: at least one policy uses it. */
+  /** Of the class nuisance or allow: at least one policy uses it. */
   enabled: boolean;
   /** The ids of those that use it; [] for every other class, no policy picks those. */
   policies: number[];
@@ -787,7 +788,7 @@ export interface StatisticsList {
   id: number;
   /** "" for those. */
   name: string;
-  class: "ads" | "threat";
+  class: "nuisance" | "threat";
   count: number;
 }
 
@@ -902,7 +903,7 @@ export interface Policy extends Rules {
   name: string;
   /** Holds every device that was not given another one; never deleted. */
   default: boolean;
-  /** The ids of its ads and allow lists. */
+  /** The ids of its nuisance and allow lists. */
   lists: number[];
   /** null: no pause of its own. */
   pausedUntil: string | null;
@@ -1429,7 +1430,7 @@ export const getSafeSearch = (signal?: AbortSignal) =>
 export const deletePolicy = (id: number) =>
   request<void>(`policies/${id}`, { method: "DELETE" });
 
-/** Ads and allow lists only. */
+/** Nuisance and allow lists only. */
 export const setPolicyList = (id: number, list: number, enabled: boolean) =>
   request<void>(`policies/${id}/lists/${list}`, {
     method: "PUT",
@@ -1452,7 +1453,7 @@ export const getLists = (signal?: AbortSignal) =>
     (body) => body.lists,
   );
 
-/** An ads or allow list: in the default policy only. */
+/** A nuisance or allow list: in the default policy only. */
 export const setListEnabled = (id: number, enabled: boolean) =>
   request<void>(`lists/${id}`, { method: "PUT", body: { enabled } });
 

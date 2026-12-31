@@ -96,7 +96,7 @@ const reported = [
   "Several unusual signals on one device, or one on a freshly registered domain: at once.",
   "A single unusual signal: once a day, in a summary.",
   "A list has not updated for 3 days: once.",
-  "Ads: never.",
+  "Ads and trackers: never.",
 ];
 
 const addressShapes = [
@@ -160,7 +160,7 @@ export function Settings() {
       <TabPanel open={tab === "notifications"}>
         <Section
           title="Notification channels"
-          lead="Threats and unusual behaviour are reported to every channel that is on. Ads are never reported."
+          lead="Threats and unusual behaviour are reported to every channel that is on. Ads and trackers are never reported."
         >
           <Channels restored={restored} />
         </Section>

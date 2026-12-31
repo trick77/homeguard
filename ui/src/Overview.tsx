@@ -93,7 +93,7 @@ export function Overview() {
           <Legend
             items={[
               ["bg-other", "Allowed"],
-              ["bg-s1", "Ads blocked"],
+              ["bg-s1", "Blocked"],
               ["bg-danger", "Threats blocked"],
             ]}
           />
@@ -223,7 +223,7 @@ function course(steps: StepCounts[], of: (step: StepCounts) => number) {
 }
 
 const queriesOf = (step: StepCounts) =>
-  step.allowed + step.adBlocked + step.threatBlocked;
+  step.allowed + step.blocked + step.threatBlocked;
 
 function Protection({ data }: { data: OverviewData }) {
   const { totals, steps, lists } = data;
@@ -240,12 +240,12 @@ function Protection({ data }: { data: OverviewData }) {
         last 24 hours
       </StatTile>
       <StatTile
-        label="Ads blocked"
-        to={queriesPath({ result: "ad_blocked" })}
-        value={formatInteger(totals.adBlocked)}
-        spark={course(steps, (step) => step.adBlocked)}
+        label="Blocked"
+        to={queriesPath({ result: "blocked" })}
+        value={formatInteger(totals.blocked)}
+        spark={course(steps, (step) => step.blocked)}
       >
-        {formatPercent(totals.adBlocked, totals.queries)} of all queries
+        {formatPercent(totals.blocked, totals.queries)} of all queries
       </StatTile>
       <StatTile
         label="Threats blocked"
@@ -664,7 +664,7 @@ function BusiestDevices({ data: { topDevices } }: { data: OverviewData }) {
             share: formatPercent(blocked, queries),
             parts: [
               { value: queries - blocked, color: "other" },
-              { value: blocked, color: "ads" },
+              { value: blocked, color: "blocked" },
             ],
           }))}
         />
@@ -674,7 +674,7 @@ function BusiestDevices({ data: { topDevices } }: { data: OverviewData }) {
 }
 
 function MostBlocked({ data: { topBlocked, totals } }: { data: OverviewData }) {
-  const all = totals.adBlocked + totals.threatBlocked;
+  const all = totals.blocked + totals.threatBlocked;
   return (
     <Section
       title="Most blocked names"
@@ -695,13 +695,13 @@ function MostBlocked({ data: { topBlocked, totals } }: { data: OverviewData }) {
                 blocked.name
               ),
               to: queriesPath({
-                result: threat ? "threat_blocked" : "ad_blocked",
+                result: threat ? "threat_blocked" : "blocked",
                 q: exactly(blocked.name),
               }),
               count: blocked.count,
               share: formatPercent(blocked.count, all),
               parts: [
-                { value: blocked.count, color: threat ? "threat" : "ads" },
+                { value: blocked.count, color: threat ? "threat" : "blocked" },
               ],
             };
           })}
@@ -722,7 +722,7 @@ function weekday(monday: string, days: number): string {
 function LastWeek({ summary: { week, text, facts } }: { summary: Summary }) {
   const figures: [label: string, count: number][] = [
     ["Recorded lookups", facts.queries],
-    ["Ads blocked", facts.adBlocked],
+    ["Blocked", facts.blocked],
     ["Threats blocked", facts.threatBlocked],
     ["New devices", facts.newDevices],
     ["Incidents opened", facts.incidentsOpened],

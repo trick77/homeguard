@@ -69,7 +69,7 @@ const summary: NonNullable<OverviewData["summary"]> = {
   text: "",
   facts: {
     queries: 312_480,
-    adBlocked: 61_002,
+    blocked: 61_002,
     threatBlocked: 0,
     incidentsOpened: 2,
     incidentsResolved: 1,
@@ -120,7 +120,7 @@ const calm: OverviewData = {
   steps: Array.from({ length: 144 }, (_, index) => ({
     start: new Date(2026, 11, 27, 0, 10 * index).toISOString(),
     allowed: 100,
-    adBlocked: 10,
+    blocked: 10,
     threatBlocked: 0,
     cached: 60,
     estimated: false,
@@ -128,7 +128,7 @@ const calm: OverviewData = {
   stepMinutes: 10,
   totals: {
     queries: 48_211,
-    adBlocked: 9_874,
+    blocked: 9_874,
     threatBlocked: 0,
     cached: 29_409,
   },
@@ -137,7 +137,7 @@ const calm: OverviewData = {
     { id: 2, name: "", ip: "192.168.1.99", queries: 10, blocked: 0 },
   ],
   topBlocked: [
-    { name: "ads.example", class: "ads", count: 2_114 },
+    { name: "ads.example", class: "nuisance", count: 2_114 },
     { name: "update-node7.invalid", class: "threat", count: 37 },
   ],
   publicAddress: {
@@ -697,7 +697,7 @@ test("the tiles of the protection", async () => {
   show({
     // The running step has just begun.
     steps: calm.steps.map((step, index) =>
-      index === 143 ? { ...step, allowed: 0, adBlocked: 0, cached: 0 } : step,
+      index === 143 ? { ...step, allowed: 0, blocked: 0, cached: 0 } : step,
     ),
   });
   const queries = await tile("Queries");
@@ -714,9 +714,7 @@ test("the tiles of the protection", async () => {
   expect(lately.getByRole("img")).toHaveAccessibleName(
     /^Queries per 10 minutes over the last 24 hours: 14,300 allowed/,
   );
-  expect(await tile("Ads blocked")).toHaveTextContent(
-    "9,87420.5% of all queries",
-  );
+  expect(await tile("Blocked")).toHaveTextContent("9,87420.5% of all queries");
   const threats = await tile("Threats blocked");
   expect(threats).toHaveTextContent("0last one 12 days ago");
   expect(threats.querySelector(".text-danger-ink")).toBeNull();
@@ -806,7 +804,7 @@ test("a phone has six tiles", async () => {
     ),
   ).toEqual([
     "Queries",
-    "Ads blocked",
+    "Blocked",
     "Threats blocked",
     "Open signals",
     "Queries per minute",
@@ -835,7 +833,7 @@ test("lists devices and names", async () => {
   ).toEqual([
     "/queries?device=1",
     "/queries?device=2",
-    "/queries?result=ad_blocked&q=%22ads.example%22",
+    "/queries?result=blocked&q=%22ads.example%22",
     "/queries?result=threat_blocked&q=%22update-node7.invalid%22",
   ]);
 });
@@ -901,7 +899,7 @@ test("every tile leads to the page behind its figure", async () => {
     ]),
   ).toEqual([
     ["Queries", "/queries"],
-    ["Ads blocked", "/queries?result=ad_blocked"],
+    ["Blocked", "/queries?result=blocked"],
     ["Threats blocked", "/incidents"],
     ["Open signals", "/signals"],
     ["Devices", "/devices"],
@@ -940,7 +938,7 @@ test("last week in figures, Monday to Sunday", async () => {
     .map((term) => [term.textContent, term.nextSibling?.textContent]);
   expect(figures).toEqual([
     ["Recorded lookups", "312,480"],
-    ["Ads blocked", "61,002"],
+    ["Blocked", "61,002"],
     ["Threats blocked", "0"],
     ["New devices", "3"],
     ["Incidents opened", "2"],
@@ -985,11 +983,11 @@ test("a fresh start has nothing to draw and says so", async () => {
     watchedDevices: 0,
     lastThreatAt: null,
     startedAt: new Date().toISOString(),
-    totals: { queries: 0, adBlocked: 0, threatBlocked: 0, cached: 0 },
+    totals: { queries: 0, blocked: 0, threatBlocked: 0, cached: 0 },
     steps: calm.steps.map(({ start }) => ({
       start,
       allowed: 0,
-      adBlocked: 0,
+      blocked: 0,
       threatBlocked: 0,
       cached: 0,
       estimated: false,

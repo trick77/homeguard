@@ -109,7 +109,7 @@ const lookups: Record<
     blocked: true,
     rule: "blocked-resolver.example",
     source: "Banners",
-    class: "ads",
+    class: "nuisance",
     keepDns: "blocked-resolver.example",
     keepDnsName: "Example",
   },
@@ -136,7 +136,7 @@ const lookups: Record<
     blocked: true,
     rule: "blocked-search.example",
     source: "Banners",
-    class: "ads",
+    class: "nuisance",
     safeSearch: { action: "block", provider: "", target: "" },
   },
   "rewritten-search.example": {
@@ -155,7 +155,7 @@ const lookups: Record<
     blocked: true,
     rule: "to-fine.example",
     source: "Banners",
-    class: "ads",
+    class: "nuisance",
     rewrite: ["new.example"],
     rewriteTarget: { blocked: false, rule: "", source: "", class: "" },
   },
@@ -195,7 +195,7 @@ const lookups: Record<
     blocked: true,
     rule: "home.example",
     source: "Banners",
-    class: "ads",
+    class: "nuisance",
     rewrite: ["192.168.1.10", "fd00::10"],
   },
   "evil.example": {
@@ -208,7 +208,7 @@ const lookups: Record<
     blocked: true,
     rule: "ads.example",
     source: "Banners",
-    class: "ads",
+    class: "nuisance",
   },
   "own.example": {
     blocked: true,
@@ -382,8 +382,13 @@ test("lists stand in the section of their class, enabled ones count", async () =
       publishedAt: new Date(Date.now() - 9.5 * 3_600_000).toISOString(),
     }),
     list(2, { name: "Phishing", updatedAt: null }),
-    list(3, { name: "Banners", class: "ads", enabled: true, rules: 40_000 }),
-    list(4, { name: "Trackers", class: "ads" }),
+    list(3, {
+      name: "Banners",
+      class: "nuisance",
+      enabled: true,
+      rules: 40_000,
+    }),
+    list(4, { name: "Trackers", class: "nuisance" }),
   ]);
   render(<Lists />);
   expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("Lists");
@@ -414,7 +419,7 @@ test("with no list on, one button enables the recommended ones", async () => {
   const backend = stubBackend([
     list(1, { recommended: true }),
     list(2),
-    list(3, { recommended: true, class: "ads" }),
+    list(3, { recommended: true, class: "nuisance" }),
   ]);
   render(<Lists />);
   const none = await line("No list is on");
@@ -510,7 +515,7 @@ test("adds a list by URL", async () => {
   backend.failing.add("POST lists");
   type(url, " https://my.example/list.txt ");
   fireEvent.change(screen.getByLabelText("Class"), {
-    target: { value: "ads" },
+    target: { value: "nuisance" },
   });
   press("Add list");
   await waitFor(() =>
@@ -529,7 +534,7 @@ test("adds a list by URL", async () => {
   expect(url).toHaveValue("");
   expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   expect(backend.sent("POST lists")).toEqual(
-    Array(2).fill({ url: "https://my.example/list.txt", class: "ads" }),
+    Array(2).fill({ url: "https://my.example/list.txt", class: "nuisance" }),
   );
 });
 
@@ -582,10 +587,10 @@ test("lists of resolvers and of search engines have one switch for all profiles"
     await waitFor(() =>
       expect(backend.sent(`PUT lists/${id}`)).toEqual([{ enabled: true }]),
     );
-    // Neither finds a threat or an ad.
-    expect(await line("No threat or ads list is on")).toHaveTextContent(
-      "No ads are blocked and no threat can be detected",
-    );
+    // Neither finds a threat, an ad or a tracker.
+    expect(
+      await line("No threat or ads & tracking list is on"),
+    ).toHaveTextContent("Nothing is blocked and no threat can be detected");
     expect(toggle).toBeChecked();
   }
   expect(
@@ -1184,7 +1189,7 @@ test("a check without a name or an answer says so", async () => {
 
 const ofEachClass = () => [
   list(1, { name: "Botnets", enabled: true }),
-  list(2, { name: "Banners", class: "ads", enabled: true, policies: [1] }),
+  list(2, { name: "Banners", class: "nuisance", enabled: true, policies: [1] }),
   list(3, { name: "Known good", class: "allow", enabled: true, policies: [2] }),
 ];
 
@@ -1203,7 +1208,7 @@ test("with one profile every list has one switch and no profile shows", async ()
   expect(backend.sent("PUT lists/2")).toEqual([{ enabled: false }]);
 });
 
-test("with two profiles ads and exceptions lists have a switch for each", async () => {
+test("with two profiles nuisance and exceptions lists have a switch for each", async () => {
   const backend = stubBackend(ofEachClass());
   backend.policies = [policy(1, "Default"), policy(2, "Kids")];
   render(<Lists />);

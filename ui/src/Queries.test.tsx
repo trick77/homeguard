@@ -129,7 +129,7 @@ test("shows result, reason and answer of a query", async () => {
       query({
         id: 2,
         name: "ads.example",
-        result: "ad_blocked",
+        result: "blocked",
         list: "Ad networks",
         rule: "||ads.example^",
         answerIp: "0.0.0.0",
@@ -157,7 +157,7 @@ test("shows result, reason and answer of a query", async () => {
   expect(mail.getByText("cached")).toBeInTheDocument();
   expect(mail.getByText("18 ms")).toBeInTheDocument();
   const ad = await row(/ads\.example/);
-  expect(ad.getByText("ad blocked")).toHaveClass("muted");
+  expect(ad.getByText("blocked")).toHaveClass("muted");
   expect(ad.getByText("Ad networks: ||ads.example^")).toBeInTheDocument();
   const threat = await row(/node7\.invalid/);
   expect(threat.getByText("threat blocked")).toHaveClass("bad");
@@ -219,10 +219,10 @@ test("says what Safe Search answered and what it blocked", async () => {
       query({
         id: 2,
         name: "unsafe.example",
-        result: "ad_blocked",
+        result: "blocked",
         note: "safesearch",
       }),
-      query({ id: 3, name: "ads.example", result: "ad_blocked" }),
+      query({ id: 3, name: "ads.example", result: "blocked" }),
     ],
     next: null,
   }));
@@ -238,9 +238,9 @@ test("says what Safe Search answered and what it blocked", async () => {
       "safe search blocked",
     ),
   ).toBeInTheDocument();
-  expect(blocked.queryByText("ad blocked")).not.toBeInTheDocument();
+  expect(blocked.queryByText("blocked")).not.toBeInTheDocument();
   const ad = await row(/ads\.example/);
-  expect(ad.getByText("ad blocked")).toBeInTheDocument();
+  expect(ad.getByText("blocked")).toBeInTheDocument();
   expect(ad.queryByTitle("Blocked by Safe Search")).not.toBeInTheDocument();
 });
 
@@ -250,19 +250,19 @@ test("says what refused a name that no list blocked", async () => {
       query({
         id: 2,
         name: "new.example",
-        result: "ad_blocked",
+        result: "blocked",
         note: "frozen",
       }),
       query({
         id: 3,
         name: "resolver.example",
-        result: "ad_blocked",
+        result: "blocked",
         note: "bypass",
       }),
       query({
         id: 4,
         name: "www.clips.example",
-        result: "ad_blocked",
+        result: "blocked",
         note: "service",
         list: "",
         rule: "clips.example",
@@ -271,7 +271,7 @@ test("says what refused a name that no list blocked", async () => {
       query({
         id: 5,
         name: "evil.example",
-        result: "ad_blocked",
+        result: "blocked",
         note: "rebind",
         list: "",
         rule: "192.168.1.1",
@@ -290,7 +290,7 @@ test("says what refused a name that no list blocked", async () => {
   ] as const) {
     const row = within(await screen.findByRole("row", { name }));
     expect(row.getByText(label)).toHaveClass("muted");
-    expect(row.queryByText(/^(ad|threat) blocked$/)).not.toBeInTheDocument();
+    expect(row.queryByText(/^(threat )?blocked$/)).not.toBeInTheDocument();
   }
 });
 
@@ -299,7 +299,7 @@ test("names the list that made a profile's switch refuse a name", async () => {
     queries: [
       query({
         name: "dns.resolver.example",
-        result: "ad_blocked",
+        result: "blocked",
         note: "bypass",
         list: "More resolvers",
         rule: "resolver.example",
@@ -307,7 +307,7 @@ test("names the list that made a profile's switch refuse a name", async () => {
       query({
         id: 2,
         name: "www.engine.example",
-        result: "ad_blocked",
+        result: "blocked",
         note: "safesearch",
         list: "More engines",
         rule: "engine.example",
@@ -332,17 +332,17 @@ test("result, device and Enter in the search add to the request", async () => {
   const asked = stubBackend(one);
   render(<Queries />);
   await screen.findByRole("option", { name: "192.168.1.99" });
-  press("Ads blocked");
+  press("Blocked");
   fireEvent.change(screen.getByLabelText("Device"), { target: { value: "5" } });
   const search = screen.getByLabelText("Search name");
   fireEvent.change(search, { target: { value: " mail & more " } });
   fireEvent.keyDown(search, { key: "Enter" });
-  const all = "?result=ad_blocked&device=5&q=mail+%26+more";
+  const all = "?result=blocked&device=5&q=mail+%26+more";
   await waitFor(() => expect(asked).toHaveLength(4));
   expect(asked).toEqual([
     "",
-    "?result=ad_blocked",
-    "?result=ad_blocked&device=5",
+    "?result=blocked",
+    "?result=blocked&device=5",
     all,
   ]);
   press("Refresh");
@@ -359,16 +359,16 @@ test("a client in the page's address filters until it is removed", async () => {
   const asked = stubBackend(one);
   render(<Queries />);
   await screen.findByRole("row", { name: /mail\.example/ });
-  press("Ads blocked");
+  press("Blocked");
   await waitFor(() => expect(asked).toHaveLength(2));
   press("From fd00::1, remove this filter");
   await waitFor(() => expect(asked).toHaveLength(3));
   expect(asked).toEqual([
     "?client=fd00%3A%3A1",
-    "?result=ad_blocked&client=fd00%3A%3A1",
-    "?result=ad_blocked",
+    "?result=blocked&client=fd00%3A%3A1",
+    "?result=blocked",
   ]);
-  expect(window.location.search).toBe("?result=ad_blocked");
+  expect(window.location.search).toBe("?result=blocked");
   expect(
     screen.queryByRole("button", { name: /remove this filter/ }),
   ).not.toBeInTheDocument();
@@ -404,21 +404,21 @@ test("name and result come from the page's address and go with it", async () => 
   window.history.replaceState(
     null,
     "",
-    "/queries?result=ad_blocked&q=ads.example",
+    "/queries?result=blocked&q=ads.example",
   );
   const asked = stubBackend(one);
   render(<Queries />);
   await screen.findByRole("row", { name: /mail\.example/ });
   const search = screen.getByLabelText("Search name");
   expect(search).toHaveValue("ads.example");
-  expect(screen.getByRole("button", { name: "Ads blocked" })).toHaveAttribute(
+  expect(screen.getByRole("button", { name: "Blocked" })).toHaveAttribute(
     "aria-pressed",
     "true",
   );
   // The menu's link.
   act(() => navigate("/queries"));
   await waitFor(() => expect(asked).toHaveLength(2));
-  expect(asked).toEqual(["?result=ad_blocked&q=ads.example", ""]);
+  expect(asked).toEqual(["?result=blocked&q=ads.example", ""]);
   expect(search).toHaveValue("");
 });
 
@@ -822,7 +822,7 @@ const verdict = (change: Partial<DomainLookup> = {}): DomainLookup => ({
   blocked: true,
   rule: "ads.example",
   source: "Ad networks",
-  class: "ads",
+  class: "nuisance",
   rewrite: [],
   rewriteTarget: null,
   safeSearch: null,
@@ -901,12 +901,12 @@ function stubRules(
   return backend;
 }
 
-/** One a list of ads blocked. */
+/** One a nuisance list blocked. */
 const listed = (change: Partial<Query> = {}) =>
   query({
     name: "cdn.ads.example",
     domain: "ads.example",
-    result: "ad_blocked",
+    result: "blocked",
     list: "Ad networks",
     policy: 2,
     ...change,
@@ -937,22 +937,26 @@ test.each<[string, Partial<Query>, "Block" | "Allow" | undefined]>([
   ["allowed", {}, "Block"],
   ["redirected by Safe Search", { note: "safesearch" }, "Block"],
   ["rewritten", { note: "rewritten" }, undefined],
-  ["let through by a pause", { note: "paused", list: "Ads" }, undefined],
+  [
+    "let through by a pause",
+    { note: "paused", list: "Ad networks" },
+    undefined,
+  ],
   [
     "blocked by a list",
-    { result: "ad_blocked", list: "Ads", rule: "x.example" },
+    { result: "blocked", list: "Ad networks", rule: "x.example" },
     "Allow",
   ],
   [
     "blocked by an own domain",
-    { result: "ad_blocked", rule: "x.example" },
+    { result: "blocked", rule: "x.example" },
     undefined,
   ],
-  ["pointing into the home", { result: "ad_blocked", note: "rebind" }, "Allow"],
+  ["pointing into the home", { result: "blocked", note: "rebind" }, "Allow"],
   ...(["safesearch", "service", "bypass", "frozen", "banned"] as const).map(
     (note): [string, Partial<Query>, undefined] => [
       `refused: ${note}`,
-      { result: "ad_blocked", note, list: "A list" },
+      { result: "blocked", note, list: "A list" },
       undefined,
     ],
   ),
@@ -1182,7 +1186,7 @@ test("a rule shows where it counts, not on what goes before it", async () => {
         id: 3,
         name: "banned.example",
         note: "banned",
-        result: "ad_blocked",
+        result: "blocked",
       }),
     ],
     { rules: { allow: [], block: ["example"] } },
@@ -1203,7 +1207,7 @@ test("a name no rule can hold offers nothing", async () => {
   ]);
   render(<Queries />);
   await screen.findByRole("button", { name: "Block fine.example" });
-  expect(screen.getAllByRole("button", { name: /^Block/ })).toHaveLength(1);
+  expect(screen.getAllByRole("button", { name: /^Block / })).toHaveLength(1);
 });
 
 /** The devices with laptop in this profile. */

@@ -45,7 +45,7 @@ const steps = (change: (index: number) => Partial<StepCounts> = () => ({})) =>
   Array.from({ length: 144 }, (_, index): StepCounts => ({
     start: new Date(2026, 11, 27, 0, index * 10).toISOString(),
     allowed: 0,
-    adBlocked: 0,
+    blocked: 0,
     threatBlocked: 0,
     cached: 0,
     estimated: false,
@@ -74,7 +74,7 @@ const mark = (hour: number, change: Partial<Mark> = {}, minute = 26): Mark => ({
 function day(change: Partial<Parameters<typeof DayChart>[0]> = {}) {
   return (
     <DayChart
-      steps={steps(() => ({ allowed: 1_000, adBlocked: 250 }))}
+      steps={steps(() => ({ allowed: 1_000, blocked: 250 }))}
       stepMinutes={10}
       marks={[]}
       startedAt={new Date(2026, 11, 1).toISOString()}
@@ -106,22 +106,22 @@ const top = (container: HTMLElement, fill: string) =>
 test("stacks blocked on allowed over one axis", () => {
   const { container } = render(day());
   const allowed = heights(container, "fill-other");
-  const ads = heights(container, "fill-s1");
+  const blocked = heights(container, "fill-s1");
   expect(allowed).toHaveLength(144);
-  expect(ads).toHaveLength(144);
+  expect(blocked).toHaveLength(144);
   expect(heights(container, "fill-danger")).toHaveLength(0);
-  expect(allowed[0]! / ads[0]!).toBeCloseTo(4);
+  expect(allowed[0]! / blocked[0]!).toBeCloseTo(4);
   const axes = container.querySelectorAll("line.stroke-axis");
   expect(axes).toHaveLength(1);
   expect(top(container, "fill-other") + allowed[0]!).toBeCloseTo(
     Number(axes[0]!.getAttribute("y1")),
   );
-  expect(top(container, "fill-s1") + ads[0]!).toBeCloseTo(
+  expect(top(container, "fill-s1") + blocked[0]!).toBeCloseTo(
     top(container, "fill-other"),
   );
   expect(
     screen.getByRole("img", {
-      name: "Queries per 10 minutes over the last 24 hours: 144,000 allowed, 36,000 ads blocked, 0 threats blocked",
+      name: "Queries per 10 minutes over the last 24 hours: 144,000 allowed, 36,000 blocked, 0 threats blocked",
     }),
   ).toBeInTheDocument();
   for (const label of ["400", "1,200"])
@@ -142,10 +142,10 @@ test("three to five lines name amounts, however high the bars are", () => {
     [...container.querySelectorAll("text")]
       .filter((text) => text.getAttribute("text-anchor") === "end")
       .map((text) => text.textContent);
-  const highest = (allowed: number, adBlocked = 0) =>
+  const highest = (allowed: number, blocked = 0) =>
     rerender(
       day({
-        steps: steps((index) => (index === 22 ? { allowed, adBlocked } : {})),
+        steps: steps((index) => (index === 22 ? { allowed, blocked } : {})),
       }),
     );
   highest(6_070, 2_920);
@@ -197,7 +197,7 @@ test("a day of blocked queries only is no wall of grid lines", () => {
     day({
       steps: steps((index) => ({
         allowed: index === 3 ? 1 : 0,
-        adBlocked: 9_000,
+        blocked: 9_000,
       })),
     }),
   );
@@ -207,9 +207,9 @@ test("a day of blocked queries only is no wall of grid lines", () => {
   const height = Number(
     container.querySelector("svg")!.getAttribute("viewBox")!.split(" ")[3],
   );
-  const ads = container.querySelector("rect.fill-s1")!;
+  const bar = container.querySelector("rect.fill-s1")!;
   expect(
-    Number(ads.getAttribute("y")) + Number(ads.getAttribute("height")),
+    Number(bar.getAttribute("y")) + Number(bar.getAttribute("height")),
   ).toBeLessThanOrEqual(height);
 });
 
@@ -356,7 +356,7 @@ test("several marks in one step are one, the tooltip lists them", () => {
   hover(at(9, 26));
   const text = tip(container)!;
   expect(text).toHaveTextContent(
-    /^27 Dec, 09:20–09:301,000 allowed250 ads blocked0 threats blocked/,
+    /^27 Dec, 09:20–09:301,000 allowed250 blocked0 threats blocked/,
   );
   expect(screen.getAllByText("09:26 vacuum: new destination")).toHaveLength(3);
   // First, however many signals there are.
