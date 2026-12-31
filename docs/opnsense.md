@@ -63,6 +63,20 @@ there: devices are then recognised by the router's own names or merged by hand i
 Identify, in a device's details, asks more, and only when clicked: Bonjour (UDP 5353), UPnP (UDP 1900), NetBIOS (UDP 137)
 and connections to ten TCP ports. An intrusion detection on that interface may report it as a port scan.
 
+## Devices with nothing but an IPv6 address
+
+A device shows up with one IPv6 address (fd…), no MAC and no vendor: the address may be from a prefix the router does not
+announce. Thread border routers, a HomePod or an Apple TV for example, announce one of their own in the home network. The
+router has no address in it, so it never learns the MAC behind such an address.
+
+To check, with the first two groups of the address: `ndp -an | grep fd12:3456`. No output: the router knows nobody
+there.
+
+It mostly happens where the router gives out IPv6 addresses by DHCPv6 alone, which Android for one does not support: such
+a device then has only the other prefix. Set the router advertisements of that network to "Assisted", which lets devices
+make up an address in the router's own prefix too. The device then appears with its MAC; the old entry can be merged into
+it or removed.
+
 ## Redirecting queries for other resolvers
 
 Some devices ask a resolver of their own choice, whatever DHCP tells them. A rule on the router sends those queries to
