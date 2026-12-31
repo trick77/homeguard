@@ -430,18 +430,9 @@ function StatusLines({
           title={title}
           right={
             index === 0 &&
-            checks.length > 0 && (
-              <Checks
-                checks={checks}
-                title={
-                  wrong.length > 0 || outage
-                    ? "All checks"
-                    : reasons.length > 0
-                      ? "Other checks fine"
-                      : "All checks fine"
-                }
-              />
-            )
+            checks.length > 0 &&
+            // Nothing to look up while all are fine.
+            (wrong.length > 0 || outage) && <Checks checks={checks} />
           }
         >
           {detail}
@@ -529,7 +520,7 @@ function isSaid({ id }: Check, data: OverviewData): boolean {
   }
 }
 
-function Checks({ checks, title }: { checks: Check[]; title: string }) {
+function Checks({ checks }: { checks: Check[] }) {
   const ref = useRef<HTMLDetailsElement>(null);
   const close = () => {
     if (ref.current) ref.current.open = false;
@@ -545,7 +536,7 @@ function Checks({ checks, title }: { checks: Check[]; title: string }) {
         ref.current?.querySelector("summary")?.focus();
       }}
     >
-      <summary>{title}</summary>
+      <summary>All checks</summary>
       <CheckItems checks={checks} />
     </details>
   );
