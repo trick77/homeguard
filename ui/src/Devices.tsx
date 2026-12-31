@@ -85,8 +85,8 @@ const collator = new Intl.Collator(undefined, {
   numeric: true,
 });
 
-const labelOf = ({ name, addresses }: Device) =>
-  deviceLabel(name, addresses[0]);
+const labelOf = ({ label, addresses }: Device) =>
+  deviceLabel(label, addresses[0]);
 const byLastSeen = (a: Device, b: Device) =>
   Date.parse(a.lastSeen) - Date.parse(b.lastSeen);
 /** What the column shows, see formatPercent. */
@@ -395,7 +395,7 @@ function ProfileChoice({
   return (
     <select
       className="field"
-      aria-label={`Profile of ${deviceLabel(device.name, device.addresses[0])}`}
+      aria-label={`Profile of ${labelOf(device)}`}
       disabled={busy}
       value={sent && at < sent.doneAt ? sent.policy : device.policy}
       onChange={(event) => void choose(Number(event.target.value))}
@@ -436,7 +436,7 @@ function FreezeDevice({
   onList: (open: boolean) => void;
 }) {
   const group = useRef<HTMLDivElement>(null);
-  const name = deviceLabel(device.name, device.addresses[0]);
+  const name = labelOf(device);
 
   async function send(call: (id: number) => Promise<void>): Promise<boolean> {
     const done = await change(() => call(device.id));
@@ -516,7 +516,7 @@ function BanDevice({
   change: (send: () => Promise<void>) => Promise<boolean>;
 }) {
   const group = useRef<HTMLDivElement>(null);
-  const name = deviceLabel(device.name, device.addresses[0]);
+  const name = labelOf(device);
 
   async function send(call: (id: number) => Promise<void>): Promise<boolean> {
     const done = await change(() => call(device.id));
@@ -736,7 +736,7 @@ function RenameDevice({
         onChange={setName}
       />
       <SaveOrCancel
-        name={`Rename ${deviceLabel(device.name, device.addresses[0])}`}
+        name={`Rename ${labelOf(device)}`}
         busy={action.busy}
         dirty={dirty}
         onCancel={() => onDone(false)}
@@ -751,18 +751,6 @@ function RenameDevice({
       <Problem of={action} />
     </form>
   );
-}
-
-type Named = Pick<MergeTarget, "id" | "name" | "address">;
-
-/** As the list names it, with its address when another one has that name. */
-function distinctLabel(device: Named, devices: Named[]): string {
-  const label = ({ name, address }: Named) => deviceLabel(name, address);
-  const own = label(device);
-  return device.address &&
-    devices.some((other) => other.id !== device.id && label(other) === own)
-    ? `${own} (${device.address})`
-    : own;
 }
 
 /** What of a device a merge drops or hands on. */
@@ -844,8 +832,8 @@ function MergeDevice({
   const others = targets?.filter(({ id }) => id !== device.id) ?? [];
   // Undefined again when the chosen one is gone meanwhile.
   const other = others.find(({ id }) => id === into);
-  const label = (each: Named) => distinctLabel(each, targets ?? []);
-  const name = label({ ...device, address: device.addresses[0] ?? "" });
+  const label = (each: MergeTarget) => deviceLabel(each.name, each.address);
+  const name = labelOf(device);
   const otherName = other && label(other);
   const disabled = busy || merged;
   const held = other && heldOutcome(name, heldOf(device), label(other), other);
@@ -993,7 +981,7 @@ function DeviceRow(props: DetailsProps) {
   const { device, devices } = props;
   const [open, setOpen] = useState(false);
   const detailId = useId();
-  const name = deviceLabel(device.name, device.addresses[0]);
+  const name = labelOf(device);
   const address =
     device.addresses.find((each) => !each.includes(":")) ?? device.addresses[0];
   const { sameAs } = device;
@@ -1157,7 +1145,7 @@ function DeviceDetails({
   const mergeButton = useRef<HTMLButtonElement>(null);
   const identifying = useAction();
   const [identified, setIdentified] = useState<Identified>();
-  const name = deviceLabel(device.name, device.addresses[0]);
+  const name = labelOf(device);
   const { sameAs } = device;
   // Undefined when it is one the list leaves out.
   const same = devices.find(({ id }) => id === sameAs?.id);

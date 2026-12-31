@@ -312,6 +312,21 @@ test("the label stands left of the marks close by", () => {
   expect(x(label())).toBeLessThan(ring(0));
 });
 
+test("a long name that two devices have keeps what tells them apart", () => {
+  render(
+    day({
+      marks: [
+        mark(12, {
+          deviceName: "kueche-lautsprecher.lan\u2002·\u20023c:1f",
+        }),
+      ],
+    }),
+  );
+  expect(
+    screen.getByText(/^kueche-lautspre…\s·\s3c:1f: new destination$/),
+  ).toBeInTheDocument();
+});
+
 test("a long device name is cut short", () => {
   const { container } = render(
     day({ marks: [mark(12, { deviceName: "n".repeat(200) })] }),

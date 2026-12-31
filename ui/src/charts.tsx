@@ -453,8 +453,18 @@ const textWidth = (text: string) =>
     0,
   );
 
-const nameOf = (mark: Mark) =>
-  shorten(deviceLabel(mark.deviceName, mark.deviceIp), 24);
+/** What the API puts between a name two devices have and what tells them apart. */
+const twinSeparator = "\u2002·\u2002";
+
+function nameOf(mark: Mark): string {
+  const label = deviceLabel(mark.deviceName, mark.deviceIp);
+  const at = label.lastIndexOf(twinSeparator);
+  if (at < 0) return shorten(label, 24);
+  const end = label.slice(at + twinSeparator.length);
+  // An address says more at its end.
+  const cut = end.length > 15 ? `…${end.slice(-9)}` : end;
+  return shorten(label.slice(0, at), 16) + twinSeparator + cut;
+}
 
 /**
  * The day by the step, what was blocked stacked on what was allowed. On top

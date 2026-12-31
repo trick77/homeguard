@@ -534,6 +534,11 @@ export interface Device {
   id: number;
   /** "" for none. */
   name: string;
+  /**
+   * The name, with the end of the MAC when another device has the same one.
+   * Every other device name of the API is this.
+   */
+  label: string;
   /** The owner gave the name; otherwise it was looked up. */
   nameOwner: boolean;
   /** The looked up one the owner's stands for, "" for none. */

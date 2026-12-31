@@ -20,6 +20,7 @@ import { useIncidentsChanged, useSignalsChanged } from "./ui";
 const device = (change: Partial<Device>): Device => ({
   id: 1,
   name: "garden-camera",
+  label: change.name ?? "garden-camera",
   nameOwner: false,
   autoName: "",
   mac: "02:00:00:00:00:52",
@@ -115,9 +116,9 @@ function stubBackend(devices: Device[], policies = [policy(1, "Default")]) {
         if (backend.targetsFail)
           return Response.json({ error: "internal error" }, { status: 500 });
         const listed = backend.devices.map(
-          ({ id, name, addresses, lastSeen, frozenAt, bannedAt }) => ({
+          ({ id, label, addresses, lastSeen, frozenAt, bannedAt }) => ({
             id,
-            name,
+            name: label,
             address: addresses[0] ?? "",
             lastSeen,
             frozen: frozenAt !== undefined,
@@ -180,7 +181,7 @@ function stubBackend(devices: Device[], policies = [policy(1, "Default")]) {
           const { name } = JSON.parse(init.body as string) as Device;
           backend.devices = backend.devices.map((device) =>
             device.id === Number(renamed)
-              ? { ...device, name, nameOwner: name !== "" }
+              ? { ...device, name, label: name, nameOwner: name !== "" }
               : device,
           );
         }
@@ -856,6 +857,17 @@ test("renames a device, empty for the automatic name", async () => {
   ]);
 });
 
+test("what tells two of one name apart is no part of the name", async () => {
+  stubBackend([
+    device({ label: "watch · 00:52", name: "watch" }),
+    device({ id: 2, label: "watch · 00:53", name: "watch" }),
+  ]);
+  render(<Devices />);
+  await unfold("watch · 00:53");
+  press("Rename watch · 00:53");
+  expect(screen.getByLabelText(/^New name/)).toHaveValue("watch");
+});
+
 test("a renamed device still shows its automatic name", async () => {
   stubBackend([
     device({ name: "Terrace", nameOwner: true, autoName: "cam-7.lan" }),
@@ -1002,8 +1014,8 @@ test("a suggested device without a name goes by its address, if it is listed", a
 test("merges two devices by hand, after asking", async () => {
   const backend = stubBackend([
     device({}),
-    device({ id: 2, name: "tablet", addresses: ["192.168.1.2"] }),
-    device({ id: 3, name: "tablet", addresses: ["192.168.1.3"] }),
+    device({ id: 2, name: "tablet", label: "tablet · 00:02" }),
+    device({ id: 3, name: "tablet", label: "tablet · 00:03" }),
     device({ id: 4, name: "", addresses: ["192.168.1.4"] }),
   ]);
   // Neither is in the list: seen too long ago, restored from a backup.
@@ -1049,8 +1061,8 @@ test("merges two devices by hand, after asking", async () => {
       .map((option) => option.textContent),
   ).toEqual([
     "Choose a device",
-    "tablet (192.168.1.2), last seen 4 minutes ago",
-    "tablet (192.168.1.3), last seen 4 minutes ago",
+    "tablet · 00:02, last seen 4 minutes ago",
+    "tablet · 00:03, last seen 4 minutes ago",
     "192.168.1.4, last seen 4 minutes ago",
     "old phone, last seen 21 days ago",
     "Unnamed device, not seen yet",
@@ -1058,7 +1070,7 @@ test("merges two devices by hand, after asking", async () => {
   expect(screen.queryByText(/cannot be undone/)).not.toBeInTheDocument();
   choose("3");
   expect(screen.getByText(/cannot be undone/)).toHaveTextContent(
-    /^Merge garden-camera into tablet \(192\.168\.1\.3\)\? tablet \(192\.168\.1\.3\) keeps its name and profile\. This cannot be undone\.$/,
+    /^Merge garden-camera into tablet · 00:03\? tablet · 00:03 keeps its name and profile\. This cannot be undone\.$/,
   );
   press("Cancel");
   expect(screen.queryByText(/cannot be undone/)).not.toBeInTheDocument();
