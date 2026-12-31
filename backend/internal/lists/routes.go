@@ -120,6 +120,14 @@ func readRoutes(ctx context.Context, db querier) ([]Route, error) {
 
 // checkRoute returns n as it is stored; its upstreams are left to checkRouteUpstreams.
 func checkRoute(n NewRoute) (Route, error) {
+	if len(n.Domains) == 0 && len(n.Lists) == 0 {
+		return Route{}, fmt.Errorf("%w: a DNS route needs a domain or a list", ErrInvalid)
+	}
+	return checkRouteContent(n)
+}
+
+// checkRouteContent is checkRoute for a route that may be for nothing.
+func checkRouteContent(n NewRoute) (Route, error) {
 	name, err := checkName(n.Name)
 	if err != nil {
 		return Route{}, err
@@ -134,9 +142,6 @@ func checkRoute(n NewRoute) (Route, error) {
 	r := Route{
 		Name: name, Domains: slices.Compact(slices.Sorted(slices.Values(domains))),
 		Lists: slices.Compact(slices.Sorted(slices.Values(n.Lists))),
-	}
-	if len(r.Domains) == 0 && len(r.Lists) == 0 {
-		return Route{}, fmt.Errorf("%w: a DNS route needs a domain or a list", ErrInvalid)
 	}
 	if len(r.Domains) > maxRouteDomains {
 		return Route{}, fmt.Errorf("%w: at most %d domains of its own", ErrInvalid, maxRouteDomains)

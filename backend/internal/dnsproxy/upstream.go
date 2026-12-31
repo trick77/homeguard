@@ -460,6 +460,10 @@ func (p *pool) Exchange(ctx context.Context, q *dns.Msg) (*dns.Msg, error) {
 		return r, nil
 	}
 	if refusal != nil {
+		// SERVFAIL may be about the name alone, REFUSED mostly is about us: an account that ran out.
+		if p.route != nil && refusal.Rcode == dns.RcodeRefused {
+			p.route.noteFailure(time.Now())
+		}
 		return refusal, nil
 	}
 	if len(errs) == 0 {

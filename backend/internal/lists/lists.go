@@ -887,7 +887,8 @@ func (m *Manager) Reload(ctx context.Context) error {
 	for _, r := range rows {
 		content, known := contents[r.id]
 		// A pasted list without one was removed or switched off between the two reads; that change reloads too.
-		if r.inUse() && (known || !r.pasted) {
+		// One a route uses may have become a threat list in the catalogue: loaded, it would block for everybody.
+		if (r.enabled || r.routed && r.class == filter.Ads) && (known || !r.pasted) {
 			specs = append(specs, filter.ListSpec{
 				ID: r.id, URL: r.url, Content: content, Pasted: r.pasted, Class: r.class,
 			})
