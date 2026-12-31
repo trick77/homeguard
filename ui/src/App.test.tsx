@@ -507,3 +507,18 @@ test("keeps trying while the backend is away", async () => {
   expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   expect(screen.getByRole("navigation")).toBeInTheDocument();
 });
+
+test("logging out asks before what is typed is lost", async () => {
+  const backend = stubBackend({ setup: true, loggedIn: true });
+  render(<App />);
+  const nav = within(await screen.findByRole("navigation"));
+  fireEvent.click(nav.getByRole("link", { name: "Settings" }));
+  await screen.findByLabelText("Address");
+  type("Address", "tls://192.0.2.1");
+  press("Log out");
+  expect(screen.getByRole("dialog")).toHaveTextContent("Add upstream");
+  expect(backend.calls).not.toContain("POST auth/logout");
+  press("Discard changes");
+  expect(await screen.findByLabelText("Password")).toBeInTheDocument();
+  expect(backend.calls).toContain("POST auth/logout");
+});

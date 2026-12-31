@@ -8,6 +8,7 @@ import {
 
 import type { Policy, SafeSearch, ServiceCatalogue } from "./api";
 import { Profiles } from "./Profiles";
+import { UnsavedDialog } from "./UnsavedDialog";
 
 const policy = (id: number, more: Partial<Policy> = {}): Policy => ({
   id,
@@ -275,6 +276,80 @@ test("a new profile does not take one back from where one went since", async () 
   await link("Guests");
   expect(window.location.search).toBe("?profile=2");
   expect(screen.getByRole("region", { name: "Kids" })).toBeInTheDocument();
+});
+
+test("another profile asks for what this one would lose, not for a new one", async () => {
+  stubBackend([policy(1), policy(2, { name: "Kids" })]);
+  render(
+    <>
+      <Profiles />
+      <UnsavedDialog />
+    </>,
+  );
+  await profile("Default");
+  press("Add profile");
+  type(screen.getByLabelText("Name"), "Guests");
+  await profile("Kids");
+  expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  expect(screen.getByLabelText("Name")).toHaveValue("Guests");
+
+  press("Rename Kids");
+  type(screen.getByLabelText("New name"), "Teens");
+  fireEvent.click(await link("Default"));
+  expect(screen.getByRole("dialog")).toHaveTextContent(
+    "Not saved yet: Rename Kids.",
+  );
+  expect(window.location.search).toBe("?profile=2");
+});
+
+test("the default profile is the same one with and without its id", async () => {
+  stubBackend([policy(1), policy(2, { name: "Kids" })]);
+  render(
+    <>
+      <Profiles />
+      <UnsavedDialog />
+    </>,
+  );
+  await link("Default");
+  press("Rename Default");
+  type(screen.getByLabelText("New name"), "Home");
+  fireEvent.click(await link("Default"));
+  expect(window.location.search).toBe("?profile=1");
+  expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  expect(screen.getByLabelText("New name")).toHaveValue("Home");
+});
+
+test("a name changed elsewhere does not count as typed here", async () => {
+  const backend = stubBackend([policy(1)]);
+  render(<Profiles />);
+  await link("Default");
+  press("Rename Default");
+  backend.policies = [policy(1, { name: "House" })];
+  // Has the profiles loaded again.
+  fireEvent.click(screen.getByRole("switch", { name: /^Safe Search/ }));
+  await screen.findByRole("region", { name: "House" });
+  expect(screen.getByLabelText("New name")).toHaveValue("Default");
+  expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
+});
+
+test("a new profile is not shown over what is typed", async () => {
+  stubBackend([policy(1)]);
+  render(
+    <>
+      <Profiles />
+      <UnsavedDialog />
+    </>,
+  );
+  await link("Default");
+  press("Rename Default");
+  type(screen.getByLabelText("New name"), "Home");
+  press("Add profile");
+  type(screen.getByLabelText("Name"), "Guests");
+  press("Add profile");
+  await link("Guests");
+  expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  expect(window.location.search).toBe("");
+  expect(screen.getByLabelText("New name")).toHaveValue("Home");
 });
 
 test("a new profile does not call one back to the page", async () => {

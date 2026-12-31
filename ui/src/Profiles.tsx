@@ -32,7 +32,7 @@ import {
 } from "./api";
 import { counted, formatUntil } from "./format";
 import { DomainPanels } from "./Lists";
-import { Link, navigate, useQueryParam } from "./router";
+import { Link, navigate, setShownProfile, useQueryParam } from "./router";
 import { ServicesGroup } from "./Services";
 import {
   announcePauseChanged,
@@ -51,10 +51,16 @@ import {
   usePoll,
   useSwitch,
 } from "./ui";
+import { mayMove, useUnsaved } from "./unsaved";
 
 const pollEvery = 5_000;
 
 const addressOf = (id: number) => `/profiles?profile=${id}`;
+
+/** One that is gone, or not there yet, is the default one. */
+const find = (policies: Policy[] | undefined, wanted: string | null) =>
+  policies?.find(({ id }) => id === Number(wanted)) ??
+  policies?.find((policy) => policy.default);
 
 /** The API and the code call a profile a policy, see api.ts. */
 export function Profiles() {
@@ -76,11 +82,11 @@ export function Profiles() {
     (safeSearch ? undefined : safeSearchError) ??
     (services ? undefined : servicesError);
 
-  const wanted = Number(useQueryParam("profile"));
-  // One that is gone, or not there yet, is the default one.
-  const selected =
-    policies?.find(({ id }) => id === wanted) ??
-    policies?.find((policy) => policy.default);
+  const selected = find(policies, useQueryParam("profile"));
+  useEffect(() => {
+    setShownProfile((wanted) => find(policies, wanted)?.id);
+    return () => setShownProfile(undefined);
+  }, [policies]);
 
   const title = useRef<HTMLHeadingElement>(null);
   const [lateProblem, setLateProblem] = useState<string>();
@@ -109,7 +115,9 @@ export function Profiles() {
     const next = added.current;
     if (!next || !policies?.some(({ id }) => id === next.id)) return;
     added.current = undefined;
-    if (window.location.search === next.from) navigate(addressOf(next.id));
+    // Nor while something is typed or asked: nobody clicked here.
+    if (window.location.search === next.from && mayMove())
+      navigate(addressOf(next.id));
   }, [policies]);
 
   return (
@@ -525,9 +533,11 @@ function RenameProfile({
   onLateProblem: (problem: string) => void;
 }) {
   const action = useAction(onLateProblem);
-  const [name, setName] = useState(policy.name);
+  // Polling can bring another one while this is open.
+  const [opened] = useState(policy.name);
+  const [name, setName] = useState(opened);
   const next = name.trim();
-  const dirty = next !== policy.name;
+  const dirty = next !== opened;
 
   async function submit(event: FormEvent) {
     event.preventDefault();
@@ -539,6 +549,7 @@ function RenameProfile({
     <form noValidate className="form" onSubmit={(event) => void submit(event)}>
       <TextField label="New name" autoFocus value={name} onChange={setName} />
       <SaveOrCancel
+        name={`Rename ${policy.name}`}
         busy={action.busy}
         dirty={dirty}
         onCancel={() => onDone(false)}
@@ -558,6 +569,7 @@ function AddProfile({
   const action = useAction();
   const [step, setStep] = useState<"idle" | "adding" | "cancelled">("idle");
   const [name, setName] = useState("");
+  useUnsaved(name.trim() !== "", "Add profile", "page");
 
   const close = (next: "idle" | "cancelled") => {
     setStep(next);

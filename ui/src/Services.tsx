@@ -390,6 +390,7 @@ function EditServices({
       </p>
       <div className="flex flex-wrap gap-2">
         <SaveOrCancel
+          name={`Services of ${policy.name}`}
           busy={action.busy}
           dirty={dirty}
           onCancel={() => onDone(false)}

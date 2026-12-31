@@ -5,7 +5,6 @@ import {
   useId,
   useRef,
   useState,
-  useSyncExternalStore,
 } from "react";
 
 import {
@@ -62,7 +61,7 @@ import {
   formatRelative,
 } from "./format";
 import { RedirectCheck } from "./RedirectCheck";
-import { Link, navigate } from "./router";
+import { Link, navigate, useQueryParam } from "./router";
 import {
   type Action,
   Button,
@@ -83,6 +82,7 @@ import {
   usePoll,
   useSwitch,
 } from "./ui";
+import { useUnsaved } from "./unsaved";
 
 const pollEvery = 10_000;
 /** By then the first DNSSEC probe of a new upstream is mostly through. */
@@ -115,15 +115,9 @@ const tabs = [
 
 type Tab = (typeof tabs)[number]["value"];
 
-function onNavigate(onChange: () => void) {
-  window.addEventListener("popstate", onChange);
-  return () => window.removeEventListener("popstate", onChange);
-}
-
 /** The tab in the address; none or an unknown one is the first. */
 function useTab(): Tab {
-  const search = useSyncExternalStore(onNavigate, () => window.location.search);
-  const wanted = new URLSearchParams(search).get("tab");
+  const wanted = useQueryParam("tab");
   return (tabs.find(({ value }) => value === wanted) ?? tabs[0]).value;
 }
 
@@ -445,6 +439,7 @@ function UpstreamRow({
 function AddUpstream({ onDone }: { onDone: () => void }) {
   const action = useAction();
   const [address, setAddress] = useState("");
+  useUnsaved(address.trim() !== "", "Add upstream");
 
   async function submit(event: FormEvent) {
     event.preventDefault();
@@ -571,6 +566,8 @@ const isBetween = (text: string, lo: number, hi: number) =>
  * an edit stays until it is saved.
  */
 function useDnsForm<T extends object>(
+  /** See useUnsaved. */
+  name: string,
   dns: DnsState,
   values: T,
   /** What to send, or what is wrong. */
@@ -584,6 +581,7 @@ function useDnsForm<T extends object>(
   const dirty = (Object.keys(edits) as (keyof T)[]).some(
     (key) => edits[key] !== values[key],
   );
+  useUnsaved(dirty, name);
   return {
     form,
     row: {
@@ -605,7 +603,8 @@ function useDnsForm<T extends object>(
         (before) =>
           Object.fromEntries(
             Object.entries({ ...before, ...part }).filter(
-              ([key, value]) => value !== values[key as keyof T],
+              // During a save values are the old ones: this is typed anew.
+              ([key, value]) => dns.busy || value !== values[key as keyof T],
             ),
           ) as Partial<T>,
       );
@@ -640,6 +639,7 @@ function readNumbers<K extends NumberSetting>(
 
 function RateLimit({ stored, dns }: { stored: Dns; dns: DnsState }) {
   const { row, form, edit, submit } = useDnsForm(
+    "Rate limit",
     dns,
     {
       rateLimit: String(stored.rateLimit),
@@ -691,6 +691,7 @@ function RateLimit({ stored, dns }: { stored: Dns; dns: DnsState }) {
 
 function Cache({ stored, dns }: { stored: Dns; dns: DnsState }) {
   const { row, form, edit, submit } = useDnsForm(
+    "Cache",
     dns,
     {
       cacheSize: String(stored.cacheSize),
@@ -1048,6 +1049,7 @@ function CacheRow({
 
 function Retention({ stored, dns }: { stored: Dns; dns: DnsState }) {
   const { row, form, edit, submit } = useDnsForm(
+    "Retention",
     dns,
     {
       keepQueriesDays: String(stored.keepQueriesDays),
@@ -1484,6 +1486,10 @@ function AddChannel({ onDone }: { onDone: () => void }) {
   const action = useAction();
   const [name, setName] = useState("");
   const [url, setUrl] = useState("");
+  useUnsaved(
+    [name, url].some((text) => text.trim()),
+    "Add channel",
+  );
 
   async function submit(event: FormEvent) {
     event.preventDefault();
@@ -1783,6 +1789,7 @@ function AddressDetails() {
   const [saves, setSaves] = useState(0);
   const sent = key.trim();
   const dirty = sent !== "";
+  useUnsaved(dirty, "API key");
 
   async function submit(event: FormEvent) {
     event.preventDefault();
@@ -2225,6 +2232,8 @@ function ChangePassword() {
   const [password, setPassword] = useState("");
   const [repeated, setRepeated] = useState("");
   const [changed, setChanged] = useState(false);
+  // Not the current one: browsers fill that in by themselves.
+  useUnsaved([password, repeated].some(Boolean), "Password");
 
   async function submit(event: FormEvent) {
     event.preventDefault();

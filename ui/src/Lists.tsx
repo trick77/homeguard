@@ -60,6 +60,7 @@ import {
   usePoll,
   useSwitch,
 } from "./ui";
+import { useUnsaved } from "./unsaved";
 
 const pollEvery = 10_000;
 
@@ -478,10 +479,12 @@ interface EditProps {
 
 function RenameList({ list, onDone }: EditProps) {
   const action = useAction();
-  const [name, setName] = useState(list.name);
+  // Polling can bring another one while this is open.
+  const [opened] = useState(list.name);
+  const [name, setName] = useState(opened);
   const next = name.trim();
   // Also: a derived name must not become a fixed one unasked.
-  const dirty = next !== list.name;
+  const dirty = next !== opened;
 
   async function submit(event: FormEvent) {
     event.preventDefault();
@@ -501,6 +504,7 @@ function RenameList({ list, onDone }: EditProps) {
         onChange={setName}
       />
       <SaveOrCancel
+        name={`Rename ${list.name}`}
         busy={action.busy}
         dirty={dirty}
         onCancel={() => onDone(false)}
@@ -559,6 +563,7 @@ function EditList({ list, onDone }: EditProps) {
     >
       <ContentField autoFocus value={content} onChange={setContent} />
       <SaveOrCancel
+        name={`Edit ${list.name}`}
         busy={action.busy}
         dirty={dirty}
         onCancel={() => onDone(false)}
@@ -608,6 +613,10 @@ function AddList({ onDone }: { onDone: () => void }) {
   const [content, setContent] = useState("");
   const [name, setName] = useState("");
   const [listClass, setListClass] = useState<ListClass>("threat");
+  useUnsaved(
+    [url, content, name].some((text) => text.trim()),
+    "Add list",
+  );
 
   async function submit(event: FormEvent) {
     event.preventDefault();
@@ -836,6 +845,7 @@ function DomainPanel({
 }) {
   const [text, setText] = useState("");
   const [problem, setProblem] = useState<string>();
+  useUnsaved(text.trim() !== "", title);
 
   async function submit(event: FormEvent) {
     event.preventDefault();
@@ -969,6 +979,10 @@ function AddRewrite({ onDone }: { onDone: () => void }) {
   const action = useAction();
   const [domain, setDomain] = useState("");
   const [answer, setAnswer] = useState("");
+  useUnsaved(
+    [domain, answer].some((text) => text.trim()),
+    "Add rewrite",
+  );
 
   async function submit(event: FormEvent) {
     event.preventDefault();

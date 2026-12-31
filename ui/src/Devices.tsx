@@ -64,6 +64,7 @@ import {
   useAction,
   usePoll,
 } from "./ui";
+import { useUnsaved } from "./unsaved";
 
 const maxAddresses = 3;
 const learningDays = 7;
@@ -580,6 +581,7 @@ function FrozenDomains({
   } = usePoll((signal) => frozenDomains(id, signal), 60_000);
   const action = useAction();
   const [added, setAdded] = useState("");
+  useUnsaved(added.trim() !== "", "Domain to allow");
 
   async function change(send: () => Promise<void>): Promise<boolean> {
     const done = await action.run(send);
@@ -708,10 +710,12 @@ function RenameDevice({
   onDone: (changed: boolean) => void;
 }) {
   const action = useAction();
-  const [name, setName] = useState(device.name);
+  // Polling can bring another one while this is open.
+  const [opened] = useState(device.name);
+  const [name, setName] = useState(opened);
   const next = name.trim();
   // Also: a name that was looked up must not become a fixed one unasked.
-  const dirty = next !== device.name;
+  const dirty = next !== opened;
 
   async function submit(event: FormEvent) {
     event.preventDefault();
@@ -731,6 +735,7 @@ function RenameDevice({
         onChange={setName}
       />
       <SaveOrCancel
+        name={`Rename ${deviceLabel(device.name, device.addresses[0])}`}
         busy={action.busy}
         dirty={dirty}
         onCancel={() => onDone(false)}
