@@ -836,7 +836,7 @@ body {
     min-width: 2px;
   }
 
-  /* Beside the hour of a chart the pointer is on. */
+  /* Beside the step of a chart the pointer is on. */
   .chart-tip {
     position: absolute;
     z-index: 5;
