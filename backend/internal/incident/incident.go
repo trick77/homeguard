@@ -46,7 +46,7 @@ const (
 	drainTimeout  = 5 * time.Second
 	handleTimeout = 10 * time.Second // of one attempt at one threat
 
-	maxDeviceText = 64
+	maxDeviceText = store.MaxTwinLabel
 	maxNameText   = 253 // a whole domain name
 	timeFormat    = "2006-01-02 15:04 MST"
 
@@ -318,7 +318,7 @@ func trackHit(ctx context.Context, tx *sql.Tx, h hit, now time.Time, message fun
 		waiting                    bool // the device has held incidents
 	)
 	// All behaviour incidents of a device share one indicator: a resolved one says nothing about the next.
-	err = tx.QueryRowContext(ctx, `SELECT d.name, d.muted_until, i.notified_at, coalesce(i.notified_passed, 0),
+	err = tx.QueryRowContext(ctx, `SELECT `+store.DeviceLabel+`, d.muted_until, i.notified_at, coalesce(i.notified_passed, 0),
 			d.threat_notified_at, d.threat_notified_passed,
 			EXISTS (SELECT 1 FROM incident WHERE device_id = d.id AND state = 'open' AND held = 1)
 		FROM device d LEFT JOIN incident i ON i.id = (SELECT id FROM incident
@@ -444,7 +444,7 @@ func flushDevice(ctx context.Context, tx *sql.Tx, deviceID int64, now time.Time)
 		name, addr string
 		muted      sql.NullInt64
 	)
-	err = tx.QueryRowContext(ctx, `SELECT name, muted_until, coalesce((SELECT ip FROM device_addr
+	err = tx.QueryRowContext(ctx, `SELECT `+store.DeviceLabel+`, muted_until, coalesce((SELECT ip FROM device_addr
 		WHERE device_id = d.id ORDER BY last_seen DESC, ip LIMIT 1), '') FROM device d WHERE id = ?`, deviceID).
 		Scan(&name, &muted, &addr)
 	if errors.Is(err, sql.ErrNoRows) {

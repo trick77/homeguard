@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/trick77/homeguard/internal/addrinfo"
+	"github.com/trick77/homeguard/internal/store"
 )
 
 type addrInfoBody struct {
@@ -146,7 +147,7 @@ func (a api) publicAddress(ctx context.Context) (publicAddrBody, error) {
 
 // deviceName is the name of the device last seen at ip, as device_addr has it; "" for none.
 func (a api) deviceName(ctx context.Context, ip string) (name string, err error) {
-	err = a.DB.QueryRowContext(ctx, `SELECT d.name FROM device_addr a JOIN device d ON d.id = a.device_id
+	err = a.DB.QueryRowContext(ctx, `SELECT `+store.DeviceLabel+` FROM device_addr a JOIN device d ON d.id = a.device_id
 		WHERE a.ip = ?`, ip).Scan(&name)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return "", fmt.Errorf("name the device at an address: %w", err)

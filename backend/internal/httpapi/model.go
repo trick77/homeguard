@@ -13,6 +13,7 @@ import (
 type deviceBody struct {
 	ID            int64        `json:"id"`
 	Name          string       `json:"name"`      // "" for none
+	Label         string       `json:"label"`     // the name, told apart from another device's; every other name in the API is this
 	NameOwner     bool         `json:"nameOwner"` // the owner chose it, no reverse lookup did
 	AutoName      string       `json:"autoName"`  // the looked up one the owner's stands for, "" for none
 	MAC           string       `json:"mac"`       // the last seen one, "" for unknown

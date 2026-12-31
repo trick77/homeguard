@@ -107,7 +107,7 @@ func (a api) readIncidents(
 		i.AskedAt = nullTime(asked)
 		i.ListName = names[i.ListID]
 		return i, err
-	}, `SELECT i.id, i.kind, i.device_id, d.name, `+deviceIP+`, i.indicator, coalesce(i.list_id, 0), i.class,
+	}, `SELECT i.id, i.kind, i.device_id, `+store.DeviceLabel+`, `+deviceIP+`, i.indicator, coalesce(i.list_id, 0), i.class,
 			i.state, i.count, i.first_seen, i.last_seen, i.passed_at IS NOT NULL, i.origin, i.asked_at,
 			d.muted_until
 		FROM incident i JOIN device d ON d.id = i.device_id

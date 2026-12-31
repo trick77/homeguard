@@ -42,7 +42,7 @@ func (t *Tracker) OpenEarlier(ctx context.Context, deviceID int64, finds []Earli
 			muted, last sql.NullInt64
 			waiting     bool
 		)
-		err := tx.QueryRowContext(ctx, `SELECT name, coalesce((SELECT ip FROM device_addr WHERE device_id = d.id
+		err := tx.QueryRowContext(ctx, `SELECT `+store.DeviceLabel+`, coalesce((SELECT ip FROM device_addr WHERE device_id = d.id
 			ORDER BY last_seen DESC, ip LIMIT 1), ''), muted_until, threat_notified_at,
 			EXISTS (SELECT 1 FROM incident WHERE device_id = d.id AND state = 'open' AND held = 1)
 			FROM device d WHERE id = ?`, deviceID).

@@ -232,7 +232,7 @@ func (a api) suggestions(ctx context.Context, now time.Time) ([]suggestion, int,
 			&s.Held, &count)
 		s.SameAs.LastSeen = fromMillis(last)
 		return s, err
-	}, `SELECT d.id, d.name, `+deviceIP+`, o.id, o.name,
+	}, `SELECT d.id, `+store.DeviceLabel+`, `+deviceIP+`, o.id, `+sameAsLabel+`,
 			coalesce((SELECT ip FROM device_addr WHERE device_id = o.id ORDER BY last_seen DESC, ip LIMIT 1), ''),
 			o.last_seen, d.same_as_why,
 			coalesce(d.frozen_at, d.banned_at, o.frozen_at, o.banned_at) IS NOT NULL
@@ -551,7 +551,7 @@ func (a api) steps(ctx context.Context, now time.Time) ([]stepBody, totalsBody, 
 
 // topDevicesStatement names its index: for the grouping the planner prefers query_device, and reads the whole log
 // instead of the time window.
-const topDevicesStatement = `SELECT d.id, d.name, ` + deviceIP + `, t.queries, t.blocked
+const topDevicesStatement = `SELECT d.id, ` + store.DeviceLabel + `, ` + deviceIP + `, t.queries, t.blocked
 	FROM (SELECT device_id, count(*) AS queries, count(*) FILTER (WHERE result <> ?1) AS blocked
 		FROM query INDEXED BY query_ts WHERE ts >= ?2 AND device_id IS NOT NULL
 		GROUP BY device_id ORDER BY queries DESC, device_id LIMIT ?3) t
