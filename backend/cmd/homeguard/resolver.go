@@ -26,8 +26,8 @@ type hostResolver interface {
 // processResolver is the resolver for what takes no other than net.DefaultResolver, the notification library.
 // It asks the proxy first: the host's resolver is often this server, so a channel's host would be filtered by the
 // default policy and logged as a device's query, and a list naming it would silence the alarms.
-// Only for a name the proxy has no address for it asks host: container names and, without a configured local domain,
-// the names of the LAN are known to nobody else. Such a lookup may come back to this server as an ordinary client's.
+// Only for a name the proxy has no address for it asks host: names of its hosts file and, without a configured local
+// domain, those of the LAN are known to nobody else. Such a lookup may come back to this server as an ordinary client's.
 func processResolver(proxy *dnsproxy.Server, host hostResolver) *net.Resolver {
 	return dnsproxy.NewResolver(func(ctx context.Context, req *dns.Msg) *dns.Msg {
 		pctx, cancel := context.WithTimeout(ctx, proxyShare)

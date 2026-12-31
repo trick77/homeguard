@@ -89,8 +89,8 @@ func refuseOld(ctx context.Context, db *sql.DB) error {
 func (s *Store) Close() error { return s.DB.Close() }
 
 // dsn is kit's DSN plus _txlock=immediate (a write transaction takes the lock at BEGIN, so writers queue on the busy
-// timeout instead of failing on upgrade) and temp_store in memory: a GROUP BY that spills its sorter to a temp file
-// would fail in a container with a read-only root.
+// timeout instead of failing on upgrade) and temp_store in memory: a GROUP BY that spills its sorter needs no
+// writable temp directory then.
 func dsn(path string) string {
 	return sqlitex.DSN(path, "_pragma=temp_store(memory)", "_txlock=immediate")
 }

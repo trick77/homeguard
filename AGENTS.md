@@ -1,6 +1,6 @@
 # Homeguard
 
-Filtering DNS proxy for a home network. Go backend (`backend/`), React UI (`ui/`) embedded in the binary, one image.
+Filtering DNS proxy for a home network. Go backend (`backend/`), React UI (`ui/`) embedded in the binary. Offered only as a package for OPNsense, assumed to run on that box (owner's decision); Linux code is there for the simulator and CI.
 
 ## Rules
 
@@ -10,7 +10,7 @@ Filtering DNS proxy for a home network. Go backend (`backend/`), React UI (`ui/`
 - Never name comparable software (other DNS filters) in code, docs, UI or commits. Resolvers, blocklists and routers may be named.
 - Stored names (database file, cookie, setting keys) never carry the product's name: a rename would lose data and sessions.
 - Change touches what DNS traffic produces or how it is shown (query path, device recognition, lists and blocking, detectors, incidents, notifications, statistics, the views of those) → run `make sim` and look at the result in its UI. Not for copy, colours, layout, docs, CI, packaging.
-- Debugging a running instance: `curl -H "Authorization: Bearer $BACKEND_API_TOKEN" http://<host>:3080/api/v1/...`, GET only; routes in `backend/internal/httpapi/server.go`.
+- Debugging a running instance: `curl -H "Authorization: Bearer $BACKEND_API_TOKEN" http://<router>:8080/api/v1/...`, GET only; routes in `backend/internal/httpapi/server.go`.
 
 ## Why it is this way
 
@@ -30,7 +30,7 @@ Filtering DNS proxy for a home network. Go backend (`backend/`), React UI (`ui/`
 - Verdicts through chat with a schema, not llmwire's `Decide` (owner's decision).
 - Channel URLs hold credentials: never in an API answer or log line; they leave the system only encrypted, in the backup.
 - API token only reads, never the backup (it holds the encrypted channel URLs): it sits in an env file and travels over plain http, so it must not be worth the password (owner's decision).
-- Device = its MACs where the neighbour table is visible (native Linux, host network), else its IP; in the default compose the container sees only the bridge. A policy ("profile" in the UI) hangs on that: an unknown MAC, or a new IP there, is a new device in the default policy. So the default is the strict one.
+- Device = its MACs, its IP only while the neighbour table does not know the address (behind another router, a prefix the router has no address in). A policy ("profile" in the UI) hangs on that: an unknown MAC, or a new IP there, is a new device in the default policy. So the default is the strict one.
 - A changed MAC (private address rotation) is recognised by the name the device reports (router's reverse name, Bonjour by unicast to port 5353). That name is the device's own text, so it merges by itself only where nothing is to be gained: both in the default policy, neither muted nor with anything the owner declared normal, the known one silent for the 10 minutes since the new one appeared, MACs random or not visible on both sides, no factory name. A reverse name made from the address counts for nothing: it goes with the lease. Otherwise a suggestion, the owner decides (owner's decision). "Different device" on either of the two ends both, merge and suggestion, for good. A merge cannot be undone.
 - Identify asks the device itself, on a click only, and only shows: never names, merges, stores, reaches the model (owner's decision). Its answers are the device's own text, it could talk itself into a known one.
 - Identify sends to IPv6 on-link only: a Thread border router (HomePod, Apple TV) announces a prefix of its own (fd…) in the LAN, the gateway has no address in it, so no MAC, and packets there leave to the provider.
@@ -64,10 +64,10 @@ Filtering DNS proxy for a home network. Go backend (`backend/`), React UI (`ui/`
 - Upstreams live in the database, the env seeds the first start only (owner's decision). DNSSEC state is shown, not enforced.
 - Redirect check is a command on a LAN device: the host's own packets skip the LAN rule, Chromium blocks port 53 for WebRTC.
 - Testing against a public upstream: a home firewall may redirect port 53 to its own filter. An allowed name answered 0.0.0.0 with a TTL other than 10 is that filter's work, not ours.
-- "Online but not asking" tells something only on the gateway: elsewhere the neighbour table holds just who talks to the host. Never a push, a signal or "Detection is limited": printers and switches never ask, rightly.
-- Online is by the last sign of life, not by the table's entry: Linux keeps stale ones for ever, FreeBSD an IPv6 one for a day. Only interfaces somebody asks from count, else the provider's side and containers show up.
+- "Online but not asking": never a push, a signal or "Detection is limited": printers and switches never ask, rightly.
+- Online is by the last sign of life, not by the table's entry: Linux keeps stale ones for ever, FreeBSD an IPv6 one for a day. Only interfaces somebody asks from count, else the provider's side shows up.
 - Update check never installs by itself, never notifies: a release that does not start leaves the whole home without DNS, and a push is for threats. On by default (owner's decision), GitHub sees the address once a day. "Check now" asks with the check off too: a click is the consent, off means never unasked.
 - "Update now", OPNsense package only, on a click (owner's decision): installs the whole package, never the binary alone, else pkg's records and the GUI's files drift. Old package and a copy of the database are fetched before: without homeguard the router resolves nothing, and a migration may leave a database the old release cannot read. Checksum comes from the same GitHub account: finds a broken download, not a hijacked release. Script runs detached, not through configd: post-install may restart that.
-- On OPNsense it runs as root: FreeBSD lets only root bind below 1024 (owner's decision, as is usual there); the container stays unprivileged.
+- It runs as root: FreeBSD lets only root bind below 1024 (owner's decision, as is usual there).
 - FreeBSD never ran in CI: no runner action above the star bar. The package is checked on the box, `docs/opnsense.md`.
 - Simulator is not a home network: one upstream that answers at once and never fails, no CNAME, no DNSSEC, invented names but for the search providers', two of encrypted DNS, one of a service and one of a VPN; no model, registry lookups and address details off, so signals stay unrated and it never says "No anomalies detected"; MACs are static neighbour entries, not ARP, so a freeze never lapses for want of one. Green there says nothing about those. Its namespace tests skip where a runner forbids unprivileged user namespaces.
