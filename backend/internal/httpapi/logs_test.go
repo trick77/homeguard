@@ -33,7 +33,7 @@ func TestLogs_filters(t *testing.T) {
 	f := signedIn(t)
 	f.line(4*time.Minute, slog.LevelDebug, "one", "mark", "x")
 	f.line(3*time.Minute, slog.LevelInfo, "two", "mark", "x")
-	f.line(2*time.Minute, slog.LevelWarn, "three", "mark", "x", "list", "Ads")
+	f.line(2*time.Minute, slog.LevelWarn, "three", "mark", "x", "list", "Trackers")
 	f.line(1*time.Minute, slog.LevelError, "four", "mark", "x")
 
 	zoned := t0.Add(-3 * time.Minute).In(time.FixedZone("", 2*60*60)).Format(time.RFC3339)
@@ -48,7 +48,7 @@ func TestLogs_filters(t *testing.T) {
 		{url.Values{"level": {"error"}}, []string{"four"}},
 		{url.Values{"since": {zoned}}, []string{"four", "three", "two"}},
 		{url.Values{"since": {ago(3 * time.Minute)}, "until": {ago(time.Minute)}}, []string{"three", "two"}},
-		{url.Values{"q": {" aDS "}}, []string{"three"}},
+		{url.Values{"q": {" tRACKERS "}}, []string{"three"}},
 		{url.Values{"q": {"four"}, "level": {"warn"}}, []string{"four"}},
 	} {
 		// The fixture's own lines carry the real time, which is after t0.
@@ -61,8 +61,8 @@ func TestLogs_filters(t *testing.T) {
 		}
 	}
 
-	l := get[logsBody](f, "logs?q=ads").Logs[0]
-	if l.ID == 0 || !l.TS.Equal(t0.Add(-2*time.Minute)) || l.Level != "warn" || l.Attrs["list"] != "Ads" {
+	l := get[logsBody](f, "logs?q=trackers").Logs[0]
+	if l.ID == 0 || !l.TS.Equal(t0.Add(-2*time.Minute)) || l.Level != "warn" || l.Attrs["list"] != "Trackers" {
 		t.Errorf("line = %+v", l)
 	}
 	f.line(0, slog.LevelInfo, "bare")
