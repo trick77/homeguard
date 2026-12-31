@@ -51,13 +51,13 @@ const pollEvery = 5_000;
 
 const views: Record<Path, { title: string; View: ComponentType }> = {
   "/": { title: "Overview", View: Overview },
-  "/incidents": { title: "Incidents", View: Incidents },
-  "/signals": { title: "Signals", View: Signals },
   "/queries": { title: "Queries", View: Queries },
-  "/statistics": { title: "Statistics", View: Statistics },
+  "/signals": { title: "Signals", View: Signals },
   "/devices": { title: "Devices", View: Devices },
   "/profiles": { title: "Profiles", View: Profiles },
   "/lists": { title: "Lists", View: Lists },
+  "/statistics": { title: "Statistics", View: Statistics },
+  "/incidents": { title: "Incidents", View: Incidents },
   "/settings": { title: "Settings", View: Settings },
 };
 
