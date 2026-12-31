@@ -34,7 +34,6 @@ func TestBanned(t *testing.T) {
 		o.Local = Local{Domains: []string{"home.arpa"}, Upstream: up}
 	})
 	s.SetRewrites([]Rewrite{{"rewritten.example", "192.168.1.5"}, {"listed.rewritten.example", "192.168.1.5"}})
-	s.SetDecoys([]string{"trap.example"})
 	s.SetSafeSearch(map[int64]SafeSearch{filter.DefaultPolicy: {
 		Redirect: map[string]string{"search.example": "safe.search.example"},
 	}})
@@ -63,7 +62,6 @@ func TestBanned(t *testing.T) {
 			"listed.rewritten.example": refused,
 
 			"threat.example": {Result: event.ThreatBlocked, ListID: 5, Rule: "threat.example"},
-			"trap.example":   {Result: event.ThreatBlocked, Decoy: true, Rule: "trap.example"},
 		} {
 			t.Run(pause+"/"+name, func(t *testing.T) {
 				set(clock.now().Add(time.Minute))

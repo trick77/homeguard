@@ -36,7 +36,6 @@ type Options struct {
 	CacheSize int              // the default while none is stored (from the environment)
 	// Upstreams seed the first start only (from the environment); empty then, Start fails.
 	Upstreams []dnsproxy.Upstream
-	Local     []string // the home network's own domains, normalized; none may become a decoy as a whole
 	// Probe asks a new upstream before it is stored. A dnsproxy.CheckError is shown. nil for dnsproxy.Check.
 	Probe func(ctx context.Context, u dnsproxy.Upstream) error
 
@@ -44,11 +43,10 @@ type Options struct {
 	OnSettings  func(Settings)
 	OnPause     func(until time.Time) // zero: not paused
 	OnRewrites  func([]Rewrite)
-	OnDecoys    func(names []string)
 	OnUpstreams func([]dnsproxy.Upstream) // in their order, new values every time
 }
 
-// Conf reads and changes the DNS settings, the rewrites, the decoy names and the upstreams. Safe for concurrent use.
+// Conf reads and changes the DNS settings, the rewrites and the upstreams. Safe for concurrent use.
 type Conf struct {
 	opt Options
 
@@ -69,9 +67,6 @@ func New(o Options) *Conf {
 	}
 	if o.OnRewrites == nil {
 		o.OnRewrites = func([]Rewrite) {}
-	}
-	if o.OnDecoys == nil {
-		o.OnDecoys = func([]string) {}
 	}
 	if o.OnUpstreams == nil {
 		o.OnUpstreams = func([]dnsproxy.Upstream) {}
@@ -101,10 +96,6 @@ func (c *Conf) Start(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	decoys, err := c.Decoys(ctx)
-	if err != nil {
-		return err
-	}
 	upstreams, err := c.Upstreams(ctx)
 	if err != nil {
 		return err
@@ -112,7 +103,6 @@ func (c *Conf) Start(ctx context.Context) error {
 	c.opt.OnSettings(s)
 	c.opt.OnPause(until)
 	c.opt.OnRewrites(rewrites)
-	c.opt.OnDecoys(names(decoys))
 	c.opt.OnUpstreams(resolvers(upstreams))
 	return nil
 }

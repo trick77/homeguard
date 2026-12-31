@@ -25,7 +25,6 @@ func TestReason(t *testing.T) {
 		o.Now, o.Banned = clock.now, banned
 		o.Frozen = func(client netip.Addr, name string) (string, bool) { return name, client == frozen }
 	})
-	s.SetDecoys([]string{"trap.example"})
 	s.SetKeepDNS(map[int64]bool{filter.DefaultPolicy: true})
 	s.SetServices(map[int64]services.Choice{filter.DefaultPolicy: {Blocked: []string{"tiktok"}}})
 	s.SetSafeSearch(map[int64]SafeSearch{filter.DefaultPolicy: {Block: []string{"engine.example"}}})
@@ -34,7 +33,6 @@ func TestReason(t *testing.T) {
 	const usual = "192.168.1.21"
 	for _, tc := range []struct{ client, name, want string }{
 		{usual, "threat.example", threat},
-		{usual, "trap.example", threat}, // whoever looks for decoys learns nothing
 		{usual, "ad.example", "Blocked: ads and trackers"},
 		{usual, "own.example", "Blocked: own rule"},
 		{usual, "tiktok.com", "Blocked: service"},

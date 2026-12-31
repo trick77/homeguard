@@ -498,12 +498,7 @@ test("unusual behaviour is an ochre card, never a red one", async () => {
 test("a card says what was asked for and whether it got through", async () => {
   for (const [change, what, often] of [
     [{ passed: true }, "a known threat", "Asked 37 times, not blocked"],
-    [{ origin: "decoy", count: 1 }, "a decoy name", "Blocked 1 time,"],
-    [
-      { origin: "decoy", passed: true },
-      "a decoy name",
-      "Asked 37 times, not blocked",
-    ],
+    [{ count: 1 }, "a known threat", "Blocked 1 time,"],
     [
       { origin: "lookback" },
       "a name that is now on a threat list",

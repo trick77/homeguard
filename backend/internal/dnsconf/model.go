@@ -18,10 +18,3 @@ type Rewrite struct {
 	Domain string // normalized; a name, or "*.name" for all below it
 	Answer string // an IPv4 or IPv6 address, or a normalized name
 }
-
-// Decoy is a name nothing should ever ask for.
-// Table: decoy
-type Decoy struct {
-	ID   int64
-	Name string // normalized; stands for itself and everything below it
-}

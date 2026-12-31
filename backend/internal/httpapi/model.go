@@ -176,7 +176,7 @@ type incidentBody struct {
 	LastSeen   time.Time `json:"lastSeen"`
 	Passed     bool      `json:"passed"` // a pause let a lookup through; never for kind behaviour
 	Muted      bool      `json:"muted"`
-	Origin     string    `json:"origin"` // decoy, lookback or "" for a live hit on a list
+	Origin     string    `json:"origin"` // lookback or "" for a live hit on a list
 
 	AskedAt *time.Time `json:"askedAt,omitempty"` // when the device last asked, for origin lookback
 }

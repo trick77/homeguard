@@ -7,14 +7,7 @@ import {
   within,
 } from "@testing-library/react";
 
-import type {
-  BlockList,
-  Decoy,
-  DomainLookup,
-  Policy,
-  Rewrite,
-  Rules,
-} from "./api";
+import type { BlockList, DomainLookup, Policy, Rewrite, Rules } from "./api";
 import { formatUntil } from "./format";
 import { Lists } from "./Lists";
 
@@ -61,7 +54,6 @@ const lookups: Record<
         | "rewrite"
         | "rewriteTarget"
         | "safeSearch"
-        | "decoy"
         | "keepDns"
         | "keepDnsName"
         | "keepDnsList"
@@ -119,14 +111,6 @@ const lookups: Record<
     class: "ads",
     keepDns: "blocked-resolver.example",
     keepDnsName: "Example",
-  },
-  // On a list as well: the decoy goes first.
-  "www.trap.example": {
-    blocked: true,
-    rule: "trap.example",
-    source: "Botnets",
-    class: "threat",
-    decoy: "trap.example",
   },
   "search.example": {
     blocked: false,
@@ -248,7 +232,6 @@ function stubBackend(
     policies: [policy(1, "Default")],
     rules,
     rewrites: [] as Rewrite[],
-    decoys: [] as Decoy[],
     /** Of every pasted list. */
     content: "ads.example",
     /** Calls that answer with an error. */
@@ -299,12 +282,6 @@ function stubBackend(
         );
         return none();
       }
-      if (call.startsWith("DELETE decoys/")) {
-        backend.decoys = backend.decoys.filter(
-          (d) => call !== `DELETE decoys/${d.id}`,
-        );
-        return none();
-      }
       if (call.startsWith("DELETE lists/")) {
         backend.lists = backend.lists.filter((l) => l.id !== id);
         return none();
@@ -348,13 +325,6 @@ function stubBackend(
         case "POST rewrites": {
           const added = { id: backend.rewrites.length + 1, ...body };
           backend.rewrites = [...backend.rewrites, added];
-          return Response.json(added, { status: 201 });
-        }
-        case "GET decoys":
-          return Response.json({ decoys: backend.decoys });
-        case "POST decoys": {
-          const added = { id: backend.decoys.length + 1, ...body };
-          backend.decoys = [...backend.decoys, added];
           return Response.json(added, { status: 201 });
         }
         case "GET rules":
@@ -818,43 +788,6 @@ test("adds and removes a rewrite", async () => {
   expect(backend.sent("DELETE rewrites/1")).toHaveLength(1);
 });
 
-test("adds and removes a decoy name", async () => {
-  const backend = stubBackend([list(1)]);
-  render(<Lists />);
-  const decoys = region("Decoy names");
-  expect(await decoys.findByText("No decoy name yet.")).toBeInTheDocument();
-  expect(
-    decoys.getByText(
-      "Names nothing should ever ask for. A device that does opens an incident at once.",
-    ),
-  ).toBeInTheDocument();
-  press("Add decoy name");
-  expect(decoys.getByRole("alert")).toHaveTextContent("Enter a name.");
-  expect(backend.sent("POST decoys")).toEqual([]);
-
-  const name = decoys.getByLabelText("Name");
-  type(name, " trap.example ");
-  backend.failing.add("POST decoys");
-  press("Add decoy name");
-  await waitFor(() =>
-    expect(decoys.getByRole("alert")).toHaveTextContent("POST decoys failed"),
-  );
-  expect(name).toHaveValue(" trap.example ");
-  backend.failing.clear();
-  press("Add decoy name");
-  expect(
-    await decoys.findByRole("row", { name: /^trap\.example/ }),
-  ).toBeInTheDocument();
-  expect(name).toHaveValue("");
-  expect(backend.sent("POST decoys")[1]).toEqual({ name: "trap.example" });
-
-  press("Remove trap.example");
-  expect(decoys.getByText("Remove this decoy name?")).toBeInTheDocument();
-  press("Yes");
-  expect(await decoys.findByText("No decoy name yet.")).toBeInTheDocument();
-  expect(backend.sent("DELETE decoys/1")).toHaveLength(1);
-});
-
 test("only a list with a URL that is on can be updated now", async () => {
   stubBackend([
     list(1, { enabled: true }),
@@ -1093,11 +1026,6 @@ test.each([
   ],
   ["good.example", "good.example is always allowed.", ""],
   ["new.example", "new.example is not on any list.", ""],
-  [
-    "www.trap.example",
-    "A decoy name (trap.example): asking for it opens an incident.",
-    "",
-  ],
   [
     "a.resolver.example",
     `Refused by this profile's "DNS stays here": resolver.example is Example's encrypted DNS.`,

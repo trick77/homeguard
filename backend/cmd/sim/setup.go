@@ -15,7 +15,6 @@ import (
 
 	"github.com/trick77/homeguard/internal/safesearch"
 	"github.com/trick77/homeguard/internal/sim/seed"
-	"github.com/trick77/homeguard/internal/sim/world"
 )
 
 const (
@@ -139,7 +138,7 @@ func listsAt(base string) seed.Lists {
 }
 
 // setUpWhenReady waits for the server, logs in with password, adds the lists and the notification channel of the
-// server at listsURL, switches the registry lookups off and the rebinding protection on, adds the decoy name, puts the
+// server at listsURL, switches the registry lookups off and the rebinding protection on, puts the
 // device named kid into the Kids profile and waits for the lists. The lists and the channel that are there already are
 // left alone: the seeded database has the lists, and homeguard loads one that never was at its start.
 func (c *client) setUpWhenReady(
@@ -165,9 +164,6 @@ func (c *client) setUpWhenReady(
 		return err
 	}
 	if err := c.protectFromRebinding(ctx); err != nil {
-		return err
-	}
-	if err := c.addDecoy(ctx, world.Decoy, printf); err != nil {
 		return err
 	}
 	if err := c.setUpKids(ctx, kid, printf); err != nil {
@@ -275,30 +271,6 @@ func (c *client) refreshList(ctx context.Context, url string) error {
 		return fmt.Errorf("no list %s", url)
 	}
 	return c.call(ctx, http.MethodPost, fmt.Sprintf("/api/v1/lists/%d/refresh", have[i].ID), http.StatusNoContent, nil, nil)
-}
-
-// addDecoy adds a decoy name unless there is one like it. The simulation goes on without it when homeguard refuses it:
-// kept data may have a rewrite in its way.
-func (c *client) addDecoy(ctx context.Context, name string, printf func(format string, args ...any)) error {
-	const path = "/api/v1/decoys"
-	type decoy struct {
-		Name string `json:"name"`
-	}
-	var b struct {
-		Decoys []decoy `json:"decoys"`
-	}
-	if err := c.call(ctx, http.MethodGet, path, http.StatusOK, nil, &b); err != nil {
-		return err
-	}
-	if slices.Contains(b.Decoys, decoy{name}) {
-		return nil
-	}
-	err := c.call(ctx, http.MethodPost, path, http.StatusCreated, decoy{name}, nil)
-	if status := statusOf(err); status >= 400 && status < 500 {
-		printf("no decoy name: %v", err)
-		return nil
-	}
-	return err
 }
 
 // named is a policy or device.

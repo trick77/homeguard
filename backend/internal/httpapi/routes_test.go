@@ -122,13 +122,12 @@ func TestIncidents_passed(t *testing.T) {
 func TestIncidents_origin(t *testing.T) {
 	f := signedIn(t)
 	f.household()
-	f.exec(`UPDATE incident SET origin = 'decoy' WHERE id = 1`)
 	f.exec(`UPDATE incident SET origin = 'lookback', asked_at = ? WHERE id = 2`, at(time.Hour))
 	check := func(where string, i incidentBody) {
 		t.Helper()
 		switch i.ID {
 		case 1:
-			if i.Origin != "decoy" || i.AskedAt != nil {
+			if i.Origin != "" || i.AskedAt != nil {
 				t.Errorf("%s: %+v", where, i)
 			}
 		case 2:
@@ -151,7 +150,6 @@ func TestIncidents_origin(t *testing.T) {
 		t.Fatalf("%d open incidents", len(open))
 	}
 	check("overview", open[0])
-	f.call("POST", "incidents/1/allow", "", 409)
 }
 
 func TestIncident_lookupsBeforeItWasListed(t *testing.T) {

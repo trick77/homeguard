@@ -293,7 +293,6 @@ func TestRun_scenarios(t *testing.T) {
 	})
 	t.Run("a single time", func(t *testing.T) {
 		for name, want := range map[string]question{
-			world.Decoy:         {at: 20 * time.Second, from: w.Laptop().V4},
 			world.PrivateRelay:  {at: 25 * time.Second, from: w.Phone().V4},
 			world.OtherResolver: {at: 25 * time.Second, from: w.Kid().V4},
 			world.VPN:           {at: 28 * time.Second, from: w.Laptop().V4},
@@ -371,7 +370,7 @@ func TestRun_scenarios(t *testing.T) {
 		}
 		for scenario, want := range map[string]int{
 			Ads: 1, Threat: 1, NewDestination: 1, NXBurst: 2, LookupData: 2, Beacon: 1, Rotate: 15, Guest: 1,
-			SafeSearch: 1, Decoy: 1, Lookback: 1, Freeze: 1, Ban: 1, Bypass: 2, Listed: 2, Service: 1, VPN: 1,
+			SafeSearch: 1, Lookback: 1, Freeze: 1, Ban: 1, Bypass: 2, Listed: 2, Service: 1, VPN: 1,
 			Rebind: 1, Border: 2, Flood: 0, "failed": 0,
 		} {
 			if got := rec.logged(scenario + ":"); len(got) != want {
@@ -911,8 +910,8 @@ func TestRun_refusesBadOptions(t *testing.T) {
 
 func TestParseScenarios(t *testing.T) {
 	byDefault := []string{
-		Ads, Threat, NewDestination, NXBurst, LookupData, Beacon, Rotate, Guest, SafeSearch, Decoy, Lookback, Freeze,
-		Ban, Bypass, Listed, Service, VPN, Rebind, Border,
+		Ads, Threat, NewDestination, NXBurst, LookupData, Beacon, Rotate, Guest, SafeSearch, Lookback, Freeze, Ban,
+		Bypass, Listed, Service, VPN, Rebind, Border,
 	}
 	for in, want := range map[string][]string{
 		"":                      byDefault,

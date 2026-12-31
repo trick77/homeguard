@@ -387,13 +387,10 @@ func writeStats(ctx context.Context, tx *sql.Tx, stats map[statKey]int) error {
 	return nil
 }
 
-// note is why e was let through, answered locally, refused without a list or changed by Safe Search. A decoy goes first,
-// also one a pause let through: its result says that. Then the pause: it hid a block. Then the owner's own answer, before
-// all others. A resolver's name that was only seen has none.
+// note is why e was let through, answered locally, refused without a list or changed by Safe Search. The pause goes
+// first: it hid a block. Then the owner's own answer, before all others. A resolver's name that was only seen has none.
 func note(e event.Event) string {
 	switch {
-	case e.Decoy:
-		return store.NoteDecoy
 	case e.Passed != "":
 		return store.NotePaused
 	case e.Rewritten:

@@ -7,7 +7,7 @@ import (
 )
 
 // reason says in a few words why d refused the name, "" when it did not. The kind only: the answer travels in the clear,
-// and any program on the device can read it. So a decoy counts as a threat, or whoever looks for one would know it.
+// and any program on the device can read it.
 func (d decision) reason() string {
 	switch {
 	case d.result == event.ThreatBlocked:

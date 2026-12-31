@@ -8,8 +8,6 @@ import (
 	"time"
 
 	"github.com/trick77/toolkit/notify"
-
-	"github.com/trick77/homeguard/internal/store"
 )
 
 func earlier(indicator string, at time.Time) Earlier {
@@ -89,24 +87,21 @@ func earlierText(at time.Time, names ...string) string {
 	return text
 }
 
-// Decoys and earlier lookups go by the device's window too, and the message about several says what each one is.
+// Earlier lookups go by the device's window too, and the message about several says what each one is.
 func TestOpenEarlier_bundled(t *testing.T) {
 	f := newFixture(t)
 	f.channel("a", urlA)
 	yesterday := t0.AddDate(0, 0, -1)
 	f.hit(laptop4, "bad.example")
 	f.openEarlier(1, 3, earlier("old.example", yesterday), earlier("older.example", yesterday), earlier("live.example", yesterday))
-	f.decoyHit(laptop4, false)
 	f.hit(laptop4, "worse.example")
 	f.hit(laptop4, "live.example") // no longer only an earlier one
 	f.wantSent(1, 0)
-	f.count(5, held)
+	f.count(4, held)
 	f.flushAt(bundleWindow)
-	f.wantLast(2, "5 more threats on laptop, not all blocked", strings.Join([]string{
+	f.wantLast(2, "4 more threats on laptop, not all blocked", strings.Join([]string{
 		"laptop asked for " + plain("worse.example") + " and " + plain("live.example") + " on a threat list since " +
 			clock(0) + ". They were blocked.",
-		"laptop asked for " + plain("trap.example") + " at " + clock(0) +
-			". It is a decoy name: nothing should ever ask for it.",
 		earlierText(yesterday, "older.example", "old.example"),
 	}, "\n"))
 	f.count(0, held)
@@ -135,24 +130,23 @@ func TestOpenEarlier_startsAWindow(t *testing.T) {
 		". The name is on a threat list and was blocked.\n"+earlierText(yesterday, "old.example"))
 }
 
-func TestHeldMessage_decoys(t *testing.T) {
-	decoy := func(name string, passed bool) heldIncident {
-		return heldIncident{
-			indicator: name, origin: store.IncidentOriginDecoy, count: 1, first: t0.UnixMilli(), last: t0.UnixMilli(), passed: passed,
-		}
+func TestHeldMessage(t *testing.T) {
+	listed := func(name string, passed bool) heldIncident {
+		return heldIncident{indicator: name, count: 1, first: t0.UnixMilli(), last: t0.UnixMilli(), passed: passed}
 	}
-	asked := "laptop asked for " + plain("a.example") + " and " + plain("b.example") + " since " + clock(0) +
-		". They are decoy names: nothing should ever ask for them."
+	asked := "laptop asked for " + plain("a.example") + " and " + plain("b.example") + " on a threat list since " +
+		clock(0) + "."
 	for _, tc := range []struct {
 		held        []heldIncident
 		title, body string
 	}{
-		{[]heldIncident{decoy("a.example", false), decoy("b.example", false)}, "2 more threats blocked on laptop", asked},
-		{[]heldIncident{decoy("a.example", true), decoy("b.example", false)}, "2 more threats on laptop, not all blocked",
+		{[]heldIncident{listed("a.example", false), listed("b.example", false)}, "2 more threats blocked on laptop",
+			asked + " They were blocked."},
+		{[]heldIncident{listed("a.example", true), listed("b.example", false)}, "2 more threats on laptop, not all blocked",
 			asked + " Not all were blocked: blocking was paused."},
-		{[]heldIncident{decoy("a.example", true)}, "Decoy name asked for, not blocked, on laptop", "laptop asked for " +
+		{[]heldIncident{listed("a.example", true)}, "Threat not blocked on laptop", "laptop asked for " +
 			plain("a.example") + " at " + clock(0) +
-			". It is a decoy name: nothing should ever ask for it. It was not blocked: blocking was paused."},
+			". The name is on a threat list. It was not blocked: blocking was paused."},
 	} {
 		if title, body := heldMessage("laptop", tc.held); title != tc.title || body != tc.body {
 			t.Errorf("message = %q, %q, want %q, %q", title, body, tc.title, tc.body)

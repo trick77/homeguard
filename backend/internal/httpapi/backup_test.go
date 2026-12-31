@@ -20,6 +20,18 @@ const backupJSON = `{"version":2,
 	"behaviour":{"sensitivity":"normal","digestHour":8,"rdap":true,"weeklySummary":true},
 	"devices":[],"channels":[]}`
 
+// A file from a release that had decoy names still comes back.
+func TestBackup_withDecoys(t *testing.T) {
+	f := signedIn(t)
+	file := strings.Replace(backupJSON, `"rewrites":[]`,
+		`"rewrites":[{"domain":"nas.example","answer":"192.0.2.1"}],"decoys":["trap.example"]`, 1)
+	f.call("POST", "backup", file, 200)
+	if rec := f.call("GET", "backup", "", 200).Body.String(); !strings.Contains(rec, "nas.example") ||
+		strings.Contains(rec, "decoy") {
+		t.Errorf("backup = %s", rec)
+	}
+}
+
 // Restored devices can be checked before they ask.
 func TestBackup_devicesAreListedBeforeTheyAsk(t *testing.T) {
 	f := signedIn(t)

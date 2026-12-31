@@ -186,8 +186,6 @@ type lookupBody struct {
 	RewriteTarget *targetBody `json:"rewriteTarget"`
 	// SafeSearch counts only without a rewrite and unless Blocked; null when it does nothing.
 	SafeSearch *safeSearchLookup `json:"safeSearch"`
-	// Decoy is the decoy name that covers this one, before all of the above; "" for none or when the owner allows it.
-	Decoy string `json:"decoy,omitempty"`
 	// KeepDNS is the resolver's host the policy's "DNS stays here" refuses the name for, and KeepDNSName whose it is,
 	// or the domain of a list's rule and the list's name. Both count only without a rewrite and unless Blocked, but
 	// before SafeSearch; "" for none.
@@ -221,7 +219,7 @@ func (a api) lookup(w http.ResponseWriter, r *http.Request) error {
 	}
 	b := lookupBody{
 		Domain: d, Blocked: v.Blocked, Rule: v.Rule, Source: v.Source, Class: v.Class, Rewrite: []string{},
-		Decoy: a.Proxy.LookupDecoy(policy, d), Service: a.lookupService(policy, d),
+		Service: a.lookupService(policy, d),
 	}
 	if b.KeepDNS, b.KeepDNSName, b.KeepDNSList, err = a.lookupKeepDNS(r.Context(), policy, d); err != nil {
 		return err

@@ -40,9 +40,6 @@ type Event struct {
 	// SafeSearch is set when Safe Search made this answer: a redirect to the
 	// provider's safe-search name, or the block of a search engine without one.
 	SafeSearch bool
-	// Decoy is set when the name is one of the owner's decoy names. Result or
-	// Passed is then ThreatBlocked and Rule is the decoy.
-	Decoy bool
 	// Frozen is set when the device is frozen and the name's domain is outside
 	// its snapshot. Result is then AdBlocked, or during a pause Allowed with
 	// Passed AdBlocked: the freeze would have refused it. Rule is the domain.
@@ -58,7 +55,7 @@ type Event struct {
 	// AdBlocked. Rule is the service's domain. Not set in a free time.
 	Service bool
 	// Banned is set when the device is refused every name. Result is then
-	// AdBlocked, also during a pause. Not set for a threat or a decoy.
+	// AdBlocked, also during a pause. Not set for a threat.
 	Banned bool
 	// Rebind is set when a public name led to an address of the home network.
 	// Result is then AdBlocked, or during a pause Allowed with Passed

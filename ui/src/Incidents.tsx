@@ -181,7 +181,6 @@ export function Incidents() {
 function openLabel({ kind, origin, passed }: Incident): string {
   // Behaviour is only watched, its names were answered.
   if (kind === "behaviour") return "open";
-  if (origin === "decoy") return passed ? "decoy, not blocked" : "decoy";
   if (origin === "lookback" && !passed) return "before listed";
   return passed ? "not blocked" : "blocked";
 }
@@ -339,7 +338,7 @@ function Detail({ id, onChanged }: { id: number; onChanged: () => void }) {
                   Mark as resolved
                 </Button>
               )}
-              {data.kind === "list" && data.origin !== "decoy" && (
+              {data.kind === "list" && (
                 <Button
                   disabled={busy}
                   onClick={() => void run(allowIncident(id))}
@@ -383,12 +382,6 @@ function Detail({ id, onChanged }: { id: number; onChanged: () => void }) {
             </div>
           ) : (
             <Block title="Lookups">
-              {data.origin === "decoy" && (
-                <p className="mb-3">
-                  <span className="name">{data.indicator}</span> is one of your
-                  decoy names: nothing should ever ask for it.
-                </p>
-              )}
               {data.origin === "lookback" && data.askedAt && (
                 <p className="mb-3">
                   Asked for last on {formatDateTime(data.askedAt)}, before the

@@ -97,7 +97,6 @@ function stubBackend(channels: Channel[]) {
       { id: "weekly_summary", state: "on", detail: "" },
       { id: "rebind", state: "off", detail: "" },
       { id: "channels", state: "on", detail: "2 of 3 on" },
-      { id: "decoys", state: "off", detail: "none set up" },
       { id: "update_check", state: "on", detail: "" },
       { id: "api", state: "on", detail: "read only" },
     ] as Feature[],
@@ -1343,7 +1342,6 @@ test("the system tab says which features are on, off or not working", async () =
     ["Weekly summary", "On"],
     ["Rebinding protection", "Off"],
     ["Notifications", "On, 2 of 3 on"],
-    ["Decoys", "Off, none set up"],
     ["Update check", "On"],
     ["API access", "On, read only"],
   ]);
@@ -1365,7 +1363,6 @@ test("a feature links to where it is switched", async () => {
     ["Change Weekly summary", "/settings?tab=detection"],
     ["Change Rebinding protection", "/settings?tab=dns"],
     ["Change Notifications", "/settings?tab=notifications"],
-    ["Change Decoys", "/lists"],
     null,
     null,
   ]);
@@ -1444,7 +1441,7 @@ test.each<[string, () => Promise<void>]>([
   const asked = () => backend.sent("GET features").length;
   renderTab("system");
   const before = await featureRows();
-  expect(before[7]).toHaveTextContent("Update checkOn");
+  expect(before[6]).toHaveTextContent("Update checkOn");
   expect(asked()).toBe(1);
 
   backend.features = [{ id: "update_check", state: "off", detail: "as told" }];
