@@ -2,7 +2,7 @@
 
 # Database schema
 
-34 tables; the diagram is at the end. Go types are the `model.go` structs whose rows they hold.
+36 tables; the diagram is at the end. Go types are the `model.go` structs whose rows they hold.
 
 ## addr_info
 
@@ -35,6 +35,19 @@ Checks:
 - `CHECK (routed IN (0, 1))`
 - `CHECK (threat IN ('clean', 'suspicious', 'malicious', 'unknown'))`
 - `CHECK (reputation IN ('', 'pristine', 'good', 'fair', 'shady', 'poor', 'dirty', 'evil'))`
+
+## blocked_hour
+
+| Column | Type | Null | Default | PK |
+| --- | --- | --- | --- | --- |
+| `hour` | INTEGER | no |  | 1 |
+| `name` | TEXT | no |  | 2 |
+| `result` | TEXT | no |  | 3 |
+| `count` | INTEGER | no |  |  |
+
+Checks:
+
+- `CHECK (result IN ('blocked', 'threat_blocked'))`
 
 ## channel
 
@@ -220,6 +233,23 @@ Indexes:
 
 - `device_domain_domain` (`domain`)
 - `device_domain_last_seen` (`last_seen`)
+
+## device_hour
+
+| Column | Type | Null | Default | PK |
+| --- | --- | --- | --- | --- |
+| `hour` | INTEGER | no |  | 1 |
+| `device_id` | INTEGER | no |  | 2 |
+| `queries` | INTEGER | no |  |  |
+| `blocked` | INTEGER | no |  |  |
+
+Foreign keys:
+
+- `device_id` → `device` (`id`), on delete CASCADE
+
+Indexes:
+
+- `device_hour_device` (`device_id`)
 
 ## device_mac
 
@@ -827,7 +857,7 @@ In `internal/behaviour`. SummaryFacts are the figures of one week, counted from 
 
 ### httpapi.topBlocked
 
-In `internal/httpapi`. topBlocked is one of the names blocked most, counted from the query log.
+In `internal/httpapi`. topBlocked is one of the names blocked most, added up from blocked_hour.
 
 | Field | Type | Doc |
 | --- | --- | --- |
@@ -837,7 +867,7 @@ In `internal/httpapi`. topBlocked is one of the names blocked most, counted from
 
 ### httpapi.topDevice
 
-In `internal/httpapi`. topDevice is one of the devices that ask most, counted from the query log.
+In `internal/httpapi`. topDevice is one of the devices that ask most, added up from device_hour.
 
 | Field | Type | Doc |
 | --- | --- | --- |
@@ -868,6 +898,12 @@ erDiagram
         INTEGER feed_count
         TEXT reputation
         REAL flagged_percent
+    }
+    blocked_hour {
+        INTEGER hour PK
+        TEXT name PK
+        TEXT result PK
+        INTEGER count
     }
     channel {
         INTEGER id PK
@@ -935,6 +971,12 @@ erDiagram
         INTEGER first_seen
         INTEGER last_seen
         INTEGER queries
+    }
+    device_hour {
+        INTEGER hour PK
+        INTEGER device_id PK, FK
+        INTEGER queries
+        INTEGER blocked
     }
     device_mac {
         TEXT mac PK
@@ -1145,6 +1187,7 @@ erDiagram
     device_addr }o--|| device : "device_id"
     device_claim }o--|| device : "device_id"
     device_domain }o--|| device : "device_id"
+    device_hour }o--|| device : "device_id"
     device_mac }o--|| device : "device_id"
     dns_route_domain }o--|| dns_route : "route_id"
     dns_route_list }o--|| list : "list_id"

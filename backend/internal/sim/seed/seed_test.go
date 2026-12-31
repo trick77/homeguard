@@ -217,6 +217,8 @@ func TestWrite_deterministic(t *testing.T) {
 		`SELECT * FROM device_mac ORDER BY mac`,
 		`SELECT * FROM query ORDER BY id`,
 		`SELECT * FROM query_hour ORDER BY hour, result, cached`,
+		`SELECT * FROM device_hour ORDER BY hour, device_id`,
+		`SELECT * FROM blocked_hour ORDER BY hour, name, result`,
 		`SELECT * FROM stat_hour ORDER BY hour, kind, key`,
 		`SELECT * FROM stat_slot ORDER BY slot, kind, key`,
 	} {
@@ -462,6 +464,8 @@ func TestWrite_likeTheQueryLog(t *testing.T) {
 		`SELECT id, queries, blocked FROM device ORDER BY id`,
 		`SELECT * FROM query ORDER BY id`,
 		`SELECT * FROM query_hour ORDER BY hour, result, cached`,
+		`SELECT * FROM device_hour ORDER BY hour, device_id`,
+		`SELECT * FROM blocked_hour ORDER BY hour, name, result`,
 		`SELECT * FROM stat_hour ORDER BY hour, kind, key`,
 	} {
 		if got, want := dump(t, db, query), dump(t, logged, query); !slices.Equal(got, want) {

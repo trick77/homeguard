@@ -168,6 +168,16 @@ func TestOpenOldDatabase(t *testing.T) {
 	}
 }
 
+// migrationsBefore are the names of the migrations up to the one numbered number, without it.
+func migrationsBefore(t *testing.T, number string) []string {
+	t.Helper()
+	names, err := fs.Glob(migrations(), "*.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return slices.DeleteFunc(names, func(name string) bool { return name >= number })
+}
+
 // openAt opens a database that has only the migrations names.
 func openAt(t *testing.T, path string, names ...string) *Store {
 	t.Helper()
@@ -571,7 +581,7 @@ func TestBlockedNuisanceMigration(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	st := open(t, path)
+	st := openAt(t, path, migrationsBefore(t, "0016")...) // a later one may add tables
 	for q := range queries {
 		if got := st.rows(t, q); !slices.Equal(got, before[q]) {
 			t.Errorf("%s\n got %v\nwant %v", q, got, before[q])
@@ -723,6 +733,40 @@ func TestStatKinds_complete(t *testing.T) {
 	}
 }
 
+// 0016 counts the last day of the log, in full hours, and nothing older.
+func TestTopHourMigration(t *testing.T) {
+	const (
+		hour  = 3_600_000
+		addAt = `INSERT INTO query (ts, device_id, client_ip, name, qtype, result, cached, rcode, duration_ms)
+			VALUES (?, ?, '192.0.2.1', ?, 1, ?, 0, 0, 1)`
+	)
+	path := filepath.Join(t.TempDir(), FileName)
+	old := openAt(t, path, migrationsBefore(t, "0016")...)
+	old.exec(t, addDevice, 1)
+	old.exec(t, addDevice, 2)
+	old.exec(t, addAt, 76*hour-1, 1, "old.example", ResultBlocked)
+	old.exec(t, addAt, 76*hour, 1, "a.example", ResultBlocked)
+	old.exec(t, addAt, 77*hour-1, 1, "a.example", ResultBlocked)
+	old.exec(t, addAt, 100*hour, 1, "a.example", ResultAllowed)
+	old.exec(t, addAt, 100*hour+1, 2, "a.example", ResultThreatBlocked)
+	old.exec(t, addAt, 101*hour-1, nil, "a.example", ResultBlocked)
+	if err := old.DB.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	st := open(t, path)
+	for query, want := range map[string][]string{
+		`SELECT hour / 3600000, device_id, queries, blocked FROM device_hour ORDER BY hour, device_id`: {
+			"[76 1 2 2]", "[100 1 1 0]", "[100 2 1 1]"},
+		`SELECT hour / 3600000, name, result, count FROM blocked_hour ORDER BY hour, result`: {
+			"[76 a.example blocked 2]", "[100 a.example blocked 1]", "[100 a.example threat_blocked 1]"},
+	} {
+		if got := st.rows(t, query); !slices.Equal(got, want) {
+			t.Errorf("%s = %v, want %v", query, got, want)
+		}
+	}
+}
+
 // The constants and the CHECK constraints spell the same values.
 func TestEnumerations(t *testing.T) {
 	st := fresh(t)
@@ -739,6 +783,8 @@ func TestEnumerations(t *testing.T) {
 		{`INSERT INTO rule (domain, action) VALUES (?1, ?1)`, []string{ActionAllow, ActionBlock}},
 		{`INSERT INTO query_hour (hour, result, cached, count) VALUES (1, ?, 0, 1)`,
 			[]string{ResultAllowed, ResultBlocked, ResultThreatBlocked}},
+		{`INSERT INTO blocked_hour (hour, name, result, count) VALUES (1, 'a.example', ?, 1)`,
+			[]string{ResultBlocked, ResultThreatBlocked}},
 		{`INSERT INTO stat_hour (hour, kind, key, count) VALUES (1, ?, '', 1)`, StatKinds},
 		{`INSERT INTO stat_slot (slot, kind, key, count) VALUES (1, ?, '', 1)`, []string{SlotAllowed, SlotAllowedCached,
 			SlotBlocked, SlotThreatBlocked, SlotTimeCache, SlotTimeUpstream, SlotLimited}},
@@ -814,6 +860,7 @@ func TestDeleteDevice(t *testing.T) {
 	st.exec(t, addQuery, 1, ResultAllowed)
 	st.exec(t, `INSERT INTO device_domain (device_id, domain, first_seen, last_seen) VALUES (1, 'a.example', 1, 1)`)
 	st.exec(t, `INSERT INTO frozen_domain (device_id, domain, source, added_at) VALUES (1, 'a.example', 'snapshot', 1)`)
+	st.exec(t, `INSERT INTO device_hour (hour, device_id, queries, blocked) VALUES (1, 1, 1, 0), (1, 2, 1, 0)`)
 	st.exec(t, addSignal, 1, SignalBeacon, "a.example", SignalOpen)
 	st.exec(t, addNormal, 1, SignalBeacon, "a.example", NormalOwner)
 	st.exec(t, `DELETE FROM device WHERE id = 1`)
@@ -823,6 +870,7 @@ func TestDeleteDevice(t *testing.T) {
 		`SELECT count(*) FROM device_claim`:                  0,
 		`SELECT count(*) FROM device_domain`:                 0,
 		`SELECT count(*) FROM frozen_domain`:                 0,
+		`SELECT count(*) FROM device_hour`:                   1,
 		`SELECT count(*) FROM signal`:                        0,
 		`SELECT count(*) FROM normal`:                        0,
 		`SELECT count(*) FROM device_addr`:                   0,

@@ -479,6 +479,11 @@ func merge(ctx context.Context, tx *sql.Tx, from, to int64, joined string) error
 			AND indicator IN (SELECT indicator FROM incident WHERE device_id = ?2 AND state = 'open')`,
 		`UPDATE incident SET device_id = ?2 WHERE device_id = ?1`,
 		`UPDATE query SET device_id = ?2 WHERE device_id = ?1`,
+		// The rows of from go down with it.
+		`INSERT INTO device_hour (hour, device_id, queries, blocked)
+			SELECT hour, ?2, queries, blocked FROM device_hour WHERE device_id = ?1
+			ON CONFLICT (hour, device_id) DO UPDATE SET queries = queries + excluded.queries,
+				blocked = blocked + excluded.blocked`,
 		// What both devices have is folded into the row of to first; OR IGNORE then leaves the other's row behind, and
 		// it goes down with its device.
 		`UPDATE device_domain SET first_seen = min(device_domain.first_seen, f.first_seen),

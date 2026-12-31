@@ -259,7 +259,7 @@ type queryBody struct {
 	AnswerPublic bool           `json:"answerPublic"` // answerIp can be looked up
 }
 
-// topDevice is one of the devices that ask most, counted from the query log.
+// topDevice is one of the devices that ask most, added up from device_hour.
 // Table: -
 type topDevice struct {
 	ID      int64  `json:"id"`
@@ -269,7 +269,7 @@ type topDevice struct {
 	Blocked int64  `json:"blocked"`
 }
 
-// topBlocked is one of the names blocked most, counted from the query log.
+// topBlocked is one of the names blocked most, added up from blocked_hour.
 // Table: -
 type topBlocked struct {
 	Name  string `json:"name"`
