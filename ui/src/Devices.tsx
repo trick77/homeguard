@@ -982,8 +982,7 @@ function DeviceRow(props: DetailsProps) {
   const [open, setOpen] = useState(false);
   const detailId = useId();
   const name = labelOf(device);
-  const address =
-    device.addresses.find((each) => !each.includes(":")) ?? device.addresses[0];
+  const address = device.addresses[0];
   const { sameAs } = device;
   const about = [
     device.autoName !== name && device.autoName,

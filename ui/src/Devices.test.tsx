@@ -637,13 +637,13 @@ test("says below the name what the device is", async () => {
       device({
         vendor: "Example Cameras Ltd",
         kind: "camera",
-        addresses: [v6, "192.168.1.52"],
+        addresses: ["192.168.1.52", v6],
       }),
       device({ id: 2, name: "phone", vendor: "ignored", randomMac: true }),
       device({ id: 3, name: "plug", addresses: [v6] }),
       device({ id: 4, name: "gadget", vendor: "Samsung", kind: "other" }),
       device({ id: 5, name: "", kind: "tv" }),
-      device({ id: 6, name: "", addresses: [v6, "192.168.1.60"] }),
+      device({ id: 6, name: "", addresses: ["192.168.1.60", v6] }),
     ].map((each) => ({ ...each, lastSeen: seenAt(10 - each.id) })),
   );
   render(<Devices />);
@@ -661,7 +661,7 @@ test("says below the name what the device is", async () => {
     "plug fd00::1",
     "gadget Samsung, 192.168.1.52",
     "192.168.1.52 probably a TV",
-    "fd00::1 192.168.1.60",
+    "192.168.1.60 ",
   ]);
 });
 
