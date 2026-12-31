@@ -313,6 +313,18 @@ func TestRun_scenarios(t *testing.T) {
 			t.Errorf("%s asked for live: %+v", domain, got)
 		}
 	})
+	t.Run("listed", func(t *testing.T) {
+		for _, name := range []string{world.ListedResolver, world.ListedEngine} {
+			asked := map[netip.Addr]int{}
+			for _, q := range rec.askedFor(name) {
+				asked[q.from]++
+			}
+			kid, phone := asked[w.Kid().V4], asked[w.Phone().V4]
+			if len(asked) != 2 || kid < 2 || phone != kid {
+				t.Errorf("%s: asked %v, want it again and again from the kid's device and the phone", name, asked)
+			}
+		}
+	})
 	t.Run("safe search", func(t *testing.T) {
 		names := w.Search()
 		asked := map[string]map[uint16]int{}
@@ -358,8 +370,8 @@ func TestRun_scenarios(t *testing.T) {
 		}
 		for scenario, want := range map[string]int{
 			Ads: 1, Threat: 1, NewDestination: 1, NXBurst: 2, LookupData: 2, Beacon: 1, Rotate: 15, Guest: 1,
-			SafeSearch: 1, Decoy: 1, Lookback: 1, Freeze: 1, Ban: 1, Bypass: 2, Service: 1, VPN: 1, Rebind: 1, Flood: 0,
-			"failed": 0,
+			SafeSearch: 1, Decoy: 1, Lookback: 1, Freeze: 1, Ban: 1, Bypass: 2, Listed: 2, Service: 1, VPN: 1,
+			Rebind: 1, Flood: 0, "failed": 0,
 		} {
 			if got := rec.logged(scenario + ":"); len(got) != want {
 				t.Errorf("%s: logged %q, want %d lines", scenario, got, want)
@@ -420,7 +432,7 @@ func TestRun_freezeLeftOut(t *testing.T) {
 	for _, c := range []struct {
 		scenarios []string
 		want      int
-	}{{[]string{Freeze}, 1}, {[]string{Freeze, SafeSearch}, 0}} {
+	}{{[]string{Freeze}, 1}, {[]string{Freeze, SafeSearch}, 0}, {[]string{Freeze, Listed}, 0}} {
 		rec := record(t, Options{World: w, Scenarios: c.scenarios, Seed: 1}, 2*time.Minute)
 		if got := rec.askedFor(w.Scenarios.Frozen); len(got) != c.want || len(rec.logged(Freeze)) != 1 {
 			t.Errorf("%v: %d questions, want %d; logged %q", c.scenarios, len(got), c.want, rec.lines)
@@ -872,7 +884,7 @@ func TestRun_refusesBadOptions(t *testing.T) {
 func TestParseScenarios(t *testing.T) {
 	byDefault := []string{
 		Ads, Threat, NewDestination, NXBurst, LookupData, Beacon, Rotate, Guest, SafeSearch, Decoy, Lookback, Freeze,
-		Ban, Bypass, Service, VPN, Rebind,
+		Ban, Bypass, Listed, Service, VPN, Rebind,
 	}
 	for in, want := range map[string][]string{
 		"":                      byDefault,

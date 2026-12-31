@@ -25,7 +25,10 @@ import (
 	"github.com/trick77/homeguard/internal/store"
 )
 
-var testLists = Lists{AdsURL: "http://127.0.0.1:8081/ads.txt", ThreatURL: "http://127.0.0.1:8081/threat.txt"}
+var testLists = Lists{
+	AdsURL: "http://127.0.0.1:8081/ads.txt", ThreatURL: "http://127.0.0.1:8081/threat.txt",
+	ResolversURL: "http://127.0.0.1:8081/resolvers.txt", EnginesURL: "http://127.0.0.1:8081/engines.txt",
+}
 
 const (
 	fewDevices = 4  // one of them quiet, one an Apple device
@@ -716,6 +719,7 @@ func TestWrite_lists(t *testing.T) {
 	added := open(t, filepath.Join(t.TempDir(), store.FileName))
 	for _, n := range []lists.NewList{
 		{URL: testLists.AdsURL, Class: filter.Ads}, {URL: testLists.ThreatURL, Class: filter.Threat},
+		{URL: testLists.ResolversURL, Class: filter.Resolvers}, {URL: testLists.EnginesURL, Class: filter.Engines},
 	} {
 		if _, err := manager(t, added).Add(t.Context(), n); err != nil {
 			t.Fatal(err)
@@ -737,7 +741,10 @@ func TestWrite_lists(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for url, class := range map[string]filter.Class{testLists.AdsURL: filter.Ads, testLists.ThreatURL: filter.Threat} {
+	for url, class := range map[string]filter.Class{
+		testLists.AdsURL: filter.Ads, testLists.ThreatURL: filter.Threat,
+		testLists.ResolversURL: filter.Resolvers, testLists.EnginesURL: filter.Engines,
+	} {
 		i := slices.IndexFunc(all, func(l lists.List) bool { return l.URL == url })
 		if i < 0 {
 			t.Errorf("%s is missing", url)

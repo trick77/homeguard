@@ -279,11 +279,13 @@ func checkSeeded(t *testing.T, dir, key string) {
 	var lists int
 	if err := st.DB.QueryRowContext(t.Context(), `SELECT count(*) FROM list WHERE enabled = 1 AND
 		(class = 'ads' AND url = 'http://127.0.0.1:8081/ads.txt' OR
-		class = 'threat' AND url = 'http://127.0.0.1:8081/threat.txt')`).Scan(&lists); err != nil {
+		class = 'threat' AND url = 'http://127.0.0.1:8081/threat.txt' OR
+		class = 'resolvers' AND url = 'http://127.0.0.1:8081/resolvers.txt' OR
+		class = 'engines' AND url = 'http://127.0.0.1:8081/engines.txt')`).Scan(&lists); err != nil {
 		t.Fatal(err)
 	}
-	if lists != 2 {
-		t.Errorf("%d of the lists of the list server in the database, want 2", lists)
+	if lists != 4 {
+		t.Errorf("%d of the lists of the list server in the database, want 4", lists)
 	}
 }
 
@@ -716,11 +718,11 @@ func TestSetUp_idempotent(t *testing.T) {
 	s := startAPI(t, a)
 	for pass, posts := range []map[string]int{
 		{
-			"/api/v1/auth/setup": 1, "/api/v1/lists": 2, "/api/v1/channels": 1, "/api/v1/policies": 1,
+			"/api/v1/auth/setup": 1, "/api/v1/lists": 4, "/api/v1/channels": 1, "/api/v1/policies": 1,
 			"/api/v1/decoys": 1,
 		},
 		{
-			"/api/v1/auth/setup": 1, "/api/v1/lists": 2, "/api/v1/channels": 1, "/api/v1/policies": 1,
+			"/api/v1/auth/setup": 1, "/api/v1/lists": 4, "/api/v1/channels": 1, "/api/v1/policies": 1,
 			"/api/v1/decoys": 1, "/api/v1/auth/login": 1,
 		},
 	} {
@@ -737,6 +739,7 @@ func TestSetUp_idempotent(t *testing.T) {
 	}
 	if want := (map[any]any{
 		"http://127.0.0.1:8081/ads.txt": "ads", "http://127.0.0.1:8081/threat.txt": "threat",
+		"http://127.0.0.1:8081/resolvers.txt": "resolvers", "http://127.0.0.1:8081/engines.txt": "engines",
 	}); !maps.Equal(classes, want) {
 		t.Errorf("lists %v, want %v", classes, want)
 	}
@@ -870,7 +873,7 @@ func TestSetUp_channelRefused(t *testing.T) {
 	if !strings.HasPrefix(out, "no notification channel: ") || !strings.Contains(out, "no such service") {
 		t.Errorf("printed %q", out)
 	}
-	if len(a.lists) != 2 || a.behaviour["rdap"] != false {
+	if len(a.lists) != 4 || a.behaviour["rdap"] != false {
 		t.Errorf("the setup did not go on: %v, %v", a.lists, a.behaviour)
 	}
 }

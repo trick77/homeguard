@@ -260,7 +260,10 @@ func serve(h http.Handler, method, path, body string) *httptest.ResponseRecorder
 func TestHandler_lists(t *testing.T) {
 	w := newWorld(t)
 	h := Handler(w, nil)
-	for path, want := range map[string][]string{"/ads.txt": w.AdNames, "/threat.txt": w.ThreatNames} {
+	for path, want := range map[string][]string{
+		"/ads.txt": w.AdNames, "/threat.txt": w.ThreatNames,
+		"/resolvers.txt": {world.ListedResolver}, "/engines.txt": {world.ListedEngine},
+	} {
 		rec := serve(h, http.MethodGet, path, "")
 		if ct := rec.Header().Get("Content-Type"); rec.Code != http.StatusOK || !strings.HasPrefix(ct, "text/plain") {
 			t.Errorf("%s: %d, %s", path, rec.Code, ct)

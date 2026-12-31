@@ -76,8 +76,8 @@ addresses and its MAC address there, homeguard is the router's address. The name
 the machine, and only the UI can be reached from the host.
 
 Starts a fake upstream and a list server, seeds a database with a week of history, starts homeguard on them and sets
-it up: password, one ads and one threat list, a notification channel that prints here, a decoy name, a profile Kids with
-Safe Search and "DNS stays here" for one device. No model, no registry lookups.
+it up: password, one list each of ads, threats, encrypted DNS and search engines, a notification channel that prints
+here, a decoy name, a profile Kids with Safe Search and "DNS stays here" for one device. No model, no registry lookups.
 
 Scenarios:
   ads              names of the ads list: blocked, no incident
@@ -91,11 +91,14 @@ Scenarios:
   safe_search      the device of the profile Kids asks search engines and YouTube: safe search answers, some blocked
   decoy            a laptop asks for the decoy name, once: an incident and a notification
   lookback         the threat list learns a domain a device asked for last week: an incident, once per database
-  freeze           the TV is frozen, then asks for a new domain: refused, a signal; with safe_search from 7 devices on
+  freeze           the TV is frozen, then asks for a new domain: refused, a signal; with safe_search or listed from 7
+                   devices on
   ban              a device in no other scenario is banned: refused all it asks, a listed threat is still an incident;
                    left out in a small home
   bypass           the phone looks up iCloud Private Relay: no signal; the device of the profile Kids another resolver:
                    refused, a signal
+  listed           the device of the profile Kids and the phone ask for a resolver and a search engine only the lists
+                   know: refused for the first, answered for the phone, no signal
   service          the device of the profile Kids asks for a service its profile blocks: refused, no signal
   vpn              a laptop looks up what the app of a VPN service talks to: a signal, in no incident
   rebind           the laptop asks for a public name that leads to the router: refused, no signal

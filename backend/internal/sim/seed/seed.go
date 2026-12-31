@@ -44,8 +44,8 @@ const (
 	maxDurationMS = 40
 )
 
-// Lists holds the URLs of the block lists.
-type Lists struct{ AdsURL, ThreatURL string }
+// Lists holds the URLs of the lists, one of each class but allow.
+type Lists struct{ AdsURL, ThreatURL, ResolversURL, EnginesURL string }
 
 // query is one row of the query log.
 type query struct {
@@ -183,7 +183,7 @@ func byTime(a, b query) int { return cmp.Compare(a.ts, b.ts) }
 // deviceID returns the database's id of the device with that index.
 func deviceID(index int) int { return index + 1 }
 
-// insertLists adds the block lists as the product does when the owner adds them by URL, not loaded yet. It returns the
+// insertLists adds the lists as the product does when the owner adds them by URL, not loaded yet. It returns the
 // id of the ads list.
 func insertLists(ctx context.Context, tx *sql.Tx, lists Lists) (ads int64, err error) {
 	insert := func(url, class string) (id int64, err error) {
@@ -194,17 +194,23 @@ func insertLists(ctx context.Context, tx *sql.Tx, lists Lists) (ads int64, err e
 	if ads, err = insert(lists.AdsURL, store.ClassAds); err != nil {
 		return 0, err
 	}
-	threat, err := insert(lists.ThreatURL, store.ClassThreat)
+	if _, err = insert(lists.ThreatURL, store.ClassThreat); err != nil {
+		return 0, err
+	}
+	if _, err = insert(lists.ResolversURL, string(filter.Resolvers)); err != nil {
+		return 0, err
+	}
+	last, err := insert(lists.EnginesURL, string(filter.Engines))
 	if err != nil {
 		return 0, err
 	}
-	// An ads list is on where a policy uses it, a threat list is in no policy.
+	// An ads list is on where a policy uses it, the others are in no policy.
 	if _, err := tx.ExecContext(ctx, `INSERT INTO policy_list (policy_id, list_id) VALUES (?, ?)`,
 		filter.DefaultPolicy, ads); err != nil {
 		return 0, err
 	}
 	_, err = tx.ExecContext(ctx, `INSERT INTO setting (key, value) VALUES (?, ?)`,
-		keyLastList, strconv.FormatInt(threat, 10))
+		keyLastList, strconv.FormatInt(last, 10))
 	return ads, err
 }
 

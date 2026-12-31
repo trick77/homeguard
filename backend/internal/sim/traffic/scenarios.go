@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math/rand/v2"
 	"net/netip"
 	"slices"
 	"strconv"
@@ -33,6 +34,7 @@ const (
 	Freeze         = "freeze"
 	Ban            = "ban"
 	Bypass         = "bypass"
+	Listed         = "listed"
 	Service        = "service"
 	VPN            = "vpn"
 	Rebind         = "rebind"
@@ -63,11 +65,12 @@ const (
 
 	safeSearchStart  = 15 * time.Second
 	minSafeSearchGap = 10 * time.Second
-	maxSafeSearchGap = 2 * time.Minute
+	maxSafeSearchGap = 2 * time.Minute // both for Listed too
 
 	decoyStart   = 20 * time.Second
 	bypassStart  = 25 * time.Second
 	vpnStart     = 28 * time.Second
+	listedStart  = 32 * time.Second
 	serviceStart = 35 * time.Second
 	rebindStart  = 37 * time.Second
 
@@ -90,7 +93,7 @@ const (
 func DefaultScenarios() []string {
 	return []string{
 		Ads, Threat, NewDestination, NXBurst, LookupData, Beacon, Rotate, Guest, SafeSearch, Decoy, Lookback, Freeze,
-		Ban, Bypass, Service, VPN, Rebind,
+		Ban, Bypass, Listed, Service, VPN, Rebind,
 	}
 }
 
@@ -234,7 +237,7 @@ func Run(ctx context.Context, o Options) error {
 		Ads: r.ads, Threat: r.threat, NewDestination: r.newDestination, NXBurst: r.nxBurst,
 		LookupData: r.lookupData, Beacon: r.beacon, Rotate: r.rotate, Guest: r.guest,
 		SafeSearch: r.safeSearch, Decoy: r.decoy, Lookback: r.lookback, Freeze: r.freeze, Ban: r.ban, Bypass: r.bypass,
-		Service: r.service, VPN: r.vpn, Rebind: r.rebind, Flood: r.flood,
+		Listed: r.listed, Service: r.service, VPN: r.vpn, Rebind: r.rebind, Flood: r.flood,
 	} {
 		if r.on[name] {
 			wg.Go(func() { script(ctx) })
@@ -392,8 +395,39 @@ func (r *runner) safeSearch(ctx context.Context) {
 			if name == withHTTPS {
 				r.ask(ctx, s.from, name, dns.TypeHTTPS, false)
 			}
-			gap := minSafeSearchGap + time.Duration(rng.Int64N(int64(maxSafeSearchGap-minSafeSearchGap)+1))
-			if !pause(ctx, gap) {
+			if !pause(ctx, searchGap(rng)) {
+				return
+			}
+		}
+	}
+}
+
+// searchGap is the pause to the next name of safeSearch and listed.
+func searchGap(rng *rand.Rand) time.Duration {
+	return minSafeSearchGap + time.Duration(rng.Int64N(int64(maxSafeSearchGap-minSafeSearchGap)+1))
+}
+
+// listed asks for what only a list knows as encrypted DNS or a search engine, from two profiles, one that refuses it
+// and one that does not. Again and again, in no rhythm, like safeSearch.
+func (r *runner) listed(ctx context.Context) {
+	names := []string{world.ListedResolver, world.ListedEngine}
+	rng := newRand(r.seed, listedStream)
+	kid := stage{
+		scenario: Listed, from: stable(r.world.Kid()), start: listedStart, what: strings.Join(names, " and "),
+		expect: "NXDOMAIN for the first, the second blocked, each with its list in the query log, no signal",
+	}
+	phone := stage{scenario: Listed, from: stable(r.world.Phone()), what: kid.what, expect: "answers and no signal"}
+	if !pause(ctx, kid.start) {
+		return
+	}
+	r.started(ctx, kid)
+	r.started(ctx, phone)
+	for {
+		rng.Shuffle(len(names), func(i, j int) { names[i], names[j] = names[j], names[i] })
+		for _, name := range names {
+			r.ask(ctx, kid.from, name, dns.TypeA, false)
+			r.ask(ctx, phone.from, name, dns.TypeA, false)
+			if !pause(ctx, searchGap(rng)) {
 				return
 			}
 		}
@@ -425,8 +459,8 @@ func (r *runner) lookback(ctx context.Context) {
 // freeze has the TV frozen, then asks for a domain it never asked for.
 func (r *runner) freeze(ctx context.Context) {
 	tv := r.world.TV()
-	if r.on[SafeSearch] && r.world.Kid() == tv {
-		r.log(ctx, "%s: left out, in a world this small %s has the search engines to ask for", Freeze, tv.Name)
+	if (r.on[SafeSearch] || r.on[Listed]) && r.world.Kid() == tv {
+		r.log(ctx, "%s: left out, in a world this small %s has the kid's names to ask for", Freeze, tv.Name)
 		return
 	}
 	if !pause(ctx, freezeStart) {
