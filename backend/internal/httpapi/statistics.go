@@ -273,7 +273,7 @@ func listCountsOf(ls []lists.List, counts []stats.ListCount) []listCount {
 	out := make([]listCount, 0, len(counts))
 	unused := make(map[filter.Class]int64)
 	for _, c := range counts {
-		class := filter.Ads
+		class := filter.Nuisance
 		if c.Threat {
 			class = filter.Threat
 		}
@@ -288,7 +288,7 @@ func listCountsOf(ls []lists.List, counts []stats.ListCount) []listCount {
 		}
 		out = append(out, listCount{ID: id, Name: name, Class: class, Count: c.Count})
 	}
-	for _, class := range []filter.Class{filter.Threat, filter.Ads} {
+	for _, class := range []filter.Class{filter.Threat, filter.Nuisance} {
 		if n := unused[class]; n > 0 {
 			out = append(out, listCount{ID: unusedLists, Class: class, Count: n})
 		}

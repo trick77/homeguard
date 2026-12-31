@@ -54,12 +54,12 @@ func TestRebindProtection(t *testing.T) {
 	s := newTestServer(homeWorld(t), matcher{
 		"mine.example":   {Allowed: true, Source: "allow", Rule: "mine.example"},
 		"listed.example": {Allowed: true, Class: filter.Allow, Source: "https://lists.example/allow"},
-		"ads.example":    {Blocked: true, Class: filter.Ads, ListID: 3, Rule: "ads.example"},
+		"ads.example":    {Blocked: true, Class: filter.Nuisance, ListID: 3, Rule: "ads.example"},
 	}, report, func(o *Options) { o.Now = clock.now })
 	s.SetRewrites([]Rewrite{{"nas.example", home}, {"renamed.example", "in.example"}})
 
 	refused := func(addr string) event.Event {
-		return event.Event{Result: event.AdBlocked, Rebind: true, Rule: addr}
+		return event.Event{Result: event.Blocked, Rebind: true, Rule: addr}
 	}
 	allowed := event.Event{Result: event.Allowed}
 	rewritten := event.Event{Result: event.Allowed, Rewritten: true}
@@ -85,9 +85,9 @@ func TestRebindProtection(t *testing.T) {
 		{"a rewrite to an address", "nas.example", dns.TypeA, false, false, rewritten},
 		{"a rewrite to a name", "renamed.example", dns.TypeA, false, false, rewritten},
 		{"a list goes first", "ads.example", dns.TypeA, false, false,
-			event.Event{Result: event.AdBlocked, ListID: 3, Rule: "ads.example"}},
+			event.Event{Result: event.Blocked, ListID: 3, Rule: "ads.example"}},
 		{"paused", "evil.example", dns.TypeA, false, true,
-			event.Event{Result: event.Allowed, Passed: event.AdBlocked, Rebind: true, Rule: home}},
+			event.Event{Result: event.Allowed, Passed: event.Blocked, Rebind: true, Rule: home}},
 	} {
 		t.Run(tc.what, func(t *testing.T) {
 			s.SetRebindProtection(!tc.off)
@@ -105,7 +105,7 @@ func TestRebindProtection(t *testing.T) {
 			if got != want {
 				t.Errorf("event %+v\nwant  %+v", got, want)
 			}
-			blocked := tc.want.Result == event.AdBlocked
+			blocked := tc.want.Result == event.Blocked
 			if leaks := homeAddr(r.msg).IsValid(); leaks == blocked {
 				t.Errorf("an address at home in the answer: %t\n%s", leaks, r.msg)
 			}

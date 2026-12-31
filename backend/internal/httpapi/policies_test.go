@@ -41,7 +41,7 @@ func TestPolicies(t *testing.T) {
 		`"keepDns":false,"pausedUntil":null,"devices":2,"services":[],"freeTimes":[],"servicesFreeUntil":null}]}` {
 		t.Errorf("policies = %s", raw)
 	}
-	list := f.paste(filter.Ads, "games.example")
+	list := f.paste(filter.Nuisance, "games.example")
 	threat := f.paste(filter.Threat, "bad.example")
 	kids := parse[policyBody](t, f.call("POST", "policies", `{"name":"Kids"}`, 201))
 	copied := policyBody{ID: 2, Name: "Kids", Allow: []string{}, Block: []string{}, Lists: []int64{list.ID},

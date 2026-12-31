@@ -43,7 +43,7 @@ func TestRewrite(t *testing.T) {
 	up := anyName(t)
 	s := newTestServer(up, matcher{
 		"evil.example":    {Blocked: true, Class: filter.Threat, ListID: 4, Rule: "evil.example"},
-		"tracker.example": {Blocked: true, Class: filter.Ads, ListID: 3, Rule: "tracker.example"},
+		"tracker.example": {Blocked: true, Class: filter.Nuisance, ListID: 3, Rule: "tracker.example"},
 	}, func(o *Options) { o.Local = Local{Domains: []string{"home.arpa"}, Upstream: records(t)} })
 	s.SetRewrites([]Rewrite{
 		{"v4.example", "192.168.1.5"},
@@ -114,7 +114,7 @@ func TestRewrite_reports(t *testing.T) {
 	clock := newClock()
 	events, report := reportTo()
 	s := newTestServer(anyName(t), matcher{
-		"tracker.example": {Blocked: true, Class: filter.Ads, ListID: 3, Rule: "tracker.example"},
+		"tracker.example": {Blocked: true, Class: filter.Nuisance, ListID: 3, Rule: "tracker.example"},
 	}, report, func(o *Options) { o.Now = clock.now })
 	s.SetRewrites([]Rewrite{
 		{"a.example", "192.168.1.5"}, {"b.example", "target.example"}, {"c.example", "tracker.example"},
@@ -143,7 +143,7 @@ func TestRewrite_reports(t *testing.T) {
 	check("b.example.", target, "b.example. CNAME target.example., target.example. A 192.0.2.1")
 
 	blocked := event.Event{
-		Client: client, Qtype: dns.TypeA, Result: event.AdBlocked, ListID: 3, Rule: "tracker.example",
+		Client: client, Qtype: dns.TypeA, Result: event.Blocked, ListID: 3, Rule: "tracker.example",
 	}
 	check("c.example.", blocked, "c.example. A 0.0.0.0")
 	if st := s.Stats(); st.Blocked != 1 {
@@ -151,7 +151,7 @@ func TestRewrite_reports(t *testing.T) {
 	}
 	s.SetPause(clock.now().Add(time.Minute))
 	passed := base
-	passed.Answer, passed.Passed = netip.MustParseAddr("192.0.2.1"), event.AdBlocked
+	passed.Answer, passed.Passed = netip.MustParseAddr("192.0.2.1"), event.Blocked
 	passed.ListID, passed.Rule = 3, "tracker.example"
 	passed.Upstream = true
 	check("c.example.", passed, "c.example. CNAME tracker.example., tracker.example. A 192.0.2.1")

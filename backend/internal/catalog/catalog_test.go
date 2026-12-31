@@ -22,7 +22,7 @@ func TestEntries(t *testing.T) {
 		}
 		ids[e.ID], urls[e.URL] = true, true
 		switch e.Class {
-		case filter.Ads, filter.Threat:
+		case filter.Nuisance, filter.Threat:
 		case filter.Resolvers, filter.Engines:
 			if e.Recommended {
 				t.Errorf("%s: only a list that blocks by itself is recommended", e.ID)
@@ -37,7 +37,7 @@ func TestEntries(t *testing.T) {
 			recommended[e.Class]++
 		}
 	}
-	for _, c := range []filter.Class{filter.Ads, filter.Threat} {
+	for _, c := range []filter.Class{filter.Nuisance, filter.Threat} {
 		if recommended[c] == 0 {
 			t.Errorf("no recommended list of class %s", c)
 		}

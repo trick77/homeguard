@@ -222,6 +222,7 @@ func TestDecoyFreezeBypassMigration(t *testing.T) {
 	for _, q := range queries {
 		before = append(before, old.rows(t, q))
 	}
+	before[2][1] = strings.Replace(before[2][1], " ad_blocked ", " blocked ", 1) // a later migration renames it
 	if err := old.DB.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -410,6 +411,7 @@ func TestListClassesMigration(t *testing.T) {
 		(9, NULL, '', 'https://lists.example/off', NULL, 'threat', 0, 0, NULL, '', 0)`)
 	old.exec(t, `INSERT INTO policy_list (policy_id, list_id) VALUES (1, 2), (2, 2), (2, 6)`)
 	wantLists, wantUses := old.rows(t, lists), old.rows(t, uses)
+	wantLists[0] = strings.Replace(wantLists[0], " ads ", " nuisance ", 1) // a later migration renames it
 	if err := old.DB.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -424,7 +426,7 @@ func TestListClassesMigration(t *testing.T) {
 	st.exec(t, addList, "https://lists.example/r", "resolvers")
 	st.exec(t, addList, "https://lists.example/s", "engines")
 	st.refused(t, sqlite3.CONSTRAINT_CHECK, addList, "https://lists.example/o", "other")
-	st.refused(t, sqlite3.CONSTRAINT_UNIQUE, addList, "https://lists.example/a", "ads")
+	st.refused(t, sqlite3.CONSTRAINT_UNIQUE, addList, "https://lists.example/a", ClassNuisance)
 	st.refused(t, sqlite3.CONSTRAINT_FOREIGNKEY, `INSERT INTO policy_list (policy_id, list_id) VALUES (1, 99)`)
 	st.exec(t, `DELETE FROM list WHERE id = 2`)
 	if got := st.rows(t, uses); !slices.Equal(got, []string{"[2 6]"}) {
@@ -474,6 +476,153 @@ func TestDropDecoyMigration(t *testing.T) {
 	}
 }
 
+// 0015 renames a result, a counter and a class. Every row stays with its other columns, also those that hang on a list
+// or an incident.
+func TestBlockedNuisanceMigration(t *testing.T) {
+	path := filepath.Join(t.TempDir(), FileName)
+	old := openAt(t, path, "0001_schema.sql", "0002_decoy_freeze_bypass.sql", "0003_services.sql",
+		"0004_relay_no_signal.sql", "0005_device_auto_name.sql", "0006_vpn_signal.sql", "0007_device_ban.sql",
+		"0008_neighbour.sql", "0009_delivery_test.sql", "0010_list_classes.sql", "0011_stat_slot.sql",
+		"0012_drop_decoy.sql", "0013_same_as_why.sql", "0014_dns_route.sql")
+	old.exec(t, addDevice, 1)
+	old.exec(t, addDevice, 2)
+	old.exec(t, `INSERT INTO query (id, ts, device_id, client_ip, name, qtype, result, cached, rcode, list_id, rule,
+		duration_ms, note, route_id) VALUES
+		(1, 10, 1, '192.0.2.1', 'ad_blocked', 1, 'ad_blocked', 0, 0, 2, 'ad_blocked', 1, '', NULL),
+		(2, 11, 1, '192.0.2.1', 'b.example', 28, 'ad_blocked', 0, 3, NULL, '', 2, 'frozen', 4),
+		(3, 12, NULL, '192.0.2.2', 'c.example', 1, 'allowed', 1, 0, NULL, '', 3, '', 4),
+		(4, 13, 2, '192.0.2.3', 'd.example', 1, 'threat_blocked', 0, 0, 5, 'd.example', 4, '', NULL)`)
+	old.exec(t, `INSERT INTO query_hour (hour, result, cached, count) VALUES
+		(1, 'allowed', 0, 10), (1, 'allowed', 1, 11), (1, 'ad_blocked', 0, 12), (1, 'ad_blocked', 1, 13),
+		(1, 'threat_blocked', 0, 14), (2, 'ad_blocked', 0, 15)`)
+	old.exec(t, `INSERT INTO stat_slot (slot, kind, key, count) VALUES
+		(1, 'allowed', '', 20), (1, 'allowed_cached', '', 21), (1, 'ad_blocked', '', 22), (1, 'threat_blocked', '', 23),
+		(1, 'time_cache', '5', 24), (1, 'time_upstream', '10', 25), (1, 'limited', '', 26), (2, 'ad_blocked', '', 27)`)
+	old.exec(t, `INSERT INTO stat_hour (hour, kind, key, count) VALUES
+		(1, 'blocked_ads', '0', 30), (1, 'blocked_ads', '2', 31), (2, 'blocked_ads', '2', 32),
+		(1, 'blocked_threats', '5', 33), (1, 'qtype', '1', 34), (1, 'name', 'blocked_ads', 35),
+		(1, 'upstream_time', '192.0.2.9:53	5', 36), (1, 'limited', '', 37)`)
+	old.exec(t, `INSERT INTO policy (id, name) VALUES (2, 'Kids')`)
+	old.exec(t, `INSERT INTO list (id, catalog_id, name, url, content, class, enabled, rules, updated_at, error,
+		stale_notified) VALUES
+		(2, 'a', '', 'https://lists.example/a', NULL, 'ads', 1, 3, 4, 'e', 1),
+		(3, NULL, 'Mine', NULL, 'x.example', 'ads', 1, 1, 5, '', 0),
+		(5, 't', '', 'https://lists.example/t', NULL, 'threat', 1, 6, 7, '', 0),
+		(6, NULL, 'ads', NULL, 'y.example', 'allow', 1, 1, 8, '', 0),
+		(7, 'r', '', 'https://lists.example/r', NULL, 'resolvers', 0, 0, NULL, '', 0),
+		(9, 's', '', 'https://lists.example/s', NULL, 'engines', 1, 9, 10, '', 0)`)
+	old.exec(t, `INSERT INTO policy_list (policy_id, list_id) VALUES (1, 2), (2, 2), (2, 3), (2, 6)`)
+	old.exec(t, `INSERT INTO dns_route (id, position, name) VALUES (4, 1, 'ads'), (7, 0, 'Other')`)
+	old.exec(t, `INSERT INTO dns_route_domain (route_id, domain) VALUES (4, 'ads.example')`)
+	old.exec(t, `INSERT INTO dns_route_list (route_id, list_id) VALUES (4, 2), (4, 3), (7, 2)`)
+	old.exec(t, `INSERT INTO dns_route_upstream (id, route_id, position, address) VALUES (1, 4, 0, 'tls://192.0.2.8:853')`)
+	old.exec(t, `INSERT INTO incident (id, device_id, indicator, list_id, class, state, count, first_seen, last_seen,
+		notified_at, resolved_at, kind, explanation, passed_at, notified_passed, held, notified_with, origin, asked_at)
+		VALUES
+		(1, 1, 'bad.example', 5, 'threat', 'open', 2, 3, 4, 5, NULL, 'list', NULL, 6, 1, 0, NULL, '', NULL),
+		(2, 1, 'worse.example', 5, 'threat', 'open', 1, 3, 4, 5, NULL, 'list', NULL, NULL, 0, 1, 1, 'lookback', 7),
+		(3, 2, 'behaviour', NULL, 'threat', 'resolved', 1, 3, 4, NULL, 8, 'behaviour', 'why', NULL, 0, 0, NULL, '', NULL),
+		(4, 2, 'ad.example', 2, 'ads', 'resolved', 1, 3, 4, NULL, 9, 'list', NULL, NULL, 0, 0, NULL, '', NULL)`)
+	old.exec(t, `INSERT INTO channel (id, name, url_enc) VALUES (1, 'c', x'00')`)
+	for _, incident := range []any{1, 3, 4, nil} {
+		old.exec(t, addDelivery, incident, DeliveryIncident, DeliverySent)
+	}
+	old.exec(t, `INSERT INTO signal (id, device_id, kind, subject, state, first_seen, last_seen, incident_id) VALUES
+		(1, 2, 'beacon', 'a.example', 'escalated', 1, 2, 3), (2, 2, 'beacon', 'b.example', 'open', 1, 2, NULL)`)
+	old.exec(t, `INSERT INTO summary (week, facts, text, created_at) VALUES
+		(20260216, '{"queries":7,"adBlocked":2,"threatBlocked":1}', 'adBlocked', 1), (20260209, '{}', '', 1)`)
+
+	// The columns by name: that of an incident's class moves. A renamed value is read under its new name before too.
+	const renamed = `CASE %[1]s WHEN 'ad_blocked' THEN 'blocked' WHEN 'blocked_ads' THEN 'blocked'
+		WHEN 'ads' THEN 'nuisance' ELSE %[1]s END`
+	queries := map[string]int{
+		`SELECT id, ts, device_id, client_ip, name, qtype, ` + fmt.Sprintf(renamed, "result") + `, cached, rcode, list_id,
+			rule, answer_ip, duration_ms, note, route_id FROM query ORDER BY id`: 4,
+		`SELECT hour, ` + fmt.Sprintf(renamed, "result") + `, cached, count FROM query_hour ORDER BY count`: 6,
+		`SELECT slot, ` + fmt.Sprintf(renamed, "kind") + `, key, count FROM stat_slot ORDER BY count`:       8,
+		`SELECT hour, ` + fmt.Sprintf(renamed, "kind") + `, key, count FROM stat_hour ORDER BY count`:       8,
+		`SELECT id, catalog_id, name, url, content, ` + fmt.Sprintf(renamed, "class") + `, enabled, rules, updated_at,
+			error, stale_notified FROM list ORDER BY id`: 6,
+		`SELECT policy_id, list_id FROM policy_list ORDER BY policy_id, list_id`:  4,
+		`SELECT * FROM dns_route ORDER BY id`:                                     2,
+		`SELECT * FROM dns_route_domain ORDER BY route_id, domain`:                1,
+		`SELECT route_id, list_id FROM dns_route_list ORDER BY route_id, list_id`: 3,
+		`SELECT * FROM dns_route_upstream ORDER BY id`:                            1,
+		`SELECT id, device_id, indicator, list_id, ` + fmt.Sprintf(renamed, "class") + `, state, count, first_seen,
+			last_seen, notified_at, resolved_at, kind, explanation, passed_at, notified_passed, held, notified_with,
+			origin, asked_at FROM incident ORDER BY id`: 4,
+		`SELECT * FROM delivery ORDER BY id`: 4,
+		`SELECT * FROM signal ORDER BY id`:   2,
+		`SELECT week, replace(facts, '"adBlocked":2', '"blocked":2'), text, created_at FROM summary ORDER BY week`: 2,
+		// Not how many there are, but that none is lost.
+		`SELECT tbl_name, name, sql FROM sqlite_schema WHERE type = 'index' ORDER BY tbl_name, name`: 0,
+		`SELECT name, ncol, wr, strict FROM pragma_table_list WHERE schema = 'main' ORDER BY name`:   0,
+		`SELECT "table", "from", "to", on_delete FROM sqlite_schema s, pragma_foreign_key_list(s.name) f
+			WHERE s.type = 'table' ORDER BY s.name, f.id`: 0,
+	}
+	before := map[string][]string{}
+	for q, n := range queries {
+		before[q] = old.rows(t, q)
+		if len(before[q]) == 0 || n > 0 && len(before[q]) != n {
+			t.Fatalf("%s\n has %d rows, want %d", q, len(before[q]), n)
+		}
+	}
+	if err := old.DB.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	st := open(t, path)
+	for q := range queries {
+		if got := st.rows(t, q); !slices.Equal(got, before[q]) {
+			t.Errorf("%s\n got %v\nwant %v", q, got, before[q])
+		}
+	}
+	for query, want := range map[string]string{
+		`SELECT count(*) FROM query WHERE result = 'ad_blocked'`:                      "[0]",
+		`SELECT count(*) FROM query WHERE result = 'blocked'`:                         "[2]",
+		`SELECT sum(count) FROM query_hour WHERE result = 'blocked'`:                  "[40]",
+		`SELECT sum(count) FROM stat_slot WHERE kind = 'blocked'`:                     "[49]",
+		`SELECT sum(count) FROM stat_hour WHERE kind = 'blocked'`:                     "[93]",
+		`SELECT count(*) FROM list WHERE class = 'nuisance'`:                          "[2]",
+		`SELECT count(*) FROM incident WHERE class = 'nuisance'`:                      "[1]",
+		`SELECT facts FROM summary WHERE week = 20260216`:                             `[{"queries":7,"blocked":2,"threatBlocked":1}]`,
+		`SELECT count(*) FROM pragma_foreign_key_check`:                               "[0]",
+		`SELECT count(*) FROM sqlite_schema WHERE name LIKE '%\_new%' ESCAPE '\'`:     "[0]",
+		`SELECT count(*) FROM sqlite_schema WHERE sql LIKE '%class\_new%' ESCAPE '\'`: "[0]",
+	} {
+		if got := st.rows(t, query); !slices.Equal(got, []string{want}) {
+			t.Errorf("%s = %v, want %s", query, got, want)
+		}
+	}
+
+	for _, c := range []struct{ query, value, was string }{
+		{`INSERT INTO query_hour (hour, result, cached, count) VALUES (9, ?, 0, 1)`, "blocked", "ad_blocked"},
+		{`INSERT INTO stat_slot (slot, kind, key, count) VALUES (9, ?, '', 1)`, "blocked", "ad_blocked"},
+		{`INSERT INTO stat_hour (hour, kind, key, count) VALUES (9, ?, '', 1)`, "blocked", "blocked_ads"},
+		{`INSERT INTO list (url, class) VALUES ('https://lists.example/new', ?)`, "nuisance", "ads"},
+		{`INSERT INTO incident (device_id, indicator, class, state, count, first_seen, last_seen)
+			VALUES (1, 'new.example', ?, 'resolved', 1, 1, 1)`, "nuisance", "ads"},
+	} {
+		st.exec(t, c.query, c.value)
+		st.refused(t, sqlite3.CONSTRAINT_CHECK, c.query, c.was)
+	}
+
+	// The references still work.
+	st.exec(t, `DELETE FROM incident WHERE id IN (1, 3)`)
+	st.exec(t, `DELETE FROM list WHERE id = 2`)
+	for query, want := range map[string][]string{
+		`SELECT notified_with FROM incident WHERE id = 2`:                  {"[<nil>]"},
+		`SELECT incident_id FROM signal WHERE id = 1`:                      {"[<nil>]"},
+		`SELECT incident_id FROM delivery ORDER BY id`:                     {"[4]", "[<nil>]"},
+		`SELECT policy_id, list_id FROM policy_list ORDER BY policy_id, 2`: {"[2 3]", "[2 6]"},
+		`SELECT route_id, list_id FROM dns_route_list`:                     {"[4 3]"},
+	} {
+		if got := st.rows(t, query); !slices.Equal(got, want) {
+			t.Errorf("%s = %v, want %v", query, got, want)
+		}
+	}
+}
+
 // A deleted policy takes its domains and the use of its lists along and leaves its devices to the default one.
 func TestDeletePolicy(t *testing.T) {
 	st := fresh(t)
@@ -483,7 +632,7 @@ func TestDeletePolicy(t *testing.T) {
 	)
 	st.exec(t, `INSERT INTO policy (id, name) VALUES (2, 'Kids')`)
 	st.refused(t, sqlite3.CONSTRAINT_UNIQUE, `INSERT INTO policy (name) VALUES ('Kids')`)
-	st.exec(t, `INSERT INTO list (id, url, class) VALUES (1, 'https://lists.example/1', 'ads')`)
+	st.exec(t, `INSERT INTO list (id, url, class) VALUES (1, 'https://lists.example/1', 'nuisance')`)
 	for _, policy := range []any{nil, 1, 2} { // one domain, once in each of them and once for all
 		st.exec(t, addRule, policy, "a.example")
 		st.refused(t, sqlite3.CONSTRAINT_UNIQUE, addRule, policy, "a.example")
@@ -586,13 +735,13 @@ func TestEnumerations(t *testing.T) {
 		query  string
 		values []string
 	}{
-		{`INSERT INTO list (url, class) VALUES (?1, ?1)`, []string{ClassAds, ClassThreat}},
+		{`INSERT INTO list (url, class) VALUES (?1, ?1)`, []string{ClassNuisance, ClassThreat}},
 		{`INSERT INTO rule (domain, action) VALUES (?1, ?1)`, []string{ActionAllow, ActionBlock}},
 		{`INSERT INTO query_hour (hour, result, cached, count) VALUES (1, ?, 0, 1)`,
-			[]string{ResultAllowed, ResultAdBlocked, ResultThreatBlocked}},
+			[]string{ResultAllowed, ResultBlocked, ResultThreatBlocked}},
 		{`INSERT INTO stat_hour (hour, kind, key, count) VALUES (1, ?, '', 1)`, StatKinds},
 		{`INSERT INTO stat_slot (slot, kind, key, count) VALUES (1, ?, '', 1)`, []string{SlotAllowed, SlotAllowedCached,
-			SlotAdBlocked, SlotThreatBlocked, SlotTimeCache, SlotTimeUpstream, SlotLimited}},
+			SlotBlocked, SlotThreatBlocked, SlotTimeCache, SlotTimeUpstream, SlotLimited}},
 		{`INSERT INTO incident (device_id, indicator, kind, class, state, count, first_seen, last_seen)
 			VALUES (1, 'kind ' || ?1, ?1, 'threat', 'open', 1, 1, 1)`, []string{IncidentKindList, IncidentKindBehaviour}},
 		{`INSERT INTO incident (device_id, indicator, origin, class, state, count, first_seen, last_seen)
@@ -621,12 +770,12 @@ func TestEnumerations(t *testing.T) {
 		}
 		st.refused(t, sqlite3.CONSTRAINT_CHECK, tc.query, "unknown") // "other" is a device kind
 	}
-	for _, v := range []string{ClassAds, ClassThreat} {
+	for _, v := range []string{ClassNuisance, ClassThreat} {
 		st.exec(t, addIncident, 1, v, v, IncidentOpen)
 		st.exec(t, addIncident, 1, v, v, IncidentResolved)
 	}
 	st.refused(t, sqlite3.CONSTRAINT_CHECK, addIncident, 1, "x", "other", IncidentOpen)
-	st.refused(t, sqlite3.CONSTRAINT_CHECK, addIncident, 1, "x", ClassAds, "other")
+	st.refused(t, sqlite3.CONSTRAINT_CHECK, addIncident, 1, "x", ClassNuisance, "other")
 	for _, v := range []string{DeliveryPending, DeliverySent, DeliveryFailed} {
 		st.exec(t, addDelivery, nil, DeliveryIncident, v)
 		st.exec(t, addDelivery, nil, DeliveryStaleList, v)

@@ -291,7 +291,7 @@ func (m *Manager) RemovePolicy(ctx context.Context, id int64) error {
 	return nil
 }
 
-// SetPolicyList switches an ads or allow list in one policy.
+// SetPolicyList switches a nuisance or allow list in one policy.
 func (m *Manager) SetPolicyList(ctx context.Context, policyID, listID int64, on bool) error {
 	return m.change(ctx, "switch list in policy", func(ctx context.Context, tx *sql.Tx) error {
 		if err := needPolicy(ctx, tx, policyID); err != nil {
@@ -316,7 +316,7 @@ func listClass(ctx context.Context, tx *sql.Tx, id int64) (class filter.Class, e
 	return class, err
 }
 
-// useList switches an ads or allow list in a policy.
+// useList switches a nuisance or allow list in a policy.
 func useList(ctx context.Context, tx *sql.Tx, policyID, listID int64, on bool) error {
 	q := `DELETE FROM policy_list WHERE policy_id = ? AND list_id = ?`
 	if on {
@@ -328,8 +328,8 @@ func useList(ctx context.Context, tx *sql.Tx, policyID, listID int64, on bool) e
 	return syncEnabled(ctx, tx)
 }
 
-// syncEnabled makes list.enabled of the ads and allow lists say whether a policy uses them, after every change of
-// policy_list and in its transaction.
+// syncEnabled makes list.enabled of the nuisance and allow lists say whether a policy uses them, after every change
+// of policy_list and in its transaction.
 func syncEnabled(ctx context.Context, tx *sql.Tx) error {
 	_, err := tx.ExecContext(ctx, `UPDATE list SET enabled = NOT enabled
 		WHERE NOT `+inClassesForAll+` AND enabled <> EXISTS (SELECT 1 FROM policy_list WHERE list_id = list.id)`,

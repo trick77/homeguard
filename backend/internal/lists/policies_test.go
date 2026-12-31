@@ -75,7 +75,7 @@ func TestPolicies(t *testing.T) {
 		t.Errorf("policies = %+v, want %+v", got, want)
 	}
 
-	list := f.addPasted("ads.example", filter.Ads)
+	list := f.addPasted("ads.example", filter.Nuisance)
 	bad := f.addPasted("bad.example", filter.Threat)
 	f.setRules(1, store.ActionBlock, "both.example")
 	f.setRules(1, store.ActionAllow, " Good.Example. ", "both.example")
@@ -400,13 +400,13 @@ func TestSyncCatalogue_keepsWhoUsesAList(t *testing.T) {
 	f.ok(f.SetPolicyList(t.Context(), kids, a, true))
 	f.ok(f.SetEnabled(t.Context(), b, true))
 	toThreat, toAds := ads, threat
-	toThreat.Class, toAds.Class = filter.Threat, filter.Ads
+	toThreat.Class, toAds.Class = filter.Threat, filter.Nuisance
 	f.catalogue(toThreat, toAds)
 	f.start()
 	f.wantUsed(a, true)
 	f.wantUsed(b, true, 1, kids)
 
-	own, err := f.Add(t.Context(), NewList{URL: "https://own.example/x.txt", Class: filter.Ads})
+	own, err := f.Add(t.Context(), NewList{URL: "https://own.example/x.txt", Class: filter.Nuisance})
 	f.ok(err)
 	f.wantUsed(own.ID, true, 1)
 	c := catalog.Entry{ID: "c", Class: filter.Allow, URL: "https://c.example/c.txt"}

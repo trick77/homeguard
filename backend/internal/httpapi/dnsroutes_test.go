@@ -12,7 +12,7 @@ import (
 func TestDNSRoutes(t *testing.T) {
 	f := signedIn(t)
 	list := parse[listBody](t, f.call("POST", "lists",
-		`{"content":"||adult.example^","class":"ads","name":"Adult","unused":true}`, 201))
+		`{"content":"||adult.example^","class":"nuisance","name":"Adult","unused":true}`, 201))
 	if list.Enabled || len(list.Routes) != 0 {
 		t.Errorf("list = %+v, want it unused", list)
 	}

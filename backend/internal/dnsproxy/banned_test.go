@@ -23,7 +23,7 @@ func TestBanned(t *testing.T) {
 	up := searchWorld(t)
 	s := newTestServer(up, matcher{
 		"threat.example": {Blocked: true, Class: filter.Threat, ListID: 5, Rule: "threat.example"},
-		"ad.example":     {Blocked: true, Class: filter.Ads, ListID: 3, Rule: "ad.example"},
+		"ad.example":     {Blocked: true, Class: filter.Nuisance, ListID: 3, Rule: "ad.example"},
 		"own.example":    {Allowed: true, Source: "allow", Rule: "own.example"},
 		"dns.google":     {Allowed: true, Source: "allow", Rule: "dns.google"},
 		// A list errs: no other device's question for these is a threat.
@@ -41,7 +41,7 @@ func TestBanned(t *testing.T) {
 	s.ServeDNS(&recorder{addr: udp("192.168.1.21")}, query("cached.example."))
 	nextEvent(t, events)
 
-	refused := event.Event{Result: event.AdBlocked, Banned: true}
+	refused := event.Event{Result: event.Blocked, Banned: true}
 	for pause, set := range map[string]func(until time.Time){
 		"no pause":          func(time.Time) {},
 		"pause":             s.SetPause,

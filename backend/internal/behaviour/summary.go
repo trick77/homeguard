@@ -132,8 +132,8 @@ func (e *Engine) facts(ctx context.Context, from, to time.Time) (SummaryFacts, e
 		(SELECT count(*) FROM signal WHERE first_seen >= ?1 AND first_seen < ?2),
 		(SELECT count(*) FROM signal WHERE first_seen >= ?1 AND first_seen < ?2 AND damped = 1),
 		(SELECT count(*) FROM device WHERE first_seen >= ?1 AND first_seen < ?2)`,
-		from.UnixMilli(), to.UnixMilli(), store.ResultAdBlocked, store.ResultThreatBlocked, store.IncidentResolved).
-		Scan(&f.Queries, &f.AdBlocked, &f.ThreatBlocked, &f.IncidentsOpened, &f.IncidentsResolved, &f.Signals,
+		from.UnixMilli(), to.UnixMilli(), store.ResultBlocked, store.ResultThreatBlocked, store.IncidentResolved).
+		Scan(&f.Queries, &f.Blocked, &f.ThreatBlocked, &f.IncidentsOpened, &f.IncidentsResolved, &f.Signals,
 			&f.DampedSignals, &f.NewDevices)
 	return f, err
 }
@@ -141,7 +141,7 @@ func (e *Engine) facts(ctx context.Context, from, to time.Time) (SummaryFacts, e
 func summaryBody(f SummaryFacts, text string) string {
 	lines := []string{
 		fmt.Sprintf("Recorded lookups: %d", f.Queries),
-		fmt.Sprintf("Blocked ads: %d", f.AdBlocked),
+		fmt.Sprintf("Blocked: %d", f.Blocked),
 		fmt.Sprintf("Blocked threats: %d", f.ThreatBlocked),
 		fmt.Sprintf("Incidents: %d opened, %d resolved", f.IncidentsOpened, f.IncidentsResolved),
 		fmt.Sprintf("Unusual signals: %d, %d of them rated likely harmless", f.Signals, f.DampedSignals),

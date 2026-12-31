@@ -18,7 +18,7 @@ func TestReason(t *testing.T) {
 	frozen := netip.MustParseAddr("192.168.1.30")
 	s := newTestServer(records(t, "a.example. 60 IN A 192.168.1.5"), matcher{
 		"threat.example": {Blocked: true, Class: filter.Threat, ListID: 5, Rule: "threat.example"},
-		"ad.example":     {Blocked: true, Class: filter.Ads, ListID: 3, Rule: "ad.example"},
+		"ad.example":     {Blocked: true, Class: filter.Nuisance, ListID: 3, Rule: "ad.example"},
 		"own.example":    {Blocked: true, Source: "block", Rule: "own.example"},
 		"home.example":   {Allowed: true, Source: "allow", Rule: "home.example"},
 	}, func(o *Options) {

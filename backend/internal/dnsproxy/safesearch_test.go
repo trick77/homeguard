@@ -117,7 +117,7 @@ func TestSafeSearch_answers(t *testing.T) {
 	s := withKids(newTestServer(up, matcher{
 		"allowed.engine.example": {Allowed: true, Source: "allow", Rule: "allowed.engine.example"},
 		"list.engine.example":    {Allowed: true, Class: filter.Allow, Source: "https://lists.example/allow"},
-		"ads.engine.example":     {Allowed: true, Class: filter.Ads, Source: "https://lists.example/ads"},
+		"ads.engine.example":     {Allowed: true, Class: filter.Nuisance, Source: "https://lists.example/ads"},
 	}))
 	for _, tc := range []struct {
 		name  string
@@ -181,7 +181,7 @@ func TestSafeSearch_reports(t *testing.T) {
 	safeAddr, unsafeAddr := netip.MustParseAddr("192.0.2.1"), netip.MustParseAddr("192.0.2.66")
 	threat := filter.Verdict{Blocked: true, Class: filter.Threat, ListID: 4, Rule: "evil.example"}
 	other := filter.Verdict{Blocked: true, Class: filter.Threat, ListID: 5, Rule: "other.example"}
-	ads := filter.Verdict{Blocked: true, Class: filter.Ads, ListID: 3, Rule: "ads.example"}
+	ads := filter.Verdict{Blocked: true, Class: filter.Nuisance, ListID: 3, Rule: "ads.example"}
 	own := filter.Verdict{Blocked: true, Rule: "search.example", Source: "block"}
 	const chained = "www.search.example. CNAME safe.search.example., safe.search.example. CNAME edge.example., " +
 		"edge.example. A 192.0.2.1"
@@ -206,13 +206,13 @@ func TestSafeSearch_reports(t *testing.T) {
 		},
 		{
 			title: "own block of the name", ask: name, filter: matcher{name: own},
-			want:   event.Event{Result: event.AdBlocked, Rule: "search.example"},
+			want:   event.Event{Result: event.Blocked, Rule: "search.example"},
 			answer: name + "." + blocked,
 		},
 		{
 			title: "own block of the name in a pause", ask: name, filter: matcher{name: own}, paused: true,
 			want: event.Event{
-				Result: event.Allowed, Passed: event.AdBlocked, SafeSearch: true, Upstream: true, Answer: safeAddr,
+				Result: event.Allowed, Passed: event.Blocked, SafeSearch: true, Upstream: true, Answer: safeAddr,
 				Rule: "search.example",
 			},
 			answer: safeA,
@@ -237,13 +237,13 @@ func TestSafeSearch_reports(t *testing.T) {
 		},
 		{
 			title: "engine", ask: engine,
-			want:   event.Event{Result: event.AdBlocked, SafeSearch: true, Rule: "engine.example"},
+			want:   event.Event{Result: event.Blocked, SafeSearch: true, Rule: "engine.example"},
 			answer: engine + "." + blocked,
 		},
 		{
 			title: "engine in a pause", ask: engine, paused: true,
 			want: event.Event{
-				Result: event.Allowed, Passed: event.AdBlocked, Upstream: true, Answer: unsafeAddr, Rule: "engine.example",
+				Result: event.Allowed, Passed: event.Blocked, Upstream: true, Answer: unsafeAddr, Rule: "engine.example",
 			},
 			answer: engine + ". A 192.0.2.66",
 		},
@@ -412,17 +412,17 @@ func TestSafeSearch_pause(t *testing.T) {
 			t.Errorf("%s: redirect for %s = %+v, %q", when, client, got, plainly(r.msg))
 		}
 	}
-	check("no pause", kid, event.AdBlocked, "")
+	check("no pause", kid, event.Blocked, "")
 	s.SetPolicyPause(7, clock.now().Add(time.Minute))
-	check("own pause", kid, event.Allowed, event.AdBlocked)
-	check("the other policy's pause", sibling, event.AdBlocked, "")
+	check("own pause", kid, event.Allowed, event.Blocked)
+	check("the other policy's pause", sibling, event.Blocked, "")
 	clock.add(time.Minute)
-	check("own pause over", kid, event.AdBlocked, "")
+	check("own pause over", kid, event.Blocked, "")
 	s.SetPause(clock.now().Add(time.Minute))
-	check("global pause", kid, event.Allowed, event.AdBlocked)
-	check("global pause", sibling, event.Allowed, event.AdBlocked)
+	check("global pause", kid, event.Allowed, event.Blocked)
+	check("global pause", sibling, event.Allowed, event.Blocked)
 	clock.add(time.Minute)
-	check("global pause over", kid, event.AdBlocked, "")
+	check("global pause over", kid, event.Blocked, "")
 }
 
 // The owner's rewrite wins as a whole: its target gets no Safe Search either.

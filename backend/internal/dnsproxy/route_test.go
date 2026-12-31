@@ -59,7 +59,10 @@ func routedServer(t *testing.T, change ...func(*Options)) (s *Server, usual, oth
 	f := filter.New(filter.Options{Dir: t.TempDir(), Log: slog.New(slog.DiscardHandler)})
 	f.SetPolicies([]string{"fine.adult.example"}, nil, []filter.PolicySpec{{ID: 7, Lists: []int64{adultList}}, {ID: 8}})
 	f.SetLists([]filter.ListSpec{
-		{ID: adultList, Pasted: true, Class: filter.Ads, Content: "||adult.example^\n||bad.example^\n@@||not.adult.example^"},
+		{
+			ID: adultList, Pasted: true, Class: filter.Nuisance,
+			Content: "||adult.example^\n||bad.example^\n@@||not.adult.example^",
+		},
 		{ID: 32, Pasted: true, Class: filter.Threat, Content: "||bad.example^"},
 	})
 	usual, other = &spy{name: "usual"}, &spy{name: "other"}

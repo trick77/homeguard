@@ -1,6 +1,6 @@
 // Package incident turns queries for threats into incidents, one per device and name, and a device's suspicious
 // behaviour into one per device, and notifies the configured channels about them. A device's first threat is told at
-// once, further names shortly after it in one message together. Ads never raise one.
+// once, further names shortly after it in one message together. A nuisance never raises one.
 package incident
 
 import (

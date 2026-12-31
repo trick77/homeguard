@@ -407,7 +407,7 @@ func TestPausedRewrittenAndSafeSearchAreIgnored(t *testing.T) {
 		r.start()
 		now := time.Now()
 		ad, threat, rewritten := query(1, "ads.com", now), query(1, "bad.com", now), query(1, "nas.com", now)
-		ad.Passed, threat.Passed, rewritten.Rewritten = event.AdBlocked, event.ThreatBlocked, true
+		ad.Passed, threat.Passed, rewritten.Rewritten = event.Blocked, event.ThreatBlocked, true
 		safe := query(1, "search.com", now)
 		safe.SafeSearch = true
 		// The last one is queued behind them: once it is through, they would be too.
@@ -559,7 +559,7 @@ func TestBackfill(t *testing.T) {
 		}
 		log(2, "a.com", now.AddDate(0, 0, -1), "allowed", 0)
 		log(2, "b.com", now, "allowed", 0)
-		log(2, "blocked.com", now.AddDate(0, 0, -3), "ad_blocked", 0)
+		log(2, "blocked.com", now.AddDate(0, 0, -3), "blocked", 0)
 		log(2, "gone.com", now.AddDate(0, 0, -4), "allowed", 3)
 		log(2, "nas.home.example", now.AddDate(0, 0, -5), "allowed", 0)
 		log(nil, "nobody.com", now, "allowed", 0)
@@ -1358,7 +1358,7 @@ func TestMarkNormal_ofAnEscalatedSignal(t *testing.T) {
 // refusal is a query of a frozen device for a name outside its domains.
 func refusal(device byte, name, domain string, at time.Time) event.Event {
 	ev := query(device, name, at)
-	ev.Result, ev.Frozen, ev.Rule = event.AdBlocked, true, domain
+	ev.Result, ev.Frozen, ev.Rule = event.Blocked, true, domain
 	return ev
 }
 
@@ -1367,7 +1367,7 @@ func TestFrozen_raisesAndLearnsNothing(t *testing.T) {
 		r.start()
 		now := time.Now()
 		blocked := query(1, "ads.com", now)
-		blocked.Result, blocked.Rule = event.AdBlocked, "ads.com"
+		blocked.Result, blocked.Rule = event.Blocked, "ads.com"
 		r.record(blocked, refusal(1, "cdn.new.com", "new.com", now), refusal(1, "new.com", "new.com", now.Add(time.Second)))
 		r.wantSignals(1, "frozen new.com open 1")
 		if got := r.names.all(); !slices.Equal(got, []string{"new.com"}) {
@@ -1511,7 +1511,7 @@ func TestFrozen_passed(t *testing.T) {
 	inBubble(t, func(t *testing.T, r *rig) {
 		r.start()
 		passed := refusal(1, "new.com", "new.com", time.Now())
-		passed.Result, passed.Passed = event.Allowed, event.AdBlocked
+		passed.Result, passed.Passed = event.Allowed, event.Blocked
 		r.record(passed)
 		r.wantSignals(1)
 		r.must(r.e.Flush(t.Context()))
@@ -1524,7 +1524,7 @@ func elsewhere(device byte, name string, refused bool, at time.Time) event.Event
 	ev := query(device, name, at)
 	ev.OwnDNS = true
 	if refused {
-		ev.Result, ev.Rcode, ev.Rule = event.AdBlocked, dns.RcodeNameError, name
+		ev.Result, ev.Rcode, ev.Rule = event.Blocked, dns.RcodeNameError, name
 	}
 	return ev
 }
@@ -1663,7 +1663,7 @@ func TestBypass_frozenAndPaused(t *testing.T) {
 		r.want(1, `SELECT count(*) FROM signal WHERE kind = 'bypass' AND detail = '{}'`)
 
 		passed := elsewhere(2, "dns.google", false, now)
-		passed.Passed = event.AdBlocked
+		passed.Passed = event.Blocked
 		r.record(passed)
 		r.wantSignals(2, "bypass google open 1")
 		r.must(r.e.Flush(t.Context()))
@@ -1696,7 +1696,7 @@ func TestVPN(t *testing.T) {
 
 		// Also when a list blocks it, which teaches nothing.
 		blocked := query(1, "vpn-api.proton.me", now)
-		blocked.Result, blocked.Rule = event.AdBlocked, "proton.me"
+		blocked.Result, blocked.Rule = event.Blocked, "proton.me"
 		r.record(blocked)
 		r.wantSignals(1, "vpn proton open 1")
 		r.must(r.e.Flush(t.Context()))
@@ -1719,11 +1719,11 @@ func TestRecord_banned(t *testing.T) {
 		// Each would raise a signal on any other device; the last one, from another device, shows they were handled.
 		for _, name := range []string{"api.nordvpn.com", "dns.google"} {
 			ev := query(3, name, time.Now())
-			ev.Result, ev.Banned = event.AdBlocked, true
+			ev.Result, ev.Banned = event.Blocked, true
 			r.record(ev)
 		}
 		other := query(1, "api.nordvpn.com", time.Now())
-		other.Result = event.AdBlocked
+		other.Result = event.Blocked
 		r.record(other)
 		r.wantSignals(1, "vpn nordvpn open 1")
 		r.wantSignals(3)
@@ -1742,7 +1742,7 @@ func TestVPN_neverEscalatesNorIsRated(t *testing.T) {
 		}
 		vpn := func(name string) event.Event {
 			ev := query(1, name, time.Now())
-			ev.Result = event.AdBlocked // else its domain is a new destination too
+			ev.Result = event.Blocked // else its domain is a new destination too
 			return ev
 		}
 		r.start()
@@ -2997,7 +2997,7 @@ func (r *rig) lastWeek() {
 	r.t.Helper()
 	monday := time.Date(1999, 12, 27, 0, 0, 0, 0, time.UTC)
 	r.exec(`INSERT INTO query_hour (hour, result, cached, count) VALUES (?1 - 3600000, 'allowed', 0, 1000),
-		(?1, 'allowed', 0, 5), (?1, 'allowed', 1, 3), (?2 - 3600000, 'ad_blocked', 0, 2),
+		(?1, 'allowed', 0, 5), (?1, 'allowed', 1, 3), (?2 - 3600000, 'blocked', 0, 2),
 		(?1, 'threat_blocked', 0, 1), (?2, 'allowed', 0, 1000)`, monday.UnixMilli(), monday.AddDate(0, 0, 7).UnixMilli())
 	in := monday.Add(30 * time.Hour).UnixMilli()
 	r.exec(`INSERT INTO incident (device_id, indicator, class, state, count, first_seen, last_seen, resolved_at) VALUES
@@ -3010,7 +3010,7 @@ func (r *rig) lastWeek() {
 	r.exec(`DELETE FROM setting WHERE key = ?`, keyWeeklySummary)
 }
 
-const lastWeekBody = "Recorded lookups: 11\nBlocked ads: 2\nBlocked threats: 1\nIncidents: 2 opened, 2 resolved\n" +
+const lastWeekBody = "Recorded lookups: 11\nBlocked: 2\nBlocked threats: 1\nIncidents: 2 opened, 2 resolved\n" +
 	"Unusual signals: 2, 1 of them rated likely harmless\nNew devices: 1"
 
 func TestSummary(t *testing.T) {
@@ -3042,7 +3042,7 @@ func TestSummary(t *testing.T) {
 					t.Fatalf("messages = %q", sent)
 				}
 				r.want(1, `SELECT count(*) FROM summary WHERE week = 19991227 AND text = ? AND created_at = ? AND facts = ?`,
-					c.text, time.Now().UnixMilli(), `{"queries":11,"adBlocked":2,"threatBlocked":1,"incidentsOpened":2,`+
+					c.text, time.Now().UnixMilli(), `{"queries":11,"blocked":2,"threatBlocked":1,"incidentsOpened":2,`+
 						`"incidentsResolved":2,"signals":2,"dampedSignals":1,"newDevices":1}`)
 				if r.woken.Load() != 1 {
 					t.Errorf("woken %d times", r.woken.Load())

@@ -130,7 +130,7 @@ const (
 	hoursQuery = `SELECT hour, kind, CASE kind WHEN 'limited' THEN '' ELSE key END AS k, sum(count) FROM stat_hour
 		WHERE kind IN ('time_cache', 'time_upstream', 'limited') AND hour >= ? AND hour < ? GROUP BY hour, kind, k`
 	totalsQuery = `SELECT kind, key, sum(count), min(hour) FROM stat_hour
-		WHERE kind IN ('qtype', 'rcode', 'blocked_ads', 'blocked_threats', 'upstream_queries', 'upstream_failed',
+		WHERE kind IN ('qtype', 'rcode', 'blocked', 'blocked_threats', 'upstream_queries', 'upstream_failed',
 			'upstream_time', 'limited') AND hour >= ? AND hour < ?
 		GROUP BY kind, key ORDER BY kind, key`
 	namesQuery = `SELECT key, sum(count) FROM stat_hour WHERE kind = 'name' AND hour >= ? AND hour < ?
@@ -246,7 +246,7 @@ func (r *reader) readTotals(ctx context.Context) error {
 					r.Types = append(r.Types, Count{Key: int(id), Count: n})
 				case store.StatRcode:
 					r.Codes = append(r.Codes, Count{Key: int(id), Count: n})
-				case store.StatBlockedAds, store.StatBlockedThreats:
+				case store.StatBlocked, store.StatBlockedThreats:
 					r.Lists = append(r.Lists, ListCount{ListID: id, Threat: kind == store.StatBlockedThreats, Count: n})
 				default:
 					return nil
@@ -263,7 +263,7 @@ func (r *reader) readTotals(ctx context.Context) error {
 	byCount := func(a, b Count) int { return cmp.Or(cmp.Compare(b.Count, a.Count), cmp.Compare(a.Key, b.Key)) }
 	slices.SortFunc(r.Types, byCount)
 	slices.SortFunc(r.Codes, byCount)
-	// Stable: the ads kind was read before the threats one, so it stays first of an equal pair.
+	// Stable: the kind blocked was read before the threats one, so it stays first of an equal pair.
 	slices.SortStableFunc(r.Lists, func(a, b ListCount) int {
 		return cmp.Or(cmp.Compare(b.Count, a.Count), cmp.Compare(a.ListID, b.ListID))
 	})

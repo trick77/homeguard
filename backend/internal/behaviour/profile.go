@@ -162,7 +162,7 @@ func (e *Engine) observe(ctx context.Context, id int64, ev event.Event, domain s
 	if ev.OwnDNS {
 		// Apple devices look up Private Relay with the relay switched off too: that says nothing about the device.
 		if provider, _, ok := owndns.Find(ev.Name); ok && provider.ID != owndns.PrivateRelay {
-			refused := ev.Result == event.AdBlocked && !ev.Frozen
+			refused := ev.Result == event.Blocked && !ev.Frozen
 			if err := o.hitHourly(ctx, store.SignalBypass, provider.ID, detail{Refused: refused}); err != nil {
 				return o.raised, err
 			}

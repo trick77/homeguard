@@ -279,7 +279,7 @@ func checkSeeded(t *testing.T, dir, key string) {
 	}
 	var lists int
 	if err := st.DB.QueryRowContext(t.Context(), `SELECT count(*) FROM list WHERE enabled = 1 AND
-		(class = 'ads' AND url = 'http://127.0.0.1:8081/ads.txt' OR
+		(class = 'nuisance' AND url = 'http://127.0.0.1:8081/ads.txt' OR
 		class = 'threat' AND url = 'http://127.0.0.1:8081/threat.txt' OR
 		class = 'resolvers' AND url = 'http://127.0.0.1:8081/resolvers.txt' OR
 		class = 'engines' AND url = 'http://127.0.0.1:8081/engines.txt')`).Scan(&lists); err != nil {
@@ -737,7 +737,7 @@ func TestSetUp_idempotent(t *testing.T) {
 		classes[l["url"]] = l["class"]
 	}
 	if want := (map[any]any{
-		"http://127.0.0.1:8081/ads.txt": "ads", "http://127.0.0.1:8081/threat.txt": "threat",
+		"http://127.0.0.1:8081/ads.txt": "nuisance", "http://127.0.0.1:8081/threat.txt": "threat",
 		"http://127.0.0.1:8081/resolvers.txt": "resolvers", "http://127.0.0.1:8081/engines.txt": "engines",
 	}); !maps.Equal(classes, want) {
 		t.Errorf("lists %v, want %v", classes, want)

@@ -22,7 +22,7 @@ func TestServices(t *testing.T) {
 	clock := newClock()
 	events, report := reportTo()
 	s := newTestServer(searchWorld(t), matcher{
-		"ads.tiktok.com":  {Blocked: true, Class: filter.Ads, ListID: 3, Rule: "ads.tiktok.com"},
+		"ads.tiktok.com":  {Blocked: true, Class: filter.Nuisance, ListID: 3, Rule: "ads.tiktok.com"},
 		"evil.tiktok.com": {Blocked: true, Class: filter.Threat, ListID: 5, Rule: "evil.tiktok.com"},
 		"ok.tiktok.com":   {Allowed: true, Source: "allow", Rule: "ok.tiktok.com"},
 		"list.tiktok.com": {Allowed: true, Class: filter.Allow, Source: "https://lists.example/allow"},
@@ -36,7 +36,7 @@ func TestServices(t *testing.T) {
 	s.SetRewrites([]Rewrite{{"own.tiktok.com", "192.168.1.5"}, {"renamed.example", "www.tiktok.com"}})
 
 	const answer, blocked = "192.0.2.66 60", "0.0.0.0 10"
-	refused := event.Event{Result: event.AdBlocked, Service: true, Rule: "tiktok.com"}
+	refused := event.Event{Result: event.Blocked, Service: true, Rule: "tiktok.com"}
 	for _, tc := range []struct {
 		client, name string
 		paused       bool
@@ -49,13 +49,13 @@ func TestServices(t *testing.T) {
 		{kid, "twitch.tv", false, answer, event.Event{Result: event.Allowed, Upstream: true}},
 		{adult, "m.tiktok.com", false, answer, event.Event{Result: event.Allowed, Upstream: true}},
 		{kid, "ok.tiktok.com", false, answer, event.Event{Result: event.Allowed, Upstream: true}},
-		{kid, "ads.tiktok.com", false, blocked, event.Event{Result: event.AdBlocked, ListID: 3, Rule: "ads.tiktok.com"}},
+		{kid, "ads.tiktok.com", false, blocked, event.Event{Result: event.Blocked, ListID: 3, Rule: "ads.tiktok.com"}},
 		{kid, "evil.tiktok.com", false, blocked, event.Event{
 			Result: event.ThreatBlocked, ListID: 5, Rule: "evil.tiktok.com"}},
 		{kid, "v.tiktok.com", true, "192.0.2.66 10", event.Event{
-			Result: event.Allowed, Passed: event.AdBlocked, Service: true, Upstream: true, Rule: "tiktok.com"}},
+			Result: event.Allowed, Passed: event.Blocked, Service: true, Upstream: true, Rule: "tiktok.com"}},
 		{kid, "ads.tiktok.com", true, "192.0.2.66 10", event.Event{
-			Result: event.Allowed, Passed: event.AdBlocked, Upstream: true, ListID: 3, Rule: "ads.tiktok.com"}},
+			Result: event.Allowed, Passed: event.Blocked, Upstream: true, ListID: 3, Rule: "ads.tiktok.com"}},
 		{kid, "evil.tiktok.com", true, "192.0.2.66 10", event.Event{
 			Result: event.Allowed, Passed: event.ThreatBlocked, Upstream: true, ListID: 5, Rule: "evil.tiktok.com"}},
 		{kid, "own.tiktok.com", false, "192.168.1.5 10", event.Event{Result: event.Allowed, Rewritten: true}},
@@ -101,7 +101,7 @@ func TestServices_freeTime(t *testing.T) {
 			t.Errorf("%s: event = %+v", what, e)
 		}
 	}
-	want("before", "tiktok.com.", "0.0.0.0 10", event.AdBlocked, true)
+	want("before", "tiktok.com.", "0.0.0.0 10", event.Blocked, true)
 	clock.add(time.Minute) // 03:05:05
 	want("free", "tiktok.com.", "192.0.2.66 60", event.Allowed, false)
 	want("a threat", "evil.tiktok.com.", "0.0.0.0 10", event.ThreatBlocked, false)
@@ -115,7 +115,7 @@ func TestServices_freeTime(t *testing.T) {
 	clock.add(29*time.Second + 500*time.Millisecond)
 	want("in the last second", "v.tiktok.com.", "192.0.2.66 1", event.Allowed, false)
 	clock.add(500 * time.Millisecond)
-	want("over", "tiktok.com.", "0.0.0.0 10", event.AdBlocked, true)
+	want("over", "tiktok.com.", "0.0.0.0 10", event.Blocked, true)
 	if _, until := s.LookupService(filter.DefaultPolicy, "tiktok.com"); !until.IsZero() {
 		t.Errorf("free until %v", until)
 	}

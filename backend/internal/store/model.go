@@ -12,8 +12,8 @@ import (
 
 // Classes of a blocklist, and of the incidents it raises.
 const (
-	ClassAds    = "ads"
-	ClassThreat = "threat"
+	ClassNuisance = "nuisance"
+	ClassThreat   = "threat"
 )
 
 // Actions of a rule.
@@ -25,7 +25,7 @@ const (
 // Results of a query.
 const (
 	ResultAllowed       = "allowed"
-	ResultAdBlocked     = "ad_blocked"
+	ResultBlocked       = "blocked" // without being a threat
 	ResultThreatBlocked = "threat_blocked"
 )
 
@@ -50,7 +50,7 @@ const (
 	StatRcode           = "rcode"            // the code's number
 	StatTimeCache       = "time_cache"       // the time class; answers from the cache
 	StatTimeUpstream    = "time_upstream"    // the time class; answers an upstream was asked for, see RoutedKey
-	StatBlockedAds      = "blocked_ads"      // the list's id, 0 for the owner's own rules, or one of the ids below
+	StatBlocked         = "blocked"          // the list's id, 0 for the owner's own rules, or one of the ids below
 	StatBlockedThreats  = "blocked_threats"  // the list's id, 0 for the owner's own rules
 	StatName            = "name"             // the name asked for
 	StatUpstreamQueries = "upstream_queries" // the upstream as it is shown, see RoutedKey for all three
@@ -98,7 +98,7 @@ const (
 
 // StatKinds are all kinds of stat_hour. Old rows are deleted by kind: one missing here would be kept forever.
 var StatKinds = []string{
-	StatQtype, StatRcode, StatTimeCache, StatTimeUpstream, StatBlockedAds, StatBlockedThreats, StatName,
+	StatQtype, StatRcode, StatTimeCache, StatTimeUpstream, StatBlocked, StatBlockedThreats, StatName,
 	StatUpstreamQueries, StatUpstreamFailed, StatUpstreamTime, StatLimited,
 }
 
@@ -109,7 +109,7 @@ const Slot = 10 * time.Minute
 const (
 	SlotAllowed       = ResultAllowed    // every allowed query
 	SlotAllowedCached = "allowed_cached" // those of them the cache answered, as cached in query_hour
-	SlotAdBlocked     = ResultAdBlocked
+	SlotBlocked       = ResultBlocked
 	SlotThreatBlocked = ResultThreatBlocked
 	SlotTimeCache     = StatTimeCache
 	SlotTimeUpstream  = StatTimeUpstream

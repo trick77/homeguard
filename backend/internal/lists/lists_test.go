@@ -28,7 +28,7 @@ import (
 )
 
 var (
-	ads    = catalog.Entry{ID: "a", Name: "Ads", Description: "ads", Class: filter.Ads, URL: "https://a.example/a.txt"}
+	ads    = catalog.Entry{ID: "a", Name: "Ads", Description: "ads", Class: filter.Nuisance, URL: "https://a.example/a.txt"}
 	threat = catalog.Entry{ID: "t", Name: "Bad", Class: filter.Threat, URL: "https://t.example/t.txt"}
 )
 
@@ -130,7 +130,7 @@ func (f *fixture) want(want ...string) {
 func TestStart_syncsCatalogue(t *testing.T) {
 	f := newFixture(t, ads, threat)
 	f.start()
-	f.want("a|https://a.example/a.txt|ads|off", "t|https://t.example/t.txt|threat|off")
+	f.want("a|https://a.example/a.txt|nuisance|off", "t|https://t.example/t.txt|threat|off")
 	if n := len(f.opt.Filter.Lists()); n != 0 {
 		t.Errorf("the filter uses %d lists nobody switched on", n)
 	}
@@ -138,15 +138,15 @@ func TestStart_syncsCatalogue(t *testing.T) {
 	// t is in use, its URL and class change; a leaves the catalogue unused.
 	f.ok(f.SetEnabled(t.Context(), f.lists()[1].ID, true))
 	moved := threat
-	moved.URL, moved.Class = "https://t.example/new.txt", filter.Ads
+	moved.URL, moved.Class = "https://t.example/new.txt", filter.Nuisance
 	f.catalogue(moved)
 	f.start()
-	f.want("t|https://t.example/new.txt|ads|on")
+	f.want("t|https://t.example/new.txt|nuisance|on")
 
 	// Gone from the catalogue but in use: the user's own now.
 	f.catalogue(ads)
 	f.start()
-	f.want("|https://t.example/new.txt|ads|on", "a|https://a.example/a.txt|ads|off")
+	f.want("|https://t.example/new.txt|nuisance|on", "a|https://a.example/a.txt|nuisance|off")
 	ls := f.lists()
 	if ls[0].Name != "Ads" || ls[1].CatalogID != "" || ls[1].Name != "t.example/new.txt" {
 		t.Errorf("lists = %+v", ls)
@@ -154,11 +154,11 @@ func TestStart_syncsCatalogue(t *testing.T) {
 }
 
 func TestLists_recommendedFirst(t *testing.T) {
-	second := catalog.Entry{ID: "s", Name: "Second", Class: filter.Ads, URL: "https://s.example/s.txt", Recommended: true}
+	second := catalog.Entry{ID: "s", Name: "Second", Class: filter.Nuisance, URL: "https://s.example/s.txt", Recommended: true}
 	third := catalog.Entry{ID: "h", Name: "Third", Class: filter.Threat, URL: "https://h.example/h.txt", Recommended: true}
 	f := newFixture(t, ads, second, threat, third)
 	f.start()
-	_, err := f.Add(t.Context(), NewList{Content: "own.example", Name: "Own", Class: filter.Ads})
+	_, err := f.Add(t.Context(), NewList{Content: "own.example", Name: "Own", Class: filter.Nuisance})
 	f.ok(err)
 	var got []string
 	for _, l := range f.lists() {
@@ -173,7 +173,7 @@ func TestStart_urlsMoveBetweenLists(t *testing.T) {
 	f := newFixture(t, ads, threat)
 	f.start()
 	for _, u := range []string{"https://own.example/x.txt", "https://own.example/y.txt"} {
-		_, err := f.Add(t.Context(), NewList{URL: u, Class: filter.Ads})
+		_, err := f.Add(t.Context(), NewList{URL: u, Class: filter.Nuisance})
 		f.ok(err)
 	}
 	a, b := ads, threat
@@ -181,13 +181,13 @@ func TestStart_urlsMoveBetweenLists(t *testing.T) {
 	c := catalog.Entry{ID: "c", Class: filter.Threat, URL: "https://own.example/x.txt"}
 	f.catalogue(a, b, c)
 	f.start()
-	f.want("a|https://t.example/t.txt|ads|off", "t|https://a.example/a.txt|threat|off",
-		"c|https://own.example/x.txt|threat|on", "|https://own.example/y.txt|ads|on")
+	f.want("a|https://t.example/t.txt|nuisance|off", "t|https://a.example/a.txt|threat|off",
+		"c|https://own.example/x.txt|threat|on", "|https://own.example/y.txt|nuisance|on")
 
 	a.URL = "https://own.example/y.txt"
 	f.catalogue(a, b, c)
 	f.start()
-	f.want("a|https://own.example/y.txt|ads|on", "t|https://a.example/a.txt|threat|off",
+	f.want("a|https://own.example/y.txt|nuisance|on", "t|https://a.example/a.txt|threat|off",
 		"c|https://own.example/x.txt|threat|on")
 }
 
@@ -255,7 +255,7 @@ func TestStart_keepsAnOwnListOfAnotherKind(t *testing.T) {
 	f.start()
 	kids := f.addPolicy("Kids")
 	f.storeCopy(doh.URL, "||doh.example^")
-	l, err := f.Add(t.Context(), NewList{URL: doh.URL, Name: "Mine", Class: filter.Ads})
+	l, err := f.Add(t.Context(), NewList{URL: doh.URL, Name: "Mine", Class: filter.Nuisance})
 	f.ok(err)
 	f.ok(f.SetPolicyList(t.Context(), kids.ID, l.ID, true))
 	f.ok(f.SetPolicyList(t.Context(), filter.DefaultPolicy, l.ID, false))
@@ -263,7 +263,7 @@ func TestStart_keepsAnOwnListOfAnotherKind(t *testing.T) {
 	f.entries = catalog.Entries
 	for range 2 {
 		f.start()
-		if got := f.byID(l.ID); got.CatalogID != "" || got.Class != filter.Ads || got.Name != "Mine" {
+		if got := f.byID(l.ID); got.CatalogID != "" || got.Class != filter.Nuisance || got.Name != "Mine" {
 			t.Errorf("own list = %+v", got)
 		}
 		f.wantUsed(l.ID, true, kids.ID)
@@ -291,19 +291,19 @@ func TestStart_ownListsAndOtherClasses(t *testing.T) {
 	f.start()
 	f.ok(f.SetEnabled(t.Context(), f.idOf(on.URL), true))
 	for _, n := range []NewList{
-		{URL: x, Class: filter.Resolvers}, {URL: y, Class: filter.Ads}, {URL: z, Class: filter.Threat},
+		{URL: x, Class: filter.Resolvers}, {URL: y, Class: filter.Nuisance}, {URL: z, Class: filter.Threat},
 	} {
 		_, err := f.Add(t.Context(), n)
 		f.ok(err)
 	}
 	// One takes over the URL another has to keep.
-	next := catalog.Entry{ID: "next", Class: filter.Ads, URL: on.URL}
+	next := catalog.Entry{ID: "next", Class: filter.Nuisance, URL: on.URL}
 	adopts := catalog.Entry{ID: "adopts", Class: filter.Resolvers, URL: x}
 	off.URL, on.URL = y, z
 	f.catalogue(next, off, on, adopts)
 	for range 2 {
 		f.start()
-		f.want("|https://on.example/o.txt|engines|on", "adopts|"+x+"|resolvers|on", "|"+y+"|ads|on", "|"+z+"|threat|on")
+		f.want("|https://on.example/o.txt|engines|on", "adopts|"+x+"|resolvers|on", "|"+y+"|nuisance|on", "|"+z+"|threat|on")
 	}
 }
 
@@ -422,7 +422,7 @@ func TestUpdated_persistsFailure(t *testing.T) {
 	srv := listServer(t)
 	f := newFixture(t)
 	f.start()
-	l, err := f.Add(t.Context(), NewList{URL: srv.URL + "/broken", Class: filter.Ads})
+	l, err := f.Add(t.Context(), NewList{URL: srv.URL + "/broken", Class: filter.Nuisance})
 	f.ok(err)
 	f.run()
 	waittest.For(t, "the error to be stored", func() bool {
@@ -477,7 +477,7 @@ func TestOnThreats(t *testing.T) {
 	}{
 		{"threat list", "/bad.example", filter.Threat, 1},
 		{"failed threat list", "/broken", filter.Threat, 0},
-		{"ads list", "/ads.example", filter.Ads, 0},
+		{"nuisance list", "/ads.example", filter.Nuisance, 0},
 	} {
 		states := make(chan filter.ListState, 1)
 		one := filter.New(filter.Options{
@@ -522,13 +522,13 @@ func TestAddRemove(t *testing.T) {
 	if ls := f.opt.Filter.Lists(); len(ls) != 1 || ls[0].ID != l.ID || ls[0].URL != l.URL {
 		t.Errorf("filter has %+v", ls)
 	}
-	if _, err := f.Add(t.Context(), NewList{URL: secret, Class: filter.Ads}); !errors.Is(err, ErrExists) {
+	if _, err := f.Add(t.Context(), NewList{URL: secret, Class: filter.Nuisance}); !errors.Is(err, ErrExists) {
 		t.Errorf("same URL: %v", err)
 	}
 	for _, u := range []string{
 		"", "ftp://own.example/x", "own.example", "http://", "https://:80/s3cret", "http://%zz/s3cret",
 	} {
-		_, err := f.Add(t.Context(), NewList{URL: u, Class: filter.Ads})
+		_, err := f.Add(t.Context(), NewList{URL: u, Class: filter.Nuisance})
 		if !errors.Is(err, ErrInvalid) || strings.Contains(err.Error(), "s3cret") {
 			t.Errorf("%q: %v", u, err)
 		}
@@ -547,7 +547,7 @@ func TestAddRemove(t *testing.T) {
 	if err := f.Remove(t.Context(), f.lists()[0].ID); !errors.Is(err, ErrCatalogue) {
 		t.Errorf("catalogue list: %v", err)
 	}
-	again, err := f.Add(t.Context(), NewList{URL: secret, Class: filter.Ads})
+	again, err := f.Add(t.Context(), NewList{URL: secret, Class: filter.Nuisance})
 	f.ok(err)
 	if again.ID <= l.ID {
 		t.Errorf("id %d of a removed list given again: its history would be the new one's", again.ID)
@@ -567,15 +567,15 @@ func TestAdd_validates(t *testing.T) {
 	f.start()
 	const u = "https://own.example/s3cret.txt"
 	for what, n := range map[string]NewList{
-		"both":            {URL: u, Content: "s3cret.example", Class: filter.Ads},
-		"neither":         {URL: " ", Content: " \n", Class: filter.Ads},
+		"both":            {URL: u, Content: "s3cret.example", Class: filter.Nuisance},
+		"neither":         {URL: " ", Content: " \n", Class: filter.Nuisance},
 		"bad class":       {Content: "s3cret.example", Class: "other"},
 		"no class":        {URL: u},
 		"no rule":         {Content: "# s3cret\ns3cret line", Class: filter.Allow},
-		"too large":       {Content: "s3cret.example\n#" + strings.Repeat("x\n#", maxContentBytes/3), Class: filter.Ads},
-		"too long a line": {Content: "s3cret.example\n#" + strings.Repeat("x", 1<<20), Class: filter.Ads},
-		"long name":       {URL: u, Class: filter.Ads, Name: strings.Repeat("ü", maxNameRunes+1)},
-		"control in name": {URL: u, Class: filter.Ads, Name: "a\nb"},
+		"too large":       {Content: "s3cret.example\n#" + strings.Repeat("x\n#", maxContentBytes/3), Class: filter.Nuisance},
+		"too long a line": {Content: "s3cret.example\n#" + strings.Repeat("x", 1<<20), Class: filter.Nuisance},
+		"long name":       {URL: u, Class: filter.Nuisance, Name: strings.Repeat("ü", maxNameRunes+1)},
+		"control in name": {URL: u, Class: filter.Nuisance, Name: "a\nb"},
 	} {
 		if _, err := f.Add(t.Context(), n); !errors.Is(err, ErrInvalid) || strings.Contains(err.Error(), "s3cret") {
 			t.Errorf("%s: %v", what, err)
@@ -593,7 +593,7 @@ func TestPasted(t *testing.T) {
 	f := newFixture(t, ads)
 	f.start()
 	before := time.Now().Truncate(time.Millisecond) // stored in ms
-	one := f.addPasted(" ||one.example^\nother.example\n", filter.Ads)
+	one := f.addPasted(" ||one.example^\nother.example\n", filter.Nuisance)
 	two := f.addPasted("two.example", filter.Threat)
 	exc := f.addPasted("x.one.example\ntwo.example", filter.Allow)
 	if one.ID == two.ID || !one.Pasted || !one.Enabled || one.URL != "" || one.Rules != 2 || one.Error != "" ||
@@ -619,7 +619,7 @@ func TestPasted(t *testing.T) {
 	check(f)
 
 	// A restart, with an entry new in the catalogue: a pasted row must not pass for an own list with its URL.
-	again := newFixtureOn(t, f.st, ads, threat, catalog.Entry{ID: "e", Class: filter.Ads})
+	again := newFixtureOn(t, f.st, ads, threat, catalog.Entry{ID: "e", Class: filter.Nuisance})
 	again.start()
 	check(again)
 	if len(again.lists()) != 6 {
@@ -638,7 +638,7 @@ func TestPasted(t *testing.T) {
 	if f.match("two.example").Blocked {
 		t.Error("a removed list still blocks")
 	}
-	if l := f.addPasted("three.example", filter.Ads); l.ID <= exc.ID {
+	if l := f.addPasted("three.example", filter.Nuisance); l.ID <= exc.ID {
 		t.Errorf("id %d given again", l.ID)
 	}
 }
@@ -646,7 +646,7 @@ func TestPasted(t *testing.T) {
 func TestSetContent(t *testing.T) {
 	f := newFixture(t, ads)
 	f.start()
-	l := f.addPasted("old.example", filter.Ads)
+	l := f.addPasted("old.example", filter.Nuisance)
 	// As if pasted long ago.
 	_, err := f.st.DB.ExecContext(t.Context(), `UPDATE list SET updated_at = 1 WHERE id = ?`, l.ID)
 	f.ok(err)
@@ -688,9 +688,9 @@ func TestSetContent(t *testing.T) {
 func TestRename(t *testing.T) {
 	f := newFixture(t, ads)
 	f.start()
-	named, err := f.Add(t.Context(), NewList{URL: "https://own.example/x.txt", Class: filter.Ads, Name: "Mine"})
+	named, err := f.Add(t.Context(), NewList{URL: "https://own.example/x.txt", Class: filter.Nuisance, Name: "Mine"})
 	f.ok(err)
-	paste := f.addPasted("x.example", filter.Ads)
+	paste := f.addPasted("x.example", filter.Nuisance)
 	derived := fmt.Sprintf("Pasted list %d", paste.ID)
 	if named.Name != "Mine" || paste.Name != derived {
 		t.Errorf("names = %q, %q", named.Name, paste.Name)
@@ -738,7 +738,7 @@ func TestRefresh(t *testing.T) {
 	if err := f.Refresh(t.Context(), l.ID); !errors.Is(err, ErrInvalid) {
 		t.Errorf("switched off: %v", err)
 	}
-	if err := f.Refresh(t.Context(), f.addPasted("x.example", filter.Ads).ID); !errors.Is(err, ErrInvalid) {
+	if err := f.Refresh(t.Context(), f.addPasted("x.example", filter.Nuisance).ID); !errors.Is(err, ErrInvalid) {
 		t.Errorf("pasted: %v", err)
 	}
 	if err := f.Refresh(t.Context(), 99); !errors.Is(err, ErrNotFound) {
@@ -751,7 +751,7 @@ func TestRemove_deletesTheStoredCopy(t *testing.T) {
 	srv := listServer(t)
 	f := newFixture(t)
 	f.start()
-	l, err := f.Add(t.Context(), NewList{URL: srv.URL + "/bad.example", Class: filter.Ads})
+	l, err := f.Add(t.Context(), NewList{URL: srv.URL + "/bad.example", Class: filter.Nuisance})
 	f.ok(err)
 	f.run()
 	waittest.For(t, "the list to block", func() bool { return f.match("bad.example").Blocked })

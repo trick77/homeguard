@@ -304,8 +304,8 @@ func countStats(stats map[statKey]int, hour int64, e event.Event) {
 		add(kind, class)
 	}
 	switch e.Result {
-	case event.AdBlocked:
-		add(store.StatBlockedAds, strconv.FormatInt(adBlocker(e), 10))
+	case event.Blocked:
+		add(store.StatBlocked, strconv.FormatInt(blocker(e), 10))
 	case event.ThreatBlocked: // always a list or the owner's own
 		add(store.StatBlockedThreats, strconv.FormatInt(e.ListID, 10))
 	case event.Allowed:
@@ -346,8 +346,8 @@ func countSlot(slots map[slotKey]int, slot int64, e event.Event) {
 		if e.Cached {
 			add(store.SlotAllowedCached, "")
 		}
-	case event.AdBlocked:
-		add(store.SlotAdBlocked, "")
+	case event.Blocked:
+		add(store.SlotBlocked, "")
 	case event.ThreatBlocked:
 		add(store.SlotThreatBlocked, "")
 	}
@@ -356,9 +356,9 @@ func countSlot(slots map[slotKey]int, slot int64, e event.Event) {
 	}
 }
 
-// adBlocker is the id an AdBlocked e counts for: what refused it if that was no list, else the list's. The order is that
-// of note.
-func adBlocker(e event.Event) int64 {
+// blocker is the id a Blocked e counts for: what refused it if that was no list, else the list's. The order is that of
+// note.
+func blocker(e event.Event) int64 {
 	switch {
 	case e.Banned:
 		return store.StatBannedID
@@ -403,7 +403,7 @@ func note(e event.Event) string {
 		return store.NoteBanned
 	case e.Frozen:
 		return store.NoteFrozen
-	case e.OwnDNS && e.Result == event.AdBlocked:
+	case e.OwnDNS && e.Result == event.Blocked:
 		return store.NoteBypass
 	case e.Service:
 		return store.NoteService

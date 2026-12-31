@@ -25,7 +25,7 @@ func TestFrozen(t *testing.T) {
 	up := searchWorld(t)
 	s := newTestServer(up, matcher{
 		"threat.example":  {Blocked: true, Class: filter.Threat, ListID: 5, Rule: "threat.example"},
-		"ad.example":      {Blocked: true, Class: filter.Ads, ListID: 3, Rule: "ad.example"},
+		"ad.example":      {Blocked: true, Class: filter.Nuisance, ListID: 3, Rule: "ad.example"},
 		"own.example":     {Allowed: true, Source: "allow", Rule: "own.example"},
 		"excused.example": {Allowed: true, Class: filter.Allow, Source: "https://lists.example/allow"},
 	}, report, func(o *Options) {
@@ -36,7 +36,7 @@ func TestFrozen(t *testing.T) {
 
 	const blocked, answer, passedAnswer = "0.0.0.0 10", "192.0.2.66 60", "192.0.2.66 10"
 	refused := func(name string) event.Event {
-		return event.Event{Result: event.AdBlocked, Frozen: true, Rule: "domain of " + name}
+		return event.Event{Result: event.Blocked, Frozen: true, Rule: "domain of " + name}
 	}
 	for _, tc := range []struct {
 		name   string
@@ -47,16 +47,16 @@ func TestFrozen(t *testing.T) {
 		{"new.example", false, blocked, refused("new.example")},
 		{"excused.example", false, blocked, refused("excused.example")}, // a list lifts no freeze
 		{"threat.example", false, blocked, event.Event{Result: event.ThreatBlocked, ListID: 5, Rule: "threat.example"}},
-		{"ad.example", false, blocked, event.Event{Result: event.AdBlocked, ListID: 3, Rule: "ad.example"}},
+		{"ad.example", false, blocked, event.Event{Result: event.Blocked, ListID: 3, Rule: "ad.example"}},
 		{"own.example", false, answer, event.Event{Result: event.Allowed, Upstream: true}},
 		{"nas.home.arpa", false, answer, event.Event{Result: event.Allowed, Upstream: true}},
 		{"rewritten.example", false, "192.168.1.5 10", event.Event{Result: event.Allowed, Rewritten: true}},
 		{"renamed.example", false, "", event.Event{Result: event.Allowed, Rewritten: true, Upstream: true}},
 		{"paused.example", true, passedAnswer, event.Event{
-			Result: event.Allowed, Passed: event.AdBlocked, Frozen: true, Upstream: true, Rule: "domain of paused.example"}},
+			Result: event.Allowed, Passed: event.Blocked, Frozen: true, Upstream: true, Rule: "domain of paused.example"}},
 		// What a list would have done goes first, as without the pause.
 		{"ad.example", true, passedAnswer, event.Event{
-			Result: event.Allowed, Passed: event.AdBlocked, Upstream: true, ListID: 3, Rule: "ad.example"}},
+			Result: event.Allowed, Passed: event.Blocked, Upstream: true, ListID: 3, Rule: "ad.example"}},
 		{"own.example", true, answer, event.Event{Result: event.Allowed, Cached: true}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -132,13 +132,13 @@ func TestFrozen_safeSearch(t *testing.T) {
 func TestFrozen_passedChain(t *testing.T) {
 	for behind, want := range map[string]event.Event{
 		"threat.example": {Passed: event.ThreatBlocked, ListID: 5, Rule: "threat.example"},
-		"ad.example":     {Passed: event.AdBlocked, Frozen: true, Rule: "domain of new.example"},
+		"ad.example":     {Passed: event.Blocked, Frozen: true, Rule: "domain of new.example"},
 	} {
 		clock := newClock()
 		events, report := reportTo()
 		s := newTestServer(records(t, "new.example. 60 IN CNAME "+behind+".", behind+". 60 IN A 192.0.2.1"), matcher{
 			"threat.example": {Blocked: true, Class: filter.Threat, ListID: 5, Rule: "threat.example"},
-			"ad.example":     {Blocked: true, Class: filter.Ads, ListID: 3, Rule: "ad.example"},
+			"ad.example":     {Blocked: true, Class: filter.Nuisance, ListID: 3, Rule: "ad.example"},
 		}, report, func(o *Options) { o.Now, o.Frozen = clock.now, refuseAll })
 		s.SetPause(clock.now().Add(time.Minute))
 		if m := ask(s, query("new.example.")); len(m.Answer) != 2 || m.Answer[0].Header().Ttl != 10 {

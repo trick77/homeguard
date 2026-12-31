@@ -196,7 +196,7 @@ func insertLists(ctx context.Context, tx *sql.Tx, lists Lists) (ads int64, err e
 			Scan(&id)
 		return id, err
 	}
-	if ads, err = insert(lists.AdsURL, store.ClassAds); err != nil {
+	if ads, err = insert(lists.AdsURL, store.ClassNuisance); err != nil {
 		return 0, err
 	}
 	if _, err = insert(lists.ThreatURL, store.ClassThreat); err != nil {
@@ -278,7 +278,7 @@ func insertQueries(ctx context.Context, tx *sql.Tx, queries []query, adsList int
 	for _, q := range queries {
 		result, list, rule, answer := store.ResultAllowed, int64(0), "", ""
 		if q.blocked {
-			result, list, rule = store.ResultAdBlocked, adsList, q.name
+			result, list, rule = store.ResultBlocked, adsList, q.name
 		}
 		if q.answer.IsValid() {
 			answer = q.answer.String()
@@ -307,7 +307,7 @@ func insertStats(ctx context.Context, tx *sql.Tx, queries []query, adsList int64
 		class := strconv.FormatInt(store.TimeClass(int64(q.durationMS)), 10)
 		switch {
 		case q.blocked: // before the cache and the upstream, so its time counts for neither
-			add(store.StatBlockedAds, strconv.FormatInt(adsList, 10))
+			add(store.StatBlocked, strconv.FormatInt(adsList, 10))
 		case q.cached:
 			add(store.StatTimeCache, class)
 		default:
@@ -344,7 +344,7 @@ func insertSlots(ctx context.Context, tx *sql.Tx, queries []query, now time.Time
 		class := strconv.FormatInt(store.TimeClass(int64(q.durationMS)), 10)
 		switch {
 		case q.blocked: // its time counts for neither, as in insertStats
-			add(store.SlotAdBlocked, "")
+			add(store.SlotBlocked, "")
 		case q.cached:
 			add(store.SlotAllowed, "")
 			add(store.SlotAllowedCached, "")

@@ -456,7 +456,7 @@ func TestTexts(t *testing.T) {
 			t.Errorf("summary %q, error %v", got, err)
 		}
 		system, user = chatMessages(t, r.srv.Last())
-		if system != summaryPrompt || user != `{"recorded_lookups":1,"ads_blocked":2,"threats_blocked":3,`+
+		if system != summaryPrompt || user != `{"recorded_lookups":1,"blocked":2,"threats_blocked":3,`+
 			`"incidents_opened":4,"incidents_resolved":5,"signals":6,"signals_rated_harmless":7,"new_devices":8}` {
 			t.Errorf("user message %s", user)
 		}

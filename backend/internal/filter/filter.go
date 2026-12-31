@@ -42,9 +42,9 @@ type Class string
 
 // The classes of a list. A name on lists of both counts as a threat: that is the one worth an alarm.
 const (
-	Ads    Class = "ads"
-	Threat Class = "threat"
-	Allow  Class = "allow" // a list of exceptions; it counts against ads lists, never against threat lists
+	Nuisance Class = "nuisance" // ads and trackers
+	Threat   Class = "threat"
+	Allow    Class = "allow" // a list of exceptions; it counts against nuisance lists, never against threat lists
 )
 
 // These block nothing by themselves: Match never sees such a list, only Listed answers for it.
@@ -89,7 +89,7 @@ type Options struct {
 // Verdict is the decision about one name.
 type Verdict struct {
 	Blocked bool
-	Allowed bool   // an allow rule matched; one of class Ads vouches for no more than that the name is no ad
+	Allowed bool   // an allow rule matched; one of class Nuisance vouches for no more than that the name is none
 	Rule    string // the domain of the rule that decided, "" for none
 	Source  string // "allow", "block" or the list's ListState.URL, so "" for a pasted one
 	Class   Class  // of the list that decided, "" for a configured rule
@@ -127,12 +127,12 @@ type list struct {
 // DefaultPolicy is the policy of whoever has no other.
 const DefaultPolicy int64 = 1
 
-// PolicySpec is one policy: its own domains and the ads and allow lists it uses. Threat lists are no part of it, they
-// count for every policy, nor are those only Listed answers for.
+// PolicySpec is one policy: its own domains and the nuisance and allow lists it uses. Threat lists are no part of it,
+// they count for every policy, nor are those only Listed answers for.
 type PolicySpec struct {
 	ID           int64
 	Allow, Block []string // normalized
-	Lists        []int64  // ListSpec.ID of the lists of class Ads and Allow in use
+	Lists        []int64  // ListSpec.ID of the lists of class Nuisance and Allow in use
 }
 
 // policy is a PolicySpec in use. Filter.mu guards lists, the rest never changes.
@@ -366,10 +366,10 @@ func display(rawURL string) string {
 
 // Match decides about a normalized name for a policy, an unknown one counts as DefaultPolicy. The configured domains
 // win over the lists, allow over block, but a policy's own block over the allow of every policy. A list's exception
-// counts for the policy's other lists too, except against an important rule; one of an ads list never counts against a
-// threat list: it keeps a site working, it does not vouch for it. The rules of a list of class Allow count like an ads
-// list's exceptions, all of them. A name that the threat lists block is theirs, whatever else blocks it: only a threat
-// raises an alarm.
+// counts for the policy's other lists too, except against an important rule; one of a nuisance list never counts against
+// a threat list: it keeps a site working, it does not vouch for it. The rules of a list of class Allow count like a
+// nuisance list's exceptions, all of them. A name that the threat lists block is theirs, whatever else blocks it: only a
+// threat raises an alarm.
 func (f *Filter) Match(policy int64, name string) Verdict {
 	f.mu.RLock()
 	defer f.mu.RUnlock()
@@ -397,7 +397,7 @@ func (f *Filter) Match(policy int64, name string) Verdict {
 	}
 	v := decide(p.lists, name, nil)
 	if v.Allowed && threat.Allowed {
-		return threat // it vouches for more than an ads list's exception, whichever of the two comes first
+		return threat // it vouches for more than a nuisance list's exception, whichever of the two comes first
 	}
 	return v
 }

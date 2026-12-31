@@ -15,10 +15,10 @@ type Result string
 const (
 	// Allowed is a query no rule stopped.
 	Allowed Result = "allowed"
-	// AdBlocked is a query stopped as a nuisance.
-	AdBlocked Result = "ad_blocked"
-	// ThreatBlocked is kept apart from AdBlocked because it points at a
-	// client that may need attention.
+	// Blocked is a query refused without being a threat.
+	Blocked Result = "blocked"
+	// ThreatBlocked is kept apart from Blocked because it points at a client
+	// that may need attention.
 	ThreatBlocked Result = "threat_blocked"
 )
 
@@ -41,25 +41,25 @@ type Event struct {
 	// provider's safe-search name, or the block of a search engine without one.
 	SafeSearch bool
 	// Frozen is set when the device is frozen and the name's domain is outside
-	// its snapshot. Result is then AdBlocked, or during a pause Allowed with
-	// Passed AdBlocked: the freeze would have refused it. Rule is the domain.
+	// its snapshot. Result is then Blocked, or during a pause Allowed with
+	// Passed Blocked: the freeze would have refused it. Rule is the domain.
 	Frozen bool
 	// OwnDNS is set when the name belongs to a known encrypted resolver or
-	// relay. With Result AdBlocked the profile's "DNS stays here" refused it;
-	// with Allowed and Passed AdBlocked it would have (or a list, or the
+	// relay. With Result Blocked the profile's "DNS stays here" refused it;
+	// with Allowed and Passed Blocked it would have (or a list, or the
 	// freeze) but for a pause; with Allowed and no Passed the name was only
 	// seen.
 	OwnDNS bool
 	// Service is set when the profile blocks the service the name belongs to.
-	// Result is then AdBlocked, or during a pause Allowed with Passed
-	// AdBlocked. Rule is the service's domain. Not set in a free time.
+	// Result is then Blocked, or during a pause Allowed with Passed
+	// Blocked. Rule is the service's domain. Not set in a free time.
 	Service bool
 	// Banned is set when the device is refused every name. Result is then
-	// AdBlocked, also during a pause. Not set for a threat.
+	// Blocked, also during a pause. Not set for a threat.
 	Banned bool
 	// Rebind is set when a public name led to an address of the home network.
-	// Result is then AdBlocked, or during a pause Allowed with Passed
-	// AdBlocked. Rule is that address.
+	// Result is then Blocked, or during a pause Allowed with Passed
+	// Blocked. Rule is that address.
 	Rebind bool
 	// Test is set when the name is that of a detection test: it goes the way of
 	// a threat to the owner's channels, but opens no incident.

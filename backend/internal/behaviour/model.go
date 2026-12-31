@@ -36,7 +36,7 @@ type ExplainSignal struct {
 // Table: -
 type SummaryFacts struct {
 	Queries           int64 `json:"queries"`
-	AdBlocked         int64 `json:"adBlocked"`
+	Blocked           int64 `json:"blocked"` // without being a threat
 	ThreatBlocked     int64 `json:"threatBlocked"`
 	IncidentsOpened   int64 `json:"incidentsOpened"`
 	IncidentsResolved int64 `json:"incidentsResolved"`
