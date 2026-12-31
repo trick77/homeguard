@@ -157,6 +157,9 @@ export interface Overview {
   steps: StepCounts[];
   stepMinutes: number;
   totals: Totals;
+  /** The latest 3 devices that may well be another one. */
+  suggestions: Suggestion[];
+  suggestionCount: number;
   topDevices: TopDevice[];
   topBlocked: TopBlocked[];
   upstreams: Upstream[];
@@ -507,6 +510,26 @@ export interface FrozenDomain {
   addedAt: string;
 }
 
+/** A device another one may well be. */
+export interface SameAs {
+  id: number;
+  name: string;
+  lastSeen: string;
+  /** "" for a suggestion from before the reason was kept. */
+  why: "" | "name" | "address" | "lookups";
+}
+
+export interface Suggestion {
+  id: number;
+  /** "" for none, as in sameAs. */
+  name: string;
+  address: string;
+  sameAs: SameAs;
+  sameAddress: string;
+  /** A merge changes more than the list: one of the two is banned, say. */
+  held: boolean;
+}
+
 export interface Device {
   id: number;
   /** "" for none. */
@@ -520,7 +543,7 @@ export interface Device {
   /** All of them, the last seen one first. */
   macs: DeviceMAC[];
   /** Another device it may well be, not always one of the list. */
-  sameAs: { id: number; name: string; lastSeen: string } | null;
+  sameAs: SameAs | null;
   /** Of the MAC; "" when unknown. */
   vendor: string;
   /** The device made its MAC up, so it has no vendor. */

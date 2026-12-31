@@ -2,9 +2,11 @@ import { Fragment, type ReactNode, useRef } from "react";
 
 import {
   type Check,
+  declineSameDevice,
   errorMessage,
   getOverview,
   type Incident,
+  mergeDevice,
   type Overview as OverviewData,
   type StepCounts,
   type Summary,
@@ -39,13 +41,18 @@ import {
 } from "./format";
 import { PublicAddress } from "./PublicAddress";
 import { exactly, Link, queriesPath } from "./router";
+import { SameDevice } from "./SameDevice";
 import {
+  announceIncidentsChanged,
+  announceSignalsChanged,
   ErrorBox,
   notAnswering,
   PageHead,
   Panel,
+  Problem,
   Section,
   type State,
+  useAction,
   usePauseChanged,
   usePoll,
   usePressOutside,
@@ -78,6 +85,7 @@ export function Overview() {
       <Protection data={data} />
       <Engine data={data} />
       <StatusLines data={data} outage={outage} />
+      <SameDevices data={data} onChanged={reload} />
       <Section
         title="Last 24 hours"
         lead={`Queries per ${formatStep(data.stepMinutes)}`}
@@ -577,6 +585,59 @@ function listsSentence({ total, current, failed }: OverviewData["lists"]) {
   return failed > 0
     ? `${upToDate}, ${counted(failed, "download")} failed`
     : upToDate;
+}
+
+/** Devices that may be one with another, for the owner to say. No signal: nothing about them is suspicious. */
+function SameDevices({
+  data: { suggestions, suggestionCount },
+  onChanged,
+}: {
+  data: OverviewData;
+  onChanged: () => void;
+}) {
+  const action = useAction();
+  if (suggestions.length === 0) return null;
+  const answer = async (send: () => Promise<void>) => {
+    const done = await action.run(send);
+    onChanged();
+    return done;
+  };
+  return (
+    <Section
+      title="Same device?"
+      more={
+        suggestionCount > suggestions.length && (
+          <Link to="/devices">
+            All {formatInteger(suggestionCount)} suggestions
+          </Link>
+        )
+      }
+    >
+      <Problem of={action} />
+      {suggestions.map(({ id, name, address, sameAs, sameAddress, held }) => (
+        <SameDevice
+          key={`${id} ${sameAs.id}`}
+          name={deviceLabel(name, address)}
+          named
+          other={deviceLabel(sameAs.name, sameAddress)}
+          sameAs={sameAs}
+          instead={
+            held ? <Link to="/devices">Decide under Devices</Link> : undefined
+          }
+          busy={action.busy}
+          onMerge={() =>
+            answer(async () => {
+              await mergeDevice(id, sameAs.id);
+              // What both had open is one now.
+              announceIncidentsChanged();
+              announceSignalsChanged();
+            })
+          }
+          onDecline={() => answer(() => declineSameDevice(id))}
+        />
+      ))}
+    </Section>
+  );
 }
 
 function BusiestDevices({ data: { topDevices } }: { data: OverviewData }) {

@@ -925,7 +925,7 @@ const suggestion = (name = "old phone") =>
     id: 2,
     name: "phone",
     addresses: ["192.168.1.60"],
-    sameAs: { id: 3, name, lastSeen: daysAgo(3) },
+    sameAs: { id: 3, name, lastSeen: daysAgo(3), why: "name" },
   });
 
 test("a device that looks like another one is merged into it", async () => {
@@ -948,7 +948,8 @@ test("a device that looks like another one is merged into it", async () => {
     await screen.findByText("192.168.1.60, looks like old phone"),
   ).toBeVisible();
   await unfold("phone");
-  const text = "Looks like old phone, last seen 3 days ago. Same device?";
+  const text =
+    "Looks like old phone, last seen 3 days ago: both report the same name. Same device?";
   expect(screen.getByText(text)).toBeVisible();
 
   backend.refusal = "no such device";
@@ -1344,7 +1345,7 @@ test("a merge says which frozen profile stays", async () => {
       id: 2,
       name: "nas",
       frozenAt,
-      sameAs: { id: 1, name: "tv", lastSeen: daysAgo(3) },
+      sameAs: { id: 1, name: "tv", lastSeen: daysAgo(3), why: "" },
     }),
   ]);
   backend.unlisted = [
@@ -1469,13 +1470,13 @@ test("a merge says whose ban stays", async () => {
     device({
       id: 2,
       name: "new",
-      sameAs: { id: 1, name: "old", lastSeen: daysAgo(3) },
+      sameAs: { id: 1, name: "old", lastSeen: daysAgo(3), why: "" },
     }),
     device({
       id: 3,
       name: "gone",
       bannedAt,
-      sameAs: { id: 4, name: "free", lastSeen: daysAgo(3) },
+      sameAs: { id: 4, name: "free", lastSeen: daysAgo(3), why: "" },
     }),
     device({ id: 4, name: "free" }),
   ]);
