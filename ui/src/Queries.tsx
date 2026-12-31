@@ -35,7 +35,7 @@ import {
 } from "./format";
 import { ownRule, type RuleAction, validName } from "./ownRules";
 import { profileOf, RuleDialog, ruleActionFor, RuleNow } from "./QueryRule";
-import { Link, navigate, queriesPath, useQueryParam } from "./router";
+import { exactly, Link, navigate, queriesPath, useQueryParam } from "./router";
 import {
   Button,
   Empty,
@@ -319,7 +319,7 @@ function QueryTable({
   onAsk,
 }: {
   queries: Query[];
-  /** The view's: a row's device or address is added to it. */
+  /** The view's: a row's device, address or name is added to it. */
   filter: QueryFilter;
   details: AddressDetails;
   /** undefined until they are there: what a row offers depends on them. */
@@ -415,7 +415,14 @@ function QueryRow({
         )}
       </td>
       <td>
-        <span className="name">{query.name}</span>
+        <Link
+          to={queriesPath({ ...filter, q: exactly(query.name) })}
+          className="name text-inherit"
+          title={`Only queries for ${query.name}`}
+          aria-current={undefined}
+        >
+          {query.name}
+        </Link>
       </td>
       <td>{query.qtype}</td>
       <td>
