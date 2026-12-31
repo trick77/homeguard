@@ -1050,6 +1050,6 @@ test("shows why nothing could be loaded", async () => {
 test("the home's own address has its line", async () => {
   show();
   expect(
-    await line("Your public IPv4 address is on no threat list"),
-  ).toHaveTextContent("203.0.113.24");
+    await line("Your public IPv4 is on no threat list"),
+  ).not.toHaveTextContent("203.0.113.24");
 });
