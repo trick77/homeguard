@@ -8,7 +8,9 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/netip"
+	"slices"
 	"time"
 
 	"github.com/trick77/ship/kit/logging"
@@ -94,30 +96,47 @@ func (w *Watcher) look(ctx context.Context) error {
 	return w.nameThem(ctx, online)
 }
 
-// online returns the last address of everybody online in the home network, by MAC. That network is behind the
-// interfaces somebody asks from: the others lead to the provider, where nobody should.
-func (w *Watcher) online(ctx context.Context, now time.Time) (map[string]netip.Addr, error) {
-	neighbours, err := w.opt.Neighbours()
+// Interfaces returns the indexes of those the home network is behind: somebody asks from there. The others lead to the
+// provider, where nobody should.
+func (w *Watcher) Interfaces(ctx context.Context) ([]int, error) {
+	_, _, home, err := w.home(ctx, w.opt.Now())
+	return slices.Sorted(maps.Keys(home)), err
+}
+
+// home returns the neighbour table, the host's own MACs in it, and the interfaces the home network is behind.
+func (w *Watcher) home(ctx context.Context, now time.Time) (
+	neighbours []neigh.Neighbour, skip map[string]bool, home map[int]bool, err error,
+) {
+	neighbours, err = w.opt.Neighbours()
 	if err != nil {
-		return nil, err
+		return nil, nil, nil, err
 	}
 	own, err := w.opt.Own()
 	if err != nil {
-		return nil, fmt.Errorf("read the host's own MACs: %w", err)
+		return nil, nil, nil, fmt.Errorf("read the host's own MACs: %w", err)
 	}
-	skip := map[string]bool{}
+	skip = map[string]bool{}
 	for _, mac := range own {
 		skip[mac] = true
 	}
 	asking, err := w.asking(ctx, now)
 	if err != nil {
-		return nil, fmt.Errorf("read who asks: %w", err)
+		return nil, nil, nil, fmt.Errorf("read who asks: %w", err)
 	}
-	home := map[int]bool{}
+	home = map[int]bool{}
 	for _, n := range neighbours {
 		if asking[n.MAC] && !skip[n.MAC] {
 			home[n.Interface] = true
 		}
+	}
+	return neighbours, skip, home, nil
+}
+
+// online returns the last address of everybody online in the home network, by MAC.
+func (w *Watcher) online(ctx context.Context, now time.Time) (map[string]netip.Addr, error) {
+	neighbours, skip, home, err := w.home(ctx, now)
+	if err != nil {
+		return nil, err
 	}
 	out := map[string]netip.Addr{}
 	for _, n := range neighbours {

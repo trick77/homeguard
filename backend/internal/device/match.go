@@ -325,12 +325,17 @@ func (c claimant) isNew(now time.Time) bool {
 	return c.untouched && now.UnixMilli()-c.firstSeen < newFor.Milliseconds()
 }
 
+// gainlessSQL is whether a device, d, has nothing another would gain by being taken for it, nor lose by it: ?1 is the
+// default policy, ?2 now.
+const gainlessSQL = `coalesce(d.policy_id, ?1) = ?1 AND coalesce(d.muted_until, 0) <= ?2
+	AND d.frozen_at IS NULL AND d.banned_at IS NULL
+	AND NOT EXISTS (SELECT 1 FROM normal n WHERE n.device_id = d.id AND n.source = 'owner')`
+
 // claimants returns the devices that reported a key within claimAge, the one seen first at the front. Three stand for
 // any more.
 func claimants(ctx context.Context, tx *sql.Tx, key string, now time.Time) ([]claimant, error) {
 	rows, err := tx.QueryContext(ctx, `SELECT d.id, d.first_seen, d.last_seen, coalesce(d.policy_id, ?1) = ?1 AND d.name_owner = 0,
-			coalesce(d.policy_id, ?1) = ?1 AND coalesce(d.muted_until, 0) <= ?2 AND d.frozen_at IS NULL AND d.banned_at IS NULL
-				AND NOT EXISTS (SELECT 1 FROM normal n WHERE n.device_id = d.id AND n.source = 'owner'),
+			`+gainlessSQL+`,
 			coalesce((SELECT group_concat(m.mac, ' ') FROM device_mac m WHERE m.device_id = d.id), ''), d.same_as_off
 		FROM device d WHERE d.id IN (SELECT c.device_id FROM device_claim c WHERE c.claim = ?3 AND c.seen_at >= ?4)
 		ORDER BY d.first_seen, d.id LIMIT 3`,
