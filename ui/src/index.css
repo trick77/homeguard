@@ -836,6 +836,27 @@ body {
     min-width: 2px;
   }
 
+  /* Over the page, which waits for the answer. */
+  .dialog {
+    width: 420px;
+    max-width: calc(100vw - 32px);
+    margin: auto;
+    padding: 20px 22px;
+    border: 1px solid var(--color-elevated-border);
+    border-radius: var(--radius-ui-lg);
+    background: var(--color-elevated);
+    color: var(--color-elevated-ink);
+    box-shadow: var(--shadow-menu);
+  }
+  .dialog::backdrop {
+    background: rgba(0, 0, 0, 0.5);
+  }
+  .dialog h2 {
+    margin-bottom: 6px;
+    font-size: 16px;
+    font-weight: 600;
+  }
+
   /* Beside the step of a chart the pointer is on. */
   .chart-tip {
     position: absolute;

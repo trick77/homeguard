@@ -12,6 +12,7 @@ import {
 
 import { errorMessage, type Verdict } from "./api";
 import { formatInteger, formatUntil } from "./format";
+import { useUnsaved } from "./unsaved";
 
 export type State = "ok" | "warn" | "bad";
 
@@ -567,15 +568,19 @@ export function useAction(
 
 /** Of a form that was opened to change one thing, and closes again. */
 export function SaveOrCancel({
+  name,
   busy,
   dirty,
   onCancel,
 }: {
+  /** Of the form, see useUnsaved. */
+  name: string;
   busy: boolean;
   /** Something is not as it is stored. */
   dirty: boolean;
   onCancel: () => void;
 }) {
+  useUnsaved(dirty, name);
   return (
     <>
       <Button type="submit" variant="primary" disabled={busy || !dirty}>

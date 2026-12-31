@@ -21,7 +21,9 @@ import type {
   RestoreReport,
   UpdateState,
 } from "./api";
+import { navigate } from "./router";
 import { Settings } from "./Settings";
+import { UnsavedDialog } from "./UnsavedDialog";
 
 const channel = (id: number, more: Partial<Channel> = {}): Channel => ({
   id,
@@ -750,6 +752,21 @@ test("saves the rate limit with everything else as it is on the server", async (
   expect(screen.getByLabelText("Keep queries for")).toHaveValue("14");
 });
 
+test("what is typed back during a save is kept as unsaved", async () => {
+  const backend = stubBackend([]);
+  renderTab("dns");
+  const cache = await formOf("Cache size");
+  type("Cache size", "5");
+  cache.save();
+  type("Cache size", "10000");
+  await waitFor(() => expect(backend.dns.cacheSize).toBe(5));
+  await waitFor(() =>
+    expect(cache.getByRole("button", { name: "Save" })).toBeEnabled(),
+  );
+  expect(cache.getByLabelText("Cache size")).toHaveValue("10000");
+  expect(cache.getByText("Unsaved changes")).toBeInTheDocument();
+});
+
 test("says what is not saved, and drops it on Discard", async () => {
   const backend = stubBackend([]);
   renderTab("dns");
@@ -781,6 +798,37 @@ test("says what is not saved, and drops it on Discard", async () => {
   expect(discard()).not.toBeInTheDocument();
   expect(save).toBeDisabled();
   expect(backend.sent("PUT dns")).toEqual([]);
+});
+
+test("every form of a tab counts as unsaved until it is stored", async () => {
+  stubBackend([]);
+  renderTab("dns");
+  render(<UnsavedDialog />);
+  const cache = await formOf("Cache size");
+  type("Cache size", "5");
+  type("Address", "tls://192.0.2.1");
+  press("System");
+  // Alone it is the browser's doing.
+  type("Current password", "x");
+  type("Repeat new password", "x");
+  // Another tab loses nothing.
+  expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  act(() => navigate("/lists"));
+  expect(screen.getByRole("dialog")).toHaveTextContent(
+    "Not saved yet: Cache, Add upstream, Password.",
+  );
+  press("Stay");
+
+  type("Repeat new password", "");
+  press("DNS");
+  type("Address", "");
+  // A search stores nothing.
+  type("Search a name", "example");
+  cache.save();
+  await cache.findByText("Saved.");
+  act(() => navigate("/lists"));
+  expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  expect(window.location.pathname).toBe("/lists");
 });
 
 test("saves the cache settings", async () => {

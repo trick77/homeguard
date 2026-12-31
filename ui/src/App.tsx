@@ -46,6 +46,8 @@ import {
   usePoll,
   useSignalsChanged,
 } from "./ui";
+import { askToLeave } from "./unsaved";
+import { UnsavedDialog } from "./UnsavedDialog";
 
 const pollEvery = 5_000;
 
@@ -83,6 +85,7 @@ export function App() {
           {unreachable}
           <View />
         </main>
+        <UnsavedDialog />
       </>
     );
   return (
@@ -161,7 +164,10 @@ function TopBar({ onLoggedOut }: { onLoggedOut: () => void }) {
             pausedProfiles={overview.data?.pausedPolicies.length ?? 0}
             button={pauseButton}
           />
-          <Button variant="plain" onClick={() => void leave()}>
+          <Button
+            variant="plain"
+            onClick={() => askToLeave("page", () => void leave())}
+          >
             Log out
           </Button>
         </div>

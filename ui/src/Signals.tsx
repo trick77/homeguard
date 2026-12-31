@@ -1,4 +1,4 @@
-import { useState, useSyncExternalStore } from "react";
+import { useState } from "react";
 
 import {
   dismissSignal,
@@ -22,7 +22,7 @@ import {
   formatInteger,
   formatRelative,
 } from "./format";
-import { Link } from "./router";
+import { Link, useQueryParam } from "./router";
 import { SortBy, type SortColumn, SortTh, useSort } from "./sort";
 import {
   announceSignalsChanged,
@@ -168,18 +168,12 @@ export function SignalHelp({ signal }: { signal: Signal }) {
   );
 }
 
-function subscribe(onChange: () => void) {
-  window.addEventListener("popstate", onChange);
-  return () => window.removeEventListener("popstate", onChange);
-}
-
 /**
  * The device a link from the devices is about. Followed, not read once: the
  * menu entry leads from it to all devices without leaving this view.
  */
 function useLinkedDevice(): number | undefined {
-  const search = useSyncExternalStore(subscribe, () => window.location.search);
-  const id = Number(new URLSearchParams(search).get("device"));
+  const id = Number(useQueryParam("device"));
   return Number.isInteger(id) && id > 0 ? id : undefined;
 }
 
