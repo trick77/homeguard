@@ -20,6 +20,7 @@ import {
   type Policy,
   renamePolicy,
   resumePolicy,
+  type Rules,
   type SafeSearch,
   type ServiceCatalogue,
   setPolicyKeepDns,
@@ -28,7 +29,7 @@ import {
   type YouTubeLevel,
 } from "./api";
 import { counted, formatUntil } from "./format";
-import { DomainPanels } from "./Lists";
+import { type ChangeRules, DomainPanels } from "./Lists";
 import { Link, navigate, setShownProfile, useQueryParam } from "./router";
 import { ServicesGroup } from "./Services";
 import {
@@ -295,8 +296,23 @@ function Profile({
     onDone: reload,
   });
 
-  const changeRules = async (send: () => Promise<void>) => {
-    const done = await domains.run(send);
+  // As in useSwitch: an answer asked for before a change was through does not
+  // have it yet, and a later one may fail to come.
+  const [written, setWritten] = useState<
+    { apply: (rules: Rules) => Rules; doneAt: number }[]
+  >([]);
+  const rules = written
+    .filter(({ doneAt }) => at < doneAt)
+    .reduce<Rules>((before, { apply }) => apply(before), policy);
+  const changeRules: ChangeRules = async (send, apply) => {
+    const done = await domains.run(async () => {
+      await send();
+      const { at: doneAt } = await stamped(Promise.resolve());
+      setWritten((before) => [
+        ...before.filter((change) => at < change.doneAt),
+        { apply, doneAt },
+      ]);
+    });
     if (done) reload();
     return done;
   };
@@ -451,7 +467,7 @@ function Profile({
         </p>
         <DomainPanels
           policy={id}
-          rules={policy}
+          rules={rules}
           busy={domains.busy}
           change={changeRules}
         />

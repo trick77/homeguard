@@ -10,6 +10,7 @@ import {
 import {
   type AddressInfo,
   type AddrInfoStatus,
+  type Device,
   errorMessage,
   getAddrInfo,
   getDevices,
@@ -32,7 +33,7 @@ import {
   formatRelative,
   formatTime,
 } from "./format";
-import { ownRule, type RuleAction } from "./ownRules";
+import { ownRule, type RuleAction, validName } from "./ownRules";
 import { profileOf, RuleDialog, ruleActionFor, RuleNow } from "./QueryRule";
 import { Link, navigate, queriesPath, useQueryParam } from "./router";
 import {
@@ -92,7 +93,11 @@ export function Queries() {
   }
   const [loaded, setLoaded] = useState<Loaded>();
   const [loadingMore, setLoadingMore] = useState(false);
-  const { data: devices, error: devicesError } = usePoll(getDevices, 60_000);
+  const {
+    data: devices,
+    error: devicesError,
+    reload: reloadDevices,
+  } = usePoll(getDevices, 60_000);
   const details = useAddressDetails();
   const {
     data: own,
@@ -100,8 +105,15 @@ export function Queries() {
     reload: reloadOwn,
   } = usePoll(getOwnRules, 60_000);
   const [asking, setAsking] = useState<{ query: Query; action: RuleAction }>();
-  const askedProfile = asking && profileOf(asking.query, own?.policies);
+  const askedProfile =
+    asking && profileOf(asking.query, own?.policies, devices);
+  // Of a rule whose dialog was closed. Stands until the log is asked anew.
   const [ruleProblem, setRuleProblem] = useState<string>();
+  const [problemFor, setProblemFor] = useState(filter);
+  if (problemFor !== filter) {
+    setProblemFor(filter);
+    setRuleProblem(undefined);
+  }
 
   useEffect(() => {
     const controller = new AbortController();
@@ -164,19 +176,25 @@ export function Queries() {
   const busy = loaded?.filter !== filter;
   const queries = loaded?.queries;
   const pollError = devicesError ?? ownError;
-  const problem =
-    ruleProblem ?? loaded?.problem ?? (pollError && errorMessage(pollError));
+  const problem = loaded?.problem ?? (pollError && errorMessage(pollError));
   return (
     <>
+      {ruleProblem && <ErrorBox>{ruleProblem}</ErrorBox>}
       {problem && <ErrorBox>{problem}</ErrorBox>}
       {own && askedProfile && (
         <RuleDialog
           {...asking}
-          profile={askedProfile}
+          known={askedProfile}
+          policies={own.policies}
           rules={own.rules}
           onClose={() => setAsking(undefined)}
           // The log is not asked anew: on a busy one the row would move away.
-          onWritten={reloadOwn}
+          onWritten={() => {
+            setRuleProblem(undefined);
+            reloadOwn();
+            // The dialog may know of another profile than the rows do.
+            reloadDevices();
+          }}
           onLateProblem={setRuleProblem}
         />
       )}
@@ -253,10 +271,8 @@ export function Queries() {
                 queries={queries}
                 details={details}
                 own={own}
-                onAsk={(query, action) => {
-                  setRuleProblem(undefined);
-                  setAsking({ query, action });
-                }}
+                devices={devices}
+                onAsk={(query, action) => setAsking({ query, action })}
               />
             )}
           </Panel>
@@ -297,12 +313,15 @@ function QueryTable({
   queries,
   details,
   own,
+  devices,
   onAsk,
 }: {
   queries: Query[];
   details: AddressDetails;
   /** undefined until they are there: what a row offers depends on them. */
   own: OwnRules | undefined;
+  /** They know their profile of today, the rows the one when they loaded. */
+  devices: Device[] | undefined;
   onAsk: (query: Query, action: RuleAction) => void;
 }) {
   return (
@@ -314,10 +333,12 @@ function QueryTable({
             <th>Device</th>
             <th>Name</th>
             <th>Type</th>
-            <th>Result</th>
+            {/* Room for RuleNow, which takes none itself. */}
+            <th className="min-w-48">Result</th>
             <th>Answer</th>
             <th className="num">Duration</th>
-            <th aria-label="Block or allow" />
+            {/* As wide without a button as with one. */}
+            <th className="w-25 min-w-25" aria-label="Block or allow" />
           </tr>
         </thead>
         <tbody>
@@ -327,6 +348,7 @@ function QueryTable({
               query={query}
               details={details}
               own={own}
+              devices={devices}
               onAsk={onAsk}
             />
           ))}
@@ -340,11 +362,14 @@ function QueryRow({
   query,
   details,
   own,
+  devices,
   onAsk,
 }: Omit<ComponentProps<typeof QueryTable>, "queries"> & { query: Query }) {
-  const profile = profileOf(query, own?.policies);
+  const profile = profileOf(query, own?.policies, devices);
   const rule = own && ownRule(query.name, profile, own.rules);
-  const action = ruleActionFor(query);
+  const action = validName(query.name) ? ruleActionFor(query) : undefined;
+  // A rewrite and a ban go before any rule: it changes nothing here.
+  const ruled = query.note !== "rewritten" && query.note !== "banned";
   return (
     <tr>
       <td>
@@ -372,7 +397,7 @@ function QueryRow({
                 .join(": ")}
             </small>
           )}
-        {rule && profile && <RuleNow rule={rule} profile={profile} />}
+        {ruled && rule && profile && <RuleNow rule={rule} profile={profile} />}
       </td>
       <td>
         <Answer

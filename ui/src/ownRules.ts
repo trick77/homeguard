@@ -13,6 +13,19 @@ export interface OwnRule {
 /** The own domains of a profile, or with id 0 those of every profile. */
 type RuleSet = Pick<Policy, "id" | "allow" | "block">;
 
+const label = "[a-z0-9_-]{1,63}";
+const valid = new RegExp(`^${label}(\\.${label})*$`);
+
+/** Whether a rule can hold a name, as the server sees it (filter.ValidName). */
+export function validName(name: string): boolean {
+  const plain = name.toLowerCase().replace(/\.$/, "");
+  return plain.length <= 253 && valid.test(plain);
+}
+
+/** Whether a rule for the domain counts for the name. */
+export const covers = (domain: string, name: string) =>
+  name === domain || name.endsWith(`.${domain}`);
+
 /** The most specific of domains that covers name. */
 function covering(name: string, domains: string[]): string | undefined {
   for (let at = name; ; at = at.slice(at.indexOf(".") + 1)) {
@@ -46,14 +59,30 @@ export function ownRule(
 const opposite = { allow: "block", block: "allow" } as const;
 
 /** The set once the rule is stored: a domain is on one of its lists only. */
-function withRule<T extends Rules>(set: T, { action, domain }: OwnRule): T {
+export function withRule<T extends Rules>(
+  set: T,
+  { action, domain }: Pick<OwnRule, "action" | "domain">,
+): T {
   const other = opposite[action];
   return {
     ...set,
-    [action]: [...set[action].filter((entry) => entry !== domain), domain],
+    // In the server's order.
+    [action]: [
+      ...set[action].filter((entry) => entry !== domain),
+      domain,
+    ].sort(),
     [other]: set[other].filter((entry) => entry !== domain),
   };
 }
+
+/** The set once the rule is removed; the domain's other action stays. */
+export const withoutRule = <T extends Rules>(
+  set: T,
+  { action, domain }: Pick<OwnRule, "action" | "domain">,
+): T => ({
+  ...set,
+  [action]: set[action].filter((entry) => entry !== domain),
+});
 
 /** What a new rule would do, going by the own rules alone. */
 export interface Preview {

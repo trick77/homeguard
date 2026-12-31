@@ -9,7 +9,9 @@ import {
 } from "react";
 
 import {
+  type Device,
   errorMessage,
+  getDevices,
   getPause,
   lookUpDomain,
   type Policy,
@@ -18,7 +20,7 @@ import {
   type Rules,
 } from "./api";
 import { deviceLabel, formatUntil } from "./format";
-import { type OwnRule, previewRule, type RuleAction } from "./ownRules";
+import { covers, type OwnRule, previewRule, type RuleAction } from "./ownRules";
 import { Link } from "./router";
 import { Button, ErrorBox, Problem, useAction, usePoll } from "./ui";
 
@@ -35,10 +37,32 @@ export function ruleActionFor({
     return "allow";
 }
 
-/** The query's profile; one removed since gave its devices to the default one. */
-export const profileOf = ({ policy }: Query, policies: Policy[] | undefined) =>
+/** The id of the query's profile, which may have changed since the log loaded. */
+const policyOf = (
+  { deviceId, policy }: Query,
+  devices: Pick<Device, "id" | "policy">[] | undefined,
+) => devices?.find(({ id }) => id === deviceId)?.policy ?? policy;
+
+/** One removed since gave its devices to the default one. */
+const profileWith = (policy: number, policies: Policy[] | undefined) =>
   policies?.find(({ id }) => id === policy) ??
   policies?.find((other) => other.default);
+
+export const profileOf = (
+  query: Query,
+  policies: Policy[] | undefined,
+  devices: Device[] | undefined,
+) => profileWith(policyOf(query, devices), policies);
+
+/**
+ * What to ask the lists about before a query's name is allowed: a rule that
+ * does not cover it blocked an alias, which the allow would let through too.
+ * With a note the rule is something else, of "rebind" an address.
+ */
+function namesToCheck({ name, note, rule }: Query): string[] {
+  const alias = note === "" && rule !== "" && !covers(rule, name);
+  return alias ? [name, rule] : [name];
+}
 
 /** Where a rule is shown and removed. */
 const rulePath = ({ policy }: OwnRule) =>
@@ -51,11 +75,12 @@ const RuleLink = ({ rule }: { rule: OwnRule }) => (
 /** The own rule that covers a query's name by now, below its result. */
 export function RuleNow({ rule, profile }: { rule: OwnRule; profile: Policy }) {
   return (
-    // A long domain wraps instead of taking the other columns' room.
-    <small className="name max-w-60">
+    // Wraps in the room its column has: it comes after a click, and the other
+    // columns must not move for it.
+    <small className="name contain-inline-size">
       <Link to={rulePath(rule)}>
         now {rule.action === "block" ? "blocked" : "allowed"}: {rule.domain} (
-        {rule.policy === 0 ? "all profiles" : profile.name})
+        {rule.policy === 0 ? <>all&nbsp;profiles</> : profile.name})
       </Link>
     </small>
   );
@@ -66,14 +91,19 @@ const titles = { block: "Block domain", allow: "Allow domain" };
 const effects = {
   block:
     "Covers the name and everything below it. Devices may keep the old answer until it expires.",
-  allow: "Wins over every list for this name and everything below it.",
+  allow:
+    "Wins over every list for this name, everything below it and whatever it points to.",
 };
+
+/** Then the device's profile is taken as the page knows it. */
+const profileTimeout = 10_000;
 
 /** Asks where a query's name is to be blocked or allowed, and stores that. */
 export function RuleDialog({
   query,
   action,
-  profile,
+  known,
+  policies,
   rules,
   onClose,
   onWritten,
@@ -81,7 +111,9 @@ export function RuleDialog({
 }: {
   query: Query;
   action: RuleAction;
-  profile: Policy;
+  /** The query's profile as far as the page knows. */
+  known: Policy;
+  policies: Policy[];
   /** Those for every profile. */
   rules: Rules;
   onClose: () => void;
@@ -97,21 +129,35 @@ export function RuleDialog({
   const looking = useAction();
   const writing = useAction(onLateProblem);
   const [listed, setListed] = useState<"no" | "threat">();
+  /** Undefined until asked for; from then on no poll changes the choice. */
+  const [policy, setPolicy] = useState<number>();
+  const profile =
+    (policy !== undefined && profileWith(policy, policies)) || known;
 
   useEffect(() => dialog.current!.showModal(), []);
 
   /** Whether a threat list blocks the name; while that is open nothing is allowed. */
-  async function lookUp() {
+  async function lookUp(of: number) {
     setListed(undefined);
-    const { blocked, class: of } = await lookUpDomain(query.name, profile.id);
-    const threat = blocked && of === "threat";
+    const verdicts = await Promise.all(
+      namesToCheck(query).map((name) => lookUpDomain(name, of)),
+    );
+    const threat = verdicts.some(
+      (verdict) => verdict.blocked && verdict.class === "threat",
+    );
     setListed(threat ? "threat" : "no");
     return threat;
   }
-  const onOpen = useEffectEvent(() => {
-    if (action === "allow") void looking.run(lookUp);
+  const onOpen = useEffectEvent(async () => {
+    const now = await getDevices(AbortSignal.timeout(profileTimeout)).then(
+      (devices) => profileWith(policyOf(query, devices), policies) ?? known,
+      () => known,
+    );
+    if (closed.current) return;
+    setPolicy(now.id);
+    if (action === "allow") await looking.run(() => lookUp(now.id));
   });
-  useEffect(() => onOpen(), []);
+  useEffect(() => void onOpen(), []);
 
   const close = () => {
     closed.current = true;
@@ -128,13 +174,21 @@ export function RuleDialog({
     rules,
   );
 
+  // At the click too, then writing has the problem.
+  const lookupFailed =
+    action === "allow" &&
+    listed === undefined &&
+    !looking.busy &&
+    !writing.busy &&
+    (looking.problem ?? writing.problem) !== undefined;
+
   async function submit(event: FormEvent) {
     event.preventDefault();
     let written = false;
     await writing.run(async () => {
       // A list may have learned of the name since the dialog opened.
       if (action === "allow") {
-        const threat = await lookUp().catch((error: unknown) => {
+        const threat = await lookUp(profile.id).catch((error: unknown) => {
           if (!closed.current) throw error;
         });
         if (threat) return;
@@ -166,7 +220,7 @@ export function RuleDialog({
         <Choice legend="Where it counts">
           <Radio
             name="target"
-            checked={!everywhere}
+            checked={!everywhere && policy !== undefined}
             onChoose={() => setEverywhere(false)}
             note={
               query.deviceId === 0
@@ -245,12 +299,23 @@ export function RuleDialog({
         <Problem of={writing} />
         <div className="flex flex-wrap justify-end gap-2">
           <Button onClick={close}>Cancel</Button>
+          {lookupFailed && (
+            <Button
+              onClick={() => {
+                writing.fail(undefined);
+                void looking.run(() => lookUp(profile.id));
+              }}
+            >
+              Try again
+            </Button>
+          )}
           {listed !== "threat" && (
             <Button
               type="submit"
               variant="primary"
               disabled={
                 writing.busy ||
+                policy === undefined ||
                 pointless !== undefined ||
                 (action === "allow" && listed !== "no")
               }

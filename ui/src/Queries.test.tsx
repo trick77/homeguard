@@ -845,6 +845,8 @@ function stubRules(
     /** What a write waits for. */
     held: undefined as Promise<void> | undefined,
     looked: [] as string[],
+    /** What the devices answer, without it the ones of stubBackend. */
+    devices: undefined as (() => Response | Promise<Response>) | undefined,
     written: [] as { call: string; body: unknown }[],
     asked: stubBackend(() => ({ queries, next: null })),
   };
@@ -855,6 +857,7 @@ function stubRules(
     if (call === "GET policies")
       return Response.json({ policies: backend.policies });
     if (call === "GET pause") return Response.json({ until: pausedUntil });
+    if (call === "GET devices" && backend.devices) return backend.devices();
     if (call.startsWith("GET lookup")) {
       backend.looked.push(call.replace("GET lookup", ""));
       const [next] = backend.lookups;
@@ -899,9 +902,16 @@ const listed = (change: Partial<Query> = {}) =>
     ...change,
   });
 
-const ask = async (name: string) =>
-  fireEvent.click(await screen.findByRole("button", { name }));
 const dialog = () => within(screen.getByRole("dialog"));
+/** Until the dialog knows the profile of today, nothing is chosen. */
+const chosen = () =>
+  waitFor(() =>
+    expect(dialog().getByRole("radio", { name: /^Profile / })).toBeChecked(),
+  );
+const ask = async (name: string) => {
+  fireEvent.click(await screen.findByRole("button", { name }));
+  await chosen();
+};
 const add = () => dialog().getByRole("button", { name: "Add" });
 const choose = (label: RegExp | string) =>
   fireEvent.click(dialog().getByRole("radio", { name: label }));
@@ -965,6 +975,7 @@ test("blocks the name in the device's profile and leaves the log alone", async (
   render(<Queries />);
   await screen.findByRole("button", { name: `Block imap.${name}` });
   fireEvent.click(screen.getAllByRole("button", { name: `Block ${name}` })[0]!);
+  await chosen();
   expect(
     dialog().getByRole("heading", { name: "Block domain" }),
   ).toBeInTheDocument();
@@ -1015,7 +1026,7 @@ test("blocks the whole domain in every profile", async () => {
   choose("shop.example and everything below it");
   fireEvent.click(add());
   const now = await screen.findAllByRole("link", {
-    name: "now blocked: shop.example (all profiles)",
+    name: /^now blocked: shop\.example \(all\u00a0profiles\)$/,
   });
   expect(now).toHaveLength(2);
   expect(now[0]).toHaveAttribute("href", "/lists");
@@ -1050,9 +1061,12 @@ test("a profile removed since stands for the default one", async () => {
 });
 
 test("allows the name alone, and asks the threat lists twice", async () => {
-  const backend = stubRules([listed()]);
+  const backend = stubRules([listed({ rule: "ads.example" })]);
+  let answer!: (response: Response) => void;
+  backend.lookups.unshift(() => new Promise((resolve) => (answer = resolve)));
   render(<Queries />);
   await ask("Allow cdn.ads.example");
+  await waitFor(() => expect(backend.looked).toHaveLength(1));
   expect(add()).toBeDisabled();
   expect(
     dialog().getByRole("heading", { name: "Allow domain" }),
@@ -1060,9 +1074,10 @@ test("allows the name alone, and asks the threat lists twice", async () => {
   expect(dialog().getAllByRole("radio")).toHaveLength(2);
   expect(
     dialog().getByText(
-      "Wins over every list for this name and everything below it.",
+      "Wins over every list for this name, everything below it and whatever it points to.",
     ),
   ).toBeInTheDocument();
+  answer(Response.json(verdict()));
   await waitFor(() => expect(add()).toBeEnabled());
   fireEvent.click(add());
   expect(
@@ -1108,6 +1123,142 @@ test("nor one that got on a threat list since the dialog opened", async () => {
   expect(backend.written).toEqual([]);
 });
 
+const lookedUp = (...names: string[]) =>
+  names.map((name) => `?domain=${name}&policy=2`);
+const harmless = () => Response.json(verdict());
+
+test("the alias a list blocked is looked up as well", async () => {
+  const backend = stubRules([listed({ rule: "tracker.example" })]);
+  backend.lookups = [harmless, threat];
+  render(<Queries />);
+  await ask("Allow cdn.ads.example");
+  expect(await dialog().findByRole("alert")).toHaveTextContent(threatText);
+  expect(backend.looked).toEqual(
+    lookedUp("cdn.ads.example", "tracker.example"),
+  );
+  expect(backend.written).toEqual([]);
+});
+
+test("and again at the click", async () => {
+  const backend = stubRules([listed({ rule: "tracker.example" })]);
+  backend.lookups = [harmless, harmless, harmless, threat];
+  render(<Queries />);
+  await ask("Allow cdn.ads.example");
+  await waitFor(() => expect(add()).toBeEnabled());
+  fireEvent.click(add());
+  expect(await dialog().findByRole("alert")).toHaveTextContent(threatText);
+  expect(backend.looked).toEqual(
+    Array(2).fill(lookedUp("cdn.ads.example", "tracker.example")).flat(),
+  );
+  expect(backend.written).toEqual([]);
+});
+
+test("the address of a name that points into the home is not", async () => {
+  const backend = stubRules([
+    listed({ note: "rebind", list: "", rule: "fd00::1" }),
+  ]);
+  render(<Queries />);
+  await ask("Allow cdn.ads.example");
+  await waitFor(() => expect(add()).toBeEnabled());
+  expect(backend.looked).toEqual(lookedUp("cdn.ads.example"));
+});
+
+test("a rule shows where it counts, not on what goes before it", async () => {
+  stubRules(
+    [
+      query({ name: "plain.example" }),
+      query({ id: 2, name: "rewritten.example", note: "rewritten" }),
+      query({
+        id: 3,
+        name: "banned.example",
+        note: "banned",
+        result: "ad_blocked",
+      }),
+    ],
+    { rules: { allow: [], block: ["example"] } },
+  );
+  render(<Queries />);
+  expect(await screen.findByText(/^now blocked: example/)).toBeInTheDocument();
+  const row = (name: string) =>
+    within(screen.getByRole("row", { name: new RegExp(name) }));
+  expect(row("plain.example").getByText(/^now blocked/)).toBeInTheDocument();
+  expect(screen.getAllByText(/^now /)).toHaveLength(1);
+});
+
+test("a name no rule can hold offers nothing", async () => {
+  const names = ["", "two words.example", "a..example", "bücher.example"];
+  stubRules([
+    ...names.map((name, id) => query({ id: id + 2, name })),
+    query({ name: "fine.example" }),
+  ]);
+  render(<Queries />);
+  await screen.findByRole("button", { name: "Block fine.example" });
+  expect(screen.getAllByRole("button", { name: /^Block/ })).toHaveLength(1);
+});
+
+/** The devices with laptop in this profile. */
+const laptopIn = (policy: number) => () =>
+  Response.json({
+    devices: [{ id: 4, label: "laptop", addresses: [], policy }],
+  });
+
+test("a row goes by the profile its device has by now", async () => {
+  const backend = stubRules([query({ policy: 1 })], {
+    policies: [policy(1), policy(2, { block: ["mail.example"] })],
+  });
+  backend.devices = laptopIn(2);
+  render(<Queries />);
+  expect(
+    await screen.findByText("now blocked: mail.example (Kids)"),
+  ).toBeInTheDocument();
+  expect(
+    screen.queryByRole("button", { name: "Block mail.example" }),
+  ).not.toBeInTheDocument();
+});
+
+test("the dialog asks for the device's profile before it chooses one", async () => {
+  const backend = stubRules([query({ policy: 1 })]);
+  backend.devices = laptopIn(1);
+  render(<Queries />);
+  const button = await screen.findByRole("button", {
+    name: "Block mail.example",
+  });
+  // Moved elsewhere since.
+  let answer!: () => void;
+  backend.devices = () =>
+    new Promise((resolve) => (answer = () => resolve(laptopIn(2)())));
+  fireEvent.click(button);
+  for (const radio of dialog().getAllByRole("radio", { name: /profile/i }))
+    expect(radio).not.toBeChecked();
+  expect(add()).toBeDisabled();
+  await waitFor(() => expect(answer).toBeDefined());
+  backend.devices = laptopIn(2);
+  answer();
+  await waitFor(() =>
+    expect(dialog().getByRole("radio", { name: "Profile Kids" })).toBeChecked(),
+  );
+  fireEvent.click(add());
+  // The row learns of it too.
+  expect(
+    await screen.findByText("now blocked: mail.example (Kids)"),
+  ).toBeInTheDocument();
+  expect(backend.written.map(({ call }) => call)).toEqual([
+    "PUT policies/2/rules/mail.example",
+  ]);
+});
+
+test("without an answer it chooses the profile it knows", async () => {
+  const backend = stubRules([query({ policy: 1 })]);
+  backend.devices = laptopIn(2);
+  render(<Queries />);
+  await screen.findByRole("option", { name: "laptop" });
+  backend.devices = () =>
+    Response.json({ error: "no devices" }, { status: 500 });
+  await ask("Block mail.example");
+  expect(dialog().getByRole("radio", { name: "Profile Kids" })).toBeChecked();
+  expect(add()).toBeEnabled();
+});
+
 const failed = () => Response.json({ error: "no lookup" }, { status: 500 });
 
 test.each([
@@ -1127,6 +1278,18 @@ test.each([
   await waitFor(() => expect(add()).toBeDisabled());
   expect(backend.looked).toHaveLength(lookups);
   expect(backend.written).toEqual([]);
+
+  backend.lookups = [harmless];
+  fireEvent.click(dialog().getByRole("button", { name: "Try again" }));
+  await waitFor(() => expect(add()).toBeEnabled());
+  expect(dialog().queryByRole("alert")).not.toBeInTheDocument();
+  expect(
+    dialog().queryByRole("button", { name: "Try again" }),
+  ).not.toBeInTheDocument();
+  expect(backend.looked).toHaveLength(lookups + 1);
+  fireEvent.click(add());
+  await written();
+  expect(backend.written).toHaveLength(1);
 });
 
 test("cancelled while it asks the threat lists, nothing is allowed", async () => {
@@ -1262,7 +1425,8 @@ test("a refused rule says why and the dialog stays", async () => {
   expect(backend.written).toHaveLength(2);
 });
 
-test("a rule refused after the dialog was closed says so on the page", async () => {
+/** A log that shows the problem of a rule whose dialog was closed too early. */
+async function refusedLate(meanwhile?: () => Promise<void>) {
   const backend = stubRules([query({ policy: 2 })]);
   backend.refusal = Response.json({ error: "not stored" }, { status: 500 });
   let go!: () => void;
@@ -1276,6 +1440,45 @@ test("a rule refused after the dialog was closed says so on the page", async () 
     new Event("cancel", { cancelable: true }),
   );
   expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  await meanwhile?.();
   go();
-  expect(await screen.findByRole("alert")).toHaveTextContent("not stored");
+  expect(await screen.findByText("not stored")).toBeInTheDocument();
+  return backend;
+}
+const noAlert = () =>
+  waitFor(() => expect(screen.queryByRole("alert")).not.toBeInTheDocument());
+
+test("a rule refused after the dialog was closed says so until the next is stored", async () => {
+  const backend = await refusedLate();
+  backend.refusal = undefined;
+  await ask("Block mail.example");
+  // Still about something that is not done.
+  expect(screen.getByText("not stored")).toBeInTheDocument();
+  fireEvent.click(add());
+  await written();
+  await noAlert();
 });
+
+test.each(["Refresh", "Allowed"])(
+  "it hides no problem of the log, and goes with %s",
+  async (button) => {
+    let works!: typeof fetch;
+    await refusedLate(async () => {
+      works = fetch;
+      vi.stubGlobal("fetch", async (path: string, init: RequestInit) =>
+        path.startsWith("/api/v1/queries")
+          ? Response.json({ error: "no log" }, { status: 500 })
+          : works(path, init),
+      );
+      fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+      await screen.findByText("no log");
+    });
+    expect(
+      screen.getAllByRole("alert").map((alert) => alert.textContent),
+    ).toEqual(["not stored", "no log"]);
+    vi.stubGlobal("fetch", works);
+    fireEvent.click(screen.getByRole("button", { name: button }));
+    expect(screen.queryByText("not stored")).not.toBeInTheDocument();
+    await noAlert();
+  },
+);
