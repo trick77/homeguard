@@ -3,7 +3,7 @@
     "id": "hagezi-pro",
     "name": "HaGeZi Multi PRO",
     "description": "Blocks ads, trackers, metrics and telemetry across the web, apps and devices.",
-    "class": "ads",
+    "class": "nuisance",
     "url": "https://gitlab.com/hagezi/mirror/-/raw/main/dns-blocklists/adblock/pro.txt",
     "recommended": true
   },
@@ -11,7 +11,7 @@
     "id": "oisd-big",
     "name": "oisd big",
     "description": "Blocks ads, trackers and telemetry with a focus on not breaking sites and apps.",
-    "class": "ads",
+    "class": "nuisance",
     "url": "https://big.oisd.nl",
     "recommended": true
   },
@@ -19,7 +19,7 @@
     "id": "oisd-nsfw",
     "name": "oisd nsfw",
     "description": "Blocks adult sites; a large list, meant for the profiles of children.",
-    "class": "ads",
+    "class": "nuisance",
     "url": "https://nsfw.oisd.nl",
     "recommended": false
   },
@@ -27,7 +27,7 @@
     "id": "stevenblack-hosts",
     "name": "StevenBlack Unified Hosts",
     "description": "Blocks ad, tracking and some malware hosts merged from several curated hosts files.",
-    "class": "ads",
+    "class": "nuisance",
     "url": "https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts",
     "recommended": false
   },
@@ -35,7 +35,7 @@
     "id": "peter-lowe",
     "name": "Peter Lowe's Ad and tracking server list",
     "description": "Blocks the best-known ad and tracking servers with a small, hand-kept list.",
-    "class": "ads",
+    "class": "nuisance",
     "url": "https://pgl.yoyo.org/adservers/serverlist.php?hostformat=hosts&showintro=0&mimetype=plaintext",
     "recommended": false
   },

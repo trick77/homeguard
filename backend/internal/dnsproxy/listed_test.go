@@ -114,10 +114,10 @@ func TestKeepDNS_listed(t *testing.T) {
 	seen := event.Event{Result: event.Allowed, Upstream: true}
 	for _, tc := range []listedCase{
 		{what: "on the list", client: listedKid, name: "dns.resolver.example", rcode: dns.RcodeNameError, reason: reason,
-			want:  event.Event{Result: event.AdBlocked, OwnDNS: true, ListID: resolverList, Rule: "resolver.example"},
+			want:  event.Event{Result: event.Blocked, OwnDNS: true, ListID: resolverList, Rule: "resolver.example"},
 			asked: []string{"resolvers dns.resolver.example"}},
 		{what: "a built-in one wins", client: listedKid, name: "dns.google", rcode: dns.RcodeNameError, reason: reason,
-			want: event.Event{Result: event.AdBlocked, OwnDNS: true, Rule: "dns.google"}},
+			want: event.Event{Result: event.Blocked, OwnDNS: true, Rule: "dns.google"}},
 		{what: "on no list", client: listedKid, name: "www.example", answer: upstreamsAnswer, want: seen,
 			asked: []string{"resolvers www.example"}},
 		{what: "excepted by the list", client: listedKid, name: "fine.resolver.example", answer: upstreamsAnswer,
@@ -126,7 +126,7 @@ func TestKeepDNS_listed(t *testing.T) {
 		{what: "allowed by the owner", client: listedKid, name: "ok.resolver.example", answer: upstreamsAnswer, want: seen},
 		{what: "a local name", client: listedKid, name: "nas.home.arpa", answer: upstreamsAnswer, want: seen},
 		{what: "paused", client: listedKid, name: "dns.resolver.example", paused: true, answer: passedAnswer,
-			want: event.Event{Result: event.Allowed, Passed: event.AdBlocked, OwnDNS: true, Upstream: true,
+			want: event.Event{Result: event.Allowed, Passed: event.Blocked, OwnDNS: true, Upstream: true,
 				ListID: resolverList, Rule: "resolver.example"},
 			asked: []string{"resolvers dns.resolver.example"}},
 		{what: "paused without the switch", client: listedAdult, name: "dns.resolver.example", paused: true,
@@ -163,7 +163,7 @@ func TestSafeSearch_listed(t *testing.T) {
 	youTube := table(safesearch.Choice{YouTube: safesearch.YouTubeStrict})
 	seen := event.Event{Result: event.Allowed, Upstream: true}
 	blocked := func(listID int64, rule string) event.Event {
-		return event.Event{Result: event.AdBlocked, SafeSearch: true, ListID: listID, Rule: rule}
+		return event.Event{Result: event.Blocked, SafeSearch: true, ListID: listID, Rule: rule}
 	}
 	for _, tc := range []struct {
 		listedCase
@@ -184,7 +184,7 @@ func TestSafeSearch_listed(t *testing.T) {
 			SafeSearch{}},
 		{listedCase{what: "allowed by the owner", name: "ok.engine.example", answer: upstreamsAnswer, want: seen}, search},
 		{listedCase{what: "paused", name: "www.engine.example", paused: true, answer: passedAnswer,
-			want: event.Event{Result: event.Allowed, Passed: event.AdBlocked, Upstream: true,
+			want: event.Event{Result: event.Allowed, Passed: event.Blocked, Upstream: true,
 				ListID: engineList, Rule: "engine.example"},
 			asked: []string{"engines www.engine.example"}}, search},
 	} {
@@ -228,7 +228,7 @@ func TestSafeSearch_listedBelowATooWideRule(t *testing.T) {
 			})
 			listedCase{client: listedKid, name: "alpha.duckduckgo.com", answer: "0.0.0.0 10",
 				reason: "Blocked: search engine without safe search",
-				want: event.Event{Result: event.AdBlocked, SafeSearch: true, ListID: tc.listID,
+				want: event.Event{Result: event.Blocked, SafeSearch: true, ListID: tc.listID,
 					Rule: "alpha.duckduckgo.com"},
 				asked: []string{"engines alpha.duckduckgo.com"}}.run(t, s, f, events)
 			listedCase{client: listedKid, name: "beta.duckduckgo.com", answer: upstreamsAnswer,

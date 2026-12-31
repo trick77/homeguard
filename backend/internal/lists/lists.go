@@ -93,8 +93,8 @@ type List struct {
 	URL         string // shortened, see display; "" for a pasted one
 	Pasted      bool   // its content is in the database, it is never downloaded
 	Class       filter.Class
-	Enabled     bool    // an ads or allow list: in at least one policy; another one for all of them
-	Policies    []int64 // those that use it, never nil; none but for an ads or allow list
+	Enabled     bool    // a nuisance or allow list: in at least one policy; another one for all of them
+	Policies    []int64 // those that use it, never nil; none but for a nuisance or allow list
 	Routed      bool    // a DNS route uses it
 	Recommended bool
 	Rules       int
@@ -107,7 +107,7 @@ type List struct {
 type NewList struct {
 	URL, Content, Name string
 	Class              filter.Class
-	// Unused leaves an ads or allow list out of every policy, for one meant for a DNS route: else it would block there.
+	// Unused leaves a nuisance or allow list out of every policy, for one meant for a DNS route: else it would block there.
 	Unused bool
 }
 
@@ -251,7 +251,7 @@ func readContents(ctx context.Context, db querier) (map[int64]string, error) {
 
 // blocksOrAllows reports whether the filter's Match goes by the lists of this class, not Listed alone.
 func blocksOrAllows(class filter.Class) bool {
-	return class == filter.Ads || class == filter.Threat || class == filter.Allow
+	return class == filter.Nuisance || class == filter.Threat || class == filter.Allow
 }
 
 // sameKind reports whether an own list of class own may become a catalogue list of class entry. Between any others it
@@ -289,7 +289,7 @@ func available(entries []catalog.Entry, rows []row) map[string]catalog.Entry {
 // that left the catalogue becomes the user's own. An own list of another kind keeps its URL, see available.
 func syncCatalogue(ctx context.Context, tx *sql.Tx, entries []catalog.Entry) error {
 	// A threat list in use counts for every policy, and so do the others of classesForAll. Spelled out in policy_list
-	// until all is in step, it still does when it becomes an ads list or gives way to one.
+	// until all is in step, it still does when it becomes a nuisance list or gives way to one.
 	if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO policy_list (policy_id, list_id)
 		SELECT policy.id, list.id FROM policy, list WHERE list.enabled = 1 AND `+inClassesForAll,
 		classesForAll...); err != nil {
@@ -403,7 +403,7 @@ func setSetting(ctx context.Context, tx *sql.Tx, key string, value any) error {
 	return err
 }
 
-// switchList switches an ads or allow list in the default policy, another one for every policy.
+// switchList switches a nuisance or allow list in the default policy, another one for every policy.
 func switchList(ctx context.Context, tx *sql.Tx, id int64, on bool) error {
 	class, err := listClass(ctx, tx, id)
 	if err != nil {
@@ -537,8 +537,8 @@ func shortName(rawURL string) string {
 	return u.Host
 }
 
-// SetEnabled switches an ads or allow list in the default policy: switched off there it is still Enabled while another
-// policy uses it. Any other list it switches for every policy.
+// SetEnabled switches a nuisance or allow list in the default policy: switched off there it is still Enabled while
+// another policy uses it. Any other list it switches for every policy.
 func (m *Manager) SetEnabled(ctx context.Context, id int64, on bool) error {
 	return m.change(ctx, "switch list", func(ctx context.Context, tx *sql.Tx) error {
 		return switchList(ctx, tx, id, on)
@@ -578,8 +578,8 @@ func checkNew(n NewList) (r row, content string, err error) {
 	if r.pasted == (r.url != "") {
 		return row{}, "", fmt.Errorf("%w: a list has either a URL or content", ErrInvalid)
 	}
-	if n.Class != filter.Ads && n.Class != filter.Allow && !forAll(n.Class) {
-		return row{}, "", fmt.Errorf("%w: the class is ads, threat, allow, resolvers or engines", ErrInvalid)
+	if n.Class != filter.Nuisance && n.Class != filter.Allow && !forAll(n.Class) {
+		return row{}, "", fmt.Errorf("%w: the class is nuisance, threat, allow, resolvers or engines", ErrInvalid)
 	}
 	if r.name, err = checkName(n.Name); err != nil {
 		return row{}, "", err
@@ -888,7 +888,7 @@ func (m *Manager) Reload(ctx context.Context) error {
 		content, known := contents[r.id]
 		// A pasted list without one was removed or switched off between the two reads; that change reloads too.
 		// One a route uses may have become a threat list in the catalogue: loaded, it would block for everybody.
-		if (r.enabled || r.routed && r.class == filter.Ads) && (known || !r.pasted) {
+		if (r.enabled || r.routed && r.class == filter.Nuisance) && (known || !r.pasted) {
 			specs = append(specs, filter.ListSpec{
 				ID: r.id, URL: r.url, Content: content, Pasted: r.pasted, Class: r.class,
 			})

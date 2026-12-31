@@ -12,7 +12,7 @@ func (d decision) reason() string {
 	switch {
 	case d.result == event.ThreatBlocked:
 		return "Blocked: threat"
-	case d.result != event.AdBlocked:
+	case d.result != event.Blocked:
 		return ""
 	case d.banned:
 		return "Blocked: device banned"

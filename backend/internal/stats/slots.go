@@ -11,13 +11,13 @@ import (
 
 // Slot is what was counted in 10 minutes, see store.Slot.
 type Slot struct {
-	Start                                     time.Time
-	Allowed, Cached, AdBlocked, ThreatBlocked int64           // queries; Cached is part of Allowed
-	FromCache, FromUpstream                   int64           // answers whose time was measured
-	UpstreamClasses                           map[int64]int64 // answers from an upstream by time class but for a route's, nil: none
-	UpstreamClass                             int64           // the median of them, 0: none
-	Limited                                   int64           // queries the rate limit dropped
-	Spread                                    bool            // a counter holds a part of its hour's, when it was is a guess
+	Start                                   time.Time
+	Allowed, Cached, Blocked, ThreatBlocked int64           // queries; Cached is part of Allowed
+	FromCache, FromUpstream                 int64           // answers whose time was measured
+	UpstreamClasses                         map[int64]int64 // answers from an upstream by time class but for a route's, nil: none
+	UpstreamClass                           int64           // the median of them, 0: none
+	Limited                                 int64           // queries the rate limit dropped
+	Spread                                  bool            // a counter holds a part of its hour's, when it was is a guess
 }
 
 const (
@@ -153,8 +153,8 @@ func newSlot(start time.Time, counts slotCounts) Slot {
 			s.Allowed += n
 		case store.SlotAllowedCached:
 			s.Cached += n
-		case store.SlotAdBlocked:
-			s.AdBlocked += n
+		case store.SlotBlocked:
+			s.Blocked += n
 		case store.SlotThreatBlocked:
 			s.ThreatBlocked += n
 		case store.SlotLimited:

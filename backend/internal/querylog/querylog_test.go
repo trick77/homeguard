@@ -105,7 +105,7 @@ func TestEventsLand(t *testing.T) {
 	l.Record(ev(t0, event.Allowed, true))
 	l.Record(ev(t0.Add(59*time.Minute), event.Allowed, true))
 	l.Record(ev(t0.Add(time.Hour), event.Allowed, true))
-	l.Record(ev(t0, event.AdBlocked, false))
+	l.Record(ev(t0, event.Blocked, false))
 	stop() // writes the rest
 
 	want(t, db, 5, `SELECT count(*) FROM query WHERE device_id = 1 AND client_ip = '192.0.2.1'`)
@@ -116,7 +116,7 @@ func TestEventsLand(t *testing.T) {
 	hour := `SELECT count FROM query_hour WHERE hour = ? AND result = ? AND cached = ?`
 	want(t, db, 2, hour, t0.UnixMilli(), "allowed", 1)
 	want(t, db, 1, hour, t0.Add(time.Hour).UnixMilli(), "allowed", 1)
-	want(t, db, 1, hour, t0.UnixMilli(), "ad_blocked", 0)
+	want(t, db, 1, hour, t0.UnixMilli(), "blocked", 0)
 	want(t, db, 1, hour, t0.UnixMilli(), "threat_blocked", 0)
 	want(t, db, 5, `SELECT queries FROM device`)
 	want(t, db, 2, `SELECT blocked FROM device`)
@@ -221,20 +221,20 @@ func TestStats(t *testing.T) {
 	failed.Name, failed.Upstream, failed.Rcode, failed.Duration = "gone.example", true, 3, 6*time.Second
 	rewritten := ev(t0, event.Allowed, true) // its target was looked up
 	rewritten.Name, rewritten.Rewritten, rewritten.Upstream = "rewritten.example", true, true
-	ad := ev(t0, event.AdBlocked, false)
+	ad := ev(t0, event.Blocked, false)
 	ad.Name, ad.ListID = "ad.example", 7
 	threat := ev(t0, event.ThreatBlocked, false)
 	threat.Name = "threat.example"
 	root := ev(t0.Add(time.Hour), event.Allowed, true)
-	root.Name, root.Upstream = "", true      // cache wins
-	engine := ev(t0, event.AdBlocked, false) // no list and no rule of the owner's
+	root.Name, root.Upstream = "", true    // cache wins
+	engine := ev(t0, event.Blocked, false) // no list and no rule of the owner's
 	engine.Name, engine.SafeSearch = "engine.example", true
 	batch := []event.Event{hit, miss, failed, rewritten, ad, threat, root, engine}
 
 	h, next := t0.UnixMilli(), t0.Add(time.Hour).UnixMilli()
 	safeSearch := strconv.FormatInt(store.StatSafeSearchID, 10)
 	wanted := map[statKey]int{
-		{h, store.StatBlockedAds, safeSearch}:    1,
+		{h, store.StatBlocked, safeSearch}:       1,
 		{h, store.StatName, "engine.example"}:    1,
 		{h, store.StatQtype, "1"}:                6,
 		{h, store.StatQtype, "28"}:               1,
@@ -243,7 +243,7 @@ func TestStats(t *testing.T) {
 		{h, store.StatTimeCache, "1"}:            1,
 		{h, store.StatTimeUpstream, "20"}:        1,
 		{h, store.StatTimeUpstream, "5001"}:      1,
-		{h, store.StatBlockedAds, "7"}:           1,
+		{h, store.StatBlocked, "7"}:              1,
 		{h, store.StatBlockedThreats, "0"}:       1,
 		{h, store.StatName, "a.example"}:         2,
 		{h, store.StatName, "gone.example"}:      1,
@@ -297,7 +297,7 @@ func TestSlots(t *testing.T) {
 	rewritten.Rewritten, rewritten.Upstream = true, true
 	next := ev(t0.Add(store.Slot), event.Allowed, false) // neither from the cache nor an upstream
 	batch := []event.Event{
-		first, last, rewritten, next, ev(t0, event.AdBlocked, false), ev(t0.Add(store.Slot), event.ThreatBlocked, false),
+		first, last, rewritten, next, ev(t0, event.Blocked, false), ev(t0.Add(store.Slot), event.ThreatBlocked, false),
 	}
 	for range 2 { // the second batch adds to the same rows
 		l.flush(t.Context(), batch)
@@ -306,7 +306,7 @@ func TestSlots(t *testing.T) {
 	wanted := map[slotKey]int{
 		{one, store.SlotAllowed, ""}:        6,
 		{one, store.SlotAllowedCached, ""}:  4,
-		{one, store.SlotAdBlocked, ""}:      2,
+		{one, store.SlotBlocked, ""}:        2,
 		{one, store.SlotTimeCache, "1"}:     2,
 		{one, store.SlotTimeUpstream, "20"}: 2,
 		{two, store.SlotAllowed, ""}:        2,
@@ -658,13 +658,13 @@ func TestNote(t *testing.T) {
 		safeSearch bool
 		note       string
 	}{
-		{"paused.example", event.Allowed, event.AdBlocked, false, false, store.NotePaused},
+		{"paused.example", event.Allowed, event.Blocked, false, false, store.NotePaused},
 		{"rewritten.example", event.Allowed, "", true, false, store.NoteRewritten},
 		{"both.example", event.Allowed, event.ThreatBlocked, true, false, store.NotePaused},
 		{"neither.example", event.Allowed, "", false, false, ""},
 		{"safe.example", event.Allowed, "", false, true, store.NoteSafeSearch},
-		{"unsafe.example", event.AdBlocked, "", false, true, store.NoteSafeSearch}, // an engine without a safe mode
-		{"paused-safe.example", event.Allowed, event.AdBlocked, false, true, store.NotePaused},
+		{"unsafe.example", event.Blocked, "", false, true, store.NoteSafeSearch}, // an engine without a safe mode
+		{"paused-safe.example", event.Allowed, event.Blocked, false, true, store.NotePaused},
 		{"rewritten-safe.example", event.Allowed, "", true, true, store.NoteRewritten},
 	} {
 		e := ev(t0, c.result, false)
@@ -674,13 +674,13 @@ func TestNote(t *testing.T) {
 			c.name, string(c.result), c.note)
 	}
 	want(t, db, 7, `SELECT count FROM query_hour WHERE result = 'allowed'`)
-	want(t, db, 1, `SELECT count FROM query_hour WHERE result = 'ad_blocked'`)
+	want(t, db, 1, `SELECT count FROM query_hour WHERE result = 'blocked'`)
 	want(t, db, 1, `SELECT blocked FROM device`)
 }
 
 // What was refused without a list has its note and, unless it is a threat, a row of its own among the lists.
 func TestRefusedWithoutList(t *testing.T) {
-	const ads, threats = store.StatBlockedAds, store.StatBlockedThreats
+	const ads, threats = store.StatBlocked, store.StatBlockedThreats
 	for _, c := range []struct {
 		name   string
 		result event.Result
@@ -691,19 +691,19 @@ func TestRefusedWithoutList(t *testing.T) {
 	}{
 		{"paused and rewritten", event.Allowed, func(e *event.Event) { e.Passed, e.Rewritten = event.ThreatBlocked, true },
 			store.NotePaused, "", 0},
-		{"frozen", event.AdBlocked, func(e *event.Event) { e.Frozen = true }, store.NoteFrozen, ads, store.StatFrozenID},
-		{"frozen, a resolver", event.AdBlocked, func(e *event.Event) { e.Frozen, e.OwnDNS = true, true },
+		{"frozen", event.Blocked, func(e *event.Event) { e.Frozen = true }, store.NoteFrozen, ads, store.StatFrozenID},
+		{"frozen, a resolver", event.Blocked, func(e *event.Event) { e.Frozen, e.OwnDNS = true, true },
 			store.NoteFrozen, ads, store.StatFrozenID},
-		{"resolver refused", event.AdBlocked, func(e *event.Event) { e.OwnDNS = true },
+		{"resolver refused", event.Blocked, func(e *event.Event) { e.OwnDNS = true },
 			store.NoteBypass, ads, store.StatOwnDNSID},
-		{"resolver and Safe Search", event.AdBlocked, func(e *event.Event) { e.OwnDNS, e.SafeSearch = true, true },
+		{"resolver and Safe Search", event.Blocked, func(e *event.Event) { e.OwnDNS, e.SafeSearch = true, true },
 			store.NoteBypass, ads, store.StatOwnDNSID},
-		{"banned", event.AdBlocked, func(e *event.Event) { e.Banned = true }, store.NoteBanned, ads, store.StatBannedID},
-		{"service", event.AdBlocked, func(e *event.Event) { e.Service = true }, store.NoteService, ads, store.StatServiceID},
-		{"service, paused", event.Allowed, func(e *event.Event) { e.Service, e.Passed = true, event.AdBlocked },
+		{"banned", event.Blocked, func(e *event.Event) { e.Banned = true }, store.NoteBanned, ads, store.StatBannedID},
+		{"service", event.Blocked, func(e *event.Event) { e.Service = true }, store.NoteService, ads, store.StatServiceID},
+		{"service, paused", event.Allowed, func(e *event.Event) { e.Service, e.Passed = true, event.Blocked },
 			store.NotePaused, "", 0},
-		{"into the home", event.AdBlocked, func(e *event.Event) { e.Rebind = true }, store.NoteRebind, ads, store.StatRebindID},
-		{"into the home, paused", event.Allowed, func(e *event.Event) { e.Rebind, e.Passed = true, event.AdBlocked },
+		{"into the home", event.Blocked, func(e *event.Event) { e.Rebind = true }, store.NoteRebind, ads, store.StatRebindID},
+		{"into the home, paused", event.Allowed, func(e *event.Event) { e.Rebind, e.Passed = true, event.Blocked },
 			store.NotePaused, "", 0},
 		{"resolver seen", event.Allowed, func(e *event.Event) { e.OwnDNS = true }, "", "", 0},
 		{"resolver on a threat list", event.ThreatBlocked, func(e *event.Event) { e.OwnDNS, e.ListID = true, 7 },

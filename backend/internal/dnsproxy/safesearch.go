@@ -106,7 +106,7 @@ func (s *Server) redirected(
 		// Without data, never the upstream's: a browser would take the real address from the HTTPS record.
 		return safely(status(req, dns.RcodeSuccess), v, false, false)
 	}
-	// Only a threat counts here: an ads list that knows the target would turn the search off, not make it safe.
+	// Only a threat counts here: a nuisance list that knows the target would turn the search off, not make it safe.
 	threat := by.Match(policy, target)
 	if isThreat(threat) && !paused {
 		return s.block(req), blockedBy(threat, false, false)
@@ -151,7 +151,7 @@ func safely(m *dns.Msg, v filter.Verdict, cached, asked bool) (*dns.Msg, decisio
 func isThreat(v filter.Verdict) bool { return v.Blocked && v.Class == filter.Threat }
 
 // engineBlock is the verdict that blocks name as a search engine without a safe-search name, where found is what find
-// says about it; the zero Verdict for none. It counts as an ad: a threat would open an incident.
+// says about it; the zero Verdict for none. It counts as a nuisance: a threat would open an incident.
 func engineBlock(found SafeSearchOutcome, by Matcher, name string) filter.Verdict {
 	rule, listID := found.Block, int64(0)
 	if found.Search {
@@ -161,7 +161,7 @@ func engineBlock(found SafeSearchOutcome, by Matcher, name string) filter.Verdic
 	if rule == "" {
 		return filter.Verdict{}
 	}
-	return filter.Verdict{Blocked: true, Class: filter.Ads, Rule: rule, ListID: listID}
+	return filter.Verdict{Blocked: true, Class: filter.Nuisance, Rule: rule, ListID: listID}
 }
 
 // ownAllow reports whether v comes from an allow domain of the owner's, not from the exception of a list.

@@ -33,7 +33,7 @@ type Policy struct {
 	ID           int64
 	Name         string
 	Allow, Block []string  // its own domains, sorted, never nil
-	Lists        []int64   // the ads and allow lists it uses, never nil; those of classesForAll are never in it
+	Lists        []int64   // the nuisance and allow lists it uses, never nil; those of classesForAll are never in it
 	PausedUntil  time.Time // zero: not paused, also when it has passed
 	SafeSearch   bool
 	YouTube      string // a level of package safesearch, "" for off
@@ -52,7 +52,7 @@ type Route struct {
 	ID        int64
 	Name      string
 	Domains   []string // sorted, each with everything below it, never nil
-	Lists     []int64  // of class ads, never nil
+	Lists     []int64  // of class nuisance, never nil
 	Upstreams []RouteUpstream
 }
 

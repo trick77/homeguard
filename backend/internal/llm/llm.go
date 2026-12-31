@@ -316,7 +316,7 @@ func (s *Service) Explain(ctx context.Context, in ExplainInput) (string, error) 
 
 // SummaryFacts is what was counted over a week.
 type SummaryFacts struct {
-	Queries, AdBlocked, ThreatBlocked  int64
+	Queries, Blocked, ThreatBlocked    int64
 	IncidentsOpened, IncidentsResolved int64
 	Signals, DampedSignals, NewDevices int64
 }
@@ -325,7 +325,7 @@ type SummaryFacts struct {
 func (s *Service) Summarise(ctx context.Context, facts SummaryFacts) (string, error) {
 	return s.write(ctx, summaryPrompt, struct {
 		Queries           int64 `json:"recorded_lookups"`
-		AdBlocked         int64 `json:"ads_blocked"`
+		Blocked           int64 `json:"blocked"`
 		ThreatBlocked     int64 `json:"threats_blocked"`
 		IncidentsOpened   int64 `json:"incidents_opened"`
 		IncidentsResolved int64 `json:"incidents_resolved"`

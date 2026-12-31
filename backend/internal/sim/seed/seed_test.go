@@ -175,12 +175,12 @@ func TestWrite(t *testing.T) {
 			(SELECT min(ts), max(ts), count(*), sum(result <> 'allowed') FROM query WHERE device_id = d.id)`); n != 0 {
 			t.Errorf("%d devices do not match their queries", n)
 		}
-		ads := count(t, db, `SELECT id FROM list WHERE class = 'ads'`)
-		if n := count(t, db, `SELECT count(*) FROM query WHERE result = 'ad_blocked'`); n == 0 {
+		ads := count(t, db, `SELECT id FROM list WHERE class = 'nuisance'`)
+		if n := count(t, db, `SELECT count(*) FROM query WHERE result = 'blocked'`); n == 0 {
 			t.Error("nothing blocked")
 		}
 		if n := count(t, db, `SELECT count(*) FROM query WHERE result = 'threat_blocked' OR note <> ''
-			OR result = 'ad_blocked' AND (list_id IS NOT ? OR rule <> name OR cached OR rcode <> 0 OR answer_ip <> '')
+			OR result = 'blocked' AND (list_id IS NOT ? OR rule <> name OR cached OR rcode <> 0 OR answer_ip <> '')
 			OR result = 'allowed' AND (list_id IS NOT NULL OR rule <> '')`, ads); n != 0 {
 			t.Errorf("%d queries are no allowed or ad query of the product", n)
 		}
@@ -725,7 +725,7 @@ func TestWrite_lists(t *testing.T) {
 	db := seeded(t, newWorld(t, fewDevices), afternoon(t))
 	added := open(t, filepath.Join(t.TempDir(), store.FileName))
 	for _, n := range []lists.NewList{
-		{URL: testLists.AdsURL, Class: filter.Ads}, {URL: testLists.ThreatURL, Class: filter.Threat},
+		{URL: testLists.AdsURL, Class: filter.Nuisance}, {URL: testLists.ThreatURL, Class: filter.Threat},
 		{URL: testLists.ResolversURL, Class: filter.Resolvers}, {URL: testLists.EnginesURL, Class: filter.Engines},
 	} {
 		if _, err := manager(t, added).Add(t.Context(), n); err != nil {
@@ -749,7 +749,7 @@ func TestWrite_lists(t *testing.T) {
 		t.Fatal(err)
 	}
 	for url, class := range map[string]filter.Class{
-		testLists.AdsURL: filter.Ads, testLists.ThreatURL: filter.Threat,
+		testLists.AdsURL: filter.Nuisance, testLists.ThreatURL: filter.Threat,
 		testLists.ResolversURL: filter.Resolvers, testLists.EnginesURL: filter.Engines,
 	} {
 		i := slices.IndexFunc(all, func(l lists.List) bool { return l.URL == url })

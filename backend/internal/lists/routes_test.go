@@ -131,7 +131,7 @@ func TestChangeRoute_newResolverFirst(t *testing.T) {
 func TestStart_routedListOfAnotherClass(t *testing.T) {
 	r := newRouting(t)
 	r.storeCopy(threat.URL, "||listed.example^")
-	l, err := r.Add(t.Context(), NewList{URL: threat.URL, Class: filter.Ads, Unused: true})
+	l, err := r.Add(t.Context(), NewList{URL: threat.URL, Class: filter.Nuisance, Unused: true})
 	r.ok(err)
 	r.add(NewRoute{Name: "R", Lists: []int64{l.ID}, Upstreams: at("tls://192.0.2.9")})
 	if !r.opt.Filter.ListedIn([]int64{l.ID}, "listed.example") {
@@ -207,7 +207,7 @@ func TestAddRoute_refused(t *testing.T) {
 // A list only a route uses is loaded, and blocks in no profile.
 func TestRoute_listNoPolicyUses(t *testing.T) {
 	r := newRouting(t)
-	l, err := r.Add(t.Context(), NewList{Content: "||adult.example^", Class: filter.Ads, Unused: true})
+	l, err := r.Add(t.Context(), NewList{Content: "||adult.example^", Class: filter.Nuisance, Unused: true})
 	r.ok(err)
 	if l.Enabled || len(l.Policies) != 0 {
 		t.Errorf("list = %+v, want it in no policy", l)
@@ -258,10 +258,10 @@ func TestRestore_routes(t *testing.T) {
 	kept := r.add(NewRoute{Name: "Kept", Domains: []string{"old.example"}, Upstreams: at("tls://192.0.2.1")})
 	r.add(NewRoute{Name: "Gone", Domains: []string{"gone.example"}, Lists: []int64{r.idOf(ads.URL)}, Upstreams: at("tls://192.0.2.1")})
 	r.probed = nil
-	own := ListRef{Name: "Mine", Class: filter.Ads}
+	own := ListRef{Name: "Mine", Class: filter.Nuisance}
 	b := Backup{
 		Catalogue: []CatalogueBackup{{ID: ads.ID, Enabled: new(false)}},
-		Own:       []OwnBackup{{Name: "Mine", Content: "||adult.example^", Class: filter.Ads, Enabled: new(false)}},
+		Own:       []OwnBackup{{Name: "Mine", Content: "||adult.example^", Class: filter.Nuisance, Enabled: new(false)}},
 		Allow:     []string{}, Block: []string{}, Policies: []PolicyBackup{home()},
 		Routes: []RouteBackup{
 			{Name: "New", Domains: []string{}, Lists: []ListRef{own, {CatalogID: ads.ID}}, Upstreams: []string{secretResolver, "tls://192.0.2.8:853"}},

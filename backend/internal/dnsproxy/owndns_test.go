@@ -19,7 +19,7 @@ func TestKeepDNS(t *testing.T) {
 	clock := newClock()
 	events, report := reportTo()
 	s := newTestServer(searchWorld(t), matcher{
-		"doh.sb":     {Blocked: true, Class: filter.Ads, ListID: 3, Rule: "doh.sb"},
+		"doh.sb":     {Blocked: true, Class: filter.Nuisance, ListID: 3, Rule: "doh.sb"},
 		"dot.sb":     {Blocked: true, Class: filter.Threat, ListID: 5, Rule: "dot.sb"},
 		"dns.google": {Allowed: true, Source: "allow", Rule: "dns.google"},
 		"doh.pub":    {Allowed: true, Class: filter.Allow, Source: "https://lists.example/allow"},
@@ -32,7 +32,7 @@ func TestKeepDNS(t *testing.T) {
 
 	const answer = "192.0.2.66 60"
 	refused := func(host string) event.Event {
-		return event.Event{Result: event.AdBlocked, OwnDNS: true, Rule: host, Rcode: dns.RcodeNameError}
+		return event.Event{Result: event.Blocked, OwnDNS: true, Rule: host, Rcode: dns.RcodeNameError}
 	}
 	seen := event.Event{Result: event.Allowed, OwnDNS: true, Upstream: true}
 	for _, tc := range []struct {
@@ -48,13 +48,13 @@ func TestKeepDNS(t *testing.T) {
 		{kid, "dns.google", false, answer, seen},
 		{adult, "mask-h2.icloud.com", false, answer, seen},
 		{kid, "dns10.quad9.net", true, "192.0.2.66 10", event.Event{
-			Result: event.Allowed, Passed: event.AdBlocked, OwnDNS: true, Upstream: true, Rule: "dns10.quad9.net"}},
+			Result: event.Allowed, Passed: event.Blocked, OwnDNS: true, Upstream: true, Rule: "dns10.quad9.net"}},
 		{kid, "dns.google", true, answer, event.Event{Result: event.Allowed, OwnDNS: true, Cached: true}},
 		{adult, "mask-h2.icloud.com", true, answer, event.Event{Result: event.Allowed, OwnDNS: true, Cached: true}},
-		{kid, "doh.sb", false, "0.0.0.0 10", event.Event{Result: event.AdBlocked, ListID: 3, Rule: "doh.sb"}},
+		{kid, "doh.sb", false, "0.0.0.0 10", event.Event{Result: event.Blocked, ListID: 3, Rule: "doh.sb"}},
 		{kid, "dot.sb", false, "0.0.0.0 10", event.Event{Result: event.ThreatBlocked, ListID: 5, Rule: "dot.sb"}},
 		{kid, "doh.sb", true, "192.0.2.66 10", event.Event{
-			Result: event.Allowed, Passed: event.AdBlocked, OwnDNS: true, Upstream: true, ListID: 3, Rule: "doh.sb"}},
+			Result: event.Allowed, Passed: event.Blocked, OwnDNS: true, Upstream: true, ListID: 3, Rule: "doh.sb"}},
 		{kid, "dot.pub", false, "192.168.1.5 10", event.Event{Result: event.Allowed, Rewritten: true}},
 		{kid, "renamed.example", false, "192.0.2.66 10", event.Event{
 			Result: event.Allowed, Rewritten: true, Upstream: true}},
@@ -97,25 +97,25 @@ func TestKeepDNS_frozen(t *testing.T) {
 	if got := first(ask(s, query("dns.google."))); got != "0.0.0.0 10" {
 		t.Errorf("answer = %s", got)
 	}
-	if e := nextEvent(t, events); !e.Frozen || !e.OwnDNS || e.Result != event.AdBlocked || e.Rule != "domain of dns.google" {
+	if e := nextEvent(t, events); !e.Frozen || !e.OwnDNS || e.Result != event.Blocked || e.Rule != "domain of dns.google" {
 		t.Errorf("event = %+v", e)
 	}
 	s.SetKeepDNS(map[int64]bool{filter.DefaultPolicy: true})
 	if m := ask(s, query("dns.google.")); m.Rcode != dns.RcodeNameError || len(m.Answer) != 0 {
 		t.Errorf("answer = %v", m)
 	}
-	if e := nextEvent(t, events); e.Frozen || !e.OwnDNS || e.Result != event.AdBlocked || e.Rule != "dns.google" {
+	if e := nextEvent(t, events); e.Frozen || !e.OwnDNS || e.Result != event.Blocked || e.Rule != "dns.google" {
 		t.Errorf("event = %+v", e)
 	}
 	// A pause says what it held back in the same order.
 	s.SetPause(time.Now().Add(time.Hour))
 	ask(s, query("dns.google."))
-	if e := nextEvent(t, events); e.Frozen || !e.OwnDNS || e.Passed != event.AdBlocked || e.Rule != "dns.google" {
+	if e := nextEvent(t, events); e.Frozen || !e.OwnDNS || e.Passed != event.Blocked || e.Rule != "dns.google" {
 		t.Errorf("event = %+v", e)
 	}
 	s.SetKeepDNS(nil)
 	ask(s, query("dns.google."))
-	if e := nextEvent(t, events); !e.Frozen || !e.OwnDNS || e.Passed != event.AdBlocked || e.Rule != "domain of dns.google" {
+	if e := nextEvent(t, events); !e.Frozen || !e.OwnDNS || e.Passed != event.Blocked || e.Rule != "domain of dns.google" {
 		t.Errorf("event = %+v", e)
 	}
 }

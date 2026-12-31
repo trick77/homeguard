@@ -49,7 +49,7 @@ type checkBody struct {
 type stepBody struct {
 	Start         time.Time `json:"start"`
 	Allowed       int64     `json:"allowed"`
-	AdBlocked     int64     `json:"adBlocked"`
+	Blocked       int64     `json:"blocked"` // without being a threat
 	ThreatBlocked int64     `json:"threatBlocked"`
 	Cached        int64     `json:"cached"`    // part of allowed
 	Estimated     bool      `json:"estimated"` // see stats.Slot.Spread
@@ -57,7 +57,7 @@ type stepBody struct {
 
 type totalsBody struct {
 	Queries       int64 `json:"queries"`
-	AdBlocked     int64 `json:"adBlocked"`
+	Blocked       int64 `json:"blocked"` // as in stepBody
 	ThreatBlocked int64 `json:"threatBlocked"`
 	Cached        int64 `json:"cached"`
 }
@@ -538,11 +538,11 @@ func (a api) steps(ctx context.Context, now time.Time) ([]stepBody, totalsBody, 
 	var t totalsBody
 	for _, s := range slots {
 		steps = append(steps, stepBody{
-			Start: s.Start, Allowed: s.Allowed, AdBlocked: s.AdBlocked, ThreatBlocked: s.ThreatBlocked, Cached: s.Cached,
+			Start: s.Start, Allowed: s.Allowed, Blocked: s.Blocked, ThreatBlocked: s.ThreatBlocked, Cached: s.Cached,
 			Estimated: s.Spread,
 		})
-		t.Queries += s.Allowed + s.AdBlocked + s.ThreatBlocked
-		t.AdBlocked += s.AdBlocked
+		t.Queries += s.Allowed + s.Blocked + s.ThreatBlocked
+		t.Blocked += s.Blocked
 		t.ThreatBlocked += s.ThreatBlocked
 		t.Cached += s.Cached
 	}
@@ -579,7 +579,7 @@ func (a api) topBlocked(ctx context.Context, since int64) ([]topBlocked, error) 
 			result string
 		)
 		err := rows.Scan(&n.Name, &result, &n.Count)
-		n.Class = store.ClassAds
+		n.Class = store.ClassNuisance
 		if result == store.ResultThreatBlocked {
 			n.Class = store.ClassThreat
 		}

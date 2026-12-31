@@ -154,7 +154,7 @@ func (c *client) setUpWhenReady(
 	listsURL = strings.TrimSuffix(listsURL, "/")
 	urls := listsAt(listsURL)
 	if err := c.addLists(ctx, map[string]string{
-		urls.AdsURL: "ads", urls.ThreatURL: "threat", urls.ResolversURL: "resolvers", urls.EnginesURL: "engines",
+		urls.AdsURL: "nuisance", urls.ThreatURL: "threat", urls.ResolversURL: "resolvers", urls.EnginesURL: "engines",
 	}); err != nil {
 		return err
 	}

@@ -323,13 +323,13 @@ func TestQueries_filters(t *testing.T) {
 	f := signedIn(t)
 	f.household()
 	f.query(time.Minute, 1, "a_b.example", "allowed", "", nil)
-	f.query(time.Minute, 1, "axb.example", "ad_blocked", "axb.example", 1)
+	f.query(time.Minute, 1, "axb.example", "blocked", "axb.example", 1)
 	f.query(time.Minute, 2, "bad.example", "threat_blocked", "bad.example", 5)
 	f.query(time.Minute, nil, `we%ird\.example`, "allowed", "", 999)
 	f.exec(`UPDATE query SET qtype = 65400, rcode = 3, cached = 1, answer_ip = '192.0.2.9' WHERE id = 1`)
 
 	for params, want := range map[string][]int64{
-		"": {4, 3, 2, 1}, "?result=ad_blocked": {2}, "?device=1": {2, 1}, "?q=B.EX": {2, 1}, "?q=a_b": {1},
+		"": {4, 3, 2, 1}, "?result=blocked": {2}, "?device=1": {2, 1}, "?q=B.EX": {2, 1}, "?q=a_b": {1},
 		"?q=%25": {4}, "?q=%5C": {4}, "?q=+bad+": {3}, "?device=1&result=allowed&q=example": {1}, "?q=nothing": nil,
 		"?before=3&device=1": {2, 1},
 	} {
@@ -438,12 +438,12 @@ func TestDevices_remove(t *testing.T) {
 
 func TestLists_refresh(t *testing.T) {
 	f := signedIn(t)
-	own := parse[listBody](t, f.call("POST", "lists", `{"url":"https://own.example/x.txt","class":"ads"}`, 201))
+	own := parse[listBody](t, f.call("POST", "lists", `{"url":"https://own.example/x.txt","class":"nuisance"}`, 201))
 	path := fmt.Sprintf("lists/%d", own.ID)
 	f.call("POST", path+"/refresh", "", 204)
 	f.call("PUT", path, `{"enabled":false}`, 204)
 	f.call("POST", path+"/refresh", "", 400)
-	f.call("POST", fmt.Sprintf("lists/%d/refresh", f.paste(filter.Ads, "a.example").ID), "", 400)
+	f.call("POST", fmt.Sprintf("lists/%d/refresh", f.paste(filter.Nuisance, "a.example").ID), "", 400)
 	f.call("POST", "lists/999/refresh", "", 404)
 	f.call("POST", "lists/x/refresh", "", 404)
 }
@@ -486,7 +486,7 @@ func TestLists_own(t *testing.T) {
 	if exceptions.Class != filter.Allow || exceptions.Name != "Exceptions" || exceptions.Pasted || !exceptions.Enabled {
 		t.Errorf("allow list = %+v", exceptions)
 	}
-	pasted := parse[listBody](t, f.call("POST", "lists", `{"content":"old.example\nads.example\n","class":"ads"}`, 201))
+	pasted := parse[listBody](t, f.call("POST", "lists", `{"content":"old.example\nads.example\n","class":"nuisance"}`, 201))
 	if !pasted.Pasted || pasted.URL != "" || pasted.Rules != 2 || pasted.UpdatedAt == nil ||
 		pasted.Name != fmt.Sprintf("Pasted list %d", pasted.ID) {
 		t.Errorf("pasted list = %+v", pasted)
@@ -501,8 +501,8 @@ func TestLists_own(t *testing.T) {
 	content("old.example\nads.example")
 	f.call("GET", fmt.Sprintf("lists/%d/content", exceptions.ID), "", 400)
 
-	f.query(time.Minute, nil, "ads.example", "ad_blocked", "ads.example", pasted.ID)
-	f.query(time.Minute, nil, "x.example", "ad_blocked", "x.example", exceptions.ID)
+	f.query(time.Minute, nil, "ads.example", "blocked", "ads.example", pasted.ID)
+	f.query(time.Minute, nil, "x.example", "blocked", "x.example", exceptions.ID)
 	names := func(want string) {
 		t.Helper()
 		qs := get[queriesBody](f, "queries").Queries

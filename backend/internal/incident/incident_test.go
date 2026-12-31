@@ -235,11 +235,11 @@ func TestAdsAreIgnored(t *testing.T) {
 	f := newFixture(t)
 	f.channel("a", urlA)
 	ad := threat(laptop4, "ads.example", t0)
-	ad.Result = event.AdBlocked
+	ad.Result = event.Blocked
 	f.Record(ad)
 	ad.Result = event.Allowed
 	f.Record(ad)
-	ad.Passed = event.AdBlocked
+	ad.Passed = event.Blocked
 	f.Record(ad)
 	f.hit(laptop4, "bad.example") // queued behind them: once it is through, they would be too
 	f.count(1, `SELECT count(*) FROM incident`)

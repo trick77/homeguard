@@ -37,7 +37,7 @@ type RouteBackup struct {
 // CatalogueBackup is one list of the catalogue.
 type CatalogueBackup struct {
 	ID      string `json:"id"`
-	Enabled *bool  `json:"enabled"` // an ads or allow list: in at least one policy
+	Enabled *bool  `json:"enabled"` // a nuisance or allow list: in at least one policy
 }
 
 // OwnBackup is one list of the owner's own: URL, in full, or Content.
@@ -65,15 +65,23 @@ type PolicyBackup struct {
 	FreeTimes services.Schedule `json:"freeTimes,omitempty"`
 }
 
-// UpgradeBackup returns b, from a document of the given version, with what that version did not have filled in. b itself
-// stays as it is.
+// UpgradeBackup returns b, from a document of the given version, in the terms of the current one and with what that
+// version did not have filled in. b itself stays as it is.
 func UpgradeBackup(b Backup, version int) Backup {
-	if version > 1 {
+	if version >= 3 {
 		return b
+	}
+	b.Own = slices.Clone(b.Own)
+	for i := range b.Own {
+		b.Own[i].Class = upgradeClass(b.Own[i].Class)
 	}
 	b.Policies = slices.Clone(b.Policies)
 	for i := range b.Policies {
 		p := &b.Policies[i]
+		p.Lists = upgradeRefs(p.Lists)
+		if version > 1 {
+			continue
+		}
 		if p.SafeSearch == nil {
 			p.SafeSearch = new(false)
 		}
@@ -81,7 +89,27 @@ func UpgradeBackup(b Backup, version int) Backup {
 			p.YouTube = new(safesearch.YouTubeOff)
 		}
 	}
+	b.Routes = slices.Clone(b.Routes)
+	for i := range b.Routes {
+		b.Routes[i].Lists = upgradeRefs(b.Routes[i].Lists)
+	}
 	return b
+}
+
+func upgradeRefs(refs []ListRef) []ListRef {
+	refs = slices.Clone(refs)
+	for i := range refs {
+		refs[i].Class = upgradeClass(refs[i].Class)
+	}
+	return refs
+}
+
+// upgradeClass translates a class of a document before version 3.
+func upgradeClass(c filter.Class) filter.Class {
+	if c == "ads" {
+		return filter.Nuisance
+	}
+	return c
 }
 
 // ListRef names a list within the file: a catalogue list by CatalogID, an own one by URL, a pasted one by Name and Class.
@@ -199,7 +227,7 @@ func (m *Manager) Backup(ctx context.Context, tx *sql.Tx) (Backup, error) {
 		rb := RouteBackup{Name: r.Name, Domains: r.Domains, Lists: []ListRef{}, Upstreams: []string{}}
 		for _, id := range r.Lists {
 			// An own one may have been an entry of the catalogue, of another class by then: a restore refuses it.
-			if ref := byID[id]; ref.CatalogID != "" || ref.Class == filter.Ads {
+			if ref := byID[id]; ref.CatalogID != "" || ref.Class == filter.Nuisance {
 				rb.Lists = append(rb.Lists, ref)
 			}
 		}
@@ -376,8 +404,8 @@ func checkRouteBackup(b RouteBackup, known map[ListRef]filter.Class) (checkedRou
 		if !ok {
 			return checkedRoute{}, fmt.Errorf("%w: its list %d is not in the file", ErrInvalid, i+1)
 		}
-		if class != "" && class != filter.Ads { // that of the catalogue's is not known here
-			return checkedRoute{}, fmt.Errorf("%w: its list %d is not of the class ads", ErrInvalid, i+1)
+		if class != "" && class != filter.Nuisance { // that of the catalogue's is not known here
+			return checkedRoute{}, fmt.Errorf("%w: its list %d is not of the class nuisance", ErrInvalid, i+1)
 		}
 	}
 	for _, address := range b.Upstreams {

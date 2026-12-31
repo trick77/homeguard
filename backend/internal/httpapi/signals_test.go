@@ -436,10 +436,10 @@ func TestOverview_signalsThatDoNotCount(t *testing.T) {
 func TestOverview_summary(t *testing.T) {
 	f := signedIn(t)
 	f.exec(`INSERT INTO summary (week, facts, text, created_at) VALUES
-		(20260216, '{"queries":7,"adBlocked":2,"dampedSignals":1}', 'A quiet week.', 2), (20260209, '{}', 'Old.', 1)`)
+		(20260216, '{"queries":7,"blocked":2,"dampedSignals":1}', 'A quiet week.', 2), (20260209, '{}', 'Old.', 1)`)
 	want := summaryBody{
 		Week: "2026-02-16", Text: "A quiet week.",
-		Facts: behaviour.SummaryFacts{Queries: 7, AdBlocked: 2, DampedSignals: 1},
+		Facts: behaviour.SummaryFacts{Queries: 7, Blocked: 2, DampedSignals: 1},
 	}
 	if got := get[overviewBody](f, "overview").Summary; got == nil || *got != want {
 		t.Errorf("summary = %+v, want %+v", got, want)

@@ -303,17 +303,17 @@ func TestOverview_numbers(t *testing.T) {
 	f.household()
 	hour := t0.Truncate(time.Hour)
 	f.exec(`INSERT INTO query_hour (hour, result, cached, count) VALUES
-		(?1, 'allowed', 0, 10), (?1, 'allowed', 1, 5), (?1, 'ad_blocked', 0, 3), (?1, 'ad_blocked', 1, 1),
+		(?1, 'allowed', 0, 10), (?1, 'allowed', 1, 5), (?1, 'blocked', 0, 3), (?1, 'blocked', 1, 1),
 		(?2, 'threat_blocked', 0, 2), (?3, 'allowed', 0, 100)`,
 		hour.UnixMilli(), hour.Add(-23*time.Hour).UnixMilli(), hour.Add(-24*time.Hour).UnixMilli())
 	for range 3 {
-		f.query(time.Minute, 1, "ads.example", "ad_blocked", "ads.example", 1)
+		f.query(time.Minute, 1, "ads.example", "blocked", "ads.example", 1)
 	}
 	f.query(time.Hour, 2, "bad.example", "threat_blocked", "bad.example", 5)
 	f.query(time.Hour, 2, "ok.example", "allowed", "", nil)
 	f.query(time.Hour, nil, "ok.example", "allowed", "", nil)
 	for range 9 {
-		f.query(25*time.Hour, 2, "yesterday.example", "ad_blocked", "x", 1)
+		f.query(25*time.Hour, 2, "yesterday.example", "blocked", "x", 1)
 	}
 
 	b := get[overviewBody](f, "overview")
@@ -325,10 +325,10 @@ func TestOverview_numbers(t *testing.T) {
 	// Only the hours are counted, so theirs is spread.
 	at := func(i int) time.Time { return b.Steps[0].Start.Add(time.Duration(i) * 10 * time.Minute) }
 	want := []stepBody{
-		{Start: at(138), Allowed: 4, AdBlocked: 1, Cached: 2, Estimated: true},
-		{Start: at(139), Allowed: 4, AdBlocked: 1, Cached: 1, Estimated: true},
-		{Start: at(140), Allowed: 4, AdBlocked: 1, Cached: 1, Estimated: true},
-		{Start: at(141), Allowed: 3, AdBlocked: 1, Cached: 1, Estimated: true},
+		{Start: at(138), Allowed: 4, Blocked: 1, Cached: 2, Estimated: true},
+		{Start: at(139), Allowed: 4, Blocked: 1, Cached: 1, Estimated: true},
+		{Start: at(140), Allowed: 4, Blocked: 1, Cached: 1, Estimated: true},
+		{Start: at(141), Allowed: 3, Blocked: 1, Cached: 1, Estimated: true},
 	}
 	if got := b.Steps[138:]; !slices.Equal(got, want) {
 		t.Errorf("last = %+v, want %+v", got, want)
@@ -336,14 +336,14 @@ func TestOverview_numbers(t *testing.T) {
 	if b.Steps[0].ThreatBlocked != 1 || b.Steps[1].ThreatBlocked != 1 || b.Steps[2] != (stepBody{Start: at(2)}) {
 		t.Errorf("first = %+v", b.Steps[:3])
 	}
-	if b.Totals != (totalsBody{Queries: 21, AdBlocked: 4, ThreatBlocked: 2, Cached: 5}) {
+	if b.Totals != (totalsBody{Queries: 21, Blocked: 4, ThreatBlocked: 2, Cached: 5}) {
 		t.Errorf("totals = %+v", b.Totals)
 	}
 	busiest := []topDevice{{1, "laptop", "192.168.1.10", 3, 3}, {2, "", "192.168.1.20", 2, 1}}
 	if !slices.Equal(b.TopDevices, busiest) {
 		t.Errorf("top devices = %+v", b.TopDevices)
 	}
-	if want := []topBlocked{{"ads.example", "ads", 3}, {"bad.example", "threat", 1}}; !slices.Equal(b.TopBlocked, want) {
+	if want := []topBlocked{{"ads.example", "nuisance", 3}, {"bad.example", "threat", 1}}; !slices.Equal(b.TopBlocked, want) {
 		t.Errorf("top blocked = %+v", b.TopBlocked)
 	}
 	if want := []upstreamBody{{"https://192.0.2.1", true}, {"192.0.2.2:53", false}}; !slices.Equal(b.Upstreams, want) {
@@ -364,7 +364,7 @@ func TestOverview_steps(t *testing.T) {
 	slot(hour.Add(-23*time.Hour), store.SlotThreatBlocked, 2)
 	slot(t0, store.SlotAllowed, 7)
 	slot(t0, store.SlotAllowedCached, 3)
-	slot(t0, store.SlotAdBlocked, 4)
+	slot(t0, store.SlotBlocked, 4)
 	f.queryHour(0, 1000)
 	check := func(steps int, last stepBody) overviewBody {
 		t.Helper()
@@ -374,9 +374,9 @@ func TestOverview_steps(t *testing.T) {
 		}
 		return b
 	}
-	b := check(23*6+4, stepBody{Start: t0, Allowed: 7, AdBlocked: 4, Cached: 3})
+	b := check(23*6+4, stepBody{Start: t0, Allowed: 7, Blocked: 4, Cached: 3})
 	if b.Steps[0].ThreatBlocked != 2 || b.Steps[0].Estimated ||
-		b.Totals != (totalsBody{Queries: 13, AdBlocked: 4, ThreatBlocked: 2, Cached: 3}) {
+		b.Totals != (totalsBody{Queries: 13, Blocked: 4, ThreatBlocked: 2, Cached: 3}) {
 		t.Errorf("first = %+v, totals = %+v", b.Steps[0], b.Totals)
 	}
 	f.now = hour
@@ -435,7 +435,7 @@ func TestOverview_keepsTheTopListsAMinute(t *testing.T) {
 			t.Errorf("top lists = %+v, %+v, want %d queries, %d blocked", b.TopDevices, b.TopBlocked, devices, blocked)
 		}
 	}
-	block := func() { f.query(time.Minute, 1, "ads.example", "ad_blocked", "ads.example", 1) }
+	block := func() { f.query(time.Minute, 1, "ads.example", "blocked", "ads.example", 1) }
 	block()
 	want(1, 1)
 

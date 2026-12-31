@@ -389,7 +389,7 @@ var dataRoutes = []struct {
 	{"GET", "devices/merge-targets", "", 200},
 	{"POST", "devices/1/mute", `{"hours":1}`, 204},
 	{"GET", "lists", "", 200},
-	{"POST", "lists", `{"url":"https://own.example/x.txt","class":"ads"}`, 201},
+	{"POST", "lists", `{"url":"https://own.example/x.txt","class":"nuisance"}`, 201},
 	{"PUT", "lists/1", `{"enabled":true}`, 204},
 	{"DELETE", "lists/12", "", 204},     // the first one after the catalogue's
 	{"GET", "lists/1/content", "", 400}, // of the catalogue, not pasted
@@ -1020,7 +1020,7 @@ func TestBadInput(t *testing.T) {
 		{"POST", "devices/1/mute", `{"hours":-1}`, 400},
 		{"POST", "devices/1/mute", `{}`, 400},
 		{"POST", "devices/99/mute", `{"hours":1}`, 404},
-		{"POST", "lists", `{"url":"ftp://x.example/s3cret","class":"ads"}`, 400},
+		{"POST", "lists", `{"url":"ftp://x.example/s3cret","class":"nuisance"}`, 400},
 		{"POST", "lists", `{"url":"https://x.example/","class":"x"}`, 400},
 		{"POST", "lists", `{`, 400},
 		{"PUT", "lists/1", `{}`, 400},
@@ -1031,10 +1031,10 @@ func TestBadInput(t *testing.T) {
 		{"PUT", "rules/x.example", `{}`, 400},
 		{"PUT", "rules/x.example", `{"action":"drop"}`, 400},
 		{"DELETE", "rules/no%20domain", "", 400},
-		{"POST", "lists", `{"url":"` + strings.Repeat("a", maxListBody) + `","class":"ads"}`, 413},
-		{"POST", "lists", `{"url":"https://x.example/s3cret","content":"x.example","class":"ads"}`, 400},
-		{"POST", "lists", `{"content":"s3cret line","class":"ads"}`, 400},
-		{"POST", "lists", `{"content":"` + strings.Repeat("a.example\\n", 210_000) + `","class":"ads"}`, 400},
+		{"POST", "lists", `{"url":"` + strings.Repeat("a", maxListBody) + `","class":"nuisance"}`, 413},
+		{"POST", "lists", `{"url":"https://x.example/s3cret","content":"x.example","class":"nuisance"}`, 400},
+		{"POST", "lists", `{"content":"s3cret line","class":"nuisance"}`, 400},
+		{"POST", "lists", `{"content":"` + strings.Repeat("a.example\\n", 210_000) + `","class":"nuisance"}`, 400},
 		{"PUT", "lists/x", `{"enabled":true}`, 404},
 		{"PUT", "lists/1", `{"name":"x"}`, 409},
 		{"PUT", "lists/1", `{"content":"x.example"}`, 400},
@@ -1090,7 +1090,7 @@ func TestBadInput(t *testing.T) {
 		{"PUT", "devices/99/policy", `{"policy":1}`, 404},
 		{"POST", "backup", `{`, 400},
 		{"POST", "backup", `{}`, 400},
-		{"POST", "backup", `{"version":2}`, 400},
+		{"POST", "backup", `{"version":3}`, 400},
 		{"POST", "backup", `{"version":"` + strings.Repeat("a", maxBackupBody) + `"}`, 413},
 	} {
 		f.call(r.method, r.path, r.body, r.want)

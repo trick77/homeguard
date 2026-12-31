@@ -230,8 +230,8 @@ func (i *instance) furnish() {
 	i.ok(i.lists.SetEnabled(ctx, i.catalogue(entry(i.t, true)), true))
 	i.ok(i.lists.SetEnabled(ctx, i.catalogue(entry(i.t, false)), true))
 	i.add(lists.NewList{URL: paid, Class: filter.Threat})
-	pasted := i.add(lists.NewList{Name: "Mine", Content: "games.example\nchat.example", Class: filter.Ads})
-	i.add(lists.NewList{Name: "Mine", Content: "second.example", Class: filter.Ads})
+	pasted := i.add(lists.NewList{Name: "Mine", Content: "games.example\nchat.example", Class: filter.Nuisance})
+	i.add(lists.NewList{Name: "Mine", Content: "second.example", Class: filter.Nuisance})
 	off := i.add(lists.NewList{Name: "Off", Content: "off.example", Class: filter.Allow})
 	i.ok(i.lists.SetEnabled(ctx, off, false))
 	i.ok(i.lists.SetRule(ctx, 0, "good.example", store.ActionAllow))
@@ -388,8 +388,8 @@ func TestRestore_usedInstance(t *testing.T) {
 
 	to := newInstance(t, key)
 	ctx := t.Context()
-	goneList := to.add(lists.NewList{URL: "https://gone.example/x.txt", Class: filter.Ads})
-	keptList := to.add(lists.NewList{URL: paid, Name: "Old name", Class: filter.Ads})
+	goneList := to.add(lists.NewList{URL: "https://gone.example/x.txt", Class: filter.Nuisance})
+	keptList := to.add(lists.NewList{URL: paid, Name: "Old name", Class: filter.Nuisance})
 	last := to.number(`SELECT CAST(value AS INTEGER) FROM setting WHERE key = 'last_list_id'`)
 	to.ok(to.lists.SetRule(ctx, 0, "own.example", store.ActionAllow))
 	extra, kids := to.policy("Extra"), to.policy("Kids")
@@ -408,7 +408,7 @@ func TestRestore_usedInstance(t *testing.T) {
 	_, err = to.tracker.AddChannel(ctx, "old", channel)
 	to.ok(err)
 	to.exec(`INSERT INTO query (ts, device_id, client_ip, name, qtype, result, cached, rcode, list_id, duration_ms)
-		VALUES (1, ?, '192.168.1.40', 'x.example', 1, 'ad_blocked', 0, 0, ?, 1)`, guestID, goneList)
+		VALUES (1, ?, '192.168.1.40', 'x.example', 1, 'blocked', 0, 0, ?, 1)`, guestID, goneList)
 	to.exec(`INSERT INTO incident (id, device_id, indicator, list_id, class, state, count, first_seen, last_seen)
 		VALUES (1, ?, 'x.example', ?, 'threat', 'open', 1, 1, 1)`, guestID, goneList)
 	to.exec(`INSERT INTO delivery (incident_id, kind, channel_id, title, body, state, created_at, next_at)
@@ -469,8 +469,8 @@ func TestRestore_invalid(t *testing.T) {
 		change func(d *Document)
 		want   string // names the entry
 	}{
-		{func(d *Document) { d.Version = 0 }, "version 0 is unknown, this server reads versions 1 to 2"},
-		{func(d *Document) { d.Version = 3 }, "version 3 is unknown, this server reads versions 1 to 2"},
+		{func(d *Document) { d.Version = 0 }, "version 0 is unknown, this server reads versions 1 to 3"},
+		{func(d *Document) { d.Version = 4 }, "version 4 is unknown, this server reads versions 1 to 3"},
 		{func(d *Document) { d.Lists = nil }, "lists"},
 		{func(d *Document) { d.Lists.Catalogue[1].Enabled = nil }, "catalogue list 2"},
 		{func(d *Document) { d.Lists.Own[0].URL = "ftp://s3cret.example/s3cret" }, `own list 1`},
@@ -538,6 +538,28 @@ func TestRestore_version1(t *testing.T) {
 		if c != (safesearch.Choice{}) {
 			t.Errorf("safe search handed on for policy %d = %+v, want it off", id, c)
 		}
+	}
+}
+
+// A document of version 2 calls the class of the lists against ads and trackers "ads", at the lists and in the profiles.
+func TestRestore_version2(t *testing.T) {
+	from := newInstance(t, key)
+	from.furnish()
+	want := from.export()
+	file := text(t, want)
+	if want.Version != 3 || !strings.Contains(file, `"nuisance"`) || strings.Contains(file, `"ads"`) {
+		t.Fatalf("version %d, exported:\n%s", want.Version, file)
+	}
+	var d Document
+	from.ok(json.Unmarshal([]byte(strings.ReplaceAll(file, `"nuisance"`, `"ads"`)), &d))
+	d.Version = 2
+
+	to := newInstance(t, key)
+	to.restore(d)
+	to.same(want)
+	if n := to.number(`SELECT count(*) FROM policy_list u JOIN list l ON l.id = u.list_id JOIN policy p ON p.id = u.policy_id
+		WHERE p.name = 'Kids' AND l.content LIKE 'games%' AND l.class = 'nuisance' AND l.enabled = 1`); n != 1 {
+		t.Errorf("the pasted list is on in Kids %d times, want once", n)
 	}
 }
 

@@ -417,7 +417,7 @@ type decision struct {
 
 // blockedBy is the decision of a blocking verdict; cached and asked are what forward returned.
 func blockedBy(v filter.Verdict, cached, asked bool) decision {
-	d := decision{result: event.AdBlocked, cached: cached, upstream: asked, listID: v.ListID, rule: v.Rule}
+	d := decision{result: event.Blocked, cached: cached, upstream: asked, listID: v.ListID, rule: v.Rule}
 	if v.Class == filter.Threat {
 		d.result = event.ThreatBlocked
 	}
@@ -613,7 +613,7 @@ func (s *Server) refuseBanned(req *dns.Msg, name string, v filter.Verdict) (*dns
 	if counts && v.Blocked && v.Class == filter.Threat {
 		return s.block(req), blockedBy(v, false, false)
 	}
-	d := decision{result: event.AdBlocked, banned: true}
+	d := decision{result: event.Blocked, banned: true}
 	if _, _, known := owndns.Find(name); known {
 		// As with "DNS stays here": only NXDOMAIN tells an Apple device to do without its relay.
 		s.blocked.Add(1)
@@ -712,11 +712,11 @@ func (s *Server) held(
 	// Before the freeze: only NXDOMAIN tells an Apple device to do without its relay.
 	if s.keepDNS.Load().of(policy) {
 		if known {
-			d.result, d.rule = event.AdBlocked, host
+			d.result, d.rule = event.Blocked, host
 			return d
 		}
 		if listed := by.ListedExcept(filter.Resolvers, name, nil); listed.Blocked {
-			d.result, d.ownDNS, d.rule, d.listID = event.AdBlocked, true, listed.Rule, listed.ListID
+			d.result, d.ownDNS, d.rule, d.listID = event.Blocked, true, listed.Rule, listed.ListID
 			return d
 		}
 	}
@@ -724,7 +724,7 @@ func (s *Server) held(
 	if blocked := s.services.Load().of(policy); blocked.find(name) != "" {
 		until, free := blocked.free.Until(s.opt.Now())
 		if !free {
-			d.result, d.service, d.rule = event.AdBlocked, true, blocked.find(name)
+			d.result, d.service, d.rule = event.Blocked, true, blocked.find(name)
 			return d
 		}
 		d.freeUntil = until
@@ -734,7 +734,7 @@ func (s *Server) held(
 		return d
 	}
 	if domain, refused := s.opt.Frozen(client, name); refused {
-		d.result, d.frozen, d.rule = event.AdBlocked, true, domain
+		d.result, d.frozen, d.rule = event.Blocked, true, domain
 	}
 	return d
 }
@@ -771,7 +771,7 @@ func (s *Server) answerFrom(
 ) (*dns.Msg, decision) {
 	resp, cached, asked := s.forward(ctx, deadline, to, req, name)
 	if v.Blocked {
-		// A block would have ended here, but now the client gets the whole chain: an ad's name must not hide a threat.
+		// A block would have ended here, but now the client gets the whole chain: a nuisance must not hide a threat.
 		if v.Class != filter.Threat {
 			if alias := blockedAlias(resp, by, policy); alias.Class == filter.Threat {
 				v = alias
@@ -779,9 +779,9 @@ func (s *Server) answerFrom(
 		}
 		return pass(resp, v, cached, asked)
 	}
-	// The owner and a threat list vouch for all behind the name, the exception of an ads or allow list only says that
-	// it is no ad.
-	if !v.Allowed || v.Class == filter.Ads || v.Class == filter.Allow {
+	// The owner and a threat list vouch for all behind the name, the exception of a nuisance or allow list only says
+	// that it is no nuisance.
+	if !v.Allowed || v.Class == filter.Nuisance || v.Class == filter.Allow {
 		if alias := blockedAlias(resp, by, policy); alias.Blocked && (!v.Allowed || alias.Class == filter.Threat) {
 			if paused {
 				return pass(resp, alias, cached, asked)
@@ -793,8 +793,8 @@ func (s *Server) answerFrom(
 }
 
 // blockedAlias returns the verdict on the CNAMEs to blocked names, the zero Verdict for none: trackers hide behind a
-// subdomain of the site itself. The first threat wins over the first ad: only a threat raises an alarm, so an ad
-// before it in the chain must not hide it.
+// subdomain of the site itself. The first threat wins over the first nuisance: only a threat raises an alarm, so a
+// nuisance before it in the chain must not hide it.
 func blockedAlias(m *dns.Msg, by Matcher, policy int64) filter.Verdict {
 	var first filter.Verdict
 	for _, rr := range m.Answer {

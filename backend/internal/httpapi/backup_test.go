@@ -11,7 +11,7 @@ import (
 )
 
 // backupJSON is about the smallest configuration there is.
-const backupJSON = `{"version":2,
+const backupJSON = `{"version":3,
 	"lists":{"catalogue":[],"own":[],"allow":[],"block":["ads.example"],
 		"policies":[{"name":"Home","default":true,"allow":[],"block":[],"safeSearch":false,"youtube":"","lists":[]}]},
 	"dns":{"settings":{"rateLimit":20,"rateLimitExempt":[],"cacheSize":100,"cacheMinTtl":0,"cacheMaxTtl":600,
@@ -110,7 +110,7 @@ func TestBackup(t *testing.T) {
 
 	for body, want := range map[string]string{
 		strings.Replace(file, "https://192.0.2.1/key/", "https://dns.example/key/", 1): "upstream 1: ",
-		strings.Replace(file, `"version":2`, `"version":3`, 1):                         "version 3 is unknown",
+		strings.Replace(file, `"version":3`, `"version":4`, 1):                         "version 4 is unknown",
 		strings.Replace(file, `"name":"phone"`, `"name":""`, 1):                        `channel 1 "": `,
 	} {
 		if got := f.call("POST", "backup", body, 400).Body.String(); !strings.Contains(got, strings.ReplaceAll(want, `"`, `\"`)) {

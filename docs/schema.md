@@ -369,7 +369,6 @@ Go types:
 | `device_id` | INTEGER | no |  |  |
 | `indicator` | TEXT | no |  |  |
 | `list_id` | INTEGER | yes |  |  |
-| `class` | TEXT | no |  |  |
 | `state` | TEXT | no |  |  |
 | `count` | INTEGER | no |  |  |
 | `first_seen` | INTEGER | no |  |  |
@@ -384,6 +383,7 @@ Go types:
 | `notified_with` | INTEGER | yes |  |  |
 | `origin` | TEXT | no | `''` |  |
 | `asked_at` | INTEGER | yes |  |  |
+| `class` | TEXT | no | `'threat'` |  |
 
 Foreign keys:
 
@@ -397,12 +397,12 @@ Indexes:
 
 Checks:
 
-- `CHECK (class IN ('ads', 'threat'))`
 - `CHECK (state IN ('open', 'resolved'))`
 - `CHECK (kind IN ('list', 'behaviour'))`
 - `CHECK (notified_passed IN (0, 1))`
 - `CHECK (held IN (0, 1))`
 - `CHECK (origin IN ('', 'decoy', 'lookback'))`
+- `CHECK (class IN ('nuisance', 'threat'))`
 
 ## list
 
@@ -432,7 +432,7 @@ Indexes:
 
 Checks:
 
-- `CHECK (class IN ('ads', 'threat', 'allow', 'resolvers', 'engines'))`
+- `CHECK (class IN ('nuisance', 'threat', 'allow', 'resolvers', 'engines'))`
 - `CHECK (enabled IN (0, 1))`
 - `CHECK (stale_notified IN (0, 1))`
 - `CHECK ((url IS NULL) <> (content IS NULL))`
@@ -635,7 +635,7 @@ Checks:
 
 Checks:
 
-- `CHECK (result IN ('allowed', 'ad_blocked', 'threat_blocked'))`
+- `CHECK (result IN ('allowed', 'blocked', 'threat_blocked'))`
 - `CHECK (cached IN (0, 1))`
 
 ## rewrite
@@ -746,7 +746,7 @@ Go types:
 
 Checks:
 
-- `CHECK (kind IN ('qtype', 'rcode', 'time_cache', 'time_upstream', 'blocked_ads', 'blocked_threats', 'name', 'upstream_queries', 'upstream_failed', 'upstream_time', 'limited'))`
+- `CHECK (kind IN ('qtype', 'rcode', 'time_cache', 'time_upstream', 'blocked', 'blocked_threats', 'name', 'upstream_queries', 'upstream_failed', 'upstream_time', 'limited'))`
 
 ## stat_slot
 
@@ -759,7 +759,7 @@ Checks:
 
 Checks:
 
-- `CHECK (kind IN ('allowed', 'allowed_cached', 'ad_blocked', 'threat_blocked', 'time_cache', 'time_upstream', 'limited'))`
+- `CHECK (kind IN ('allowed', 'allowed_cached', 'blocked', 'threat_blocked', 'time_cache', 'time_upstream', 'limited'))`
 
 ## summary
 
@@ -817,7 +817,7 @@ In `internal/behaviour`. SummaryFacts are the figures of one week, counted from 
 | Field | Type | Doc |
 | --- | --- | --- |
 | `Queries` | `int64` |  |
-| `AdBlocked` | `int64` |  |
+| `Blocked` | `int64` | without being a threat |
 | `ThreatBlocked` | `int64` |  |
 | `IncidentsOpened` | `int64` |  |
 | `IncidentsResolved` | `int64` |  |
@@ -980,7 +980,6 @@ erDiagram
         INTEGER device_id FK
         TEXT indicator
         INTEGER list_id
-        TEXT class
         TEXT state
         INTEGER count
         INTEGER first_seen
@@ -995,6 +994,7 @@ erDiagram
         INTEGER notified_with FK
         TEXT origin
         INTEGER asked_at
+        TEXT class
     }
     list {
         INTEGER id PK

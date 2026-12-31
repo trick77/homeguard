@@ -22,7 +22,7 @@ type listBody struct {
 	URL         string       `json:"url"`    // "" for a pasted list
 	Pasted      bool         `json:"pasted"` // its content is at /content
 	Class       filter.Class `json:"class"`
-	Enabled     bool         `json:"enabled"`  // an ads or allow list: in at least one policy
+	Enabled     bool         `json:"enabled"`  // a nuisance or allow list: in at least one policy
 	Policies    []int64      `json:"policies"` // ids of those that use it; [] for one of any other class
 	Routes      []string     `json:"routes"`   // the names of the DNS routes that use it
 	Recommended bool         `json:"recommended"`

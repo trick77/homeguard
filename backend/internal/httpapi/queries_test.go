@@ -49,12 +49,12 @@ func TestQueryLog_plans(t *testing.T) {
 	)
 	for _, tt := range []struct{ params, search string }{
 		{"result=threat_blocked", byResult + ")"},
-		{"result=ad_blocked", byResult + ")"},
-		{"result=ad_blocked&before=9", byResult + " AND id<?)"},
+		{"result=blocked", byResult + ")"},
+		{"result=blocked&before=9", byResult + " AND id<?)"},
 		{"device=1", byDevice + ")"},
 		{"device=1&before=9", byDevice + " AND id<?)"},
 		{"device=1&result=allowed", byDevice + ")"},
-		{"device=1&result=ad_blocked", "SEARCH q USING INDEX "}, // either index will do
+		{"device=1&result=blocked", "SEARCH q USING INDEX "}, // either index will do
 		{"device=1&result=threat_blocked", byResult + ")"},
 	} {
 		params, err := url.ParseQuery(tt.params)
@@ -77,25 +77,25 @@ func TestQueries_filtersAndCursor(t *testing.T) {
 		device any
 		result string
 	}{
-		{1, "allowed"}, {1, "ad_blocked"}, {2, "threat_blocked"}, {2, "ad_blocked"},
-		{nil, "ad_blocked"}, {1, "threat_blocked"}, {2, "allowed"}, {1, "ad_blocked"},
+		{1, "allowed"}, {1, "blocked"}, {2, "threat_blocked"}, {2, "blocked"},
+		{nil, "blocked"}, {1, "threat_blocked"}, {2, "allowed"}, {1, "blocked"},
 	} {
 		f.query(time.Duration(i+1)*time.Minute, q.device, "x.example", q.result, "", nil)
 	}
 	for params, want := range map[string][]int64{
-		"":                                    {8, 7, 6, 5, 4, 3, 2, 1},
-		"before=4":                            {3, 2, 1},
-		"result=allowed":                      {7, 1},
-		"result=ad_blocked":                   {8, 5, 4, 2},
-		"result=ad_blocked&before=5":          {4, 2},
-		"result=threat_blocked":               {6, 3},
-		"device=1":                            {8, 6, 2, 1},
-		"device=1&before=6":                   {2, 1},
-		"device=2":                            {7, 4, 3},
-		"device=1&result=ad_blocked":          {8, 2},
-		"device=2&result=threat_blocked":      {3},
-		"device=1&result=allowed":             {1},
-		"device=1&result=ad_blocked&before=8": {2},
+		"":                                 {8, 7, 6, 5, 4, 3, 2, 1},
+		"before=4":                         {3, 2, 1},
+		"result=allowed":                   {7, 1},
+		"result=blocked":                   {8, 5, 4, 2},
+		"result=blocked&before=5":          {4, 2},
+		"result=threat_blocked":            {6, 3},
+		"device=1":                         {8, 6, 2, 1},
+		"device=1&before=6":                {2, 1},
+		"device=2":                         {7, 4, 3},
+		"device=1&result=blocked":          {8, 2},
+		"device=2&result=threat_blocked":   {3},
+		"device=1&result=allowed":          {1},
+		"device=1&result=blocked&before=8": {2},
 	} {
 		var got []int64
 		for _, q := range get[queriesBody](f, "queries?"+params).Queries {
@@ -104,6 +104,10 @@ func TestQueries_filtersAndCursor(t *testing.T) {
 		if !slices.Equal(got, want) {
 			t.Errorf("%q = %v, want %v", params, got, want)
 		}
+	}
+	const want = "result is allowed, blocked or threat_blocked"
+	if got := f.call("GET", "queries?result=ad_blocked", "", 400).Body.String(); !strings.Contains(got, want) {
+		t.Errorf("error = %s, want %q in it", got, want)
 	}
 }
 

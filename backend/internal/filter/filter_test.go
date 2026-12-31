@@ -142,11 +142,11 @@ func options(t *testing.T) Options {
 	}
 }
 
-// ads is a spec of class Ads per URL, with the ids 1 and up.
+// ads is a spec of class Nuisance per URL, with the ids 1 and up.
 func ads(urls ...string) []ListSpec {
 	var out []ListSpec
 	for i, u := range urls {
-		out = append(out, ListSpec{ID: int64(i + 1), URL: u, Class: Ads})
+		out = append(out, ListSpec{ID: int64(i + 1), URL: u, Class: Nuisance})
 	}
 	return out
 }
@@ -266,9 +266,9 @@ func TestMatch_precedence(t *testing.T) {
 		t.Fatal("update failed")
 	}
 	for name, want := range map[string]Verdict{
-		"x.ads.example":    {Blocked: true, Rule: "ads.example", Source: a.URL, Class: Ads, ListID: 1},
+		"x.ads.example":    {Blocked: true, Rule: "ads.example", Source: a.URL, Class: Nuisance, ListID: 1},
 		"x.ok.ads.example": {Allowed: true, Rule: "ok.ads.example", Source: "allow"},
-		"both.example":     {Allowed: true, Rule: "both.example", Source: b.URL, Class: Ads, ListID: 2},
+		"both.example":     {Allowed: true, Rule: "both.example", Source: b.URL, Class: Nuisance, ListID: 2},
 		"forced.example":   {Blocked: true, Rule: "forced.example", Source: "block"},
 		"free.example":     {},
 	} {
@@ -466,7 +466,7 @@ func TestRun_listsChangeWhileItRuns(t *testing.T) {
 		t.Errorf("first list = %+v", st)
 	}
 	// Refresh is an hour: only the wake-up can bring the second one within the guard.
-	f.SetLists([]ListSpec{{ID: 7, URL: b.URL, Class: Threat}, {ID: 1, URL: a.URL, Class: Ads}})
+	f.SetLists([]ListSpec{{ID: 7, URL: b.URL, Class: Threat}, {ID: 1, URL: a.URL, Class: Nuisance}})
 	if st := waittest.Recv(t, "the second list", updates); st.ID != 7 || st.Class != Threat || st.URL != b.URL {
 		t.Errorf("second list = %+v", st)
 	}
@@ -535,8 +535,8 @@ func TestRefresh(t *testing.T) {
 		})}
 		f := New(o)
 		f.SetLists([]ListSpec{
-			{ID: 1, URL: "http://lists.example/b", Class: Ads}, {ID: 2, URL: "http://lists.example/a", Class: Ads},
-			pasted(3, Ads, "x.example"),
+			{ID: 1, URL: "http://lists.example/b", Class: Nuisance}, {ID: 2, URL: "http://lists.example/a", Class: Nuisance},
+			pasted(3, Nuisance, "x.example"),
 		})
 		go f.Run(t.Context())
 		want := func(what string, want ...time.Duration) {
@@ -593,7 +593,7 @@ func TestSetLists_aKnownURLKeepsItsState(t *testing.T) {
 	if err := os.Remove(f.path(s.URL)); err != nil {
 		t.Fatal(err)
 	}
-	f.SetLists([]ListSpec{{ID: 9, URL: s.URL, Class: Threat}, {ID: 10, URL: s.URL, Class: Ads}})
+	f.SetLists([]ListSpec{{ID: 9, URL: s.URL, Class: Threat}, {ID: 10, URL: s.URL, Class: Nuisance}})
 	if got := f.Lists(); len(got) != 1 || got[0] != want {
 		t.Errorf("lists = %+v, want only %+v", got, want)
 	}
@@ -611,7 +611,7 @@ func TestMatch_threatBeatsAds(t *testing.T) {
 	a := newServer(t, "||both.example^\n||fine.example^\n||forced.example^$important\n||ads.example^$important")
 	b := newServer(t, "||both.example^\n||fine.example^\n||mine.example^\n||x.forced.example^")
 	f := New(options(t))
-	f.SetLists([]ListSpec{{ID: 1, URL: a.URL, Class: Ads}, {ID: 2, URL: b.URL, Class: Threat}})
+	f.SetLists([]ListSpec{{ID: 1, URL: a.URL, Class: Nuisance}, {ID: 2, URL: b.URL, Class: Threat}})
 	onePolicy(f, []string{"fine.example"}, []string{"mine.example", "own.example"})
 	if !updateAll(t, f) {
 		t.Fatal("update failed")
@@ -626,7 +626,7 @@ func TestMatch_threatBeatsAds(t *testing.T) {
 		"x.forced.example": threat("x.forced.example"), // an important rule of the ads list decides first
 		"mine.example":     mine,                       // and so does the owner's own
 		"own.example":      {Blocked: true, Rule: "own.example", Source: "block"},
-		"ads.example":      {Blocked: true, Rule: "ads.example", Source: a.URL, Class: Ads, ListID: 1},
+		"ads.example":      {Blocked: true, Rule: "ads.example", Source: a.URL, Class: Nuisance, ListID: 1},
 	} {
 		if got := f.Match(DefaultPolicy, name); got != want {
 			t.Errorf("%s = %+v, want %+v", name, got, want)
@@ -637,7 +637,7 @@ func TestMatch_threatBeatsAds(t *testing.T) {
 	}
 }
 
-// An ads list's exception keeps a site working, it does not say that a threat list is wrong.
+// A nuisance list's exception keeps a site working, it does not say that a threat list is wrong.
 func TestMatch_exceptionsAcrossClasses(t *testing.T) {
 	a := newServer(t, `@@||cdn.example^
 @@||forced.example^$important
@@ -656,7 +656,7 @@ func TestMatch_exceptionsAcrossClasses(t *testing.T) {
 @@||fine.example^
 @@||hard.example^`)
 	f := New(options(t))
-	f.SetLists([]ListSpec{{ID: 1, URL: a.URL, Class: Ads}, {ID: 2, URL: b.URL, Class: Threat}})
+	f.SetLists([]ListSpec{{ID: 1, URL: a.URL, Class: Nuisance}, {ID: 2, URL: b.URL, Class: Threat}})
 	onePolicy(f, []string{"own.example"}, nil)
 	if !updateAll(t, f) {
 		t.Fatal("update failed")
@@ -669,10 +669,10 @@ func TestMatch_exceptionsAcrossClasses(t *testing.T) {
 		"forced.example": verdict(true, "forced.example"),
 		"strict.example": verdict(true, "strict.example"),
 		"fixed.example":  verdict(false, "fixed.example"),
-		"both.example":   verdict(false, "both.example"), // not the ads list's, which comes first
+		"both.example":   verdict(false, "both.example"), // not the nuisance list's, which comes first
 		"fine.example":   verdict(false, "fine.example"),
-		"hard.example":   {Blocked: true, Rule: "hard.example", Source: a.URL, Class: Ads, ListID: 1},
-		"free.example":   {Allowed: true, Rule: "free.example", Source: a.URL, Class: Ads, ListID: 1},
+		"hard.example":   {Blocked: true, Rule: "hard.example", Source: a.URL, Class: Nuisance, ListID: 1},
+		"free.example":   {Allowed: true, Rule: "free.example", Source: a.URL, Class: Nuisance, ListID: 1},
 		"own.example":    {Allowed: true, Rule: "own.example", Source: "allow"},
 	} {
 		if got := f.Match(DefaultPolicy, name); got != want {
@@ -685,7 +685,7 @@ func pasted(id int64, class Class, content string) ListSpec {
 	return ListSpec{ID: id, Class: class, Content: content, Pasted: true}
 }
 
-// Every line of an allow list is an exception, against ads lists and nothing else.
+// Every line of an allow list is an exception, against nuisance lists and nothing else.
 func TestMatch_allowList(t *testing.T) {
 	const listed = `||tree.example^
 ||hosts.example^
@@ -698,7 +698,7 @@ func TestMatch_allowList(t *testing.T) {
 `
 	f := New(options(t))
 	f.SetLists([]ListSpec{
-		pasted(1, Ads, listed),
+		pasted(1, Nuisance, listed),
 		pasted(2, Threat, "||bad.example^\n@@||vouched.example^"),
 		pasted(3, Allow, `||tree.example^
 0.0.0.0 hosts.example
@@ -718,13 +718,13 @@ plain.example
 	for name, want := range map[string]Verdict{
 		"x.tree.example":   allowed("tree.example"),
 		"hosts.example":    allowed("hosts.example"),
-		"x.hosts.example":  {Blocked: true, Rule: "hosts.example", Class: Ads, ListID: 1}, // a hosts line is the name alone
+		"x.hosts.example":  {Blocked: true, Rule: "hosts.example", Class: Nuisance, ListID: 1}, // a hosts line is the name alone
 		"plain.example":    allowed("plain.example"),
 		"marked.example":   allowed("marked.example"),
 		"loud.example":     allowed("loud.example"),
 		"unlisted.example": allowed("unlisted.example"),
-		// As with an ads list's exception: important beats plain, a threat list and the owner's own rule beat both.
-		"strict.example":  {Blocked: true, Rule: "strict.example", Class: Ads, ListID: 1},
+		// As with a nuisance list's exception: important beats plain, a threat list and the owner's own rule beat both.
+		"strict.example":  {Blocked: true, Rule: "strict.example", Class: Nuisance, ListID: 1},
 		"bad.example":     {Blocked: true, Rule: "bad.example", Class: Threat, ListID: 2},
 		"own.example":     {Blocked: true, Rule: "own.example", Source: "block"},
 		"vouched.example": {Allowed: true, Rule: "vouched.example", Class: Threat, ListID: 2},
@@ -747,7 +747,7 @@ func TestListed(t *testing.T) {
 		{ID: 1, URL: s.URL, Class: Resolvers},
 		pasted(2, Resolvers, "@@||fixed.example^"),
 		pasted(3, Engines, "||search.example^\n@@||doh.example^\n@@||ads.example^\n@@||bad.example^"),
-		pasted(4, Ads, "||ads.example^\n@@||search.example^"),
+		pasted(4, Nuisance, "||ads.example^\n@@||search.example^"),
 		pasted(5, Threat, "||bad.example^"),
 	})
 	f.update(t.Context(), f.lists[0]) // the only one that is not pasted
@@ -841,7 +841,7 @@ func TestListedIn(t *testing.T) {
 	f := New(options(t))
 	f.SetPolicies(nil, nil, []PolicySpec{{ID: 7, Lists: []int64{1}}, {ID: 8}})
 	f.SetLists([]ListSpec{
-		pasted(1, Ads, "||a.example^\n@@||fine.a.example^"), pasted(2, Ads, "||b.example^\n@@||a.example^"),
+		pasted(1, Nuisance, "||a.example^\n@@||fine.a.example^"), pasted(2, Nuisance, "||b.example^\n@@||a.example^"),
 	})
 	for _, tc := range []struct {
 		ids  []int64
@@ -871,7 +871,7 @@ func TestSetLists_theClassOfAListInUseChanges(t *testing.T) {
 	if !updateAll(t, f) {
 		t.Fatal("update failed")
 	}
-	for _, class := range []Class{Allow, Threat, Allow, Ads} {
+	for _, class := range []Class{Allow, Threat, Allow, Nuisance} {
 		f.SetLists([]ListSpec{{ID: 1, URL: s.URL, Class: class}})
 		want := Verdict{
 			Blocked: class != Allow, Allowed: class == Allow, Rule: "ads.example", Source: s.URL, Class: class, ListID: 1,
@@ -887,10 +887,10 @@ func TestSetLists_theClassOfAListInUseChanges(t *testing.T) {
 
 func TestSetLists_pasted(t *testing.T) {
 	f := newFilter(options(t))
-	f.SetLists([]ListSpec{pasted(1, Ads, "||one.example^\nno rule"), pasted(2, Threat, "two.example"), pasted(3, Ads, "")})
+	f.SetLists([]ListSpec{pasted(1, Nuisance, "||one.example^\nno rule"), pasted(2, Threat, "two.example"), pasted(3, Nuisance, "")})
 	want := []ListState{
-		{ID: 1, Class: Ads, Rules: 1, Skipped: 1}, {ID: 2, Class: Threat, Rules: 1},
-		{ID: 3, Class: Ads, Error: "no usable rule in the list"},
+		{ID: 1, Class: Nuisance, Rules: 1, Skipped: 1}, {ID: 2, Class: Threat, Rules: 1},
+		{ID: 3, Class: Nuisance, Error: "no usable rule in the list"},
 	}
 	if got := f.Lists(); !slices.Equal(got, want) {
 		t.Errorf("lists = %+v, want %+v", got, want)
@@ -900,11 +900,11 @@ func TestSetLists_pasted(t *testing.T) {
 	}
 
 	kept := f.lists[1]
-	f.SetLists([]ListSpec{pasted(1, Ads, "new.example"), pasted(2, Ads, "two.example")})
+	f.SetLists([]ListSpec{pasted(1, Nuisance, "new.example"), pasted(2, Nuisance, "two.example")})
 	if f.Match(DefaultPolicy, "one.example").Blocked || !f.Match(DefaultPolicy, "new.example").Blocked {
 		t.Error("the old content is still in use")
 	}
-	if f.lists[1] != kept || f.Match(DefaultPolicy, "two.example").Class != Ads {
+	if f.lists[1] != kept || f.Match(DefaultPolicy, "two.example").Class != Nuisance {
 		t.Error("the same content was parsed again, or kept its old class")
 	}
 	if files, err := os.ReadDir(f.opt.Dir); err != nil || len(files) > 0 {
@@ -928,14 +928,14 @@ func TestRun_neverDownloadsAPastedList(t *testing.T) {
 			}
 		}
 		f := New(o)
-		f.SetLists([]ListSpec{pasted(1, Ads, "one.example"), {ID: 2, URL: "http://lists.example/a", Class: Ads}})
+		f.SetLists([]ListSpec{pasted(1, Nuisance, "one.example"), {ID: 2, URL: "http://lists.example/a", Class: Nuisance}})
 		go f.Run(t.Context())
 		time.Sleep(o.Refresh + time.Second)
 		synctest.Wait()
 		if len(got) != 2 || got[0] != "http://lists.example/a" || got[1] != got[0] {
 			t.Errorf("downloads = %q, want the other list's two", got)
 		}
-		f.SetLists([]ListSpec{pasted(1, Ads, "one.example")})
+		f.SetLists([]ListSpec{pasted(1, Nuisance, "one.example")})
 		if l, _ := f.nextDue(); l != nil {
 			t.Errorf("due: %+v", l.state)
 		}
@@ -945,10 +945,10 @@ func TestRun_neverDownloadsAPastedList(t *testing.T) {
 func TestMatch_policies(t *testing.T) {
 	const a, b, unknown = DefaultPolicy, 2, 99
 	lists := []ListSpec{
-		pasted(1, Ads, "||ads.example^\n||excepted.example^\n||vouched.example^"),
+		pasted(1, Nuisance, "||ads.example^\n||excepted.example^\n||vouched.example^"),
 		pasted(2, Threat, "||evil.example^\n||worse.example^\n||bad.example^\n@@||vouched.example^"),
 		pasted(3, Allow, "||excepted.example^"),
-		pasted(4, Ads, "||excepted.example^\n||social.example^"),
+		pasted(4, Nuisance, "||excepted.example^\n||social.example^"),
 	}
 	set := func(f *Filter) {
 		f.SetPolicies(
@@ -995,7 +995,7 @@ func TestMatch_policies(t *testing.T) {
 		{"the allow list of the policy", a, "excepted.example", Verdict{
 			Allowed: true, Rule: "excepted.example", Class: Allow, ListID: 3,
 		}},
-		{"no allow list, the policy's first list", b, "excepted.example", listed(4, Ads, "excepted.example")},
+		{"no allow list, the policy's first list", b, "excepted.example", listed(4, Nuisance, "excepted.example")},
 		{"a threat list's exception", b, "vouched.example", Verdict{
 			Allowed: true, Rule: "vouched.example", Class: Threat, ListID: 2,
 		}},
@@ -1015,7 +1015,7 @@ func TestMatch_policies(t *testing.T) {
 
 func TestMatch_aListOfOnePolicy(t *testing.T) {
 	f := New(options(t))
-	f.SetLists([]ListSpec{pasted(1, Ads, "ads.example"), pasted(2, Threat, "bad.example")})
+	f.SetLists([]ListSpec{pasted(1, Nuisance, "ads.example"), pasted(2, Threat, "bad.example")})
 	f.SetPolicies(nil, nil, []PolicySpec{{ID: 5, Lists: []int64{1}}, {ID: 6}})
 	// Policy 7 is unknown and there is no DefaultPolicy: nothing but what counts for all.
 	for policy, want := range map[int64]bool{5: true, 6: false, 7: false, DefaultPolicy: false} {

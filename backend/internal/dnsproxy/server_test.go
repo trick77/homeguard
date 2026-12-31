@@ -256,10 +256,10 @@ func TestBlock_aliasOfAnAllowedName(t *testing.T) {
 		target  filter.Class
 		want    event.Result
 	}{
-		{"ads exception, threat", filter.Verdict{Allowed: true, Class: filter.Ads}, filter.Threat, event.ThreatBlocked},
-		{"ads exception, ad", filter.Verdict{Allowed: true, Class: filter.Ads}, filter.Ads, event.Allowed},
+		{"ads exception, threat", filter.Verdict{Allowed: true, Class: filter.Nuisance}, filter.Threat, event.ThreatBlocked},
+		{"ads exception, ad", filter.Verdict{Allowed: true, Class: filter.Nuisance}, filter.Nuisance, event.Allowed},
 		{"allow list, threat", filter.Verdict{Allowed: true, Class: filter.Allow}, filter.Threat, event.ThreatBlocked},
-		{"allow list, ad", filter.Verdict{Allowed: true, Class: filter.Allow}, filter.Ads, event.Allowed},
+		{"allow list, ad", filter.Verdict{Allowed: true, Class: filter.Allow}, filter.Nuisance, event.Allowed},
 		{"threat exception", filter.Verdict{Allowed: true, Class: filter.Threat}, filter.Threat, event.Allowed},
 		{"owner", filter.Verdict{Allowed: true}, filter.Threat, event.Allowed},
 	} {
@@ -278,7 +278,7 @@ func TestPolicies(t *testing.T) {
 	const a, b = "192.168.1.20", "192.168.1.21"
 	clock := newClock()
 	events, report := reportTo()
-	tracker := filter.Verdict{Blocked: true, Class: filter.Ads, ListID: 3, Rule: "tracker.example"}
+	tracker := filter.Verdict{Blocked: true, Class: filter.Nuisance, ListID: 3, Rule: "tracker.example"}
 	up := &fake{fn: func(q *dns.Msg) (*dns.Msg, error) {
 		m := new(dns.Msg).SetReply(q)
 		if q.Question[0].Name == "a.shop.example." {
@@ -314,37 +314,37 @@ func TestPolicies(t *testing.T) {
 		}
 	}
 	check("no pause", b, event.Allowed, "")
-	check("no pause", a, event.AdBlocked, "")
+	check("no pause", a, event.Blocked, "")
 
 	s.SetPolicyPause(8, clock.now().Add(time.Hour))
-	check("the other policy's pause", a, event.AdBlocked, "")
+	check("the other policy's pause", a, event.Blocked, "")
 	s.SetPolicyPause(7, clock.now().Add(time.Minute))
-	check("own pause", a, event.Allowed, event.AdBlocked)
+	check("own pause", a, event.Allowed, event.Blocked)
 	check("own pause", b, event.Allowed, "")
 	clock.add(time.Minute)
-	check("own pause over", a, event.AdBlocked, "")
+	check("own pause over", a, event.Blocked, "")
 
 	s.SetPolicyPause(7, clock.now().Add(time.Minute))
 	s.SetPause(time.Time{})
-	check("the end of the global pause", a, event.Allowed, event.AdBlocked)
+	check("the end of the global pause", a, event.Allowed, event.Blocked)
 	s.SetPolicyPause(7, time.Time{})
-	check("own pause ended", a, event.AdBlocked, "")
+	check("own pause ended", a, event.Blocked, "")
 	s.SetPause(clock.now().Add(time.Minute))
-	check("global pause", a, event.Allowed, event.AdBlocked)
+	check("global pause", a, event.Allowed, event.Blocked)
 }
 
 // Only the policy that is paused lets its client through.
 func TestSetPolicyPause_onlyItsOwn(t *testing.T) {
 	clock := newClock()
 	events, report := reportTo()
-	s := newTestServer(anyName(t), matcher{"ads.example": {Blocked: true, Class: filter.Ads}}, report,
+	s := newTestServer(anyName(t), matcher{"ads.example": {Blocked: true, Class: filter.Nuisance}}, report,
 		func(o *Options) {
 			o.Now = clock.now
 			o.Policy = func(client netip.Addr) int64 { return int64(client.As4()[3]) }
 		})
 	s.SetPolicyPause(20, clock.now().Add(time.Minute))
 	for client, want := range map[string][2]event.Result{
-		"192.168.1.20": {event.Allowed, event.AdBlocked}, "192.168.1.21": {event.AdBlocked, ""},
+		"192.168.1.20": {event.Allowed, event.Blocked}, "192.168.1.21": {event.Blocked, ""},
 	} {
 		s.ServeDNS(&recorder{addr: udp(client)}, query("ads.example."))
 		if got := nextEvent(t, events); got.Result != want[0] || got.Passed != want[1] {
@@ -379,7 +379,7 @@ func TestReport(t *testing.T) {
 	chain := []string{"a.example. 60 IN CNAME b.example.", "b.example. 60 IN A 192.0.2.1"}
 	events, report := reportTo()
 	s := newTestServer(records(t, chain...), matcher{
-		"ads.example":    {Blocked: true, Class: filter.Ads, ListID: 3, Rule: "ads.example"},
+		"ads.example":    {Blocked: true, Class: filter.Nuisance, ListID: 3, Rule: "ads.example"},
 		"x.evil.example": {Blocked: true, Class: filter.Threat, ListID: 4, Rule: "evil.example"},
 		"ok.example":     {Allowed: true, Rule: "ok.example"},
 	}, report)
@@ -391,7 +391,7 @@ func TestReport(t *testing.T) {
 	byRule := allowed
 	byRule.Name = "ok.example"
 	ad := event.Event{
-		Client: client, Name: "ads.example", Qtype: dns.TypeA, Result: event.AdBlocked, ListID: 3, Rule: "ads.example",
+		Client: client, Name: "ads.example", Qtype: dns.TypeA, Result: event.Blocked, ListID: 3, Rule: "ads.example",
 	}
 	threat := event.Event{
 		Client: client, Name: "x.evil.example", Qtype: dns.TypeA, Result: event.ThreatBlocked, ListID: 4,
@@ -446,7 +446,7 @@ func TestReport_threatBehindACachedAlias(t *testing.T) {
 
 func TestReport_aliasChain(t *testing.T) {
 	ads := func(id int64, rule string) filter.Verdict {
-		return filter.Verdict{Blocked: true, Class: filter.Ads, ListID: id, Rule: rule}
+		return filter.Verdict{Blocked: true, Class: filter.Nuisance, ListID: id, Rule: rule}
 	}
 	m := matcher{
 		"ads.example":    ads(3, "ads.example"),
@@ -458,7 +458,7 @@ func TestReport_aliasChain(t *testing.T) {
 		want         event.Event
 	}{
 		{"threat behind an ad", "c.evil.example.", event.Event{Result: event.ThreatBlocked, ListID: 7, Rule: "evil.example"}},
-		{"two ads", "more.example.", event.Event{Result: event.AdBlocked, ListID: 3, Rule: "ads.example"}},
+		{"two ads", "more.example.", event.Event{Result: event.Blocked, ListID: 3, Rule: "ads.example"}},
 	} {
 		events, report := reportTo()
 		s := newTestServer(records(t, "a.shop.example. 60 IN CNAME ads.example.", "ads.example. 60 IN CNAME "+tc.second,
@@ -486,7 +486,7 @@ func TestReport_source(t *testing.T) {
 	const upstream, cache, here = "upstream", "cache", "here"
 	events, report := reportTo()
 	s := newTestServer(records(t, "x.example. 60 IN A 192.0.2.1"), matcher{
-		"ads.example": {Blocked: true, Class: filter.Ads},
+		"ads.example": {Blocked: true, Class: filter.Nuisance},
 	}, report, func(o *Options) {
 		o.Local = Local{Domains: []string{"home.arpa"}, Upstream: records(t, "x.example. 60 IN A 192.0.2.2")}
 	})
@@ -627,9 +627,9 @@ func TestLocalNames_ownBlocks(t *testing.T) {
 			t.Errorf("%s: event = %+v, want %+v", what, got, want)
 		}
 	}
-	check("blocked", kid, "tv.home.arpa.", "0.0.0.0 10", event.Event{Result: event.AdBlocked, Rule: own.Rule})
+	check("blocked", kid, "tv.home.arpa.", "0.0.0.0 10", event.Event{Result: event.Blocked, Rule: own.Rule})
 	check("on a threat list too", kid, "both.home.arpa.", "0.0.0.0 10",
-		event.Event{Result: event.AdBlocked, Rule: "both.home.arpa"})
+		event.Event{Result: event.Blocked, Rule: "both.home.arpa"})
 	if local.calls != 0 {
 		t.Error("the local upstream was asked for a blocked name")
 	}
@@ -637,7 +637,7 @@ func TestLocalNames_ownBlocks(t *testing.T) {
 	check("on a list", kid, "nas.home.arpa.", "192.168.1.9 60", event.Event{Result: event.Allowed})
 	s.SetPause(time.Now().Add(time.Hour))
 	check("paused", kid, "tv.home.arpa.", "192.168.1.9 10",
-		event.Event{Result: event.Allowed, Passed: event.AdBlocked, Rule: own.Rule})
+		event.Event{Result: event.Allowed, Passed: event.Blocked, Rule: own.Rule})
 }
 
 func TestLocalNames_proxyDiscovery(t *testing.T) {

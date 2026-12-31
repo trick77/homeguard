@@ -102,7 +102,7 @@ const summaryPrompt = `You write one paragraph for the owner of a home network a
 
 The data, all counted over the past week:
 - "recorded_lookups": names that devices asked for.
-- "ads_blocked": lookups of advertising and tracking domains that were blocked. Many are normal and no reason to worry.
+- "blocked": lookups that were refused without being a threat: advertising and tracking domains, and names the owner's own settings refuse. Many are normal and no reason to worry.
 - "threats_blocked": lookups of domains known to be dangerous that were blocked.
 - "incidents_opened", "incidents_resolved": cases that needed the owner's attention, and those closed.
 - "signals": unusual behaviour of a device that was noticed, a hint and not a proof.

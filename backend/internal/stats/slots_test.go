@@ -56,7 +56,7 @@ func TestReadSlots_fine(t *testing.T) {
 	insertSlot(t, db, 7, store.SlotAllowed, "", 100)
 	insertSlot(t, db, 1, store.SlotAllowed, "", 9)
 	insertSlot(t, db, 1, store.SlotAllowedCached, "", 4)
-	insertSlot(t, db, 1, store.SlotAdBlocked, "", 3)
+	insertSlot(t, db, 1, store.SlotBlocked, "", 3)
 	insertSlot(t, db, 1, store.SlotThreatBlocked, "", 2)
 	insertSlot(t, db, 1, store.SlotTimeCache, "1", 3)
 	insertSlot(t, db, 1, store.SlotTimeCache, "2", 1)
@@ -71,7 +71,7 @@ func TestReadSlots_fine(t *testing.T) {
 		want[i].Start = slotStart(i)
 	}
 	want[1] = Slot{
-		Start: slotStart(1), Allowed: 9, Cached: 4, AdBlocked: 3, ThreatBlocked: 2, FromCache: 4, FromUpstream: 3,
+		Start: slotStart(1), Allowed: 9, Cached: 4, Blocked: 3, ThreatBlocked: 2, FromCache: 4, FromUpstream: 3,
 		UpstreamClasses: map[int64]int64{20: 1, 100: 2}, UpstreamClass: 100,
 	}
 	want[6].Limited = 5
@@ -88,8 +88,8 @@ func TestReadSlots_onlyHours(t *testing.T) {
 			insertQueries(t, db, -1, store.ResultAllowed, false, 1000) // outside the range
 			insertQueries(t, db, 0, store.ResultAllowed, false, 10)
 			insertQueries(t, db, 0, store.ResultAllowed, true, 10)
-			insertQueries(t, db, 0, store.ResultAdBlocked, false, 6)
-			insertQueries(t, db, 0, store.ResultAdBlocked, true, 6)
+			insertQueries(t, db, 0, store.ResultBlocked, false, 6)
+			insertQueries(t, db, 0, store.ResultBlocked, true, 6)
 			insertQueries(t, db, 0, store.ResultThreatBlocked, false, 1)
 			insert(t, db, 0, store.StatTimeCache, "1", 6)
 			insert(t, db, 0, store.StatTimeUpstream, "20", 12)
@@ -103,7 +103,7 @@ func TestReadSlots_onlyHours(t *testing.T) {
 				want[i].Start = slotStart(i)
 				if i < 6 {
 					want[i] = Slot{
-						Start: slotStart(i), Allowed: 3, Cached: 1, AdBlocked: 2, FromCache: 1, FromUpstream: 3,
+						Start: slotStart(i), Allowed: 3, Cached: 1, Blocked: 2, FromCache: 1, FromUpstream: 3,
 						UpstreamClasses: map[int64]int64{20: 2, 100: 1}, UpstreamClass: 20, Limited: 1, Spread: true,
 					}
 				}
@@ -128,12 +128,12 @@ func TestReadSlots_fineFromTheMiddle(t *testing.T) {
 	db := openDB(t)
 	insertQueries(t, db, 0, store.ResultAllowed, false, 6)
 	insertQueries(t, db, 1, store.ResultAllowed, false, 20)
-	insertQueries(t, db, 1, store.ResultAdBlocked, false, 1) // fewer than the slots have: never below 0
+	insertQueries(t, db, 1, store.ResultBlocked, false, 1) // fewer than the slots have: never below 0
 	insertQueries(t, db, 2, store.ResultAllowed, false, 1000)
 	insert(t, db, 1, store.StatTimeUpstream, "20", 5)
 	insertSlot(t, db, 8, store.SlotAllowed, "", 2) // counting began in the middle of it
 	insertSlot(t, db, 8, store.SlotTimeUpstream, "20", 1)
-	insertSlot(t, db, 8, store.SlotAdBlocked, "", 3)
+	insertSlot(t, db, 8, store.SlotBlocked, "", 3)
 	insertSlot(t, db, 10, store.SlotAllowed, "", 8)
 	insertSlot(t, db, 12, store.SlotAllowed, "", 5)
 
@@ -142,7 +142,7 @@ func TestReadSlots_fineFromTheMiddle(t *testing.T) {
 		[]int64{1, 1, 1, 1, 1, 1 /**/, 4, 3, 3 + 2, 0, 8, 0 /**/, 5, 0, 0, 0, 0, 0})
 	equal(t, "from upstream", each(slots[6:12], func(s Slot) int64 { return s.FromUpstream }), []int64{2, 1, 1 + 1, 0, 0, 0})
 	equal(t, "classes", slots[8].UpstreamClasses, map[int64]int64{20: 2})
-	equal(t, "blocked", each(slots[6:12], func(s Slot) int64 { return s.AdBlocked }), []int64{0, 0, 3, 0, 0, 0})
+	equal(t, "blocked", each(slots[6:12], func(s Slot) int64 { return s.Blocked }), []int64{0, 0, 3, 0, 0, 0})
 	for i, s := range slots {
 		// Slot 8 has both, the later ones are counted only.
 		if s.Spread != (i <= 8) {

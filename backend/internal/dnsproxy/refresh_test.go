@@ -340,7 +340,7 @@ func TestSettings_changeWhileServing(t *testing.T) {
 
 // A block ends at the name, a pause lets the whole chain through: the threat in it must not hide behind an ad.
 func TestPause_threatBehindAnAd(t *testing.T) {
-	ad := filter.Verdict{Blocked: true, Class: filter.Ads, ListID: 3, Rule: "ads.example"}
+	ad := filter.Verdict{Blocked: true, Class: filter.Nuisance, ListID: 3, Rule: "ads.example"}
 	threat := filter.Verdict{Blocked: true, Class: filter.Threat, ListID: 4, Rule: "evil.example"}
 	for _, tc := range []struct {
 		what         string
@@ -350,8 +350,8 @@ func TestPause_threatBehindAnAd(t *testing.T) {
 	}{
 		{"threat behind an ad", ad, threat, event.ThreatBlocked, 4},
 		{"threat behind the owner's rule", filter.Verdict{Blocked: true}, threat, event.ThreatBlocked, 4},
-		{"ad behind an ad", ad, filter.Verdict{Blocked: true, Class: filter.Ads, ListID: 5}, event.AdBlocked, 3},
-		{"nothing behind an ad", ad, filter.Verdict{}, event.AdBlocked, 3},
+		{"ad behind an ad", ad, filter.Verdict{Blocked: true, Class: filter.Nuisance, ListID: 5}, event.Blocked, 3},
+		{"nothing behind an ad", ad, filter.Verdict{}, event.Blocked, 3},
 		{"ad behind a threat", threat, ad, event.ThreatBlocked, 4},
 	} {
 		events, report := reportTo()
@@ -378,7 +378,7 @@ func TestPause_shortTTL(t *testing.T) {
 		m.Ns = []dns.RR{rr(t, "example. 900 IN NS ns.example.")}
 		return m, nil
 	}}
-	m := matcher{"ads.example": {Blocked: true, Class: filter.Ads}, "evil.example": {Blocked: true, Class: filter.Threat}}
+	m := matcher{"ads.example": {Blocked: true, Class: filter.Nuisance}, "evil.example": {Blocked: true, Class: filter.Threat}}
 	s := newTestServer(up, m, func(o *Options) { o.Now = clock.now })
 	s.SetPause(clock.now().Add(time.Hour))
 	ttls := func(what, name string, want ...uint32) {
@@ -418,7 +418,7 @@ func TestPause(t *testing.T) {
 		return m, nil
 	}}
 	s := newTestServer(up, matcher{
-		"ads.example":  {Blocked: true, Class: filter.Ads, ListID: 3, Rule: "ads.example"},
+		"ads.example":  {Blocked: true, Class: filter.Nuisance, ListID: 3, Rule: "ads.example"},
 		"evil.example": {Blocked: true, Class: filter.Threat, ListID: 4, Rule: "evil.example"},
 		"own.example":  {Blocked: true, Rule: "own.example"},
 	}, report, func(o *Options) { o.Now = clock.now })
@@ -429,9 +429,9 @@ func TestPause(t *testing.T) {
 		rule    string
 	}
 	names := map[string]want{
-		"ads.example.":   {event.AdBlocked, 3, "ads.example"},
+		"ads.example.":   {event.Blocked, 3, "ads.example"},
 		"evil.example.":  {event.ThreatBlocked, 4, "evil.example"},
-		"own.example.":   {event.AdBlocked, 0, "own.example"},
+		"own.example.":   {event.Blocked, 0, "own.example"},
 		"alias.example.": {event.ThreatBlocked, 4, "evil.example"},
 		"fine.example.":  {},
 	}

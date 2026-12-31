@@ -19,9 +19,9 @@ import (
 	"github.com/trick77/homeguard/internal/update"
 )
 
-// Version is that of the documents this server writes. Older ones are read by filling in what they did not have; it is
-// raised only when an older document cannot be read with defaults.
-const Version = 2
+// Version is that of the documents this server writes. Older ones are read by filling in what they did not have and
+// translating what they call by another name; it is raised only when an older document cannot be read with defaults.
+const Version = 3
 
 // ErrInvalid wraps what is wrong with a document as a whole; a fault in a section is its package's ErrInvalid. The text
 // is safe to show.

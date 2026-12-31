@@ -31,7 +31,7 @@ var (
 type NewRoute struct {
 	Name      string
 	Domains   []string
-	Lists     []int64 // of class ads
+	Lists     []int64 // of class nuisance
 	Upstreams []NewRouteUpstream
 }
 
@@ -308,8 +308,8 @@ func (m *Manager) route(ctx context.Context, id int64) (Route, error) {
 	return rs[i], nil
 }
 
-// needRoutable is ErrInvalid unless every list exists and is of class ads: those of a threat are blocked for everybody,
-// and the others name no sites.
+// needRoutable is ErrInvalid unless every list exists and is of class nuisance: those of a threat are blocked for
+// everybody, and the others name no sites.
 func needRoutable(ctx context.Context, tx *sql.Tx, ids []int64) error {
 	for _, id := range ids {
 		class, err := listClass(ctx, tx, id)
@@ -319,8 +319,8 @@ func needRoutable(ctx context.Context, tx *sql.Tx, ids []int64) error {
 		if err != nil {
 			return err
 		}
-		if class != filter.Ads {
-			return fmt.Errorf("%w: a DNS route takes lists of the class ads only", ErrInvalid)
+		if class != filter.Nuisance {
+			return fmt.Errorf("%w: a DNS route takes lists of the class nuisance only", ErrInvalid)
 		}
 	}
 	return nil

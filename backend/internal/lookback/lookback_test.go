@@ -95,11 +95,11 @@ func (f *fixture) query(device any, name, result, note string, days int) {
 		VALUES (?, ?, '', ?, 1, ?, 0, 0, 1, ?)`, t0.AddDate(0, 0, -days).UnixMilli(), device, name, result, note)
 }
 
-// lists replaces the content of the threat list, and that of an ads list.
+// lists replaces the content of the threat list, and that of a nuisance list.
 func (f *fixture) lists(threats, ads string) {
 	f.filter.SetLists([]filter.ListSpec{
 		{ID: threatList, Pasted: true, Content: threats, Class: filter.Threat},
-		{ID: 4, Pasted: true, Content: ads, Class: filter.Ads},
+		{ID: 4, Pasted: true, Content: ads, Class: filter.Nuisance},
 	})
 }
 

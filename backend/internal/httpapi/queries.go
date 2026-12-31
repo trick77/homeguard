@@ -157,11 +157,11 @@ func queryFilter(params url.Values) (where string, args []any, err error) {
 	case "":
 	case store.ResultAllowed:
 		add("q.result = ?", s)
-	case store.ResultAdBlocked, store.ResultThreatBlocked:
+	case store.ResultBlocked, store.ResultThreatBlocked:
 		// The partial index query_blocked needs the literal: a bound value does not imply its condition.
 		add("q.result = ? AND q.result <> 'allowed'", s)
 	default:
-		return "", nil, badRequest("result is allowed, ad_blocked or threat_blocked")
+		return "", nil, badRequest("result is allowed, blocked or threat_blocked")
 	}
 	if s := strings.TrimSpace(params.Get("q")); s != "" {
 		pattern := "%" + likeEscaper.Replace(s) + "%"

@@ -136,24 +136,62 @@ func TestBackup_namesListsByWhatTheyAre(t *testing.T) {
 	f.start()
 	f.ok(f.SetEnabled(t.Context(), f.idOf(ads.URL), true))
 	for _, n := range []NewList{
-		{Content: "z.example", Class: filter.Ads}, {Content: "a.example", Class: filter.Ads},
+		{Content: "z.example", Class: filter.Nuisance}, {Content: "a.example", Class: filter.Nuisance},
 		{URL: "https://own.example/x.txt", Name: "Own", Class: filter.Threat},
 	} {
 		_, err := f.Add(t.Context(), n)
 		f.ok(err)
 	}
-	def := policyBackup("Default", ListRef{Class: filter.Ads}, ListRef{Class: filter.Ads, Number: 2}, ListRef{CatalogID: "a"})
+	def := policyBackup("Default", ListRef{Class: filter.Nuisance}, ListRef{Class: filter.Nuisance, Number: 2}, ListRef{CatalogID: "a"})
 	def.Default = true
 	f.wantBackup(Backup{
 		Catalogue: []CatalogueBackup{{"a", new(true)}, {"t", new(false)}},
 		Own: []OwnBackup{
-			{Content: "z.example", Class: filter.Ads, Enabled: new(true)},
-			{Content: "a.example", Class: filter.Ads, Enabled: new(true)},
+			{Content: "z.example", Class: filter.Nuisance, Enabled: new(true)},
+			{Content: "a.example", Class: filter.Nuisance, Enabled: new(true)},
 			{Name: "Own", URL: "https://own.example/x.txt", Class: filter.Threat, Enabled: new(true)},
 		},
 		Allow: []string{}, Block: []string{},
 		Policies: []PolicyBackup{def},
 	})
+}
+
+// Before version 3 the class nuisance was called ads. Two pasted lists without a name differ by class alone.
+func TestUpgradeBackup_class(t *testing.T) {
+	file := func(class filter.Class) Backup {
+		return Backup{
+			Catalogue: []CatalogueBackup{}, Allow: []string{}, Block: []string{},
+			Own: []OwnBackup{
+				{Content: "ads.example", Class: class, Enabled: new(true)},
+				{Content: "bad.example", Class: filter.Threat, Enabled: new(true)},
+			},
+			Policies: []PolicyBackup{home(), policyBackup("Kids", ListRef{Class: class})},
+			Routes: []RouteBackup{{
+				Name: "R", Domains: []string{}, Lists: []ListRef{{Class: class}}, Upstreams: []string{"tls://192.0.2.8:853"},
+			}},
+		}
+	}
+	for version := 1; version <= 2; version++ {
+		old := file("ads")
+		b := UpgradeBackup(old, version)
+		if !reflect.DeepEqual(old, file("ads")) {
+			t.Errorf("version %d: the document became %+v", version, old)
+		}
+		f := newFixture(t)
+		f.start()
+		r := f.restore(b)
+		f.wantBackup(file(filter.Nuisance))
+		f.wantBlocked(r.Policies["Kids"], "ads.example", true)
+		f.wantBlocked(filter.DefaultPolicy, "ads.example", false)
+	}
+	if _, err := CheckBackup(UpgradeBackup(file("ads"), 3)); !errors.Is(err, ErrInvalid) {
+		t.Errorf("version 3: error = %v, want ErrInvalid", err)
+	}
+	unfilled := file("ads")
+	unfilled.Policies[0].SafeSearch = nil
+	if b := UpgradeBackup(unfilled, 2); b.Policies[0].SafeSearch != nil {
+		t.Error("version 2: safe search was filled in, its absence is a fault there")
+	}
 }
 
 // The names of the policies may have changed places.
@@ -179,14 +217,14 @@ func TestRestore_policyNames(t *testing.T) {
 // A catalogue differs between versions: a list changes its class, or an own one is in it by now.
 func TestRestore_otherCatalogue(t *testing.T) {
 	was, own := threat, ads
-	was.Class, was.ID, was.URL = filter.Ads, "was-threat", "https://w.example/w.txt"
+	was.Class, was.ID, was.URL = filter.Nuisance, "was-threat", "https://w.example/w.txt"
 	own.ID, own.URL = "was-own", "https://own.example/key/x.txt"
 	f := newFixture(t, was, threat, own)
 	f.start()
 	kids := f.addPolicy("Kids")
 	f.restore(Backup{
 		Catalogue: []CatalogueBackup{{was.ID, new(true)}, {threat.ID, new(true)}},
-		Own:       []OwnBackup{{URL: own.URL, Name: "Mine", Class: filter.Ads, Enabled: new(true)}},
+		Own:       []OwnBackup{{URL: own.URL, Name: "Mine", Class: filter.Nuisance, Enabled: new(true)}},
 		Allow:     []string{}, Block: []string{},
 		Policies: []PolicyBackup{
 			home(ListRef{CatalogID: threat.ID}),
@@ -241,7 +279,7 @@ func TestRestore_ownListOfAnotherKind(t *testing.T) {
 	old := newFixture(t, before...)
 	old.start()
 	old.addPolicy("Kids")
-	_, err := old.Add(t.Context(), NewList{URL: doh.URL, Name: "Mine", Class: filter.Ads})
+	_, err := old.Add(t.Context(), NewList{URL: doh.URL, Name: "Mine", Class: filter.Nuisance})
 	old.ok(err)
 	file := old.backup()
 
@@ -287,8 +325,8 @@ func TestRestore_ownLists(t *testing.T) {
 	f.start()
 	const gone = "https://gone.example/x.txt"
 	for _, n := range []NewList{
-		{URL: gone, Class: filter.Ads}, {Name: "Mine", Content: "old.example", Class: filter.Ads},
-		{Name: "Same", Content: "same.example", Class: filter.Ads},
+		{URL: gone, Class: filter.Nuisance}, {Name: "Mine", Content: "old.example", Class: filter.Nuisance},
+		{Name: "Same", Content: "same.example", Class: filter.Nuisance},
 	} {
 		_, err := f.Add(t.Context(), n)
 		f.ok(err)
@@ -301,11 +339,11 @@ func TestRestore_ownLists(t *testing.T) {
 	f.restore(Backup{
 		Catalogue: []CatalogueBackup{}, Allow: []string{}, Block: []string{},
 		Own: []OwnBackup{
-			{Name: "Mine", Content: "new.example\nnewer.example", Class: filter.Ads, Enabled: new(true)},
-			{Name: "Same", Content: "same.example", Class: filter.Ads, Enabled: new(true)},
+			{Name: "Mine", Content: "new.example\nnewer.example", Class: filter.Nuisance, Enabled: new(true)},
+			{Name: "Same", Content: "same.example", Class: filter.Nuisance, Enabled: new(true)},
 			{Name: "Mine", Content: "threat.example", Class: filter.Threat, Enabled: new(true)},
 		},
-		Policies: []PolicyBackup{home(ListRef{Name: "Mine", Class: filter.Ads}, ListRef{Name: "Same", Class: filter.Ads})},
+		Policies: []PolicyBackup{home(ListRef{Name: "Mine", Class: filter.Nuisance}, ListRef{Name: "Same", Class: filter.Nuisance})},
 	})
 	ls := f.lists()
 	if len(ls) != 3 || ls[0].ID != mine || ls[0].Rules != 2 || ls[0].UpdatedAt.UnixMilli() == 1 ||
