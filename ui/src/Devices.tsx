@@ -22,6 +22,8 @@ import {
   getMergeTargets,
   getPolicies,
   getSilentDevices,
+  type Identified,
+  identifyDevice,
   mergeDevice,
   type MergeTarget,
   muteDevice,
@@ -1127,6 +1129,8 @@ function DeviceDetails({
   const renameButton = useRef<HTMLButtonElement>(null);
   const [merging, setMerging] = useState(false);
   const mergeButton = useRef<HTMLButtonElement>(null);
+  const identifying = useAction();
+  const [identified, setIdentified] = useState<Identified>();
   const name = deviceLabel(device.name, device.addresses[0]);
   const { sameAs } = device;
   // Undefined when it is one the list leaves out.
@@ -1241,6 +1245,19 @@ function DeviceDetails({
         >
           Same device as…
         </Button>
+        <Button
+          variant="plain"
+          className="link"
+          aria-label={`Identify ${name}`}
+          disabled={identifying.busy}
+          onClick={() =>
+            void identifying.run(async () =>
+              setIdentified(await identifyDevice(device.id)),
+            )
+          }
+        >
+          {identifying.busy ? "Asking the device …" : "Identify"}
+        </Button>
         <Remove
           name={name}
           className="link ml-auto"
@@ -1275,6 +1292,87 @@ function DeviceDetails({
           />
         )}
       </div>
+      <Problem of={identifying} />
+      {/* Always there: only then a screen reader says what comes into it. */}
+      <div role="status">
+        {identified && !identifying.busy && !identifying.problem && (
+          <IdentifiedAs found={identified} />
+        )}
+      </div>
     </>
+  );
+}
+
+const claimLabels: Record<Identified["claims"][number]["source"], string> = {
+  bonjour: "Bonjour",
+  upnp: "UPnP",
+  netbios: "NetBIOS",
+  web: "Web page",
+};
+
+/** How asking the device went; "" when it said something. */
+function silence({ asked, answered, claims, services, ports }: Identified) {
+  if (asked.length === 0)
+    return "Not reachable from here: it has no recent address in a network that Homeguard is in, so it was not asked.";
+  if (!answered)
+    return "No answer. It may be asleep, gone, or refuse to be asked. Try again while it is in use.";
+  if (claims.length + services.length + ports.length === 0)
+    return "It is there, but does not say what it is.";
+  return "";
+}
+
+/** What a click on Identify found. */
+function IdentifiedAs({ found }: { found: Identified }) {
+  const { claims, services, ports, mac, vendor, hints, domains } = found;
+  const silent = silence(found);
+  return (
+    <div className="mt-4">
+      {silent && <p className="mb-2">{silent}</p>}
+      <div className="facts">
+        <dl>
+          {claims.map(({ source, name, maker, model }) => (
+            <Fact
+              key={[source, name, maker, model].join("\n")}
+              label={claimLabels[source]}
+            >
+              {[name, maker, model].filter(Boolean).join(", ")}
+            </Fact>
+          ))}
+          {mac && (
+            <Fact label="Reported MAC">
+              <span className="mono">{mac}</span>
+              {vendor && <small>{vendor}</small>}
+            </Fact>
+          )}
+          {hints.length > 0 && (
+            <Fact label="Looks like">
+              {[...new Set(hints.map(({ hint }) => hint))].join(", ")}
+              <small>It asked for {hints.map((h) => h.name).join(", ")}</small>
+            </Fact>
+          )}
+          {domains.length > 0 && (
+            <Fact label="Asks most for">{domains.join(", ")}</Fact>
+          )}
+        </dl>
+        <dl>
+          {ports.length > 0 && (
+            <Fact label="Open ports">
+              {ports
+                .map(({ port, service }) => `${port} (${service})`)
+                .join(", ")}
+            </Fact>
+          )}
+          {services.length > 0 && (
+            <Fact label="Services">{services.join(", ")}</Fact>
+          )}
+        </dl>
+      </div>
+      {claims.length > 0 && (
+        <p className="note">
+          Names and models are what the device says of itself. Homeguard does
+          not keep them: use Rename for a name that stays.
+        </p>
+      )}
+    </div>
   );
 }

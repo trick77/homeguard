@@ -9,6 +9,7 @@ import {
 import type {
   Device,
   FrozenDomain,
+  Identified,
   MergeTarget,
   Policy,
   SilentDevice,
@@ -98,6 +99,8 @@ function stubBackend(devices: Device[], policies = [policy(1, "Default")]) {
     gate: undefined as Promise<void> | undefined,
     calls: [] as string[],
     silent: [] as SilentDevice[],
+    /** What asking any device brings; it waits for gate. */
+    identified: {} as Partial<Identified>,
   };
   vi.stubGlobal(
     "fetch",
@@ -133,6 +136,23 @@ function stubBackend(devices: Device[], policies = [policy(1, "Default")]) {
           })),
         });
       backend.calls.push(init.body ? `${call} ${init.body as string}` : call);
+      if (/^POST devices\/\d+\/identify$/.test(call)) {
+        await backend.gate;
+        if (backend.refusal)
+          return Response.json({ error: backend.refusal }, { status: 409 });
+        return Response.json({
+          asked: ["192.168.1.52"],
+          answered: true,
+          claims: [],
+          services: [],
+          ports: [],
+          mac: "",
+          vendor: "",
+          hints: [],
+          domains: [],
+          ...backend.identified,
+        } satisfies Identified);
+      }
       const silent = /^(PUT|DELETE) silent-devices\/(.+)\/expected$/.exec(call);
       if (silent) {
         if (backend.refusal)
@@ -1247,6 +1267,92 @@ test("a merge says whose ban stays", async () => {
   expect(screen.getByText(/^Looks like free/)).toHaveTextContent(
     "If merged: free is not banned and stays so; the ban of gone ends.",
   );
+});
+
+test("identifies a device on a click, and shows what it says", async () => {
+  const backend = stubBackend([device({})]);
+  let answer = () => {};
+  backend.gate = new Promise((resolve) => (answer = resolve));
+  backend.identified = {
+    claims: [
+      { source: "bonjour", name: "Kitchen", maker: "", model: "Speaker5,1" },
+      { source: "upnp", name: "", maker: "Maker", model: "X 55" },
+    ],
+    services: ["_airplay._tcp", "_raop._tcp"],
+    ports: [
+      { port: 80, service: "Web page" },
+      { port: 7000, service: "AirPlay" },
+    ],
+    mac: "00:00:0c:01:02:03",
+    vendor: "Cisco Systems, Inc",
+    hints: [
+      { name: "time.android.com", hint: "Android" },
+      { name: "connectivitycheck.android.com", hint: "Android" },
+    ],
+    domains: ["often.example", "rare.example"],
+  };
+  render(<Devices />);
+  const detail = await unfold("garden-camera");
+  expect(backend.calls).toEqual([]); // never by itself
+
+  press("Identify garden-camera");
+  const button = screen.getByRole("button", { name: "Identify garden-camera" });
+  expect(button).toBeDisabled();
+  expect(button).toHaveTextContent("Asking the device …");
+  answer();
+  expect(await detail.findByText("Bonjour")).toBeInTheDocument();
+  expect(button).toBeEnabled();
+  expect(fact(detail, "Bonjour")).toHaveTextContent("Kitchen, Speaker5,1");
+  expect(fact(detail, "UPnP")).toHaveTextContent("Maker, X 55");
+  expect(fact(detail, "Reported MAC")).toHaveTextContent(
+    "00:00:0c:01:02:03Cisco Systems, Inc",
+  );
+  expect(fact(detail, "Looks like")).toHaveTextContent(
+    "AndroidIt asked for time.android.com, connectivitycheck.android.com",
+  );
+  expect(fact(detail, "Asks most for")).toHaveTextContent(
+    "often.example, rare.example",
+  );
+  expect(fact(detail, "Open ports")).toHaveTextContent(
+    "80 (Web page), 7000 (AirPlay)",
+  );
+  expect(fact(detail, "Services")).toHaveTextContent(
+    "_airplay._tcp, _raop._tcp",
+  );
+  expect(detail.getByText(/what the device says of itself/)).toBeVisible();
+  expect(backend.calls).toEqual(["POST devices/1/identify"]);
+});
+
+test.each([
+  ["is not reachable", { asked: [], answered: false }, /^Not reachable/],
+  ["does not answer", { answered: false }, /^No answer/],
+  ["says nothing", {}, /^It is there, but/],
+])("says so when a device %s", async (_, identified, text) => {
+  const backend = stubBackend([device({})]);
+  backend.identified = {
+    ...identified,
+    hints: [{ name: "captive.apple.com", hint: "Apple" }],
+  };
+  render(<Devices />);
+  const detail = await unfold("garden-camera");
+  press("Identify garden-camera");
+  expect(await detail.findByText(text)).toBeInTheDocument();
+  // What its lookups tell holds all the same.
+  expect(fact(detail, "Looks like")).toHaveTextContent("Apple");
+  expect(detail.queryByText(/says of itself/)).not.toBeInTheDocument();
+});
+
+test("a failed identify says why, and the next one goes through", async () => {
+  const backend = stubBackend([device({})]);
+  backend.refusal = "this device is being asked already";
+  render(<Devices />);
+  const detail = await unfold("garden-camera");
+  press("Identify garden-camera");
+  expect(await detail.findByRole("alert")).toHaveTextContent(backend.refusal);
+  backend.refusal = "";
+  press("Identify garden-camera");
+  expect(await detail.findByText(/^It is there, but/)).toBeInTheDocument();
+  expect(detail.queryByRole("alert")).not.toBeInTheDocument();
 });
 
 test("no devices yet", async () => {

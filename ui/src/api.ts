@@ -537,6 +537,33 @@ export interface Device {
   macVisible: boolean;
 }
 
+/** What came out of asking a device what it is. */
+export interface Identified {
+  /** The addresses it was asked at; none: it is in no network of Homeguard's. */
+  asked: string[];
+  /** To anything. */
+  answered: boolean;
+  /** What it says it is, each with at least one of name, maker and model. */
+  claims: {
+    source: "bonjour" | "upnp" | "netbios" | "web";
+    name: string;
+    maker: string;
+    model: string;
+  }[];
+  /** Announced by Bonjour, e.g. "_airplay._tcp". */
+  services: string[];
+  /** Open ones, with what is usually behind them. */
+  ports: { port: number; service: string }[];
+  /** What it says, "" for unknown. */
+  mac: string;
+  /** Of that MAC, "" for unknown. */
+  vendor: string;
+  /** Names it asked for that tell its platform. */
+  hints: { name: string; hint: string }[];
+  /** Those it asks for most. */
+  domains: string[];
+}
+
 /** Somebody online who does not ask Homeguard. */
 export interface SilentDevice {
   mac: string;
@@ -1182,6 +1209,10 @@ export const setDevicePolicy = (id: number, policy: number) =>
 /** "" gives it back to the reverse lookup, which takes about 2 minutes. */
 export const renameDevice = (id: number, name: string) =>
   request<void>(`devices/${id}/name`, { method: "PUT", body: { name } });
+
+/** Asks the device itself, for up to 8 seconds. Nothing of it is stored. */
+export const identifyDevice = (id: number) =>
+  request<Identified>(`devices/${id}/identify`, { method: "POST" });
 
 /** With its incidents, signals and what was learned; the query log stays. */
 export const deleteDevice = (id: number) =>
