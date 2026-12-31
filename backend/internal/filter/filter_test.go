@@ -360,7 +360,7 @@ func TestUpdate_aSlowDownload(t *testing.T) {
 		error string
 		took  time.Duration
 	}{
-		"slow, but it comes": {slowBody{pause: stallTimeout - time.Second, left: 10, ends: true}, "", 10 * (stallTimeout - time.Second)},
+		"slow, but it comes": {slowBody{pause: stallTimeout - time.Second, left: 2, ends: true}, "", 2 * (stallTimeout - time.Second)},
 		"stops midway":       {slowBody{pause: time.Second, left: 10}, errStalled.Error(), 10*time.Second + stallTimeout},
 		"a trickle":          {slowBody{pause: time.Second, left: 1 << 30}, context.DeadlineExceeded.Error(), downloadTimeout},
 	} {

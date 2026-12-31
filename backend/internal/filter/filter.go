@@ -25,10 +25,11 @@ import (
 
 const (
 	maxListBytes = 64 << 20
-	// stallTimeout ends a download that brings nothing any more. One that is only slow goes on up to downloadTimeout:
-	// it would start from zero each time. The other lists wait for it.
-	stallTimeout    = time.Minute
-	downloadTimeout = 15 * time.Minute
+	// stallTimeout ends a download that brings nothing, from the request on: some servers put the list together first.
+	// One that is only slow goes on up to downloadTimeout, it would start from zero each time. Not longer: the other
+	// lists wait for it, those against threats too.
+	stallTimeout    = 2 * time.Minute
+	downloadTimeout = 5 * time.Minute
 	// retryAfter is the wait after a failed download.
 	retryAfter = 5 * time.Minute
 	// clockCheck is the longest Run waits before it looks at the clock again: a host without a battery clock starts
