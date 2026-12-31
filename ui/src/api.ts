@@ -444,6 +444,8 @@ export interface QueryFilter {
   before?: string;
   result?: Result;
   device?: number;
+  /** The address that asked, whichever device had it. */
+  client?: string;
   q?: string;
 }
 
@@ -1135,10 +1137,10 @@ export const lookUpAddresses = (addresses: string[]) =>
   );
 
 export const getQueries = (
-  { before, result, device, q }: QueryFilter = {},
+  { before, result, device, client, q }: QueryFilter = {},
   signal?: AbortSignal,
 ) =>
-  request<QueryPage>(`queries${query({ before, result, device, q })}`, {
+  request<QueryPage>(`queries${query({ before, result, device, client, q })}`, {
     signal,
   });
 

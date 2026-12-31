@@ -15,6 +15,7 @@ import type {
   QueryPage,
 } from "./api";
 import { Queries } from "./Queries";
+import { navigate } from "./router";
 
 const query = (change: Partial<Query> = {}): Query => ({
   id: 1,
@@ -108,6 +109,7 @@ const one = () => ({ queries: [query()], next: null });
 afterEach(() => {
   vi.useRealTimers();
   vi.unstubAllGlobals();
+  window.history.replaceState(null, "", "/");
 });
 
 const press = (name: string) =>
@@ -318,6 +320,52 @@ test("result, device and Enter in the search add to the request", async () => {
   fireEvent.change(screen.getByLabelText("Device"), { target: { value: "" } });
   await waitFor(() => expect(asked).toHaveLength(7));
   expect(asked[6]).toBe("?q=mail+%26+more");
+});
+
+test("a client in the page's address filters until it is removed", async () => {
+  window.history.replaceState(null, "", "/queries?client=fd00%3A%3A1");
+  const asked = stubBackend(one);
+  render(<Queries />);
+  await screen.findByRole("row", { name: /mail\.example/ });
+  press("Ads blocked");
+  await waitFor(() => expect(asked).toHaveLength(2));
+  press("From fd00::1, remove this filter");
+  await waitFor(() => expect(asked).toHaveLength(3));
+  expect(asked).toEqual([
+    "?client=fd00%3A%3A1",
+    "?result=ad_blocked&client=fd00%3A%3A1",
+    "?result=ad_blocked",
+  ]);
+  expect(window.location.search).toBe("");
+  expect(
+    screen.queryByRole("button", { name: /remove this filter/ }),
+  ).not.toBeInTheDocument();
+});
+
+test("a device in the page's address is chosen, another replaces a client", async () => {
+  window.history.replaceState(null, "", "/queries?device=4");
+  const asked = stubBackend(one);
+  render(<Queries />);
+  await screen.findByRole("option", { name: "laptop" });
+  expect(screen.getByLabelText("Device")).toHaveValue("4");
+  act(() => navigate("/queries?client=192.168.1.34"));
+  await waitFor(() => expect(asked).toHaveLength(2));
+  expect(screen.getByLabelText("Device")).toHaveValue("");
+  fireEvent.change(screen.getByLabelText("Device"), { target: { value: "5" } });
+  await waitFor(() => expect(asked).toHaveLength(3));
+  expect(asked).toEqual(["?device=4", "?client=192.168.1.34", "?device=5"]);
+});
+
+test("a device that the list leaves out shows as chosen and can be cleared", async () => {
+  window.history.replaceState(null, "", "/queries?device=9");
+  const asked = stubBackend(one);
+  render(<Queries />);
+  await screen.findByRole("option", { name: "laptop" });
+  const select = screen.getByLabelText("Device");
+  expect(select).toHaveDisplayValue("Device 9");
+  fireEvent.change(select, { target: { value: "" } });
+  await waitFor(() => expect(asked).toEqual(["?device=9", ""]));
+  expect(select).toHaveDisplayValue("All devices");
 });
 
 test("the search waits for a pause in typing", async () => {
