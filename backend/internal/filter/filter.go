@@ -414,6 +414,20 @@ func (f *Filter) ListedExcept(class Class, name string, skip func(domain string)
 	return decide(f.byClass[class], name, skip)
 }
 
+// ListedIn reports whether the lists with these IDs, among themselves, have a blocking rule for a normalized name. It
+// blocks nothing: the same list may block in one policy and only be asked here for the others.
+func (f *Filter) ListedIn(ids []int64, name string) bool {
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+	var lists []*list
+	for _, l := range f.lists {
+		if slices.Contains(ids, l.state.ID) {
+			lists = append(lists, l)
+		}
+	}
+	return decide(lists, name, nil).Blocked
+}
+
 func (l *list) verdict(blocked bool, rule string) Verdict {
 	return Verdict{
 		Blocked: blocked, Allowed: !blocked, Rule: rule,
