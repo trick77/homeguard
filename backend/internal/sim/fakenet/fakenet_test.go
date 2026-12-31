@@ -1,6 +1,8 @@
 package fakenet
 
 import (
+	"crypto/tls"
+	"crypto/x509"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
@@ -84,6 +86,36 @@ func TestAnswer_addresses(t *testing.T) {
 		if got := address(t, Answer(w, query(asked, dns.TypeAAAA))); got != world.Addr6(name) {
 			t.Errorf("AAAA %s = %s, want %s", asked, got, world.Addr6(name))
 		}
+	}
+}
+
+func TestListenEncrypted(t *testing.T) {
+	w := newWorld(t)
+	u, trust, err := ListenEncrypted(w, "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := u.Close(); err != nil {
+			t.Error(err)
+		}
+	}()
+	roots := x509.NewCertPool()
+	if !roots.AppendCertsFromPEM(trust) {
+		t.Fatal("no certificate")
+	}
+	name := w.Laptop().Names[0]
+	c := &dns.Client{Net: "tcp-tls", TLSConfig: &tls.Config{ServerName: "127.0.0.1", RootCAs: roots}, Timeout: 30 * time.Second}
+	m, _, err := c.ExchangeContext(t.Context(), query(name, dns.TypeA), u.Addr())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := address(t, m); got != world.Addr4(name) {
+		t.Errorf("A = %s, want %s", got, world.Addr4(name))
+	}
+	c.TLSConfig = &tls.Config{ServerName: "127.0.0.1"}
+	if _, _, err := c.ExchangeContext(t.Context(), query(name, dns.TypeA), u.Addr()); err == nil {
+		t.Error("trusted without its certificate")
 	}
 }
 

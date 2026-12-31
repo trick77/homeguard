@@ -20,6 +20,7 @@ import (
 const (
 	channelName = "simulator"
 	kidsName    = "Kids" // the profile with Safe Search and "DNS stays here"
+	routeName   = "Sensitive"
 
 	requestTimeout = 30 * time.Second // a login may queue for 15 s
 	maxResponse    = 1 << 20
@@ -371,6 +372,23 @@ func (c *client) setUpKids(ctx context.Context, kid string, printf func(format s
 	}
 	return c.call(ctx, http.MethodPut, fmt.Sprintf("%s/%d/policy", devicesPath, id), http.StatusNoContent,
 		map[string]int64{"policy": kids.ID}, nil)
+}
+
+// addRoute adds the DNS route that has upstream asked for domains, unless there is one.
+func (c *client) addRoute(ctx context.Context, upstream string, domains []string) error {
+	const path = "/api/v1/dns-routes"
+	var have struct {
+		Routes []named `json:"routes"`
+	}
+	if err := c.call(ctx, http.MethodGet, path, http.StatusOK, nil, &have); err != nil {
+		return err
+	}
+	if slices.ContainsFunc(have.Routes, func(r named) bool { return r.Name == routeName }) {
+		return nil
+	}
+	return c.call(ctx, http.MethodPost, path, http.StatusCreated, map[string]any{
+		"name": routeName, "domains": domains, "upstreams": []map[string]string{{"address": upstream}},
+	}, nil)
 }
 
 // switchOffRDAP keeps the invented names from the real registries and leaves the other settings as they are.

@@ -63,6 +63,8 @@ const (
 	listsURL    = "http://" + insideLists
 	// insideUpstream is fixed too: homeguard keeps its upstreams in the database, and -keep has to find this one again.
 	insideUpstream = "127.0.0.1:5300"
+	// insideRoute is the resolver of the DNS route, on another address: that is what tells two operators apart.
+	insideRoute = "127.0.0.2:853"
 
 	// uiListenerFD is the descriptor of the listener the inner process inherits.
 	uiListenerFD = 3
@@ -77,7 +79,8 @@ the machine, and only the UI can be reached from the host.
 
 Starts a fake upstream and a list server, seeds a database with a week of history, starts homeguard on them and sets
 it up: password, one list each of ads, threats, encrypted DNS and search engines, a notification channel that prints
-here, a profile Kids with Safe Search and "DNS stays here" for one device. No model, no registry lookups.
+here, a profile Kids with Safe Search and "DNS stays here" for one device, a DNS route that has an encrypted resolver
+of its own asked for some domains of the laptop's. No model, no registry lookups.
 
 Scenarios:
   ads              names of the ads list: blocked, no incident
@@ -375,6 +378,16 @@ func simulate(ctx context.Context, cfg config, out *printer, stderr io.Writer) e
 		return err
 	}
 	defer func() { _ = upstream.Close() }()
+	encrypted, trust, err := fakenet.ListenEncrypted(w, insideRoute)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = encrypted.Close() }()
+	trustFile, err := tempFile(trust)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = os.Remove(trustFile) }()
 
 	// Ends when the caller's does, and with a cause when one of the servers does.
 	ctx, fail := context.WithCancelCause(ctx)
@@ -389,7 +402,7 @@ func simulate(ctx context.Context, cfg config, out *printer, stderr io.Writer) e
 	}()
 	defer func() { _ = srv.Close() }()
 
-	stop, err := startHomeguard(ctx, binary, childEnv(data, key, upstream.Addr()), stderr, fail)
+	stop, err := startHomeguard(ctx, binary, childEnv(data, key, upstream.Addr(), trustFile), stderr, fail)
 	if err != nil {
 		return err
 	}
@@ -409,6 +422,9 @@ func simulate(ctx context.Context, cfg config, out *printer, stderr io.Writer) e
 			return context.Cause(ctx)
 		}
 		return fmt.Errorf("set homeguard up: %w", err)
+	}
+	if err := c.addRoute(ctx, "tls://"+encrypted.Addr(), routed(w)); err != nil {
+		return fmt.Errorf("add the DNS route: %w", err)
 	}
 	out.printf("%s", summary(cfg, w))
 
@@ -459,6 +475,28 @@ func joinBorder(ctx context.Context, network *lan.LAN, d *world.Device, tell boo
 		return err
 	}
 	return fakenet.Announce(ctx, lan.Interface, d)
+}
+
+// routedDomains is how many of the laptop's domains the DNS route is for: enough to be asked for within minutes.
+const routedDomains = 8
+
+func routed(w *world.World) []string {
+	domains := w.Laptop().Domains()
+	return domains[:min(routedDomains, len(domains))]
+}
+
+// tempFile writes content to a file outside the data directory, where it would be taken for a stranger's.
+func tempFile(content []byte) (name string, err error) {
+	f, err := os.CreateTemp("", "homeguard-sim-*.pem")
+	if err != nil {
+		return "", fmt.Errorf("certificate: %w", err)
+	}
+	_, err = f.Write(content)
+	if err := errors.Join(err, f.Close()); err != nil {
+		_ = os.Remove(f.Name())
+		return "", fmt.Errorf("certificate: %w", err)
+	}
+	return f.Name(), nil
 }
 
 // kidHost is the name homeguard knows the kid's device by.
@@ -610,8 +648,9 @@ func wipe(dir string) error {
 }
 
 // childEnv is homeguard's whole environment. Of ours it gets the time zone alone, which the seeded history is in: a
-// model's key would send the simulated names to a real model.
-func childEnv(dataDir, key, upstream string) []string {
+// model's key would send the simulated names to a real model. trustFile holds the one certificate it trusts, by Go's own
+// variable, so homeguard needs no exception for a resolver with a made-up one.
+func childEnv(dataDir, key, upstream, trustFile string) []string {
 	env := []string{
 		"BACKEND_ADDR=" + insideHTTP,
 		"BACKEND_DNS_ADDR=:53",
@@ -621,6 +660,7 @@ func childEnv(dataDir, key, upstream string) []string {
 		"BACKEND_LOCAL_UPSTREAM=" + upstream,
 		"BACKEND_LOCAL_DOMAINS=" + world.LocalDomain,
 		"BACKEND_LOG_LEVEL=info",
+		"SSL_CERT_FILE=" + trustFile,
 	}
 	// An empty one counts: it means UTC, none means the host's.
 	if tz, ok := os.LookupEnv("TZ"); ok {

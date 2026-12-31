@@ -4,14 +4,23 @@ package fakenet
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/hex"
+	"encoding/pem"
 	"errors"
 	"fmt"
+	"math/big"
 	"net"
 	"net/netip"
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/miekg/dns"
 
@@ -40,8 +49,58 @@ func ListenUpstream(w *world.World, addr string) (*Upstream, error) {
 	h := dns.HandlerFunc(func(rw dns.ResponseWriter, req *dns.Msg) {
 		_ = rw.WriteMsg(Answer(w, req)) // a client that is gone needs no answer
 	})
-	servers := []*dns.Server{{PacketConn: pc, Handler: h}, {Listener: l, Handler: h}}
+	return start(pc.LocalAddr().String(), &dns.Server{PacketConn: pc, Handler: h}, &dns.Server{Listener: l, Handler: h})
+}
 
+// ListenEncrypted starts a server for w that takes DNS over TLS alone, on addr. The certificate it returns, in PEM, is
+// its own and names the address: only who is told to trust it can ask.
+func ListenEncrypted(w *world.World, addr string) (*Upstream, []byte, error) {
+	at, err := netip.ParseAddrPort(addr)
+	if err != nil {
+		return nil, nil, fmt.Errorf("fakenet: DNS address: %w", err)
+	}
+	cert, trust, err := certificate(at.Addr())
+	if err != nil {
+		return nil, nil, fmt.Errorf("fakenet: certificate: %w", err)
+	}
+	var lc net.ListenConfig
+	l, err := lc.Listen(context.Background(), "tcp", addr)
+	if err != nil {
+		return nil, nil, fmt.Errorf("fakenet: listen for encrypted DNS: %w", err)
+	}
+	u, err := start(l.Addr().String(), &dns.Server{
+		Listener: tls.NewListener(l, &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12}),
+		Handler: dns.HandlerFunc(func(rw dns.ResponseWriter, req *dns.Msg) {
+			_ = rw.WriteMsg(Answer(w, req))
+		}),
+	})
+	return u, trust, err
+}
+
+// certificate makes a self-signed one for ip.
+func certificate(ip netip.Addr) (cert tls.Certificate, trust []byte, err error) {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		return tls.Certificate{}, nil, err
+	}
+	now := time.Now()
+	template := &x509.Certificate{
+		SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "simulated resolver"},
+		NotBefore: now.Add(-time.Hour), NotAfter: now.AddDate(1, 0, 0),
+		IPAddresses: []net.IP{ip.AsSlice()}, BasicConstraintsValid: true, IsCA: true,
+		KeyUsage:    x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign,
+		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
+	if err != nil {
+		return tls.Certificate{}, nil, err
+	}
+	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key},
+		pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), nil
+}
+
+// start runs servers, which are one upstream at addr, and closes what they listen on when one does not start.
+func start(addr string, servers ...*dns.Server) (*Upstream, error) {
 	var (
 		wg      sync.WaitGroup
 		started = make(chan error, 2*len(servers)) // nil from a server that runs, its result when it ends
@@ -57,15 +116,21 @@ func ListenUpstream(w *world.World, addr string) (*Upstream, error) {
 	// Shutdown refuses a server that has not started yet, so nobody gets an Upstream before both have.
 	for range servers {
 		if err := <-started; err != nil {
-			_ = pc.Close()
-			_ = l.Close()
+			for _, s := range servers {
+				if s.PacketConn != nil {
+					_ = s.PacketConn.Close()
+				}
+				if s.Listener != nil {
+					_ = s.Listener.Close()
+				}
+			}
 			wg.Wait()
-			return nil, fmt.Errorf("fakenet: serve DNS on %s: %w", pc.LocalAddr(), err)
+			return nil, fmt.Errorf("fakenet: serve DNS on %s: %w", addr, err)
 		}
 	}
 
 	return &Upstream{
-		addr: pc.LocalAddr().String(),
+		addr: addr,
 		close: sync.OnceValue(func() error {
 			var errs []error
 			for _, s := range servers {
