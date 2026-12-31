@@ -310,7 +310,8 @@ func TestStart_ownListsAndOtherClasses(t *testing.T) {
 func TestStart_loadsTheOwnRulesAgain(t *testing.T) {
 	f := newFixture(t, ads)
 	f.start()
-	f.ok(f.SetRules(t.Context(), []string{"both.example", "good.example"}, []string{"bad.example", "both.example"}))
+	f.setRules(everyPolicy, store.ActionBlock, "bad.example", "both.example")
+	f.setRules(everyPolicy, store.ActionAllow, "both.example", "good.example")
 
 	f = newFixtureOn(t, f.st, ads)
 	f.start()
@@ -454,7 +455,7 @@ func TestOnThreats(t *testing.T) {
 	}
 	f.start()
 	want("the start", 1)
-	f.ok(f.SetRules(t.Context(), []string{"good.example"}, nil))
+	f.setRules(everyPolicy, store.ActionAllow, "good.example")
 	want("a change", 1)
 	if err := f.SetEnabled(t.Context(), 99, true); !errors.Is(err, ErrNotFound) {
 		t.Errorf("unknown list: %v", err)
@@ -767,31 +768,70 @@ func TestRemove_deletesTheStoredCopy(t *testing.T) {
 	copies(0)
 }
 
-func TestSetRules(t *testing.T) {
+// setRules sets one action for some domains, one after the other.
+func (f *fixture) setRules(policy int64, action string, domains ...string) {
+	f.t.Helper()
+	for _, d := range domains {
+		f.ok(f.SetRule(f.t.Context(), policy, d, action))
+	}
+}
+
+// wantRules wants exactly these own domains of every policy.
+func (f *fixture) wantRules(allow, block []string) {
+	f.t.Helper()
+	a, b, err := f.Rules(f.t.Context())
+	f.ok(err)
+	if a == nil || b == nil || !slices.Equal(a, allow) || !slices.Equal(b, block) {
+		f.t.Errorf("rules = %#v, %#v, want %q, %q", a, b, allow, block)
+	}
+}
+
+func TestSetRule(t *testing.T) {
 	f := newFixture(t)
 	f.start()
-	f.ok(f.SetRules(t.Context(), []string{" Good.Example. ", "both.example"},
-		[]string{"both.example", "bad.example", "bad.example"}))
-	match := f.match
-	if v := match("www.both.example"); v.Blocked || !v.Allowed {
+	f.setRules(everyPolicy, store.ActionBlock, "both.example", "bad.example", "bad.example")
+	f.wantRules(nil, []string{"bad.example", "both.example"})
+	if !f.match("www.both.example").Blocked {
+		t.Error("the filter does not have the block")
+	}
+	f.setRules(everyPolicy, store.ActionAllow, " Good.Example. ", "Both.example.") // the later action counts
+	f.wantRules([]string{"both.example", "good.example"}, []string{"bad.example"})
+	if v := f.match("www.both.example"); v.Blocked || !v.Allowed {
 		t.Errorf("both.example = %+v", v)
 	}
-	if !match("bad.example").Blocked || !match("good.example").Allowed {
+	if !f.match("bad.example").Blocked || !f.match("good.example").Allowed {
 		t.Error("the filter does not have the rules")
 	}
-	if err := f.SetRules(t.Context(), nil, []string{"no domain"}); !errors.Is(err, ErrInvalid) {
-		t.Errorf("bad domain: %v", err)
+
+	for what, err := range map[string]error{
+		"set no domain":     f.SetRule(t.Context(), everyPolicy, "no domain", store.ActionBlock),
+		"set nothing":       f.SetRule(t.Context(), everyPolicy, "", store.ActionBlock),
+		"set no action":     f.SetRule(t.Context(), everyPolicy, "bad.example", ""),
+		"set other action":  f.SetRule(t.Context(), everyPolicy, "bad.example", "Allow"),
+		"remove no domain":  f.RemoveRule(t.Context(), everyPolicy, "no domain"),
+		"remove the domain": f.RemoveRule(t.Context(), everyPolicy, "."),
+	} {
+		if !errors.Is(err, ErrInvalid) {
+			t.Errorf("%s: %v, want %v", what, err, ErrInvalid)
+		}
 	}
-	allow, block, err := f.Rules(t.Context())
-	f.ok(err)
-	if !slices.Equal(allow, []string{"both.example", "good.example"}) || !slices.Equal(block, []string{"bad.example"}) {
-		t.Errorf("rules = %q, %q", allow, block)
+	f.wantRules([]string{"both.example", "good.example"}, []string{"bad.example"})
+}
+
+func TestRemoveRule(t *testing.T) {
+	f := newFixture(t)
+	f.start()
+	f.setRules(everyPolicy, store.ActionBlock, "bad.example", "other.example")
+	f.ok(f.RemoveRule(t.Context(), everyPolicy, "www.bad.example")) // covered, but no rule of its own
+	f.wantRules(nil, []string{"bad.example", "other.example"})
+	f.ok(f.RemoveRule(t.Context(), everyPolicy, " Bad.Example. "))
+	f.wantRules(nil, []string{"other.example"})
+	if f.match("bad.example").Blocked || !f.match("other.example").Blocked {
+		t.Error("the filter missed the removal")
 	}
-	f.ok(f.SetRules(t.Context(), nil, nil))
-	allow, block, err = f.Rules(t.Context())
-	if err != nil || allow == nil || block == nil || match("bad.example").Blocked {
-		t.Errorf("rules = %#v, %#v, %v", allow, block, err)
-	}
+	f.ok(f.RemoveRule(t.Context(), everyPolicy, "bad.example")) // gone already
+	f.ok(f.RemoveRule(t.Context(), everyPolicy, "other.example"))
+	f.wantRules(nil, nil)
 }
 
 // A request cut off in between must not leave the filter behind the database.
@@ -800,7 +840,7 @@ func TestChange_survivesCancel(t *testing.T) {
 	f.start()
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	f.ok(f.SetRules(ctx, nil, []string{"bad.example"}))
+	f.ok(f.SetRule(ctx, everyPolicy, "bad.example", store.ActionBlock))
 	if !f.match("bad.example").Blocked {
 		t.Error("the filter missed the change")
 	}

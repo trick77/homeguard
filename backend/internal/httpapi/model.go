@@ -251,6 +251,8 @@ type queryBody struct {
 	DurationMS int64     `json:"durationMs"`
 	Note       string    `json:"note"`              // a Note of package store, "" for none
 	Service    string    `json:"service,omitempty"` // the name of the blocked service with note service
+	Policy     int64     `json:"policy"`            // the device's today, the default one without a device
+	Domain     string    `json:"domain,omitempty"`  // the registrable one name is below, missing when there is none
 
 	AnswerInfo   *addrinfo.Info `json:"answerInfo"`   // of answerIp, stale or not, null when nothing is stored
 	AnswerPublic bool           `json:"answerPublic"` // answerIp can be looked up

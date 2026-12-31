@@ -14,6 +14,7 @@ import (
 	"github.com/trick77/homeguard/internal/filter"
 	"github.com/trick77/homeguard/internal/safesearch"
 	"github.com/trick77/homeguard/internal/services"
+	"github.com/trick77/homeguard/internal/store"
 )
 
 var t0 = time.UnixMilli(1_800_000_000_000)
@@ -67,7 +68,7 @@ func (f *fixture) wantBlocked(policy int64, name string, want bool) {
 func TestPolicies(t *testing.T) {
 	f := newFixture(t)
 	f.start()
-	f.ok(f.SetRules(t.Context(), []string{"global.example"}, nil))
+	f.setRules(everyPolicy, store.ActionAllow, "global.example")
 	want := Policy{ID: 1, Name: "Default", Allow: []string{}, Block: []string{}, Lists: []int64{},
 		Services: []string{}, FreeTimes: services.Schedule{}}
 	if got := f.policies(); !reflect.DeepEqual(got, []Policy{want}) {
@@ -76,7 +77,8 @@ func TestPolicies(t *testing.T) {
 
 	list := f.addPasted("ads.example", filter.Ads)
 	bad := f.addPasted("bad.example", filter.Threat)
-	f.ok(f.SetPolicyRules(t.Context(), 1, []string{" Good.Example. ", "both.example"}, []string{"both.example"}))
+	f.setRules(1, store.ActionBlock, "both.example")
+	f.setRules(1, store.ActionAllow, " Good.Example. ", "both.example")
 	_, err := f.SetPolicyPause(t.Context(), 1, 5)
 	f.ok(err)
 	kids := f.addPolicy(" kids ")
@@ -89,7 +91,9 @@ func TestPolicies(t *testing.T) {
 	f.wantUsed(bad.ID, true)
 
 	// From here on they go their own ways.
-	f.ok(f.SetPolicyRules(t.Context(), 2, nil, []string{"games.example"}))
+	f.ok(f.RemoveRule(t.Context(), 2, "both.example"))
+	f.ok(f.RemoveRule(t.Context(), 2, "good.example"))
+	f.setRules(2, store.ActionBlock, "games.example")
 	f.ok(f.SetPolicyList(t.Context(), 1, list.ID, false))
 	f.wantUsed(list.ID, true, 2)
 	f.wantBlocked(1, "games.example", false)
@@ -107,9 +111,9 @@ func TestPolicies(t *testing.T) {
 	if !slices.Equal(allow, []string{"global.example"}) || len(block) != 0 {
 		t.Errorf("domains of every policy = %q, %q", allow, block)
 	}
-	f.ok(f.SetRules(t.Context(), nil, []string{"all.example"}))
-	if got := f.policy(2).Block; !slices.Equal(got, []string{"games.example"}) {
-		t.Errorf("the domains of every policy replaced those of one: %q", got)
+	f.setRules(everyPolicy, store.ActionBlock, "all.example")
+	if p := f.policy(2); !slices.Equal(p.Block, []string{"games.example"}) || len(p.Allow) != 0 {
+		t.Errorf("the domains of every policy changed those of one: %q, %q", p.Allow, p.Block)
 	}
 	f.wantBlocked(2, "all.example", true)
 
@@ -123,6 +127,33 @@ func TestPolicies(t *testing.T) {
 	if !slices.Equal(names, []string{"zzz", "Guests", "kids"}) {
 		t.Errorf("names = %q", names)
 	}
+}
+
+// The same domain may have a rule for every policy and one in each: none of them touches another.
+func TestSetRule_policiesAreIndependent(t *testing.T) {
+	f := newFixture(t)
+	f.start()
+	kids := f.addPolicy("kids").ID
+	f.setRules(everyPolicy, store.ActionBlock, "x.example")
+	f.setRules(kids, store.ActionAllow, "x.example")
+	f.wantBlocked(1, "x.example", true)
+	f.wantBlocked(kids, "x.example", false)
+	f.setRules(kids, store.ActionBlock, "y.example")
+	if p := f.policy(kids); !slices.Equal(p.Allow, []string{"x.example"}) || !slices.Equal(p.Block, []string{"y.example"}) {
+		t.Errorf("kids = %q, %q", p.Allow, p.Block)
+	}
+
+	f.ok(f.RemoveRule(t.Context(), 1, "x.example")) // the default policy has none of its own
+	f.wantRules(nil, []string{"x.example"})
+	f.wantBlocked(kids, "x.example", false)
+	f.ok(f.RemoveRule(t.Context(), everyPolicy, "x.example"))
+	f.wantBlocked(1, "x.example", false)
+	if got := f.policy(kids).Allow; !slices.Equal(got, []string{"x.example"}) {
+		t.Errorf("kids allow %q", got)
+	}
+	f.setRules(everyPolicy, store.ActionBlock, "x.example")
+	f.ok(f.RemoveRule(t.Context(), kids, "x.example"))
+	f.wantBlocked(kids, "x.example", true)
 }
 
 func TestPolicies_refuse(t *testing.T) {
@@ -143,9 +174,9 @@ func TestPolicies_refuse(t *testing.T) {
 		"rename to none":        {f.RenamePolicy(t.Context(), kids, ""), ErrInvalid},
 		"rename to a taken":     {f.RenamePolicy(t.Context(), kids, "Default"), ErrPolicyExists},
 		"rename unknown":        {f.RenamePolicy(t.Context(), 99, "x"), ErrPolicyNotFound},
-		"rules of unknown":      {f.SetPolicyRules(t.Context(), 99, nil, nil), ErrPolicyNotFound},
-		"rules of every":        {f.SetPolicyRules(t.Context(), 0, nil, nil), ErrPolicyNotFound},
-		"no domain":             {f.SetPolicyRules(t.Context(), kids, nil, []string{"no domain"}), ErrInvalid},
+		"rule of unknown":       {f.SetRule(t.Context(), 99, "x.example", store.ActionBlock), ErrPolicyNotFound},
+		"no rule of unknown":    {f.RemoveRule(t.Context(), 99, "x.example"), ErrPolicyNotFound},
+		"no domain":             {f.SetRule(t.Context(), kids, "no domain", store.ActionBlock), ErrInvalid},
 		"remove the default":    {f.RemovePolicy(t.Context(), 1), ErrDefaultPolicy},
 		"remove unknown":        {f.RemovePolicy(t.Context(), 99), ErrPolicyNotFound},
 		"threat list":           {f.SetPolicyList(t.Context(), kids, bad, true), ErrInvalid},
@@ -265,7 +296,7 @@ func TestRemovePolicy(t *testing.T) {
 	list := f.lists()[0].ID
 	kids := f.addPolicy("kids").ID
 	f.ok(f.SetPolicyList(t.Context(), kids, list, true))
-	f.ok(f.SetPolicyRules(t.Context(), kids, nil, []string{"games.example"}))
+	f.setRules(kids, store.ActionBlock, "games.example")
 	_, err := f.SetPolicyPause(t.Context(), kids, 5)
 	f.ok(err)
 	f.exec(`INSERT INTO device (id, policy_id, first_seen, last_seen) VALUES (1, ?, 1, 1), (2, NULL, 1, 1)`, kids)

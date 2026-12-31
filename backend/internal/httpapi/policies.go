@@ -57,12 +57,10 @@ func (a api) addPolicy(w http.ResponseWriter, r *http.Request) error {
 }
 
 type changePolicyBody struct { // a missing one stays as it is
-	Name       *string  `json:"name"`
-	Allow      []string `json:"allow"`
-	Block      []string `json:"block"`
-	SafeSearch *bool    `json:"safeSearch"`
-	YouTube    *string  `json:"youtube"`
-	KeepDNS    *bool    `json:"keepDns"`
+	Name       *string `json:"name"`
+	SafeSearch *bool   `json:"safeSearch"`
+	YouTube    *string `json:"youtube"`
+	KeepDNS    *bool   `json:"keepDns"`
 
 	Services  []string          `json:"services"`
 	FreeTimes services.Schedule `json:"freeTimes"`
@@ -73,17 +71,14 @@ func (a api) changePolicy(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	b, err := decodeUpTo[changePolicyBody](w, r, maxRulesBody)
+	b, err := decode[changePolicyBody](w, r)
 	if err != nil {
 		return err
 	}
-	if (b.Allow == nil) != (b.Block == nil) {
-		return badRequest("allow and block are both needed") // as in setRules
-	}
 	safe := b.SafeSearch != nil || b.YouTube != nil
 	serve := b.Services != nil || b.FreeTimes != nil
-	if b.Name == nil && b.Allow == nil && !safe && !serve && b.KeepDNS == nil {
-		return badRequest("name, safeSearch, youtube, keepDns, services, freeTimes, or allow and block are needed")
+	if b.Name == nil && !safe && !serve && b.KeepDNS == nil {
+		return badRequest("name, safeSearch, youtube, keepDns, services or freeTimes is needed")
 	}
 	if b.YouTube != nil && !safesearch.ValidYouTube(*b.YouTube) { // before the first write
 		return badRequest("the YouTube level is moderate, strict or empty for off")
@@ -92,11 +87,6 @@ func (a api) changePolicy(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	// One after the other, as in changeList.
-	if b.Allow != nil {
-		if err := a.Lists.SetPolicyRules(r.Context(), id, b.Allow, b.Block); err != nil {
-			return err
-		}
-	}
 	if safe {
 		if err := a.Lists.SetPolicySafeSearch(r.Context(), id, b.SafeSearch, b.YouTube); err != nil {
 			return err
@@ -130,6 +120,31 @@ func (a api) removePolicy(w http.ResponseWriter, r *http.Request) error {
 	}
 	a.Devices.PolicyRemoved(id)
 	return done(w, nil)
+}
+
+func (a api) setPolicyRule(w http.ResponseWriter, r *http.Request) error {
+	id, err := rulePolicy(r)
+	if err != nil {
+		return err
+	}
+	return a.writeRule(w, r, id)
+}
+
+func (a api) removePolicyRule(w http.ResponseWriter, r *http.Request) error {
+	id, err := rulePolicy(r)
+	if err != nil {
+		return err
+	}
+	return done(w, a.Lists.RemoveRule(r.Context(), id, r.PathValue("domain")))
+}
+
+// rulePolicy is the {id} of the path. everyPolicy is none here: a rule meant for one would count for all.
+func rulePolicy(r *http.Request) (int64, error) {
+	id, err := pathID(r)
+	if err == nil && id == everyPolicy {
+		return 0, lists.ErrPolicyNotFound
+	}
+	return id, err
 }
 
 func (a api) switchPolicyList(w http.ResponseWriter, r *http.Request) error {

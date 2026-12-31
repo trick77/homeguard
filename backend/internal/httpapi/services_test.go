@@ -52,7 +52,8 @@ func TestPolicies_services(t *testing.T) {
 func TestLookup_service(t *testing.T) {
 	f := signedIn(t)
 	f.call("POST", "policies", `{"name":"Kids"}`, 201)
-	f.call("PUT", "policies/2", `{"services":["tiktok"],"allow":["ok.tiktok.com"],"block":[]}`, 204)
+	f.call("PUT", "policies/2", `{"services":["tiktok"]}`, 204)
+	f.call("PUT", "policies/2/rules/ok.tiktok.com", `{"action":"allow"}`, 204)
 	for query, want := range map[string]*serviceLookup{
 		"www.tiktok.com&policy=2": {Name: "TikTok", Domain: "tiktok.com"},
 		"ok.tiktok.com&policy=2":  nil, // the owner's allow lifts it

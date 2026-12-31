@@ -50,7 +50,8 @@ func TestPolicies(t *testing.T) {
 		t.Errorf("new policy = %+v, want %+v", kids, copied)
 	}
 	f.call("POST", "policies", `{"name":"Kids"}`, 409)
-	f.call("PUT", "policies/2", `{"allow":["Good.example"],"block":["chat.example"]}`, 204)
+	f.call("PUT", "policies/2/rules/Good.example", `{"action":"allow"}`, 204)
+	f.call("PUT", "policies/2/rules/chat.example", `{"action":"block"}`, 204)
 	f.call("PUT", "policies/2", `{"name":"Children"}`, 204)
 	f.call("PUT", fmt.Sprintf("policies/1/lists/%d", list.ID), `{"enabled":false}`, 204)
 	f.call("PUT", fmt.Sprintf("policies/2/lists/%d", threat.ID), `{"enabled":true}`, 400)
@@ -106,11 +107,51 @@ func TestPolicies(t *testing.T) {
 	f.call("GET", "lookup?domain=x.example&policy=2", "", 400)
 }
 
+func TestPolicyRules(t *testing.T) {
+	f := signedIn(t)
+	f.call("POST", "policies", `{"name":"Kids"}`, 201)
+	want := func(allow, block []string) {
+		t.Helper()
+		if p := f.policies()[1]; !slices.Equal(p.Allow, allow) || !slices.Equal(p.Block, block) {
+			t.Errorf("rules = %q, %q, want %q, %q", p.Allow, p.Block, allow, block)
+		}
+		if p := f.policies()[0]; len(p.Allow) != 0 || len(p.Block) != 0 {
+			t.Errorf("the default policy has them too: %+v", p)
+		}
+		if b := get[rulesBody](f, "rules"); len(b.Allow) != 0 || len(b.Block) != 0 {
+			t.Errorf("they count for every policy: %+v", b)
+		}
+	}
+	f.call("PUT", "policies/2/rules/Games.example", `{"action":"block"}`, 204)
+	f.call("PUT", "policies/2/rules/chat.example", `{"action":"block"}`, 204)
+	want(nil, []string{"chat.example", "games.example"})
+	if !f.filter.Match(2, "chat.example").Blocked || f.filter.Match(filter.DefaultPolicy, "chat.example").Blocked {
+		t.Error("chat.example is not blocked in Kids alone")
+	}
+	f.call("PUT", "policies/2/rules/chat.example", `{"action":"allow"}`, 204)
+	want([]string{"chat.example"}, []string{"games.example"})
+	for range 2 { // gone already the second time
+		f.call("DELETE", "policies/2/rules/games.example", "", 204)
+		want([]string{"chat.example"}, nil)
+	}
+
+	// Id 0 stands for every policy inside, no route may pass it on.
+	for _, id := range []string{"0", "99", "x"} {
+		f.call("PUT", "policies/"+id+"/rules/x.example", `{"action":"block"}`, 404)
+		f.call("DELETE", "policies/"+id+"/rules/x.example", "", 404)
+	}
+	want([]string{"chat.example"}, nil)
+
+	// A policy's own domains no longer come with the policy.
+	f.call("PUT", "policies/2", `{"name":"Teens","allow":[],"block":["x.example"]}`, 204)
+	want([]string{"chat.example"}, nil)
+}
+
 // A rewrite's target is judged by the policy asked for as well.
 func TestLookup_rewriteTargetByPolicy(t *testing.T) {
 	f := signedIn(t)
 	f.call("POST", "policies", `{"name":"Kids"}`, 201)
-	f.call("PUT", "policies/2", `{"allow":[],"block":["games.example"]}`, 204)
+	f.call("PUT", "policies/2/rules/games.example", `{"action":"block"}`, 204)
 	f.call("POST", "rewrites", `{"domain":"alias.example","answer":"games.example"}`, 201)
 	for policy, want := range map[int]bool{1: false, 2: true} {
 		b := get[lookupBody](f, fmt.Sprintf("lookup?domain=alias.example&policy=%d", policy))
@@ -122,9 +163,8 @@ func TestLookup_rewriteTargetByPolicy(t *testing.T) {
 
 func TestChangePolicy_unknownYouTubeLevelChangesNothing(t *testing.T) {
 	f := signedIn(t)
-	f.call("PUT", "policies/1", `{"allow":["good.example"],"block":["chat.example"]}`, 204)
 	before := f.policies()
-	const change = `{"name":"Other","allow":[],"block":["games.example"],"safeSearch":true,"youtube":%q}`
+	const change = `{"name":"Other","safeSearch":true,"youtube":%q}`
 	f.call("PUT", "policies/1", fmt.Sprintf(change, "off"), 400)
 	if got := f.policies(); !reflect.DeepEqual(got, before) {
 		t.Errorf("policies = %+v\nwant %+v", got, before)
@@ -158,7 +198,9 @@ func TestPolicies_keepDNS(t *testing.T) {
 func TestLookup_keepDNS(t *testing.T) {
 	f := signedIn(t)
 	f.call("POST", "policies", `{"name":"Kids"}`, 201)
-	f.call("PUT", "policies/2", `{"keepDns":true,"allow":["dns.quad9.net"],"block":["dns.google"]}`, 204)
+	f.call("PUT", "policies/2", `{"keepDns":true}`, 204)
+	f.call("PUT", "policies/2/rules/dns.quad9.net", `{"action":"allow"}`, 204)
+	f.call("PUT", "policies/2/rules/dns.google", `{"action":"block"}`, 204)
 	for _, tc := range []struct{ query, host, provider string }{
 		{"mozilla.cloudflare-dns.com&policy=2", "cloudflare-dns.com", "Cloudflare"},
 		{"Mask.iCloud.com.&policy=2", "mask.icloud.com", "iCloud Private Relay"},

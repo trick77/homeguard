@@ -13,6 +13,8 @@ import (
 	"github.com/miekg/dns"
 
 	"github.com/trick77/homeguard/internal/addrinfo"
+	"github.com/trick77/homeguard/internal/behaviour"
+	"github.com/trick77/homeguard/internal/filter"
 	"github.com/trick77/homeguard/internal/store"
 )
 
@@ -52,8 +54,11 @@ func (a api) queries(w http.ResponseWriter, r *http.Request) error {
 		)
 		err := rows.Scan(append([]any{
 			&q.ID, &ts, &q.DeviceID, &q.DeviceName, &q.ClientIP, &q.Name, &qtype, &q.Result, &q.Cached, &rcode, &list,
-			&q.Rule, &q.AnswerIP, &q.DurationMS, &q.Note,
+			&q.Rule, &q.AnswerIP, &q.DurationMS, &q.Note, &q.Policy,
 		}, info.Dest()...)...)
+		if d, ok := behaviour.Registrable(q.Name); ok && d != q.Name {
+			q.Domain = d
+		}
 		q.TS, q.Qtype, q.Rcode, q.List = fromMillis(ts), qtypeName(qtype), rcodeName(rcode), names[list]
 		q.Service = blockedService(q.Note, q.Rule)
 		q.AnswerInfo, q.AnswerPublic = info.Info(), publicAnswer(q.AnswerIP)
@@ -76,7 +81,7 @@ func (a api) queries(w http.ResponseWriter, r *http.Request) error {
 func queriesStatement(where string) string {
 	return `SELECT q.id, q.ts, coalesce(q.device_id, 0), coalesce(` + store.DeviceLabel + `, ''), q.client_ip, q.name, q.qtype, q.result,
 			q.cached, q.rcode, coalesce(q.list_id, 0), q.rule, q.answer_ip, q.duration_ms, q.note,
-			` + addrinfo.Columns + `
+			coalesce(d.policy_id, ` + strconv.FormatInt(filter.DefaultPolicy, 10) + `), ` + addrinfo.Columns + `
 		FROM query q LEFT JOIN device d ON d.id = q.device_id LEFT JOIN addr_info ai ON ai.addr = q.answer_ip` +
 		where + ` ORDER BY q.id DESC LIMIT ?`
 }

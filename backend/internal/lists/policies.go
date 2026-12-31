@@ -242,24 +242,6 @@ func (m *Manager) RenamePolicy(ctx context.Context, id int64, name string) error
 	})
 }
 
-// SetPolicyRules replaces a policy's own domains; one in both is allowed.
-func (m *Manager) SetPolicyRules(ctx context.Context, id int64, allow, block []string) error {
-	allow, err := normalize(allow)
-	if err != nil {
-		return err
-	}
-	block, err = normalize(block)
-	if err != nil {
-		return err
-	}
-	return m.change(ctx, "set policy rules", func(ctx context.Context, tx *sql.Tx) error {
-		if err := needPolicy(ctx, tx, id); err != nil {
-			return err
-		}
-		return writeRules(ctx, tx, id, allow, block)
-	})
-}
-
 // SetPolicySafeSearch switches a policy's safe search and sets its YouTube level; a nil one stays as it is.
 // ErrInvalid for an unknown level.
 func (m *Manager) SetPolicySafeSearch(ctx context.Context, id int64, search *bool, youtube *string) error {

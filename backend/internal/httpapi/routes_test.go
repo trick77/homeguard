@@ -1,7 +1,6 @@
 package httpapi
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"reflect"
@@ -347,7 +346,7 @@ func TestQueries_filters(t *testing.T) {
 	want := queryBody{
 		ID: 1, TS: t0.Add(-time.Minute), DeviceID: 1, DeviceName: "laptop", ClientIP: "192.168.1.10", Name: "a_b.example",
 		Qtype: "TYPE65400", Result: "allowed", Cached: true, Rcode: "NXDOMAIN", AnswerIP: "192.0.2.9", DurationMS: 12,
-		AnswerPublic: true,
+		AnswerPublic: true, Policy: filter.DefaultPolicy,
 	}
 	if qs[3] != want {
 		t.Errorf("query = %+v, want %+v", qs[3], want)
@@ -559,27 +558,34 @@ func TestNotes(t *testing.T) {
 
 func TestRules(t *testing.T) {
 	f := signedIn(t)
-	f.call("PUT", "rules", `{"allow":["Good.example","both.example"],"block":["both.example","bad.example"]}`, 204)
-	b := get[rulesBody](f, "rules")
-	if !slices.Equal(b.Allow, []string{"both.example", "good.example"}) ||
-		!slices.Equal(b.Block, []string{"bad.example"}) {
-		t.Errorf("rules = %+v", b)
+	want := func(allow, block []string) {
+		t.Helper()
+		if b := get[rulesBody](f, "rules"); !slices.Equal(b.Allow, allow) || !slices.Equal(b.Block, block) {
+			t.Errorf("rules = %+v, want %q, %q", b, allow, block)
+		}
 	}
+	f.call("PUT", "rules/Good.example", `{"action":"allow"}`, 204)
+	f.call("PUT", "rules/both.example", `{"action":"block"}`, 204)
+	f.call("PUT", "rules/bad.example.", `{"action":"block"}`, 204)
+	want([]string{"good.example"}, []string{"bad.example", "both.example"})
+	f.call("PUT", "rules/both.example", `{"action":"allow"}`, 204)
+	want([]string{"both.example", "good.example"}, []string{"bad.example"})
 	if !f.filter.Match(filter.DefaultPolicy, "bad.example").Blocked {
 		t.Error("the filter does not know the rule")
 	}
+	for range 2 { // gone already the second time
+		f.call("DELETE", "rules/bad.example", "", 204)
+		want([]string{"both.example", "good.example"}, nil)
+	}
+	if f.filter.Match(filter.DefaultPolicy, "bad.example").Blocked {
+		t.Error("the filter still has the rule")
+	}
 
-	// All of them in one body, however many.
-	many := rulesBody{Allow: []string{}, Block: make([]string, 1000)}
-	for i := range many.Block {
-		many.Block[i] = fmt.Sprintf("a-rather-long-name-%d.example", i)
+	// Never all of them at once: it would drop a rule written elsewhere meanwhile.
+	if rec := f.do("PUT", "/api/v1/rules", `{"allow":[],"block":[]}`); rec.Code < 400 {
+		t.Errorf("PUT rules = %d, want no such route", rec.Code)
 	}
-	body, err := json.Marshal(many)
-	f.ok(err)
-	f.call("PUT", "rules", string(body), 204)
-	if n := len(get[rulesBody](f, "rules").Block); n != 1000 {
-		t.Errorf("%d rules, want 1000", n)
-	}
+	want([]string{"both.example", "good.example"}, nil)
 }
 
 func TestChannels(t *testing.T) {
@@ -618,7 +624,8 @@ func TestChannels(t *testing.T) {
 func TestLookup(t *testing.T) {
 	f := signedIn(t)
 	f.serveList(filter.Threat, "bad.example")
-	f.ok(f.lists.SetRules(t.Context(), []string{"good.example"}, []string{"ads.example"}))
+	f.call("PUT", "rules/good.example", `{"action":"allow"}`, 204)
+	f.call("PUT", "rules/ads.example", `{"action":"block"}`, 204)
 	f.call("POST", "rewrites", `{"domain":"*.ads.example","answer":"2001:db8::1"}`, 201)
 	f.call("POST", "rewrites", `{"domain":"*.ads.example","answer":"192.0.2.1"}`, 201)
 	f.call("POST", "rewrites", `{"domain":"to-bad.example","answer":"bad.example"}`, 201)
