@@ -177,6 +177,7 @@ func owners(w *world.World) map[netip.Addr]*world.Device {
 		for _, addr := range d.Addrs() {
 			of[addr] = d
 		}
+		of[d.Border()] = d
 		if d.Apple {
 			for n := range 30 {
 				of[d.Temp(n)] = d
@@ -371,7 +372,7 @@ func TestRun_scenarios(t *testing.T) {
 		for scenario, want := range map[string]int{
 			Ads: 1, Threat: 1, NewDestination: 1, NXBurst: 2, LookupData: 2, Beacon: 1, Rotate: 15, Guest: 1,
 			SafeSearch: 1, Decoy: 1, Lookback: 1, Freeze: 1, Ban: 1, Bypass: 2, Listed: 2, Service: 1, VPN: 1,
-			Rebind: 1, Flood: 0, "failed": 0,
+			Rebind: 1, Border: 2, Flood: 0, "failed": 0,
 		} {
 			if got := rec.logged(scenario + ":"); len(got) != want {
 				t.Errorf("%s: logged %q, want %d lines", scenario, got, want)
@@ -681,6 +682,33 @@ func TestRun_rotate(t *testing.T) {
 	}
 }
 
+func TestRun_border(t *testing.T) {
+	w := newWorld(t)
+	var told []*world.Device
+	rec := &recorder{}
+	rec.run(t, Options{World: w, Scenarios: []string{Border}, Seed: 1, Border: func(d *world.Device) error {
+		told = append(told, d)
+		return nil
+	}}, 10*time.Minute)
+	if !slices.Equal(told, []*world.Device{w.Laptop(), w.Kid()}) {
+		t.Errorf("told of %d devices", len(told))
+	}
+	for _, d := range told {
+		got := rec.askedFrom(d.Border())
+		if len(got) != 2 || got[0].at != 45*time.Second || got[1].at != 45*time.Second+3*time.Minute {
+			t.Errorf("%s: %+v, want two questions", d.Name, got)
+		}
+	}
+
+	rec = &recorder{}
+	rec.run(t, Options{World: w, Scenarios: []string{Border}, Seed: 1, Border: func(*world.Device) error {
+		return errors.New("refused")
+	}}, 10*time.Minute)
+	if got := rec.askedFrom(w.Laptop().Border(), w.Kid().Border()); len(got) != 0 {
+		t.Errorf("asked from an address that is not there: %+v", got)
+	}
+}
+
 func TestRun_guest(t *testing.T) {
 	w := newWorld(t)
 	guest := w.Guest
@@ -884,7 +912,7 @@ func TestRun_refusesBadOptions(t *testing.T) {
 func TestParseScenarios(t *testing.T) {
 	byDefault := []string{
 		Ads, Threat, NewDestination, NXBurst, LookupData, Beacon, Rotate, Guest, SafeSearch, Decoy, Lookback, Freeze,
-		Ban, Bypass, Listed, Service, VPN, Rebind,
+		Ban, Bypass, Listed, Service, VPN, Rebind, Border,
 	}
 	for in, want := range map[string][]string{
 		"":                      byDefault,

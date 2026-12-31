@@ -19,7 +19,7 @@ import (
 const (
 	// device is the interface of the LAN. A dummy one is NOARP: the kernel resolves nobody on it. Entries set as
 	// permanent keep that state all the same, so the product's reader, which skips NOARP entries, finds them.
-	device = "lan0"
+	device = Interface
 
 	// killDelay is how long the child gets to stop after the context ended. More than the simulator gives homeguard.
 	killDelay = 30 * time.Second
@@ -144,6 +144,7 @@ func Setup(ctx context.Context, routers []netip.Prefix, hosts []Host) (*LAN, err
 	commands := []string{
 		"link set lo up",
 		"link add " + device + " type dummy",
+		"link set " + device + " multicast on", // off for this type; before up, which makes the routes
 		"link set " + device + " up",
 	}
 	for _, r := range l.routers {
@@ -176,6 +177,19 @@ func (l *LAN) AddAddr(ctx context.Context, addr netip.Addr) error {
 		return err
 	}
 	if err := ip(ctx, command); err != nil {
+		return fmt.Errorf("add address %s: %w", addr, err)
+	}
+	return nil
+}
+
+// AddOutside is AddAddr for an address in none of the router's networks: a link-local one, or one from a network that
+// somebody else announces. bits is the length of its network.
+func (l *LAN) AddOutside(ctx context.Context, addr netip.Addr, bits int) error {
+	p := netip.PrefixFrom(normalize(addr), bits)
+	if !p.IsValid() {
+		return fmt.Errorf("add address %s: invalid", p)
+	}
+	if err := ip(ctx, addrCommand(p)); err != nil {
 		return fmt.Errorf("add address %s: %w", addr, err)
 	}
 	return nil
