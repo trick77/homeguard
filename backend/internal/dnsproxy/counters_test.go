@@ -51,29 +51,27 @@ func TestTakeCounters_upstreams(t *testing.T) {
 
 		ask(s, query("a.example.")) // without a SOA not cached
 		ask(s, query("a.example."))
-		check("answered", UpstreamCounters{"one", 2, 0, map[int]uint64{12: 2}})
+		check("answered", UpstreamCounters{"one", 2, 0, map[int]uint64{12: 2}, 0})
 		check("taken")
 
 		one.fn = broken
 		ask(s, query("a.example."))
-		check("the second stands in",
-			UpstreamCounters{"one", 1, 1, map[int]uint64{}}, UpstreamCounters{"two", 1, 0, map[int]uint64{30: 1}})
+		standIn := []UpstreamCounters{{"one", 1, 1, map[int]uint64{}, 0}, {"two", 1, 0, map[int]uint64{30: 1}, 0}}
+		check("the second stands in", standIn...)
 
 		one.fn = func(_ *dns.Msg) (*dns.Msg, error) { return new(dns.Msg).SetReply(query("other.example.")), nil }
 		ask(s, query("a.example."))
-		check("an answer to another question is a failure",
-			UpstreamCounters{"one", 1, 1, map[int]uint64{}}, UpstreamCounters{"two", 1, 0, map[int]uint64{30: 1}})
+		check("an answer to another question is a failure", standIn...)
 
 		refusals := []int{dns.RcodeServerFailure, dns.RcodeRefused, dns.RcodeNotImplemented, dns.RcodeFormatError}
 		for _, rcode := range refusals {
 			one.fn = reply(rcode)
 			ask(s, query("a.example."))
-			check(dns.RcodeToString[rcode]+" is a failure",
-				UpstreamCounters{"one", 1, 1, map[int]uint64{}}, UpstreamCounters{"two", 1, 0, map[int]uint64{30: 1}})
+			check(dns.RcodeToString[rcode]+" is a failure", standIn...)
 		}
 		one.fn = reply(dns.RcodeNameError)
 		ask(s, query("a.example."))
-		check("no such name is an answer", UpstreamCounters{"one", 1, 0, map[int]uint64{12: 1}})
+		check("no such name is an answer", UpstreamCounters{"one", 1, 0, map[int]uint64{12: 1}, 0})
 	})
 }
 
@@ -89,7 +87,7 @@ func TestTakeCounters_acrossSetUpstreams(t *testing.T) {
 		s.SetUpstreams([]Upstream{&timed{"two", 30 * time.Millisecond, reply(dns.RcodeSuccess)}})
 		ask(s, query("a.example."))
 		<-done
-		want := []UpstreamCounters{{"one", 2, 0, map[int]uint64{12: 2}}, {"two", 1, 0, map[int]uint64{30: 1}}}
+		want := []UpstreamCounters{{"one", 2, 0, map[int]uint64{12: 2}, 0}, {"two", 1, 0, map[int]uint64{30: 1}, 0}}
 		if got := s.TakeCounters().Upstreams; !reflect.DeepEqual(got, want) {
 			t.Errorf("counted %+v, want %+v", got, want)
 		}
@@ -126,7 +124,7 @@ func TestExchange_endOfTheQuery(t *testing.T) {
 			if third.calls != 0 {
 				t.Errorf("%s: the third was asked", tc.what)
 			}
-			want := []UpstreamCounters{{"slow", 1, 1, map[int]uint64{}}}
+			want := []UpstreamCounters{{Upstream: "slow", Queries: 1, Failed: 1, Millis: map[int]uint64{}}}
 			if got := p.count.take(); !reflect.DeepEqual(got, want) {
 				t.Errorf("%s: counted %+v, want only the first one's failure %+v", tc.what, got, want)
 			}
@@ -140,7 +138,7 @@ func TestExchange_endOfTheQuery(t *testing.T) {
 func TestAttempts_longOnesShareAPlace(t *testing.T) {
 	a := &attempts{}
 	for _, took := range []time.Duration{5 * time.Second, 5001 * time.Millisecond, time.Minute} {
-		a.add(&fake{}, took, true)
+		a.add(0, &fake{}, took, true)
 	}
 	if got := a.take()[0].Millis; !maps.Equal(got, map[int]uint64{5000: 1, 5001: 2}) {
 		t.Errorf("millis = %v", got)

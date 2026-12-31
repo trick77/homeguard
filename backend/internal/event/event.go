@@ -71,7 +71,10 @@ type Event struct {
 	// it failed: the cache had nothing to serve. An answer made here has
 	// neither Cached nor Upstream.
 	Upstream bool
-	Rcode    int
+	// Route is the ID of the owner's route whose resolvers the answer is from,
+	// also when it came from the cache; 0 for none.
+	Route int64
+	Rcode int
 	// ListID is the list that decided, 0 for none or a configured rule.
 	ListID int64
 	// Rule is the domain of the rule that decided, "" for none.
