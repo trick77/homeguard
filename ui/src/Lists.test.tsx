@@ -301,11 +301,15 @@ function stubBackend(
           }),
         });
       }
-      const [, own] = /^(?:PUT|DELETE) rules\/(.+)$/.exec(call) ?? [];
+      const [, own, removed] =
+        /^(?:PUT|DELETE) rules\/([^?]+)(?:\?action=(\w+))?$/.exec(call) ?? [];
       if (own) {
-        const without = (domains: string[]) => domains.filter((d) => d !== own);
-        const { allow, block } = backend.rules;
-        backend.rules = { allow: without(allow), block: without(block) };
+        // Of the action removed alone, or of both to write it anew.
+        const without = (action: keyof Rules) =>
+          backend.rules[action].filter(
+            (d) => d !== own || (removed && removed !== action),
+          );
+        backend.rules = { allow: without("allow"), block: without("block") };
         if (body) backend.rules[body.action as keyof Rules].push(own);
         return none();
       }
@@ -947,7 +951,7 @@ test("own domains are sent one at a time and stand on one list only", async () =
   expect(ruleWrites(backend)).toEqual([
     { call: "PUT rules/b.example", body: { action: "allow" } },
     { call: "PUT rules/a.example", body: { action: "block" } },
-    { call: "DELETE rules/c.example", body: undefined },
+    { call: "DELETE rules/c.example?action=block", body: undefined },
   ]);
   expect(backend.rules).toEqual({
     allow: ["b.example"],
@@ -984,19 +988,67 @@ test("a change of the own domains keeps a rule written elsewhere", async () => {
   expect(await screen.findByText("elsewhere.example")).toBeInTheDocument();
   expect(screen.queryByText("a.example")).not.toBeInTheDocument();
   expect(ruleWrites(backend)).toEqual([
-    { call: "DELETE rules/a.example", body: undefined },
+    { call: "DELETE rules/a.example?action=allow", body: undefined },
   ]);
   expect(backend.rules.allow).toEqual(["elsewhere.example"]);
 });
 
+test("a domain blocked meanwhile is not removed as an allowed one", async () => {
+  const backend = stubBackend([list(1)], { allow: ["a.example"], block: [] });
+  render(<Lists />);
+  await screen.findByText("a.example");
+  backend.rules = { allow: [], block: ["a.example"] };
+  press("Remove a.example");
+  await waitFor(() =>
+    expect(screen.getByText("a.example").closest(".panel")).toHaveTextContent(
+      "Always blocked",
+    ),
+  );
+  expect(backend.rules.block).toEqual(["a.example"]);
+});
+
+test("a stored change shows though the own domains do not load anew", async () => {
+  const backend = stubBackend([list(1)], {
+    allow: ["a.example", "c.example"],
+    block: ["b.example"],
+  });
+  render(<Lists />);
+  await screen.findByText("a.example");
+  backend.failing.add("GET rules");
+  const [allow] = ownDomains().getAllByLabelText("Domain");
+  type(allow!, "b.example");
+  press("Allow domain");
+  expect(await ownDomains().findByRole("alert")).toHaveTextContent(
+    "GET rules failed",
+  );
+  // It is no failed change: the field is empty and both panels are right.
+  expect(allow).toHaveValue("");
+  const domains = () =>
+    ownDomains()
+      .queryAllByRole("listitem")
+      .map((item) => item.firstChild!.textContent);
+  expect(domains()).toEqual(["a.example", "b.example", "c.example"]);
+  press("Remove a.example");
+  await waitFor(() => expect(domains()).toEqual(["b.example", "c.example"]));
+  expect(await ownDomains().findByRole("alert")).toHaveTextContent(
+    "GET rules failed",
+  );
+
+  backend.failing.clear();
+  backend.rules.block.push("elsewhere.example");
+  press("Try again");
+  expect(await screen.findByText("elsewhere.example")).toBeInTheDocument();
+  expect(ownDomains().queryByRole("alert")).not.toBeInTheDocument();
+});
+
 test("a refused change of the own domains leaves them as they were", async () => {
   const backend = stubBackend([list(1)], { allow: ["a.example"], block: [] });
-  backend.failing.add("DELETE rules/a.example");
+  backend.failing.add("DELETE rules/a.example?action=allow");
   render(<Lists />);
   await screen.findByText("a.example");
   press("Remove a.example");
   expect(await screen.findByRole("alert")).toHaveTextContent(
-    "DELETE rules/a.example failed",
+    "DELETE rules/a.example?action=allow failed",
   );
   expect(screen.getByText("a.example")).toBeInTheDocument();
 });

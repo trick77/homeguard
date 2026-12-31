@@ -1,4 +1,11 @@
-import { type OwnRule, ownRule, previewRule } from "./ownRules";
+import {
+  type OwnRule,
+  ownRule,
+  previewRule,
+  validName,
+  withoutRule,
+  withRule,
+} from "./ownRules";
 
 const set = (allow: string[], block: string[] = []) => ({ allow, block });
 const kids = (allow: string[], block: string[] = []) => ({
@@ -61,6 +68,43 @@ test.each([
   ],
 ])("%s decides", (_, policy, global, expected) => {
   expect(ownRule(name, policy, global)).toEqual(expected);
+});
+
+const long = "a".repeat(63);
+/** Of 253 characters. */
+const longest = `${long}.${long}.${long}.${"a".repeat(61)}`;
+
+test.each([
+  ["shop.example", true],
+  ["Shop.Example.", true],
+  ["_dns._udp.a-b.example", true],
+  ["1.2.3.4", true],
+  ["localhost", true],
+  [`${long}.example`, true],
+  [`a${long}.example`, false],
+  [longest, true],
+  [`${longest}.`, true],
+  [`${longest}a`, false],
+  ["", false],
+  [".", false],
+  ["shop.example..", false],
+  [".shop.example", false],
+  ["a..example", false],
+  ["two words.example", false],
+  ["*.example", false],
+  ["a\\.b.example", false],
+  ["bücher.example", false],
+  ["fe80::1", false],
+  ["shop.example\n", false],
+])("a rule can hold %j: %s", (asked, expected) => {
+  expect(validName(asked)).toBe(expected);
+});
+
+test("a stored rule takes its place, a removed one leaves the other action", () => {
+  const rules = set(["b.example"], [name]);
+  expect(withRule(rules, allows(name))).toEqual(set([name, "b.example"]));
+  expect(withoutRule(rules, blocks(name))).toEqual(set(["b.example"]));
+  expect(withoutRule(rules, allows(name))).toEqual(rules);
 });
 
 test("a rule covers its domain and what is below, label by label", () => {

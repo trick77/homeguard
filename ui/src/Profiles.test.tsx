@@ -71,16 +71,22 @@ function stubBackend(policies: Policy[]) {
         backend.policies = [...backend.policies, added];
         return Response.json(added, { status: 201 });
       }
-      const [, owner, own] =
-        /^(?:PUT|DELETE) policies\/(\d+)\/rules\/(.+)$/.exec(call) ?? [];
+      const [, owner, own, removed] =
+        /^(?:PUT|DELETE) policies\/(\d+)\/rules\/([^?]+)(?:\?action=(\w+))?$/.exec(
+          call,
+        ) ?? [];
       if (own) {
-        const without = (domains: string[]) => domains.filter((d) => d !== own);
         backend.policies = backend.policies.map((p) => {
           if (p.id !== Number(owner)) return p;
+          // Of the action removed alone, or of both to write it anew.
+          const without = (action: keyof Rules) =>
+            p[action].filter(
+              (d) => d !== own || (removed && removed !== action),
+            );
           const next = {
             ...p,
-            allow: without(p.allow),
-            block: without(p.block),
+            allow: without("allow"),
+            block: without("block"),
           };
           if (body) next[body.action as keyof Rules].push(own);
           return next;
@@ -491,12 +497,52 @@ test("own domains are sent one at a time and build on what is stored", async () 
   );
   expect(backend.calls.filter(({ call }) => !call.startsWith("GET "))).toEqual([
     { call: "PUT policies/2/rules/b.example", body: { action: "allow" } },
-    { call: "DELETE policies/2/rules/a.example", body: undefined },
+    {
+      call: "DELETE policies/2/rules/a.example?action=allow",
+      body: undefined,
+    },
   ]);
   expect(backend.policies[1]).toMatchObject({
     allow: ["b.example"],
     block: ["elsewhere.example"],
   });
+});
+
+test("stored domains show though the profiles do not load anew", async () => {
+  const backend = stubBackend([
+    policy(1),
+    policy(2, { name: "Kids", allow: ["a.example"], block: ["b.example"] }),
+  ]);
+  render(<Profiles />);
+  const kids = await profile("Kids");
+  backend.failing.add("GET policies");
+  const [allow] = kids.getAllByLabelText("Domain");
+  type(allow!, "b.example");
+  fireEvent.click(kids.getByRole("button", { name: "Allow domain" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "GET policies failed",
+  );
+  // It is no failed change: nothing beside the domains, the field is empty.
+  expect(kids.queryByRole("alert")).not.toBeInTheDocument();
+  expect(allow).toHaveValue("");
+  const domains = () =>
+    kids
+      .getByRole("heading", { name: "Own domains" })
+      .parentElement!.querySelectorAll("li .name");
+  const shown = () => [...domains()].map((name) => name.textContent);
+  expect(shown()).toEqual(["a.example", "b.example"]);
+  // The next one builds on it.
+  fireEvent.click(kids.getByRole("button", { name: "Remove a.example" }));
+  await waitFor(() => expect(shown()).toEqual(["b.example"]));
+
+  // An answer asked for since counts as it is.
+  backend.policies[1]!.allow = ["elsewhere.example"];
+  backend.failing.clear();
+  type(allow!, "c.example");
+  fireEvent.click(kids.getByRole("button", { name: "Allow domain" }));
+  await waitFor(() =>
+    expect(shown()).toEqual(["elsewhere.example", "c.example"]),
+  );
 });
 
 test("a refused domain says so beside the domains", async () => {

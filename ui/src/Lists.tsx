@@ -40,6 +40,7 @@ import {
   formatRelative,
   formatUntil,
 } from "./format";
+import { withoutRule, withRule } from "./ownRules";
 import {
   type Action,
   Button,
@@ -747,24 +748,26 @@ function OwnDomains({
     return () => controller.abort();
   }, [attempt]);
 
-  if (!rules)
-    return loadError ? (
-      <div className="grid justify-items-start gap-3">
-        <ErrorBox>{loadError}</ErrorBox>
-        <Button onClick={() => setAttempt((n) => n + 1)}>Try again</Button>
-      </div>
-    ) : (
-      <p className="text-muted">Loading …</p>
-    );
+  const load = () => setAttempt((n) => n + 1);
+  const loadProblem = loadError && (
+    <div className="grid justify-items-start gap-3">
+      <ErrorBox>{loadError}</ErrorBox>
+      <Button onClick={load}>Try again</Button>
+    </div>
+  );
+  if (!rules) return loadProblem || <p className="text-muted">Loading …</p>;
 
-  const change = (send: () => Promise<void>) =>
+  const change: ChangeRules = (send, apply) =>
     action.run(async () => {
       await send();
-      setRules(await getRules());
+      setRules((now) => now && apply(now));
+      // For what was written elsewhere; drops an answer still under way.
+      load();
     });
 
   return (
     <>
+      {loadProblem && <div className="mb-4">{loadProblem}</div>}
       <DomainPanels
         policy={0}
         rules={rules}
@@ -781,6 +784,16 @@ function OwnDomains({
   );
 }
 
+/**
+ * Sends one change; once it is stored, apply makes the rules that show what
+ * they are by now, whether or not they load anew. Resolves to whether it is
+ * stored.
+ */
+export type ChangeRules = (
+  send: () => Promise<void>,
+  apply: (rules: Rules) => Rules,
+) => Promise<boolean>;
+
 /** What is always allowed and what is always blocked, side by side. */
 export function DomainPanels({
   policy,
@@ -792,8 +805,7 @@ export function DomainPanels({
   policy: number;
   rules: Rules;
   busy: boolean;
-  /** Sends one change and loads the rules anew; resolves to whether it went through. */
-  change: (send: () => Promise<void>) => Promise<boolean>;
+  change: ChangeRules;
 }) {
   const panel = (title: string, verb: string, action: keyof Rules) => (
     <DomainPanel
@@ -801,8 +813,18 @@ export function DomainPanels({
       verb={verb}
       domains={rules[action]}
       busy={busy}
-      onAdd={(domain) => change(() => putRule(policy, domain, action))}
-      onRemove={(domain) => void change(() => deleteRule(policy, domain))}
+      onAdd={(domain) =>
+        change(
+          () => putRule(policy, domain, action),
+          (now) => withRule(now, { action, domain }),
+        )
+      }
+      onRemove={(domain) =>
+        void change(
+          () => deleteRule(policy, domain, action),
+          (now) => withoutRule(now, { action, domain }),
+        )
+      }
     />
   );
 

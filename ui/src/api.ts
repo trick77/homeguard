@@ -1443,8 +1443,15 @@ const rulePath = (policy: number, domain: string) =>
 export const putRule = (policy: number, domain: string, action: keyof Rules) =>
   request<void>(rulePath(policy, domain), { method: "PUT", body: { action } });
 
-export const deleteRule = (policy: number, domain: string) =>
-  request<void>(rulePath(policy, domain), { method: "DELETE" });
+/** Leaves a domain that has the other action by now, and that is no error. */
+export const deleteRule = (
+  policy: number,
+  domain: string,
+  action: keyof Rules,
+) =>
+  request<void>(`${rulePath(policy, domain)}${query({ action })}`, {
+    method: "DELETE",
+  });
 
 export const getRewrites = (signal?: AbortSignal) =>
   request<{ rewrites: Rewrite[] }>("rewrites", { signal }).then(
