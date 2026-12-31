@@ -157,7 +157,7 @@ func serve(log *slog.Logger, ring *logring.Ring) (err error) {
 	wg.Go(func() { a.statistics(statsCtx) })
 	wg.Go(func() {
 		defer stopStats()
-		// A server without its DNS side is down: stop, the container runtime starts it again.
+		// A server without its DNS side is down: stop, the service's supervisor starts it again.
 		dnsErr <- a.proxy.Run(ctx, socks)
 		cancel()
 	})

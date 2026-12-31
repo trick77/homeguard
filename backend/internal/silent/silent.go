@@ -95,7 +95,7 @@ func (w *Watcher) look(ctx context.Context) error {
 }
 
 // online returns the last address of everybody online in the home network, by MAC. That network is behind the
-// interfaces somebody asks from: the others lead to the provider or to containers, where nobody should.
+// interfaces somebody asks from: the others lead to the provider, where nobody should.
 func (w *Watcher) online(ctx context.Context, now time.Time) (map[string]netip.Addr, error) {
 	neighbours, err := w.opt.Neighbours()
 	if err != nil {

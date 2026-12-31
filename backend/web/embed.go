@@ -10,8 +10,7 @@ import (
 	"github.com/trick77/ship/kit/spa"
 )
 
-// distFS holds the Vite build, or only .gitkeep in a fresh clone (ship check empties it before the UI build; the
-// image builds its own).
+// distFS holds the Vite build, or only .gitkeep in a fresh clone (ship check empties it before the UI build).
 //
 //go:embed all:dist
 var distFS embed.FS
