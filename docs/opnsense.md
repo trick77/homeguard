@@ -60,6 +60,9 @@ name is known, one without a name again at growing intervals, from 2 minutes up 
 rule for it, the traffic comes from the router itself. A rule that blocks it on an interface only costs the Bonjour name
 there: devices are then recognised by the router's own names or merged by hand in the UI.
 
+Identify, in a device's details, asks more, and only when clicked: Bonjour (UDP 5353), UPnP (UDP 1900), NetBIOS (UDP 137)
+and connections to ten TCP ports. An intrusion detection on that interface may report it as a port scan.
+
 ## Redirecting queries for other resolvers
 
 Some devices ask a resolver of their own choice, whatever DHCP tells them. A rule on the router sends those queries to
