@@ -147,23 +147,33 @@ func TestCache_limitsLeaveNegativeAnswersAlone(t *testing.T) {
 	}
 }
 
-func TestCache_onlyPositiveAnswersGoStale(t *testing.T) {
+func TestCache_whatGoesStale(t *testing.T) {
 	soa := rr(t, "example. 60 IN SOA ns.example. root.example. 1 2 3 4 60")
-	missing, noData := answer(t), answer(t)
-	missing.Rcode = dns.RcodeNameError
-	missing.Ns, noData.Ns = []dns.RR{soa}, []dns.RR{soa}
 	for name, tc := range map[string]struct {
-		m     *dns.Msg
-		stale bool
+		qtype  uint16
+		rcode  int
+		answer string
+		stale  bool
 	}{
-		"positive": {answer(t, "a.example. 60 IN A 192.0.2.1"), true},
-		"NXDOMAIN": {missing, false},
-		"no data":  {noData, false},
+		"positive":                {dns.TypeA, dns.RcodeSuccess, "a.example. 60 IN A 192.0.2.1", true},
+		"no A":                    {dns.TypeA, dns.RcodeSuccess, "", false},
+		"no TXT":                  {dns.TypeTXT, dns.RcodeSuccess, "", false},
+		"no AAAA":                 {dns.TypeAAAA, dns.RcodeSuccess, "", true},
+		"no AAAA behind an alias": {dns.TypeAAAA, dns.RcodeSuccess, "a.example. 60 IN CNAME b.example.", true},
+		"no HTTPS":                {dns.TypeHTTPS, dns.RcodeSuccess, "", true},
+		"no SVCB":                 {dns.TypeSVCB, dns.RcodeSuccess, "", true},
+		"NXDOMAIN for A":          {dns.TypeA, dns.RcodeNameError, "", false},
+		"NXDOMAIN for AAAA":       {dns.TypeAAAA, dns.RcodeNameError, "", false},
 	} {
+		m := new(dns.Msg).SetQuestion("a.example.", tc.qtype)
+		m.Rcode, m.Ns = tc.rcode, []dns.RR{soa}
+		if tc.answer != "" {
+			m.Answer = []dns.RR{rr(t, tc.answer)}
+		}
 		clock := newClock()
-		c, k := newCache(10, clock.now), key{name: "a.example"}
+		c, k := newCache(10, clock.now), key{name: "a.example", qtype: tc.qtype}
 		c.configure(CacheOptions{Size: 10, Optimistic: true})
-		c.add(k, tc.m)
+		c.add(k, m)
 		clock.add(59 * time.Second)
 		if f := c.lookup(k); f.msg == nil || f.refresh {
 			t.Errorf("%s: before its end %+v, want the answer and no refresh", name, f)
@@ -283,16 +293,16 @@ func TestSearch_states(t *testing.T) {
 	c := newCache(100, clock.now)
 	c.configure(CacheOptions{Size: 100, Optimistic: true})
 	soa := []dns.RR{rr(t, "example. 90 IN SOA ns.example. root.example. 1 2 3 4 90")}
+	const a, aaaa = dns.TypeA, dns.TypeAAAA
 	for name, rcode := range map[string]int{"no.example": dns.RcodeNameError, "empty.example": dns.RcodeSuccess} {
-		m := new(dns.Msg).SetQuestion(dns.Fqdn(name), dns.TypeA)
+		m := new(dns.Msg).SetQuestion(dns.Fqdn(name), aaaa)
 		m.Rcode, m.Ns = rcode, soa
-		c.add(key{name: name, qtype: dns.TypeA}, m)
+		c.add(key{name: name, qtype: aaaa}, m)
 	}
 	keep(t, c, "yes.example", nil, "yes.example. 60 IN A 192.0.2.1")
-	const a = dns.TypeA
 	yes := CacheEntry{"yes.example", a, "192.0.2.1", 0, CacheFresh, 60}
 	wantEntries(t, "at once", c, "example",
-		CacheEntry{"empty.example", a, "", 0, CacheNoData, 90}, CacheEntry{"no.example", a, "", 0, CacheNoName, 90}, yes)
+		CacheEntry{"empty.example", aaaa, "", 0, CacheNoData, 90}, CacheEntry{"no.example", aaaa, "", 0, CacheNoName, 90}, yes)
 
 	clock.add(59*time.Second + time.Second/2)
 	yes.Seconds = 1
@@ -303,11 +313,12 @@ func TestSearch_states(t *testing.T) {
 
 	clock.add(time.Second/2 + 30*time.Second)
 	yes.State, yes.Seconds = CacheStale, 30
-	wantEntries(t, "the negative ones are over", c, "example", yes)
+	noData := CacheEntry{"empty.example", aaaa, "", 0, CacheStale, 0}
+	wantEntries(t, "the name that does not exist is over", c, "example", noData, yes)
 
 	c.configure(CacheOptions{Size: 100, Optimistic: true, MinTTL: 2 * time.Minute})
 	yes.State, yes.Seconds = CacheFresh, 30
-	wantEntries(t, "a longer minimum", c, "example", yes)
+	wantEntries(t, "a longer minimum, for positive answers only", c, "example", noData, yes)
 
 	c.configure(CacheOptions{Size: 100})
 	wantEntries(t, "not optimistic", c, "example")
@@ -315,9 +326,13 @@ func TestSearch_states(t *testing.T) {
 	c.configure(CacheOptions{Size: 100, Optimistic: true})
 	clock.add(maxStale - 30*time.Second - time.Second)
 	yes.State, yes.Seconds = CacheStale, int(maxStale/time.Second)-1
-	wantEntries(t, "a second before it is too old", c, "example", yes)
+	noData.Seconds = int((maxStale - 31*time.Second) / time.Second)
+	wantEntries(t, "a second before it is too old", c, "example", noData, yes)
 	clock.add(time.Second)
-	wantEntries(t, "too old", c, "example")
+	noData.Seconds++
+	wantEntries(t, "too old", c, "example", noData)
+	clock.add(30 * time.Second)
+	wantEntries(t, "both too old", c, "example")
 	if n := c.order.Len(); n != 3 {
 		t.Errorf("%d entries after the searches, want all 3", n)
 	}

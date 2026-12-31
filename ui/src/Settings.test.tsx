@@ -913,7 +913,11 @@ test("lists cached answers only once a name is searched", async () => {
       seconds: 7_300,
     }),
     entry("old.github.com", "A", { state: "stale", seconds: 200 }),
-    entry("older.github.com", "A", { state: "stale", seconds: 200_000 }),
+    entry("older.github.com", "AAAA", {
+      answer: "",
+      state: "stale",
+      seconds: 200_000,
+    }),
     entry("example.org", "A"),
   ];
   renderTab("dns");
@@ -943,7 +947,9 @@ test("lists cached answers only once a name is searched", async () => {
   expect(await text("old.github.com A")).toBe(
     "old.github.comAstale192.0.2.1, expired 3 min agoRemove",
   );
-  expect(await text("older.github.com A")).toContain("expired 2 d ago");
+  expect(await text("older.github.com AAAA")).toBe(
+    "older.github.comAAAAnegativestaleno record of this type, expired 2 d agoRemove",
+  );
   expect(removeButton("all 5 matches")).toHaveTextContent(
     /^Remove all 5 matches$/,
   );

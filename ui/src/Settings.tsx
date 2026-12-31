@@ -938,7 +938,9 @@ function CacheRow({
   /** On a line of its own. */
   children: ReactNode;
 }) {
-  const negative = state === "no_name" || state === "no_data";
+  // An expired one without an answer says the same as no_data did.
+  const noData = state === "no_data" || (state === "stale" && answer === "");
+  const negative = state === "no_name" || noData;
   const time = shortTime(seconds);
   return (
     <li>
@@ -951,7 +953,7 @@ function CacheRow({
         </p>
         <p className="text-[13px] text-muted">
           {state === "no_name" && "no such name"}
-          {state === "no_data" && "no record of this type"}
+          {noData && "no record of this type"}
           {!negative && <span className="mono name">{answer}</span>}
           {more > 0 && ` +${formatInteger(more)}`},{" "}
           {state === "stale" ? `expired ${time} ago` : `${time} left`}
