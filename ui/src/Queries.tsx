@@ -269,6 +269,7 @@ export function Queries() {
             ) : (
               <QueryTable
                 queries={queries}
+                filter={filter}
                 details={details}
                 own={own}
                 devices={devices}
@@ -311,12 +312,15 @@ async function getOwnRules(signal: AbortSignal): Promise<OwnRules> {
 
 function QueryTable({
   queries,
+  filter,
   details,
   own,
   devices,
   onAsk,
 }: {
   queries: Query[];
+  /** The view's: a row's device or address is added to it. */
+  filter: QueryFilter;
   details: AddressDetails;
   /** undefined until they are there: what a row offers depends on them. */
   own: OwnRules | undefined;
@@ -346,6 +350,7 @@ function QueryTable({
             <QueryRow
               key={query.id}
               query={query}
+              filter={filter}
               details={details}
               own={own}
               devices={devices}
@@ -360,6 +365,7 @@ function QueryTable({
 
 function QueryRow({
   query,
+  filter,
   details,
   own,
   devices,
@@ -376,8 +382,37 @@ function QueryRow({
         <LogTime ts={query.ts} />
       </td>
       <td>
-        {deviceLabel(query.deviceName, query.clientIp)}
-        {query.deviceName && <small className="mono">{query.clientIp}</small>}
+        {query.deviceName && (
+          <Link
+            // Takes the place of a client, as the choice above the table does.
+            to={queriesPath({
+              ...filter,
+              device: query.deviceId,
+              client: undefined,
+            })}
+            className="block w-fit text-inherit"
+            title={`Only queries of ${query.deviceName}`}
+            aria-current={undefined}
+          >
+            {query.deviceName}
+          </Link>
+        )}
+        {query.clientIp ? (
+          <Link
+            to={queriesPath({ ...filter, client: query.clientIp })}
+            className={
+              query.deviceName
+                ? "mono name mt-px block w-fit"
+                : "name block w-fit text-inherit"
+            }
+            title={`Only queries from ${query.clientIp}`}
+            aria-current={undefined}
+          >
+            {query.clientIp}
+          </Link>
+        ) : (
+          !query.deviceName && deviceLabel("", undefined)
+        )}
       </td>
       <td>
         <span className="name">{query.name}</span>
@@ -624,7 +659,7 @@ export function Answer({
   if (!ip)
     return (
       <span className="text-muted">
-        {rcode && rcode !== "NOERROR" ? rcode : "none"}
+        {rcode && rcode !== "NOERROR" ? rcode : "–"}
       </span>
     );
   if (!isPublic || !keySet) return <span className="mono name">{ip}</span>;
