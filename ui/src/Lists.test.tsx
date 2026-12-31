@@ -590,7 +590,9 @@ test("lists of resolvers and of search engines have one switch for all profiles"
     // Neither finds a threat, an ad or a tracker.
     expect(
       await line("No threat or ads & tracking list is on"),
-    ).toHaveTextContent("Nothing is blocked and no threat can be detected");
+    ).toHaveTextContent(
+      "No ads or trackers are blocked and no threat can be detected",
+    );
     expect(toggle).toBeChecked();
   }
   expect(

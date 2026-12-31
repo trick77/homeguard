@@ -1,7 +1,9 @@
 -- A query refused without being a threat has the result 'blocked', by a list, the owner's rules or any other setting. The
 -- lists against ads and trackers have the class 'nuisance'. SQLite cannot alter a CHECK, so the tables with one are
 -- rebuilt, but for incident.
-UPDATE query SET result = 'blocked' WHERE result = 'ad_blocked';
+
+-- The partial index query_blocked needs its condition spelled out, else this reads the whole query log.
+UPDATE query SET result = 'blocked' WHERE result = 'ad_blocked' AND result <> 'allowed';
 
 -- Counters per hour (its start), which outlive the query log.
 CREATE TABLE query_hour_new (
