@@ -4,7 +4,7 @@
     "name": "HaGeZi Multi PRO",
     "description": "Blocks ads, trackers, metrics and telemetry across the web, apps and devices.",
     "class": "ads",
-    "url": "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/adblock/pro.txt",
+    "url": "https://gitlab.com/hagezi/mirror/-/raw/main/dns-blocklists/adblock/pro.txt",
     "recommended": true
   },
   {
@@ -44,7 +44,7 @@
     "name": "HaGeZi Threat Intelligence Feeds (medium)",
     "description": "Blocks domains used for malware, phishing, scams and botnet command-and-control servers.",
     "class": "threat",
-    "url": "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/adblock/tif.medium.txt",
+    "url": "https://gitlab.com/hagezi/mirror/-/raw/main/dns-blocklists/adblock/tif.medium.txt",
     "recommended": true
   },
   {
@@ -76,7 +76,7 @@
     "name": "HaGeZi Encrypted DNS Bypass",
     "description": "Adds the names of many more encrypted DNS resolvers to \"DNS stays here\".",
     "class": "resolvers",
-    "url": "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/adblock/doh.txt",
+    "url": "https://gitlab.com/hagezi/mirror/-/raw/main/dns-blocklists/adblock/doh.txt",
     "recommended": false
   },
   {
@@ -84,7 +84,7 @@
     "name": "HaGeZi Safe Search not supported",
     "description": "Adds more search engines without safe search to those Safe Search blocks.",
     "class": "engines",
-    "url": "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/adblock/nosafesearch.txt",
+    "url": "https://gitlab.com/hagezi/mirror/-/raw/main/dns-blocklists/adblock/nosafesearch.txt",
     "recommended": false
   }
 ]
