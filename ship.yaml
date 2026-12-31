@@ -26,6 +26,7 @@ assets:
       - { src: packaging/freebsd/opnsense/mvc/models/Menu/Menu.xml, dst: /usr/local/opnsense/mvc/app/models/OPNsense/Homeguard/Menu/Menu.xml, mode: "0644" }
       - { src: packaging/freebsd/opnsense/mvc/views/index.volt, dst: /usr/local/opnsense/mvc/app/views/OPNsense/Homeguard/index.volt, mode: "0644" }
       - { src: packaging/freebsd/opnsense/control.sh, dst: /usr/local/opnsense/scripts/homeguard/control.sh, mode: "0755" }
+      - { src: packaging/freebsd/opnsense/update.sh, dst: /usr/local/opnsense/scripts/homeguard/update.sh, mode: "0755" }
     scripts:
       post-install: packaging/freebsd/post-install.sh
       pre-deinstall: packaging/freebsd/pre-deinstall.sh

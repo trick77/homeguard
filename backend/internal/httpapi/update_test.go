@@ -61,3 +61,12 @@ func TestUpdate(t *testing.T) {
 		t.Errorf("asked by hand, switched off: %+v", b)
 	}
 }
+
+func TestInstallUpdate_notThePackage(t *testing.T) {
+	f := signedIn(t)
+	f.call("POST", "update/check", "", http.StatusNoContent)
+	if b := get[updateBody](f, "update"); !b.Available || b.Installable || b.Installing {
+		t.Errorf("update = %+v", b)
+	}
+	f.call("POST", "update/install", `{"version":"0.2.0"}`, http.StatusConflict)
+}

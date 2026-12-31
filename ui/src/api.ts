@@ -195,6 +195,11 @@ export interface UpdateState {
   available: boolean;
   checkedAt: string | null;
   lastError: string;
+  /** This homeguard can install a release itself. */
+  installable: boolean;
+  installing: boolean;
+  /** Why the last installation failed, "" when it did not. */
+  installProblem: string;
 }
 
 /** Every series is oldest first and may be empty right after a start. */
@@ -1122,6 +1127,10 @@ export const setUpdateCheck = (enabled: boolean) =>
 /** Waits for GitHub's answer; getUpdate has it, a failure included. */
 export const checkForUpdate = () =>
   request<void>("update/check", { method: "POST" });
+
+/** Only starts it: homeguard restarts on the way. getUpdate says how far it is. */
+export const installUpdate = (version: string) =>
+  request<void>("update/install", { method: "POST", body: { version } });
 
 /**
  * What became of a query for a foreign resolver. unanswered: it came here again,

@@ -303,7 +303,11 @@ func wire(
 			Silent: quiet, Incidents: tracker, Behaviour: engine, DNSConf: conf, Proxy: proxy, DNSSEC: prober.State, DNS: proxy.Stats,
 			Dropped: queries.Dropped, Model: models.State, AddrInfo: addresses, OwnAddr: own.State,
 			Identify: identify.New().Identify,
-			Update:   updates, Redirect: redirects, Detection: tests,
+			Update:   updates,
+			Installer: update.NewInstaller(update.InstallOptions{
+				Checker: updates, Database: filepath.Join(cfg.DataDir, store.FileName), Script: update.Script,
+			}),
+			Redirect: redirects, Detection: tests,
 			APIAccess: cfg.APIToken != "",
 			Version:   version.String(), StartedAt: time.Now(), Logs: ring, Activity: proxy.Activity,
 			Backup: backup.New(backup.Options{

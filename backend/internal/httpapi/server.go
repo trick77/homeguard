@@ -80,6 +80,7 @@ type Options struct {
 	// OwnAddr is ownaddr.Checker's State.
 	OwnAddr   func(ctx context.Context) (ownaddr.State, error)
 	Update    *update.Checker
+	Installer *update.Installer
 	Redirect  *redirect.Checker
 	Detection *detectiontest.Tester
 	// APIAccess says whether an API token is configured (BACKEND_API_TOKEN).
@@ -211,6 +212,7 @@ func (a api) patterns() map[string]handler {
 		"GET /api/v1/update":                  a.update,
 		"PUT /api/v1/update":                  a.setUpdate,
 		"POST /api/v1/update/check":           a.checkUpdate,
+		"POST /api/v1/update/install":         a.installUpdate,
 		"GET /api/v1/upstreams":               a.upstreams,
 		"POST /api/v1/upstreams":              a.addUpstream,
 		"PUT /api/v1/upstreams/order":         a.orderUpstreams,
@@ -278,6 +280,10 @@ func (h handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, http.StatusNotFound, "not found")
 	case errors.Is(err, update.ErrNoRelease):
 		httpx.WriteError(w, http.StatusConflict, update.ErrNoRelease.Error())
+	case errors.Is(err, update.ErrInstall):
+		httpx.WriteError(w, http.StatusConflict, update.ErrInstall.Error())
+	case errors.Is(err, update.ErrInstalling):
+		httpx.WriteError(w, http.StatusConflict, update.ErrInstalling.Error())
 	case errors.Is(err, lists.ErrExists):
 		httpx.WriteError(w, http.StatusConflict, lists.ErrExists.Error())
 	case errors.Is(err, dnsconf.ErrExists):
