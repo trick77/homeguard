@@ -319,8 +319,8 @@ func (m *Manager) SetPolicyList(ctx context.Context, policyID, listID int64, on 
 		if err != nil {
 			return err
 		}
-		if class == filter.Threat {
-			return fmt.Errorf("%w: a threat list counts for every profile", ErrInvalid)
+		if forAll(class) {
+			return refuseInPolicy(class)
 		}
 		return useList(ctx, tx, policyID, listID, on)
 	})
@@ -334,7 +334,7 @@ func listClass(ctx context.Context, tx *sql.Tx, id int64) (class filter.Class, e
 	return class, err
 }
 
-// useList switches a list that is no threat list in a policy.
+// useList switches an ads or allow list in a policy.
 func useList(ctx context.Context, tx *sql.Tx, policyID, listID int64, on bool) error {
 	q := `DELETE FROM policy_list WHERE policy_id = ? AND list_id = ?`
 	if on {
@@ -350,7 +350,8 @@ func useList(ctx context.Context, tx *sql.Tx, policyID, listID int64, on bool) e
 // policy_list and in its transaction.
 func syncEnabled(ctx context.Context, tx *sql.Tx) error {
 	_, err := tx.ExecContext(ctx, `UPDATE list SET enabled = NOT enabled
-		WHERE class <> ? AND enabled <> EXISTS (SELECT 1 FROM policy_list WHERE list_id = list.id)`, filter.Threat)
+		WHERE NOT `+inClassesForAll+` AND enabled <> EXISTS (SELECT 1 FROM policy_list WHERE list_id = list.id)`,
+		classesForAll...)
 	return err
 }
 

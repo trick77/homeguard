@@ -21,7 +21,13 @@ func TestEntries(t *testing.T) {
 			t.Errorf("%s: URL %q is not https or taken", e.ID, e.URL)
 		}
 		ids[e.ID], urls[e.URL] = true, true
-		if e.Class != filter.Ads && e.Class != filter.Threat {
+		switch e.Class {
+		case filter.Ads, filter.Threat:
+		case filter.Resolvers, filter.Engines:
+			if e.Recommended {
+				t.Errorf("%s: only a list that blocks by itself is recommended", e.ID)
+			}
+		default:
 			t.Errorf("%s: class %q", e.ID, e.Class)
 		}
 		if e.Name == "" || e.Description == "" {

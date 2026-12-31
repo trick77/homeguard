@@ -47,6 +47,12 @@ const (
 	Allow  Class = "allow" // a list of exceptions; it counts against ads lists, never against threat lists
 )
 
+// These block nothing by themselves: Match never sees such a list, only Listed answers for it.
+const (
+	Resolvers Class = "resolvers" // encrypted DNS resolvers
+	Engines   Class = "engines"   // search engines without safe search
+)
+
 // ListSpec is one configured list. A pasted one has Content instead of a URL and is never downloaded or stored.
 type ListSpec struct {
 	ID      int64 // the caller's, handed back in Verdict and ListState
@@ -122,7 +128,7 @@ type list struct {
 const DefaultPolicy int64 = 1
 
 // PolicySpec is one policy: its own domains and the ads and allow lists it uses. Threat lists are no part of it, they
-// count for every policy.
+// count for every policy, nor are those only Listed answers for.
 type PolicySpec struct {
 	ID           int64
 	Allow, Block []string // normalized
@@ -148,7 +154,7 @@ type Filter struct {
 	mu           sync.RWMutex
 	allow, block rules // of every policy
 	lists        []*list
-	threats      []*list           // those of lists of class Threat
+	byClass      map[Class][]*list // lists again, each class in the order of SetLists
 	policies     map[int64]*policy // DefaultPolicy is always there
 }
 
@@ -181,8 +187,14 @@ func (f *Filter) resolvePolicies() {
 	for _, p := range f.policies {
 		p.lists = nil
 		for _, l := range f.lists {
-			if l.state.Class == Threat || p.uses[l.state.ID] {
+			switch l.state.Class {
+			case Resolvers, Engines: // not even one in uses
+			case Threat:
 				p.lists = append(p.lists, l)
+			default:
+				if p.uses[l.state.ID] {
+					p.lists = append(p.lists, l)
+				}
 			}
 		}
 	}
@@ -229,11 +241,9 @@ func (f *Filter) SetLists(specs []ListSpec) {
 		l.state.ID, l.state.Class = kept[i].ID, kept[i].Class
 	}
 	f.lists = lists
-	f.threats = nil
+	f.byClass = make(map[Class][]*list)
 	for _, l := range lists {
-		if l.state.Class == Threat {
-			f.threats = append(f.threats, l)
-		}
+		f.byClass[l.state.Class] = append(f.byClass[l.state.Class], l)
 	}
 	f.resolvePolicies()
 	for k, l := range old {
@@ -364,7 +374,7 @@ func (f *Filter) Match(policy int64, name string) Verdict {
 		}
 		blocked = f.block.match(name)
 	}
-	threat := decide(f.threats, name)
+	threat := decide(f.byClass[Threat], name)
 	if threat.Blocked {
 		threat.OwnBlock = blocked
 		return threat
@@ -377,6 +387,14 @@ func (f *Filter) Match(policy int64, name string) Verdict {
 		return threat // it vouches for more than an ads list's exception, whichever of the two comes first
 	}
 	return v
+}
+
+// Listed is the verdict about a normalized name of the lists of this class among themselves, the zero Verdict for none.
+// No policy and no configured domain counts: whether the verdict applies is up to the caller.
+func (f *Filter) Listed(class Class, name string) Verdict {
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+	return decide(f.byClass[class], name)
 }
 
 func (l *list) verdict(blocked bool, rule string) Verdict {

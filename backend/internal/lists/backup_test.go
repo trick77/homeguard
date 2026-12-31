@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/trick77/homeguard/internal/catalog"
 	"github.com/trick77/homeguard/internal/filter"
 	"github.com/trick77/homeguard/internal/safesearch"
 )
@@ -197,6 +198,39 @@ func TestRestore_otherCatalogue(t *testing.T) {
 	f.wantUsed(f.idOf(own.URL), true, kids.ID)
 	if n := len(f.lists()); n != 3 {
 		t.Errorf("%d lists, want the catalogue's 3", n)
+	}
+}
+
+// Lists of resolvers and search engines come back on or off as they were, in no policy.
+func TestRestore_ownSwitchClasses(t *testing.T) {
+	doh := catalog.Entry{ID: "doh", Class: filter.Resolvers, URL: "https://d.example/d.txt"}
+	engines := catalog.Entry{ID: "engines", Class: filter.Engines, URL: "https://e.example/e.txt"}
+	f := newFixture(t, doh, engines)
+	f.start()
+	f.ok(f.SetEnabled(t.Context(), f.idOf(doh.URL), true))
+	f.addPasted("search.example", filter.Engines)
+	f.ok(f.SetEnabled(t.Context(), f.addPasted("off.example", filter.Resolvers).ID, false))
+	_, err := f.Add(t.Context(), NewList{URL: "https://own.example/x.txt", Class: filter.Resolvers})
+	f.ok(err)
+	b := f.backup()
+
+	again := newFixture(t, doh, engines)
+	again.start()
+	again.ok(again.SetEnabled(t.Context(), again.idOf(engines.URL), true)) // off in the file
+	again.restore(b)
+	again.wantBackup(b)
+	again.wantUsed(again.idOf(doh.URL), true)
+	again.wantUsed(again.idOf(engines.URL), false)
+	if v := again.opt.Filter.Listed(filter.Engines, "search.example"); !v.Blocked {
+		t.Errorf("search.example = %+v", v)
+	}
+	if v := again.opt.Filter.Listed(filter.Resolvers, "off.example"); v.Blocked {
+		t.Errorf("off.example = %+v", v)
+	}
+
+	b.Policies[0].Lists = []ListRef{{Class: filter.Engines}}
+	if _, err := CheckBackup(b); !errors.Is(err, ErrInvalid) {
+		t.Errorf("one in a policy: %v", err)
 	}
 }
 

@@ -348,8 +348,8 @@ func checkPolicy(p PolicyBackup, known map[ListRef]filter.Class) (PolicyBackup, 
 		if !ok {
 			return p, fmt.Errorf("%w: its list %d is not in the file", ErrInvalid, i+1)
 		}
-		if class == filter.Threat {
-			return p, fmt.Errorf("%w: its list %d is a threat list, which counts for every profile", ErrInvalid, i+1)
+		if forAll(class) {
+			return p, fmt.Errorf("its list %d: %w", i+1, refuseInPolicy(class))
 		}
 	}
 	return p, nil
@@ -520,9 +520,9 @@ func restorePolicies(ctx context.Context, tx *sql.Tx, ps []PolicyBackup, out *Re
 	return nil
 }
 
-// restoreUses says which policy uses which list, and which threat lists are on. The class of a catalogue list may not
-// be the one it had when the file was written. A threat list by now is on when a policy used it. The other way round, one
-// that is on and used by none was a threat list, so it goes on in every policy.
+// restoreUses says which policy uses which list, and which lists that count for all are on. The class of a catalogue
+// list may not be the one it had when the file was written. One that counts for all by now is on when a policy used it.
+// The other way round, one that is on and used by none counted for all, so it goes on in every policy.
 func restoreUses(
 	ctx context.Context, tx *sql.Tx, ps []PolicyBackup, ls restoring, policies map[string]int64,
 ) error {
@@ -541,7 +541,7 @@ func restoreUses(
 				continue // of the catalogue, and skipped
 			}
 			used[id] = true
-			if ls.class[id] == filter.Threat {
+			if forAll(ls.class[id]) {
 				continue
 			}
 			if err := add(policies[p.Name], id); err != nil {
@@ -550,7 +550,7 @@ func restoreUses(
 		}
 	}
 	for id, class := range ls.class {
-		if class == filter.Threat {
+		if forAll(class) {
 			if _, err := tx.ExecContext(ctx, `UPDATE list SET enabled = ? WHERE id = ?`, ls.on[id] || used[id], id); err != nil {
 				return err
 			}

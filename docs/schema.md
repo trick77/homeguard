@@ -373,7 +373,7 @@ Indexes:
 
 Checks:
 
-- `CHECK (class IN ('ads', 'threat', 'allow'))`
+- `CHECK (class IN ('ads', 'threat', 'allow', 'resolvers', 'engines'))`
 - `CHECK (enabled IN (0, 1))`
 - `CHECK (stale_notified IN (0, 1))`
 - `CHECK ((url IS NULL) <> (content IS NULL))`

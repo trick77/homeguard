@@ -394,6 +394,49 @@ func TestDeliveryTestMigration(t *testing.T) {
 	}
 }
 
+// 0010 rebuilds list, which policy_list references: every column of a row survives, who uses a list too, and a deleted
+// list still takes its uses along.
+func TestListClassesMigration(t *testing.T) {
+	path := filepath.Join(t.TempDir(), FileName)
+	old := openAt(t, path, "0001_schema.sql", "0002_decoy_freeze_bypass.sql", "0003_services.sql",
+		"0004_relay_no_signal.sql", "0005_device_auto_name.sql", "0006_vpn_signal.sql", "0007_device_ban.sql",
+		"0008_neighbour.sql", "0009_delivery_test.sql")
+	const (
+		lists   = `SELECT * FROM list ORDER BY id`
+		uses    = `SELECT policy_id, list_id FROM policy_list ORDER BY policy_id, list_id`
+		addList = `INSERT INTO list (url, class) VALUES (?, ?)`
+	)
+	old.exec(t, `INSERT INTO policy (id, name) VALUES (2, 'Kids')`)
+	old.exec(t, `INSERT INTO list (id, catalog_id, name, url, content, class, enabled, rules, updated_at, error,
+		stale_notified) VALUES
+		(2, 'a', '', 'https://lists.example/a', NULL, 'ads', 1, 3, 4, 'e', 1),
+		(5, 't', '', 'https://lists.example/t', NULL, 'threat', 1, 6, 7, '', 0),
+		(6, NULL, 'Mine', NULL, 'x.example', 'allow', 1, 1, 8, '', 0),
+		(9, NULL, '', 'https://lists.example/off', NULL, 'threat', 0, 0, NULL, '', 0)`)
+	old.exec(t, `INSERT INTO policy_list (policy_id, list_id) VALUES (1, 2), (2, 2), (2, 6)`)
+	wantLists, wantUses := old.rows(t, lists), old.rows(t, uses)
+	if err := old.DB.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	st := open(t, path)
+	if got := st.rows(t, lists); len(got) != 4 || !slices.Equal(got, wantLists) {
+		t.Errorf("lists = %v, want %v", got, wantLists)
+	}
+	if got := st.rows(t, uses); len(got) != 3 || !slices.Equal(got, wantUses) {
+		t.Errorf("uses = %v, want %v", got, wantUses)
+	}
+	st.exec(t, addList, "https://lists.example/r", "resolvers")
+	st.exec(t, addList, "https://lists.example/s", "engines")
+	st.refused(t, sqlite3.CONSTRAINT_CHECK, addList, "https://lists.example/o", "other")
+	st.refused(t, sqlite3.CONSTRAINT_UNIQUE, addList, "https://lists.example/a", "ads")
+	st.refused(t, sqlite3.CONSTRAINT_FOREIGNKEY, `INSERT INTO policy_list (policy_id, list_id) VALUES (1, 99)`)
+	st.exec(t, `DELETE FROM list WHERE id = 2`)
+	if got := st.rows(t, uses); !slices.Equal(got, []string{"[2 6]"}) {
+		t.Errorf("uses after a deleted list = %v", got)
+	}
+}
+
 // A deleted policy takes its domains and the use of its lists along and leaves its devices to the default one.
 func TestDeletePolicy(t *testing.T) {
 	st := fresh(t)
