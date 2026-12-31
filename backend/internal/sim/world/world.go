@@ -323,6 +323,14 @@ func (w *World) Kid() *Device {
 	return w.TV()
 }
 
+// Reticent returns a computer that never tells its addresses, nil in a world without one that is free for it.
+func (w *World) Reticent() *Device {
+	if d, _ := w.Earlier(); d != w.Laptop() && d != w.Kid() {
+		return d
+	}
+	return nil
+}
+
 // Earlier returns a registrable domain the threat list learns of too late, and the one device that has it in Names: the
 // first computer, in a world too small for one the laptop. The seeded history has every domain of a device.
 func (w *World) Earlier() (d *Device, domain string) {

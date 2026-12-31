@@ -102,7 +102,8 @@ Scenarios:
   vpn              a laptop looks up what the app of a VPN service talks to: a signal, in no incident
   rebind           the laptop asks for a public name that leads to the router: refused, no signal
   border           a laptop and the device of the profile Kids ask from an address of another router's network, whose MAC
-                   nobody knows: the first is recognised within a minute or so, the second only suggested
+                   nobody knows: the first is recognised within a minute or so, the second only suggested. A computer
+                   that does not tell its addresses is suggested after 10 minutes, by what it looks up
   flood            a laptop asks 400000 questions within seconds: the rate limit drops most, the overview says so
 
 The data directory is locked with a file next to it, <directory>.lock: a second simulator on it stops with an error.
@@ -426,7 +427,7 @@ func simulate(ctx context.Context, cfg config, out *printer, stderr io.Writer) e
 		Rotate:     cfg.rotate,
 		Freeze:     func(d *world.Device) error { return c.freeze(trafficCtx, d.Name+"."+world.LocalDomain) },
 		Ban:        func(d *world.Device) error { return c.ban(trafficCtx, d.Name+"."+world.LocalDomain) },
-		Border:     func(d *world.Device) error { return joinBorder(trafficCtx, network, d) },
+		Border:     func(d *world.Device, tell bool) error { return joinBorder(trafficCtx, network, d, tell) },
 		ListThreat: func(domain string) error {
 			lists.AddThreat(domain)
 			return c.refreshList(trafficCtx, listsAt(listsURL).ThreatURL)
@@ -440,10 +441,10 @@ func simulate(ctx context.Context, cfg config, out *printer, stderr io.Writer) e
 	return context.Cause(ctx) // nil after -duration
 }
 
-// joinBorder gives a device an address in the border router's network and has it tell so from its link-local one. Only
-// that one gets into the router's neighbour table.
-func joinBorder(ctx context.Context, network *lan.LAN, d *world.Device) error {
-	if err := network.AddOutside(ctx, d.Border(), world.PrefixBorder.Bits()); err != nil {
+// joinBorder gives a device an address in the border router's network and, with tell, has it tell so from its link-local
+// one. Only that one gets into the router's neighbour table.
+func joinBorder(ctx context.Context, network *lan.LAN, d *world.Device, tell bool) error {
+	if err := network.AddOutside(ctx, d.Border(), world.PrefixBorder.Bits()); err != nil || !tell {
 		return err
 	}
 	if err := network.AddOutside(ctx, d.Link(), world.PrefixLink.Bits()); err != nil {

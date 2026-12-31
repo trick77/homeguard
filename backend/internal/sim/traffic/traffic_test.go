@@ -371,7 +371,7 @@ func TestRun_scenarios(t *testing.T) {
 		for scenario, want := range map[string]int{
 			Ads: 1, Threat: 1, NewDestination: 1, NXBurst: 2, LookupData: 2, Beacon: 1, Rotate: 15, Guest: 1,
 			SafeSearch: 1, Lookback: 1, Freeze: 1, Ban: 1, Bypass: 2, Listed: 2, Service: 1, VPN: 1,
-			Rebind: 1, Border: 2, Flood: 0, "failed": 0,
+			Rebind: 1, Border: 3, Flood: 0, "failed": 0,
 		} {
 			if got := rec.logged(scenario + ":"); len(got) != want {
 				t.Errorf("%s: logged %q, want %d lines", scenario, got, want)
@@ -685,10 +685,20 @@ func TestRun_border(t *testing.T) {
 	w := newWorld(t)
 	var told []*world.Device
 	rec := &recorder{}
-	rec.run(t, Options{World: w, Scenarios: []string{Border}, Seed: 1, Border: func(d *world.Device) error {
-		told = append(told, d)
+	rec.run(t, Options{World: w, Scenarios: []string{Border}, Seed: 1, Border: func(d *world.Device, tell bool) error {
+		if tell {
+			told = append(told, d)
+		}
 		return nil
 	}}, 10*time.Minute)
+	reticent := w.Reticent()
+	if reticent == nil || slices.Contains(told, reticent) {
+		t.Fatal("no device that keeps its addresses to itself")
+	}
+	// Enough of its own for homeguard to tell.
+	if got := rec.askedFrom(reticent.Border()); len(got) < 20 {
+		t.Errorf("%s asked only %d names of %d", reticent.Name, len(got), len(reticent.Names))
+	}
 	if !slices.Equal(told, []*world.Device{w.Laptop(), w.Kid()}) {
 		t.Errorf("told of %d devices", len(told))
 	}
@@ -700,7 +710,7 @@ func TestRun_border(t *testing.T) {
 	}
 
 	rec = &recorder{}
-	rec.run(t, Options{World: w, Scenarios: []string{Border}, Seed: 1, Border: func(*world.Device) error {
+	rec.run(t, Options{World: w, Scenarios: []string{Border}, Seed: 1, Border: func(*world.Device, bool) error {
 		return errors.New("refused")
 	}}, 10*time.Minute)
 	if got := rec.askedFrom(w.Laptop().Border(), w.Kid().Border()); len(got) != 0 {
