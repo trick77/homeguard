@@ -1,4 +1,4 @@
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useMemo, useState } from "react";
 
 import {
   type AddressInfo,
@@ -21,7 +21,7 @@ import {
   formatRelative,
   formatTime,
 } from "./format";
-import { Link } from "./router";
+import { Link, navigate, useQueryParam } from "./router";
 import {
   Button,
   Empty,
@@ -51,11 +51,21 @@ interface Loaded {
 }
 
 const sameFilter = (a: QueryFilter, b: QueryFilter) =>
-  a.result === b.result && a.device === b.device && a.q === b.q;
+  a.result === b.result &&
+  a.device === b.device &&
+  a.client === b.client &&
+  a.q === b.q;
 
 export function Queries() {
   // A new object asks again, an equal one included: that is the refresh.
-  const [filter, setFilter] = useState<QueryFilter>({});
+  const [chosen, setChosen] = useState<Pick<QueryFilter, "result" | "q">>({});
+  // Who asked is in the page's address: the devices link to it.
+  const device = Number(useQueryParam("device")) || undefined;
+  const client = useQueryParam("client") || undefined;
+  const filter = useMemo<QueryFilter>(
+    () => ({ ...chosen, device, client }),
+    [chosen, device, client],
+  );
   const [text, setText] = useState("");
   const [loaded, setLoaded] = useState<Loaded>();
   const [loadingMore, setLoadingMore] = useState(false);
@@ -85,7 +95,7 @@ export function Queries() {
 
   function search(typed: string) {
     const q = typed.trim() || undefined;
-    setFilter((before) => (before.q === q ? before : { ...before, q }));
+    setChosen((before) => (before.q === q ? before : { ...before, q }));
   }
 
   useEffect(() => {
@@ -139,8 +149,8 @@ export function Queries() {
           options={results}
           value={filter.result ?? "all"}
           onChange={(value) =>
-            setFilter({
-              ...filter,
+            setChosen({
+              ...chosen,
               result: value === "all" ? undefined : value,
             })
           }
@@ -148,24 +158,39 @@ export function Queries() {
         <select
           className="field"
           aria-label="Device"
-          value={filter.device ?? ""}
-          onChange={(event) =>
-            setFilter({
-              ...filter,
-              device: event.target.value
-                ? Number(event.target.value)
-                : undefined,
-            })
+          value={device ?? ""}
+          // Takes the place of a client: another device's would match nothing.
+          onChange={({ target: { value } }) =>
+            navigate(value ? `/queries?device=${value}` : "/queries")
           }
         >
           <option value="">All devices</option>
+          {/* Removed, merged or not loaded: without an option of its own the
+              list would claim to show all. */}
+          {device && !devices?.some(({ id }) => id === device) && (
+            <option value={device}>Device {device}</option>
+          )}
           {devices?.map((device) => (
             <option key={device.id} value={device.id}>
               {deviceLabel(device.name, device.addresses[0])}
             </option>
           ))}
         </select>
-        <Button onClick={() => setFilter({ ...filter })}>Refresh</Button>
+        {client && (
+          <Button
+            // An IPv6 address is wider than a phone.
+            className="max-w-full text-left whitespace-normal"
+            aria-label={`From ${client}, remove this filter`}
+            title="Remove this filter"
+            onClick={() => navigate("/queries")}
+          >
+            <span className="name">From {client}</span>
+            <span aria-hidden="true" className="ml-2">
+              ×
+            </span>
+          </Button>
+        )}
+        <Button onClick={() => setChosen({ ...chosen })}>Refresh</Button>
       </div>
       {queries && (
         <>

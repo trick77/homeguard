@@ -370,7 +370,7 @@ test("a row unfolds by its button and by a click anywhere but on a link", async 
 
   fireEvent.click(screen.getByRole("link", { name: "1 incident" }));
   expect(details()).toHaveLength(0);
-  const figures = screen.getAllByText("3,051");
+  const figures = screen.getAllByText("7%");
   figures.forEach((figure) => fireEvent.click(figure));
   expect(details()).toHaveLength(2);
 
@@ -381,6 +381,25 @@ test("a row unfolds by its button and by a click anywhere but on a link", async 
   window.getSelection()!.removeAllRanges();
   fireEvent.click(figures[0]);
   expect(details()).toHaveLength(1);
+});
+
+test("the figure leads to the device's queries, an address to its own", async () => {
+  stubBackend([device({ id: 4, addresses: ["fd00::1", "192.168.1.52"] })]);
+  render(<Devices />);
+  const details = await unfold("garden-camera");
+  const target = (link: HTMLElement) => link.getAttribute("href");
+  expect(target(screen.getByRole("link", { name: "3,051" }))).toBe(
+    "/queries?device=4",
+  );
+  expect(target(details.getByRole("link", { name: "02:00:00:00:00:52" }))).toBe(
+    "/queries?device=4",
+  );
+  expect(target(details.getByRole("link", { name: "192.168.1.52" }))).toBe(
+    "/queries?client=192.168.1.52",
+  );
+  expect(target(details.getByRole("link", { name: "fd00::1" }))).toBe(
+    "/queries?client=fd00%3A%3A1",
+  );
 });
 
 test("a row stays unfolded when the list is loaded again", async () => {

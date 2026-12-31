@@ -48,6 +48,10 @@ export function navigate(to: string): void {
   window.scrollTo(0, 0);
 }
 
+/** The query log, filtered by the address that asked. */
+export const queriesFrom = (address: string) =>
+  `/queries?client=${encodeURIComponent(address)}`;
+
 export function Link({
   to,
   onClick,

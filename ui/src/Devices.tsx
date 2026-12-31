@@ -42,7 +42,7 @@ import {
   formatRelative,
 } from "./format";
 import { SaveOrCancel } from "./Lists";
-import { Link } from "./router";
+import { Link, queriesFrom } from "./router";
 import {
   announceIncidentsChanged,
   announceSignalsChanged,
@@ -909,9 +909,14 @@ function Addresses({ name, addresses }: { name: string; addresses: string[] }) {
   return (
     <>
       {(open ? addresses : addresses.slice(0, maxAddresses)).map((address) => (
-        <span key={address} className="mono block">
+        <Link
+          key={address}
+          to={queriesFrom(address)}
+          className="mono name block w-fit underline decoration-dotted underline-offset-3"
+          title={`Queries from ${address}`}
+        >
           {address}
-        </span>
+        </Link>
       ))}
       {more > 0 && (
         <Button
@@ -1040,7 +1045,13 @@ function DeviceRow(props: DetailsProps) {
           className="num"
           data-unit={device.queries === 1 ? "query," : "queries,"}
         >
-          {formatInteger(device.queries)}
+          {/* By device, not by address: it has several, and they change hands. */}
+          <Link
+            to={`/queries?device=${device.id}`}
+            title={`Queries of ${name}`}
+          >
+            {formatInteger(device.queries)}
+          </Link>
         </td>
         <td className="num" data-unit="blocked,">
           {formatPercent(device.blocked, device.queries)}
@@ -1149,7 +1160,14 @@ function DeviceDetails({
           </Fact>
           <Fact label="MAC address">
             {device.mac ? (
-              <span className="mono">{device.mac}</span>
+              // The log holds no MAC, but the device is its MACs.
+              <Link
+                to={`/queries?device=${device.id}`}
+                className="mono underline decoration-dotted underline-offset-3"
+                title={`Queries of ${name}`}
+              >
+                {device.mac}
+              </Link>
             ) : (
               <span className="text-muted">not visible</span>
             )}
