@@ -105,7 +105,7 @@ export function PublicAddress({ state }: { state: PublicAddressState }) {
         <span className="break-words">{network.prefix}</span>
       </>
     ) : (
-      networkFailing && "Your IPv6 network could not be checked lately"
+      networkFailing && "No result for your IPv6 network yet"
     );
     const [first, second] = clean;
     if (!first && !nothing && !none) return null;

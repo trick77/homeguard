@@ -278,7 +278,7 @@ func (c *Checker) mayAsk(found [len(families)]string) bool {
 
 // checkNetwork asks which addresses are listed in the home's IPv6 network, the one around addr. What it returns with an
 // error is an older answer, nil for none. An answer without a look into the network is none either; it comes back from
-// the gateway's store every hour for a day, only the first time is an error.
+// the gateway's store every hour until it is asked again, only the first time is an error.
 func (c *Checker) checkNetwork(ctx context.Context, addr string) (*addrinfo.Network, error) {
 	p, err := c.networkOf(addr)
 	if err != nil {

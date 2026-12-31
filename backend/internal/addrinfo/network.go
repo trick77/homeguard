@@ -14,6 +14,10 @@ import (
 // networkSetting keeps the last answer about a network: a restart must not cost quota again.
 const networkSetting = "addr_info_network" // of the table setting
 
+// blindFor is how long an answer counts for which the gateway did not look: once it can, waiting a day for it would show
+// nothing although there is a result to be had. More often would cost quota.
+const blindFor = 6 * time.Hour
+
 // Network is which addresses inside an IPv6 network are on threat feeds.
 type Network struct {
 	Prefix    string    `json:"prefix"`
@@ -42,6 +46,9 @@ func (s *Service) NetworkWithin(ctx context.Context, p netip.Prefix, maxAge time
 	n, err := s.storedNetwork(ctx, p)
 	if err != nil {
 		return nil, State{}, err
+	}
+	if n != nil && !n.Looked {
+		maxAge = min(maxAge, blindFor)
 	}
 	if n == nil || n.CheckedAt.Before(s.opt.Now().Add(-maxAge)) {
 		if err := s.refreshNetwork(ctx, p); err != nil {

@@ -93,13 +93,13 @@ test.each<[string, Partial<PublicAddressState>, string, string]>([
     "not checked: no word on Homeguard's own",
     { addresses: [v4, v6], networkFailing: true },
     "ok",
-    "Your public IPv4 address is on no threat list 203.0.113.24checked 3 hours ago. Your IPv6 network could not be checked lately",
+    "Your public IPv4 address is on no threat list 203.0.113.24checked 3 hours ago. No result for your IPv6 network yet",
   ],
   [
     "not checked: the addresses still show",
     { addresses: [v4, { ...v6, threat: "clean" }], networkFailing: true },
     "ok",
-    "Your public addresses are on no threat list 203.0.113.242001:db8:4a1:1::53checked 3 hours ago. Your IPv6 network could not be checked lately",
+    "Your public addresses are on no threat list 203.0.113.242001:db8:4a1:1::53checked 3 hours ago. No result for your IPv6 network yet",
   ],
   [
     "one device",
