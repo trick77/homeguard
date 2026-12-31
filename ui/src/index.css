@@ -176,8 +176,11 @@ body {
   a {
     color: var(--color-accent-strong);
   }
-  a:hover {
+  /* Never at rest: a list of underlined names is restless. */
+  a:hover,
+  :is(.btn.link, .lookup):hover:not(:disabled) {
     text-decoration: underline;
+    text-underline-offset: 3px;
   }
   :focus-visible {
     outline: 2px solid var(--color-accent-strong);
@@ -805,8 +808,6 @@ body {
   }
   .bar-list .name a {
     color: inherit;
-    text-decoration: underline dotted;
-    text-underline-offset: 3px;
   }
   .bar-list :is(.count, .share) {
     text-align: right;
@@ -1288,8 +1289,6 @@ body {
   }
   .btn.link:hover:not(:disabled) {
     border-color: transparent;
-    text-decoration: underline;
-    text-underline-offset: 3px;
   }
   /* The state of blocking, in the top bar. */
   .btn.blocking {

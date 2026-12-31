@@ -530,7 +530,7 @@ export function Answer({
       <span>
         <button
           type="button"
-          className="mono name mr-2 inline-flex text-left underline decoration-dotted underline-offset-3 hover:text-ink disabled:opacity-60"
+          className="lookup mono name mr-2 inline-flex text-left disabled:opacity-60"
           title={info ? undefined : "Look up this address"}
           aria-expanded={info && open}
           aria-controls={open ? id : undefined}

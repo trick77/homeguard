@@ -914,7 +914,7 @@ function Addresses({ name, addresses }: { name: string; addresses: string[] }) {
         <Link
           key={address}
           to={queriesPath({ client: address })}
-          className="mono name block w-fit underline decoration-dotted underline-offset-3"
+          className="mono name block w-fit"
           title={`Queries from ${address}`}
         >
           {address}
@@ -1167,7 +1167,7 @@ function DeviceDetails({
               // The log holds no MAC, but the device is its MACs.
               <Link
                 to={queriesPath({ device: device.id })}
-                className="mono underline decoration-dotted underline-offset-3"
+                className="mono"
                 title={`Queries of ${name}`}
               >
                 {device.mac}
