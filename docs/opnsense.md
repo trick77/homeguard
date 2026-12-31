@@ -67,15 +67,20 @@ and connections to ten TCP ports. An intrusion detection on that interface may r
 
 A device shows up with one IPv6 address (fd…), no MAC and no vendor: the address may be from a prefix the router does not
 announce. Thread border routers, a HomePod or an Apple TV for example, announce one of their own in the home network. The
-router has no address in it, so it never learns the MAC behind such an address.
+router has no address in it, so it never learns the MAC behind such an address. Mostly it is a second address of a device
+that is listed already.
 
 To check, with the first two groups of the address: `ndp -an | grep fd12:3456`. No output: the router knows nobody
 there.
 
-It mostly happens where the router gives out IPv6 addresses by DHCPv6 alone, which Android for one does not support: such
-a device then has only the other prefix. Set the router advertisements of that network to "Assisted", which lets devices
-make up an address in the router's own prefix too. The device then appears with its MAC; the old entry can be merged into
-it or removed.
+homeguard asks the home network's devices for their addresses by multicast DNS (Bonjour), every five minutes and when
+such a device asks. One that answers is merged into the device it is, with its incidents and signals. Where either of the
+two has a profile of its own, is muted, frozen or banned, homeguard only suggests it. The default rules of the LAN let the
+answers in; rules that allow the LAN's own addresses alone may not, they come from link-local ones (fe80…) to UDP port
+5353.
+
+A device that never answers stays an entry of its own. What has not asked for 90 days, or for as long as the query log or
+the history is kept if that is longer, is deleted, unless it has an incident, a signal or anything you set for it.
 
 ## Redirecting queries for other resolvers
 
