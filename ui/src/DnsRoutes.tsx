@@ -296,7 +296,7 @@ function Hints({
       .filter(({ unfit }) => unfit)
       .map(
         ({ name }) =>
-          `${name} is no longer an ads list: its names go to the usual upstreams.`,
+          `${name} is no longer an ads & tracking list: its names go to the usual upstreams.`,
       ),
     ...lists
       .filter(({ loaded, unfit }) => !loaded && !unfit)
@@ -343,7 +343,8 @@ function RouteForm({
   // No threats or exceptions, unless one became that: it has to be taken out.
   const lists = all?.filter(
     (list) =>
-      list.class === "ads" || route?.lists.some(({ id }) => id === list.id),
+      list.class === "nuisance" ||
+      route?.lists.some(({ id }) => id === list.id),
   );
   const [name, setName] = useState(route?.name ?? template?.name ?? "");
   const [domains, setDomains] = useState(route?.domains.join("\n") ?? "");

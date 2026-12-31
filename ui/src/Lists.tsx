@@ -646,7 +646,7 @@ function AddList({ onDone }: { onDone: () => void }) {
         ...(source === "content" ? { content } : { url: address }),
         class: listClass,
         ...(name.trim() && { name: name.trim() }),
-        ...(listClass === "ads" && unused && { unused }),
+        ...(listClass === "nuisance" && unused && { unused }),
       }),
     );
     if (!added) return;
@@ -726,7 +726,7 @@ function AddList({ onDone }: { onDone: () => void }) {
             <option value="engines">{classNames.engines}</option>
           </select>
         </label>
-        {listClass === "ads" && (
+        {listClass === "nuisance" && (
           <div className="flex basis-full items-center gap-2.5 text-[13px] text-ink-dim">
             <Switch
               label="Only for a DNS route"
