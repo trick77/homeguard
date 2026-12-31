@@ -186,7 +186,7 @@ export function Queries() {
           )}
           {devices?.map((device) => (
             <option key={device.id} value={device.id}>
-              {deviceLabel(device.name, device.addresses[0])}
+              {deviceLabel(device.label, device.addresses[0])}
             </option>
           ))}
         </select>

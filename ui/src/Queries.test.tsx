@@ -91,8 +91,8 @@ function stubBackend(
       if (path === "/api/v1/devices")
         return Response.json({
           devices: [
-            { id: 4, name: "laptop", addresses: ["192.168.1.34"] },
-            { id: 5, name: "", addresses: ["192.168.1.99"] },
+            { id: 4, label: "laptop", addresses: ["192.168.1.34"] },
+            { id: 5, label: "", addresses: ["192.168.1.99"] },
           ],
         });
       const search = path.replace("/api/v1/queries", "");
