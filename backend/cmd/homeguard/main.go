@@ -304,7 +304,7 @@ func wire(
 		proxy: proxy, incidents: tracker,
 		background: []func(context.Context){
 			f.Run, devices.Run, queries.Run, tracker.Run, engine.Run, models.Run, addresses.Run, prober.Run,
-			earlier.Run, updates.Run, own.Run, quiet.Run, around.Run, devices.RunPrune,
+			earlier.Run, updates.Run, own.Run, quiet.Run, around.Run, devices.RunPrune, devices.RunAlike,
 		},
 		statistics: stats.New(stats.Options{DB: st.DB, Take: proxy.TakeCounters, Log: log}).Run,
 		handler: httpapi.New(httpapi.Options{
