@@ -214,9 +214,9 @@ function Guide({ versions }: { versions: Version[] }) {
             : "If this network has IPv6, redirect it on OPNsense too"}
         </p>
         <p className="text-[13px] text-muted">
-          With Homeguard on the router: Firewall &gt; NAT &gt; Destination NAT,
-          add a rule, save and apply. Every further network, a guest network for
-          example, needs one of its own.
+          Firewall &gt; NAT &gt; Destination NAT, add a rule, save and apply.
+          Every further network, a guest network for example, needs one of its
+          own.
         </p>
         <dl className="mt-3 grid gap-y-1 text-[13px]">
           {fields.map(([name, value]) => (
@@ -227,10 +227,9 @@ function Guide({ versions }: { versions: Version[] }) {
           ))}
         </dl>
         <p className="mt-3 text-[13px] text-muted">
-          Then start the check again. With Homeguard on another machine the rule
-          needs more, or DNS stops working: <GuideLink />. Encrypted DNS is not
-          caught by a redirect; &quot;DNS stays here&quot; in a profile refuses
-          the known resolvers by name.
+          Then start the check again. More on the rule: <GuideLink />. Encrypted
+          DNS is not caught by a redirect; &quot;DNS stays here&quot; in a
+          profile refuses the known resolvers by name.
         </p>
       </div>
     </li>

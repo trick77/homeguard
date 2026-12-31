@@ -525,7 +525,7 @@ const modelSection = async () => {
   return within(screen.getByRole("region", { name: "Model" }));
 };
 const noModel =
-  "No model is set up, so signals are not rated. Set BACKEND_LLM_MODEL and the key of its provider (LLMWIRE_<PROVIDER>_API_KEY) in .env, then run docker compose up -d. On OPNsense the file is /usr/local/etc/homeguard/homeguard.env, then run service homeguard restart.";
+  "No model is set up, so signals are not rated. Set BACKEND_LLM_MODEL and the key of its provider (LLMWIRE_<PROVIDER>_API_KEY) in /usr/local/etc/homeguard/homeguard.env, then run service homeguard restart.";
 const noTextModel =
   "No text model is set up: incidents get no explanation and the weekly summary only its figures.";
 
@@ -1472,7 +1472,10 @@ test("a newer release comes with its notes and how to install it", async () => {
   expect(
     updates().getByRole("link", { name: "Release notes" }),
   ).toHaveAttribute("href", backend.update.notesUrl);
-  expect(updates().getByText(/docker compose pull/)).toBeInTheDocument();
+  expect(updates().getByRole("link", { name: "guide" })).toHaveAttribute(
+    "href",
+    expect.stringContaining("docs/opnsense.md#update"),
+  );
   expect(updates().queryByText("Up to date")).not.toBeInTheDocument();
 
   fireEvent.click(updates().getByRole("switch", { name: "Check for updates" }));
