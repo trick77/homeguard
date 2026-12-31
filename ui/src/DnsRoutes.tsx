@@ -8,6 +8,7 @@ import {
   errorMessage,
   getDnsRoutes,
   getLists,
+  getUpstreams,
   type NewDnsRoute,
   orderDnsRoutes,
 } from "./api";
@@ -316,6 +317,14 @@ function Hints({
   );
 }
 
+/** The IP address of an upstream, however it is asked. */
+const hostOf = (address: string) =>
+  address.replace(/^\w+:\/\//, "").replace(/[:/].*$/, "");
+
+/** A stored one is shown with its port. */
+const sameAddress = (shown: string, address: string) =>
+  shown === address || shown === `${address}:853`;
+
 type FormUpstream = NewDnsRoute["upstreams"][number] & { shown: string };
 
 function RouteForm({
@@ -328,6 +337,8 @@ function RouteForm({
 }) {
   const action = useAction();
   const { data: all, error } = usePoll(getLists, pollEvery);
+  // Only marks what is offered: without it the hint on the route still says so.
+  const { data: defaults } = usePoll(getUpstreams, pollEvery);
   // No threats or exceptions, unless one became that: it has to be taken out.
   const lists = all?.filter(
     (list) =>
@@ -474,25 +485,37 @@ function RouteForm({
         )}
         <div className="mt-2 flex flex-wrap items-center gap-2">
           <span className="text-[13px] text-muted">Free to use:</span>
-          {publicResolvers.map(({ name: resolver, address: free, about }) => (
-            <Button
-              key={free}
-              title={free}
-              aria-label={`Add ${resolver}`}
-              disabled={upstreams.some(
-                // A stored one is shown with its port.
-                ({ shown }) => shown === free || shown === `${free}:853`,
-              )}
-              onClick={() =>
-                edit(setUpstreams)([
-                  ...upstreams,
-                  { address: free, shown: free },
-                ])
-              }
-            >
-              {resolver} <span className="text-muted">({about})</span>
-            </Button>
-          ))}
+          {publicResolvers.map(({ name: resolver, address: free, about }) => {
+            const usual = defaults?.some(
+              (upstream) => hostOf(upstream.address) === hostOf(free),
+            );
+            return (
+              <Button
+                key={free}
+                title={free}
+                aria-label={`Add ${resolver}`}
+                disabled={
+                  usual ||
+                  upstreams.some(({ shown }) => sameAddress(shown, free))
+                }
+                onClick={() => {
+                  // What is typed was meant to come first.
+                  const before = withTyped();
+                  edit(setUpstreams)(
+                    before.some(({ shown }) => sameAddress(shown, free))
+                      ? before
+                      : [...before, { address: free, shown: free }],
+                  );
+                  setAddress("");
+                }}
+              >
+                {resolver}{" "}
+                <span className="text-muted">
+                  ({usual ? "a default upstream" : about})
+                </span>
+              </Button>
+            );
+          })}
         </div>
         <div className="form mt-2">
           <TextField
