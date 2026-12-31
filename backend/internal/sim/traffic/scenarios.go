@@ -15,6 +15,7 @@ import (
 
 	"github.com/miekg/dns"
 
+	"github.com/trick77/homeguard/internal/behaviour"
 	"github.com/trick77/homeguard/internal/sim/world"
 )
 
@@ -157,8 +158,9 @@ type Options struct {
 	Ban func(d *world.Device) error
 	// ListThreat puts a domain on the threat list and has homeguard load that anew; nil: nothing to do.
 	ListThreat func(domain string) error
-	// Border gives a device its address world.Device.Border and has it tell that by multicast DNS; nil: nothing to do.
-	Border func(d *world.Device) error
+	// Border gives a device its address world.Device.Border and, with tell, has it tell that by multicast DNS; nil:
+	// nothing to do.
+	Border func(d *world.Device, tell bool) error
 
 	// Logf gets the scenario stages and the counted errors, from several goroutines at once; nil: silent.
 	Logf func(format string, args ...any)
@@ -181,7 +183,7 @@ type runner struct {
 	freezeIt   func(d *world.Device) error
 	banIt      func(d *world.Device) error
 	listThreat func(domain string) error
-	borderIt   func(d *world.Device) error
+	borderIt   func(d *world.Device, tell bool) error
 	earlier    string // the domain of World.Earlier
 	logf       func(format string, args ...any)
 	failures   atomic.Int64
@@ -226,7 +228,7 @@ func Run(ctx context.Context, o Options) error {
 		r.listThreat = func(string) error { return nil }
 	}
 	if r.borderIt == nil {
-		r.borderIt = func(*world.Device) error { return nil }
+		r.borderIt = func(*world.Device, bool) error { return nil }
 	}
 	if r.rotation <= 0 {
 		r.rotation = defaultRotate
@@ -558,7 +560,7 @@ func (r *runner) border(ctx context.Context) {
 	}
 	for _, s := range steps {
 		from := source{s.d.Name, s.d.Border()}
-		if err := r.borderIt(s.d); err != nil {
+		if err := r.borderIt(s.d, true); err != nil {
 			r.stopped(ctx, Border, from, err)
 			return
 		}
@@ -567,11 +569,37 @@ func (r *runner) border(ctx context.Context) {
 		})
 		r.ask(ctx, from, s.d.Names[0], dns.TypeA, false)
 	}
+	r.reticent(ctx)
 	if !pause(ctx, borderAgain) {
 		return
 	}
 	for _, s := range steps {
 		r.ask(ctx, source{s.d.Name, s.d.Border()}, s.d.Names[1], dns.TypeA, false)
+	}
+}
+
+// reticent has a device ask from two addresses at once that never tells they are both its own.
+func (r *runner) reticent(ctx context.Context) {
+	d := r.world.Reticent()
+	if d == nil {
+		return
+	}
+	from := source{d.Name, d.Border()}
+	if err := r.borderIt(d, false); err != nil {
+		r.stopped(ctx, Border, from, err)
+		return
+	}
+	r.started(ctx, stage{
+		scenario: Border, from: from, what: "all it knows, from an address of another router's network and its own at once",
+		expect: "a device without a name that looks like this one after 10 minutes, by what it looks up",
+	})
+	_, earlier := r.world.Earlier()
+	for _, name := range d.Names {
+		if behaviour.Under(name, []string{earlier}) {
+			continue // only ever asked for before it got on the threat list
+		}
+		r.ask(ctx, stable(d), name, dns.TypeA, false)
+		r.ask(ctx, from, name, dns.TypeA, false)
 	}
 }
 
