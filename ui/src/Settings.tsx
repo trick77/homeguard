@@ -146,6 +146,8 @@ function useSettingsPoll<T>(
 export function Settings() {
   const tab = useTab();
   const [restored, setRestored] = useState(0);
+  /** How often a feature was switched on the system tab. */
+  const [changed, setChanged] = useState(0);
   // Here, not in a tab: what one tab saves, the other shows.
   const dns = useDns(restored);
   return (
@@ -235,13 +237,17 @@ export function Settings() {
           title="Features"
           lead="What is switched on, and where to change it."
         >
-          <Features />
+          <Features
+            restored={restored}
+            open={tab === "system"}
+            changed={changed}
+          />
         </Section>
         <Section
           title="Updates"
           lead="Once a day Homeguard asks GitHub for its latest release. It only tells you, it never installs one."
         >
-          <Updates />
+          <Updates onChanged={() => setChanged((n) => n + 1)} />
         </Section>
         <Section title="Password">
           <ChangePassword />
@@ -1851,8 +1857,28 @@ const featureState: Record<Feature["state"], { label: string; dot: string }> = {
   failing: { label: "Not working", dot: "warn" },
 };
 
-function Features() {
-  const { data, error } = usePoll(getFeatures, pollEvery);
+function Features({
+  restored,
+  open,
+  changed,
+}: {
+  restored: number;
+  /** Whether its tab is the one shown. */
+  open: boolean;
+  /** How often a feature was switched on this tab. */
+  changed: number;
+}) {
+  // Both only grow, so either one asks again.
+  const { data, error, reload } = useSettingsPoll(
+    getFeatures,
+    restored + changed,
+  );
+  const wasOpen = useRef(open);
+  useEffect(() => {
+    // The other tabs switch features too.
+    if (open && !wasOpen.current) reload();
+    wasOpen.current = open;
+  }, [open, reload]);
   const problem = error && <ErrorBox>{errorMessage(error)}</ErrorBox>;
   if (!data) return problem || <p className="text-muted">Loading …</p>;
   return (
@@ -1899,7 +1925,7 @@ function FeatureRow({ feature: { id, state, detail } }: { feature: Feature }) {
   );
 }
 
-function Updates() {
+function Updates({ onChanged }: { onChanged?: () => void }) {
   const { data, error, reload } = usePoll(
     (signal) => stamped(getUpdate(signal)),
     pollEvery,
@@ -1909,7 +1935,12 @@ function Updates() {
   return (
     <div className="grid gap-4">
       {problem}
-      <UpdateRows state={data.value} at={data.at} reload={reload} />
+      <UpdateRows
+        state={data.value}
+        at={data.at}
+        reload={reload}
+        onChanged={onChanged}
+      />
     </div>
   );
 }
@@ -1918,15 +1949,21 @@ function UpdateRows({
   state,
   at,
   reload,
+  onChanged,
 }: {
   state: UpdateState;
   at: number;
   reload: () => void;
+  /** The switch was saved. */
+  onChanged?: () => void;
 }) {
   const action = useAction();
   const toggle = useSwitch(state.enabled, at, action, {
     send: setUpdateCheck,
-    onDone: reload,
+    onDone: () => {
+      reload();
+      onChanged?.();
+    },
   });
   const checking = useAction();
   const { version, supported, latest, shown, available, checkedAt, lastError } =
