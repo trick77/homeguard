@@ -40,6 +40,7 @@ import (
 	"github.com/trick77/homeguard/internal/llm"
 	"github.com/trick77/homeguard/internal/logring"
 	"github.com/trick77/homeguard/internal/lookback"
+	"github.com/trick77/homeguard/internal/mdnsaddr"
 	"github.com/trick77/homeguard/internal/mdnsname"
 	"github.com/trick77/homeguard/internal/neigh"
 	"github.com/trick77/homeguard/internal/oui"
@@ -229,10 +230,12 @@ func wire(
 	t.DialContext = (&net.Dialer{Timeout: 10 * time.Second, Resolver: proxy.Resolver()}).DialContext
 	client.Transport = t
 
+	var around *mdnsaddr.Finder
 	devices = device.New(device.Options{
 		DB: st.DB, MAC: neigh.New().Lookup, PTR: proxy.LookupPTR, Announced: mdnsname.Lookup, Log: log,
 		Merged:  func(from, to int64) { engine.Merged(from, to) },
 		Removed: func(id int64) { engine.Forget(id) },
+		Unknown: func() { around.Wake() },
 		Flush:   func(ctx context.Context) error { return engine.Flush(ctx) },
 	})
 	queries := querylog.New(querylog.Options{DB: st.DB, Device: devices.Resolve, Log: log})
@@ -272,7 +275,7 @@ func wire(
 		return nil, err
 	}
 	prober := dnsproxy.NewProber(nil)
-	conf := newDNSConf(cfg, st, log, proxy, prober, queries, engine)
+	conf := newDNSConf(cfg, st, log, proxy, prober, queries, engine, devices)
 	// Before the listeners serve: a pause or a rewrite survives a restart, and until then the proxy has no upstream.
 	if err := conf.Start(ctx); err != nil {
 		return nil, err
@@ -290,12 +293,18 @@ func wire(
 	quiet := silent.New(silent.Options{
 		DB: st.DB, Neighbours: neigh.List, Own: neigh.Own, PTR: proxy.LookupPTR, Log: log,
 	})
+	around = mdnsaddr.New(mdnsaddr.Options{
+		Interfaces: quiet.Interfaces, Neighbours: neigh.List, Log: log,
+		Found: func(ctx context.Context, macs map[netip.Addr]string) error {
+			return devices.Told(ctx, macs, time.Now())
+		},
+	})
 	updates := update.New(update.Options{DB: st.DB, HTTP: client, Version: version.String(), Log: log})
 	return &app{
 		proxy: proxy, incidents: tracker,
 		background: []func(context.Context){
 			f.Run, devices.Run, queries.Run, tracker.Run, engine.Run, models.Run, addresses.Run, prober.Run,
-			earlier.Run, updates.Run, own.Run, quiet.Run,
+			earlier.Run, updates.Run, own.Run, quiet.Run, around.Run, devices.RunPrune,
 		},
 		statistics: stats.New(stats.Options{DB: st.DB, Take: proxy.TakeCounters, Log: log}).Run,
 		handler: httpapi.New(httpapi.Options{
@@ -347,7 +356,7 @@ func newAddrInfo(
 // newDNSConf hands the owner's DNS settings to whoever they are for.
 func newDNSConf(
 	cfg config.Config, st *store.Store, log *slog.Logger, proxy *dnsproxy.Server, prober *dnsproxy.Prober,
-	queries *querylog.Log, engine *behaviour.Engine,
+	queries *querylog.Log, engine *behaviour.Engine, devices *device.Devices,
 ) *dnsconf.Conf {
 	return dnsconf.New(dnsconf.Options{
 		DB: st.DB, Log: log, CacheSize: cfg.CacheSize, Upstreams: cfg.Upstreams, Local: cfg.Local.Domains,
@@ -363,6 +372,7 @@ func newDNSConf(
 			proxy.SetRebindProtection(s.RebindProtection)
 			queries.SetKeep(s.KeepQueries, s.KeepHistory)
 			engine.SetKeepSignals(s.KeepHistory)
+			devices.SetKeep(max(s.KeepQueries, s.KeepHistory))
 		},
 		OnPause: proxy.SetPause,
 		OnRewrites: func(rs []dnsconf.Rewrite) {

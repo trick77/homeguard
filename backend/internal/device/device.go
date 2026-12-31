@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net/netip"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/trick77/homeguard/internal/filter"
@@ -18,6 +19,8 @@ import (
 const (
 	// stampEvery is how far last_seen may lag: a write per query would be far more than it is worth.
 	stampEvery = time.Minute
+	// unknownAfter is the pause after which Unknown is told again.
+	unknownAfter = 5 * time.Minute
 	// maxCached bounds the cache: a device with privacy extensions takes new IPv6 addresses for ever.
 	maxCached = 4096
 	// keyLastID holds the highest device id Remove or a merge ever deleted: SQLite would give it to the next device, and
@@ -47,6 +50,9 @@ type Options struct {
 	Merged func(from, to int64)
 	// Removed is told that Remove deleted a device, under the same rules as Merged.
 	Removed func(id int64)
+	// Unknown is told when a device asks from an address without a MAC, at first and after a pause: it is awake now and
+	// can tell whose the address is, see Told. Under the same rules as Merged; nil: nobody is told.
+	Unknown func()
 	// Flush writes the domains of the devices' profiles that are not in the database yet, before Freeze copies them;
 	// nil: there are none.
 	Flush func(ctx context.Context) error
@@ -68,14 +74,19 @@ type Devices struct {
 	frozen   *frozen
 
 	naming naming
+
+	told map[netip.Addr]told // see Told; guarded by mu
+	keep atomic.Int64        // a time.Duration, see SetKeep
 }
 
 // New returns Devices on the database; Load fills in their policies and which are frozen.
 func New(o Options) *Devices {
-	return &Devices{
+	d := &Devices{
 		opt: o, cache: make(map[netip.Addr]entry), asked: make(map[int64]time.Time), policies: newPolicies(),
-		frozen: newFrozen(), naming: newNaming(),
+		frozen: newFrozen(), naming: newNaming(), told: make(map[netip.Addr]told),
 	}
+	d.SetKeep(0)
+	return d
 }
 
 // Resolve returns the device of ip at time at, creating it on first sight, and stamps when device and address were
@@ -105,6 +116,9 @@ func (d *Devices) Resolve(ctx context.Context, ip netip.Addr, at time.Time) (int
 			return 0, fmt.Errorf("stamp device: %w", err)
 		}
 		if live {
+			if mac == "" && e.mac == "" && at.Sub(e.stamped) >= unknownAfter {
+				d.unknown() // a phone, say: awake for a moment only
+			}
 			e.stamped = at
 			d.cache[ip] = e
 			d.noteAsked(e.id, at)
@@ -140,8 +154,17 @@ func (d *Devices) Resolve(ctx context.Context, ip netip.Addr, at time.Time) (int
 	}
 	if stale == e.id {
 		d.naming.wakeUp() // it has just asked, so it is awake and can tell its name
+		if mac == "" {
+			d.unknown()
+		}
 	}
 	return e.id, nil
+}
+
+func (d *Devices) unknown() {
+	if d.opt.Unknown != nil {
+		d.opt.Unknown()
+	}
 }
 
 // noteAsked notes that a device asked at a time. Never back: events do not arrive in order.
@@ -220,9 +243,15 @@ func (d *Devices) mergeStored(ctx context.Context, from, to int64, joined string
 // Remove deletes a device with all that is known of it; its queries stay in the log without a device. When it asks
 // again it is a new one.
 func (d *Devices) Remove(ctx context.Context, id int64) error {
+	return d.removeBy(ctx, id, `DELETE FROM device WHERE id = ?1`)
+}
+
+// removeBy removes a device by a statement that deletes the one with id ?1, or none: then ErrNotFound. args are the
+// others of the statement, from ?2.
+func (d *Devices) removeBy(ctx context.Context, id int64, statement string, args ...any) error {
 	d.mu.Lock() // a Resolve in between would keep the id in the cache
 	defer d.mu.Unlock()
-	err := d.remove(ctx, id)
+	err := d.remove(ctx, id, statement, args)
 	if errors.Is(err, ErrNotFound) {
 		return err
 	}
@@ -236,7 +265,7 @@ func (d *Devices) Remove(ctx context.Context, id int64) error {
 	return nil
 }
 
-func (d *Devices) remove(ctx context.Context, id int64) error {
+func (d *Devices) remove(ctx context.Context, id int64, statement string, args []any) error {
 	tx, err := d.opt.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -248,7 +277,7 @@ func (d *Devices) remove(ctx context.Context, id int64) error {
 		return err
 	}
 	// The foreign keys take the rest along.
-	res, err := tx.ExecContext(ctx, `DELETE FROM device WHERE id = ?`, id)
+	res, err := tx.ExecContext(ctx, statement, append([]any{id}, args...)...)
 	if err != nil {
 		return err
 	}
@@ -350,6 +379,15 @@ func (d *Devices) lookup(ctx context.Context, ip netip.Addr, mac string, at time
 		default:
 			// A device known by this address only now has a MAC. One with another MAC is another device.
 			create = !mapped || hasMAC
+		}
+	}
+	if create && mac == "" {
+		id, err := d.toldBy(ctx, tx, ip, at)
+		if err != nil {
+			return entry{}, 0, err
+		}
+		if id != 0 {
+			e.id, create = id, false
 		}
 	}
 	if create {
