@@ -836,6 +836,35 @@ func TestListedExcept(t *testing.T) {
 	}
 }
 
+// The same list blocks in one policy and is only asked for the others.
+func TestListedIn(t *testing.T) {
+	f := New(options(t))
+	f.SetPolicies(nil, nil, []PolicySpec{{ID: 7, Lists: []int64{1}}, {ID: 8}})
+	f.SetLists([]ListSpec{
+		pasted(1, Ads, "||a.example^\n@@||fine.a.example^"), pasted(2, Ads, "||b.example^\n@@||a.example^"),
+	})
+	for _, tc := range []struct {
+		ids  []int64
+		name string
+		want bool
+	}{
+		{[]int64{1}, "x.a.example", true},
+		{[]int64{1}, "fine.a.example", false},
+		{[]int64{1}, "b.example", false}, // on another list
+		{[]int64{1, 2}, "b.example", true},
+		{[]int64{1, 2}, "a.example", false}, // the other one's exception
+		{[]int64{3}, "a.example", false},
+		{nil, "a.example", false},
+	} {
+		if got := f.ListedIn(tc.ids, tc.name); got != tc.want {
+			t.Errorf("%s in %v = %v, want %v", tc.name, tc.ids, got, tc.want)
+		}
+	}
+	if !f.Match(7, "a.example").Blocked || f.Match(8, "a.example").Blocked {
+		t.Error("the list has to block in its own policy only")
+	}
+}
+
 func TestSetLists_theClassOfAListInUseChanges(t *testing.T) {
 	s := newServer(t, "||ads.example^")
 	f := newFilter(options(t), s.URL)
