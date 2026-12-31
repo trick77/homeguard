@@ -24,8 +24,7 @@ const (
 	overviewTop       = 8
 
 	overviewSuggestions = 3
-	// topsFor is how long the top lists are kept: they take a scan of a day's queries (0.5 s at 700k rows), and the UI
-	// polls every 5 s.
+	// topsFor is how long the top lists are kept: they add up a day's counters, and every open page asks twice in 5 s.
 	topsFor = time.Minute
 	// droppedFor is how long lost threats count, as lost log entries do: then the last hour's picture is whole again.
 	droppedFor = time.Hour
@@ -549,12 +548,13 @@ func (a api) steps(ctx context.Context, now time.Time) ([]stepBody, totalsBody, 
 	return steps, t, nil
 }
 
-// topDevicesStatement names its index: for the grouping the planner prefers query_device, and reads the whole log
-// instead of the time window.
+// The top lists come from the hourly counters, never from the query log: scanning a day of it took 3 s on a gateway,
+// and the page waits for the answer. topDevicesStatement names its index, for the grouping the planner may prefer
+// device_hour_device.
 const topDevicesStatement = `SELECT d.id, ` + store.DeviceLabel + `, ` + deviceIP + `, t.queries, t.blocked
-	FROM (SELECT device_id, count(*) AS queries, count(*) FILTER (WHERE result <> ?1) AS blocked
-		FROM query INDEXED BY query_ts WHERE ts >= ?2 AND device_id IS NOT NULL
-		GROUP BY device_id ORDER BY queries DESC, device_id LIMIT ?3) t
+	FROM (SELECT device_id, sum(queries) AS queries, sum(blocked) AS blocked
+		FROM device_hour NOT INDEXED WHERE hour >= ?1
+		GROUP BY device_id ORDER BY sum(queries) DESC, device_id LIMIT ?2) t
 	JOIN device d ON d.id = t.device_id ORDER BY t.queries DESC, d.id`
 
 func (a api) topDevices(ctx context.Context, since int64) ([]topDevice, error) {
@@ -562,14 +562,14 @@ func (a api) topDevices(ctx context.Context, since int64) ([]topDevice, error) {
 		var d topDevice
 		err := rows.Scan(&d.ID, &d.Name, &d.IP, &d.Queries, &d.Blocked)
 		return d, err
-	}, topDevicesStatement, store.ResultAllowed, since, overviewTop)
+	}, topDevicesStatement, since, overviewTop)
 	if err != nil {
 		return nil, fmt.Errorf("read top devices: %w", err)
 	}
 	return ds, nil
 }
 
-const topBlockedStatement = `SELECT name, result, count(*) AS n FROM query WHERE ts >= ? AND result <> ?
+const topBlockedStatement = `SELECT name, result, sum(count) AS n FROM blocked_hour WHERE hour >= ?
 	GROUP BY name, result ORDER BY n DESC, name, result LIMIT ?`
 
 func (a api) topBlocked(ctx context.Context, since int64) ([]topBlocked, error) {
@@ -584,7 +584,7 @@ func (a api) topBlocked(ctx context.Context, since int64) ([]topBlocked, error) 
 			n.Class = store.ClassThreat
 		}
 		return n, err
-	}, topBlockedStatement, since, store.ResultAllowed, overviewTop)
+	}, topBlockedStatement, since, overviewTop)
 	if err != nil {
 		return nil, fmt.Errorf("read top blocked names: %w", err)
 	}

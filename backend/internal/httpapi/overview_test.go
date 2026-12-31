@@ -423,7 +423,7 @@ func TestOverview_keepsNoEmptyTopLists(t *testing.T) {
 	}
 }
 
-// The top lists scan a day of the query log, so they are read once a minute; the rest is live.
+// The top lists add up a day's counters, so they are read once a minute; the rest is live.
 func TestOverview_keepsTheTopListsAMinute(t *testing.T) {
 	f := signedIn(t)
 	f.household()

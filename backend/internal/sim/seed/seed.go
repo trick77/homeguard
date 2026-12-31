@@ -162,6 +162,16 @@ func write(ctx context.Context, db *sql.DB, w *world.World, now time.Time, lists
 		time.Hour.Milliseconds()); err != nil {
 		return fmt.Errorf("count hours: %w", err)
 	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO device_hour (hour, device_id, queries, blocked)
+		SELECT ts - ts % ?1, device_id, count(*), count(*) FILTER (WHERE result <> ?2) FROM query GROUP BY 1, 2`,
+		time.Hour.Milliseconds(), store.ResultAllowed); err != nil {
+		return fmt.Errorf("count the devices' hours: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO blocked_hour (hour, name, result, count)
+		SELECT ts - ts % ?1, name, result, count(*) FROM query WHERE result <> ?2 GROUP BY 1, 2, 3`,
+		time.Hour.Milliseconds(), store.ResultAllowed); err != nil {
+		return fmt.Errorf("count blocked names: %w", err)
+	}
 	if err := insertStats(ctx, tx, all, adsList); err != nil {
 		return fmt.Errorf("count statistics: %w", err)
 	}

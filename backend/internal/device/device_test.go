@@ -152,6 +152,8 @@ func TestMergeWhenTheMACAppears(t *testing.T) {
 	f.exec(`INSERT INTO query (ts, device_id, client_ip, name, qtype, result, cached, rcode, duration_ms)
 		VALUES (1, ?1, '', 'a.example', 1, 'allowed', 0, 0, 1), (1, ?2, '', 'b.example', 1, 'allowed', 0, 0, 1)`,
 		known, ghost)
+	f.exec(`INSERT INTO device_hour (hour, device_id, queries, blocked) VALUES
+		(1, ?1, 5, 1), (1, ?2, 3, 2), (2, ?2, 4, 0), (3, ?1, 6, 6)`, known, ghost)
 
 	f.macs[ip2] = macA
 	if id := f.resolve(ip2, t0.Add(2*time.Second)); id != known {
@@ -171,6 +173,11 @@ func TestMergeWhenTheMACAppears(t *testing.T) {
 		if got := query[int](f, q); got != want {
 			t.Errorf("%s = %d, want %d", q, got, want)
 		}
+	}
+
+	if got, want := query[string](f, `SELECT group_concat(concat_ws(' ', hour, device_id, queries, blocked), ', '
+		ORDER BY hour, device_id) FROM device_hour`), fmt.Sprintf("1 %[1]d 8 3, 2 %[1]d 4 0, 3 %[1]d 6 6", known); got != want {
+		t.Errorf("hours = %s, want %s", got, want)
 	}
 
 	// The next new device gets neither the id of the merged one, the highest, nor its address.

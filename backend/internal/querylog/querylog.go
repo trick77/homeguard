@@ -32,7 +32,8 @@ const (
 	defaultKeepHours = 90 * 24 * time.Hour
 	// maxKeepNames is the longest the counters per name are kept: they are by far the most rows of stat_hour.
 	maxKeepNames = 30 * 24 * time.Hour
-	// keepSlots is how long the counters per 10 minutes are kept: only the charts of 24 hours read them.
+	// keepSlots is how long the counters per 10 minutes and those of the top lists are kept: only what shows 24 hours
+	// reads them.
 	keepSlots = 48 * time.Hour
 )
 
@@ -218,6 +219,14 @@ func (l *Log) write(ctx context.Context, batch []event.Event, devices map[netip.
 	type counts struct{ queries, blocked int }
 	hours := make(map[hourKey]int)
 	perDevice := make(map[int64]counts)
+	type deviceHour struct{ hour, device int64 }
+	deviceHours := make(map[deviceHour]counts)
+	type blockedHour struct {
+		hour   int64
+		name   string
+		result event.Result
+	}
+	blockedHours := make(map[blockedHour]int)
 	stats := make(map[statKey]int)
 	slots := make(map[slotKey]int)
 
@@ -251,13 +260,16 @@ func (l *Log) write(ctx context.Context, batch []event.Event, devices map[netip.
 		hours[hourKey{hour, e.Result, e.Cached}]++
 		countStats(stats, hour, e)
 		countSlot(slots, ts-ts%store.Slot.Milliseconds(), e)
+		blocked := 0
+		if e.Result != event.Allowed {
+			blocked = 1
+			blockedHours[blockedHour{hour, e.Name, e.Result}]++
+		}
 		if known {
-			c := perDevice[id]
-			c.queries++
-			if e.Result != event.Allowed {
-				c.blocked++
-			}
-			perDevice[id] = c
+			k := deviceHour{hour, id}
+			c, h := perDevice[id], deviceHours[k]
+			perDevice[id] = counts{c.queries + 1, c.blocked + blocked}
+			deviceHours[k] = counts{h.queries + 1, h.blocked + blocked}
 		}
 	}
 	for k, n := range hours {
@@ -281,6 +293,22 @@ func (l *Log) write(ctx context.Context, batch []event.Event, devices map[netip.
 		if _, err := tx.ExecContext(ctx, `UPDATE device SET queries = queries + ?, blocked = blocked + ? WHERE id = ?`,
 			c.queries, c.blocked, id); err != nil {
 			return fmt.Errorf("count device: %w", err)
+		}
+	}
+	for k, c := range deviceHours {
+		// Out of device: one deleted since it was resolved counts nowhere, instead of failing the batch.
+		if _, err := tx.ExecContext(ctx, `INSERT INTO device_hour (hour, device_id, queries, blocked)
+			SELECT ?, id, ?, ? FROM device WHERE id = ?
+			ON CONFLICT (hour, device_id) DO UPDATE SET queries = queries + excluded.queries,
+				blocked = blocked + excluded.blocked`, k.hour, c.queries, c.blocked, k.device); err != nil {
+			return fmt.Errorf("count device's hour: %w", err)
+		}
+	}
+	for k, n := range blockedHours {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO blocked_hour (hour, name, result, count) VALUES (?, ?, ?, ?)
+			ON CONFLICT (hour, name, result) DO UPDATE SET count = count + excluded.count`,
+			k.hour, k.name, string(k.result), n); err != nil {
+			return fmt.Errorf("count blocked name: %w", err)
 		}
 	}
 	return tx.Commit()
@@ -441,6 +469,18 @@ var pruned = func() []prunable {
 			query: `DELETE FROM stat_slot WHERE (slot, kind, key) <= (SELECT slot, kind, key FROM
 				(SELECT slot, kind, key FROM stat_slot WHERE slot < ? ORDER BY slot, kind, key LIMIT ?)
 				ORDER BY slot DESC, kind DESC, key DESC LIMIT 1)`,
+			keep: func(*Log) time.Duration { return keepSlots },
+		},
+		{
+			query: `DELETE FROM device_hour WHERE (hour, device_id) <= (SELECT hour, device_id FROM
+				(SELECT hour, device_id FROM device_hour WHERE hour < ? ORDER BY hour, device_id LIMIT ?)
+				ORDER BY hour DESC, device_id DESC LIMIT 1)`,
+			keep: func(*Log) time.Duration { return keepSlots },
+		},
+		{
+			query: `DELETE FROM blocked_hour WHERE (hour, name, result) <= (SELECT hour, name, result FROM
+				(SELECT hour, name, result FROM blocked_hour WHERE hour < ? ORDER BY hour, name, result LIMIT ?)
+				ORDER BY hour DESC, name DESC, result DESC LIMIT 1)`,
 			keep: func(*Log) time.Duration { return keepSlots },
 		},
 	}

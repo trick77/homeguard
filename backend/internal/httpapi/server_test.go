@@ -357,12 +357,21 @@ func (f *fixture) signals() {
 		at(time.Hour), at(time.Minute))
 }
 
-// query adds one row of the query log.
+// query adds one row of the query log, and counts it for the top lists as the log does.
 func (f *fixture) query(age time.Duration, device any, name, result, rule string, listID any) {
 	f.t.Helper()
 	f.exec(`INSERT INTO query (ts, device_id, client_ip, name, qtype, result, cached, rcode, list_id, rule, answer_ip,
 		duration_ms) VALUES (?, ?, '192.168.1.10', ?, 1, ?, 0, 0, ?, ?, '', 12)`,
 		at(age), device, name, result, listID, rule)
+	hour, blocked := at(age)-at(age)%time.Hour.Milliseconds(), result != store.ResultAllowed
+	if device != nil {
+		f.exec(`INSERT INTO device_hour (hour, device_id, queries, blocked) VALUES (?, ?, 1, ?)
+			ON CONFLICT DO UPDATE SET queries = queries + 1, blocked = blocked + excluded.blocked`, hour, device, blocked)
+	}
+	if blocked {
+		f.exec(`INSERT INTO blocked_hour (hour, name, result, count) VALUES (?, ?, ?, 1)
+			ON CONFLICT DO UPDATE SET count = count + 1`, hour, name, result)
+	}
 }
 
 var dataRoutes = []struct {

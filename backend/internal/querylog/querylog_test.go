@@ -134,6 +134,37 @@ func TestHoursAddUp(t *testing.T) {
 	want(t, db, 4, `SELECT count FROM query_hour`)
 }
 
+// The counters of the overview's top lists.
+func TestTopHours(t *testing.T) {
+	db := openDB(t)
+	l := newLog(db, nil)
+	next := t0.Add(time.Hour)
+	other := ev(t0, event.Blocked, false)
+	other.Name = "b.example"
+	for range 2 {
+		l.flush(t.Context(), []event.Event{
+			ev(t0, event.Allowed, false), ev(next.Add(-time.Millisecond), event.Blocked, false),
+			ev(t0, event.ThreatBlocked, false), other, ev(next, event.Blocked, false),
+		})
+	}
+	const device = `SELECT count(*) FROM device_hour WHERE hour = ? AND device_id = 1 AND queries = ? AND blocked = ?`
+	want(t, db, 1, device, t0.UnixMilli(), 8, 6)
+	want(t, db, 1, device, next.UnixMilli(), 2, 2)
+	const name = `SELECT count FROM blocked_hour WHERE hour = ? AND name = ? AND result = ?`
+	want(t, db, 2, name, t0.UnixMilli(), "a.example", "blocked")
+	want(t, db, 2, name, t0.UnixMilli(), "a.example", "threat_blocked")
+	want(t, db, 2, name, t0.UnixMilli(), "b.example", "blocked")
+	want(t, db, 2, name, next.UnixMilli(), "a.example", "blocked")
+	want(t, db, 4, `SELECT count(*) FROM blocked_hour`)
+
+	l.chunk = 1 // more than one chunk
+	l.prune(t.Context(), next.Add(keepSlots))
+	for _, table := range []string{"device_hour", "blocked_hour"} {
+		want(t, db, 1, `SELECT count(*) FROM `+table)
+		want(t, db, 1, `SELECT count(*) FROM `+table+` WHERE hour = ?`, next.UnixMilli())
+	}
+}
+
 func TestWithoutDevice(t *testing.T) {
 	for name, device := range map[string]func(context.Context, netip.Addr, time.Time) (int64, error){
 		"unresolved": func(context.Context, netip.Addr, time.Time) (int64, error) { return 0, errors.New("no") },
@@ -142,8 +173,10 @@ func TestWithoutDevice(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			db := openDB(t)
 			l := newLog(db, func(o *Options) { o.Device = device })
-			l.flush(t.Context(), []event.Event{ev(t0, event.Allowed, false)})
+			l.flush(t.Context(), []event.Event{ev(t0, event.Blocked, false)})
 			want(t, db, 1, `SELECT count(*) FROM query WHERE device_id IS NULL`)
+			want(t, db, 0, `SELECT count(*) FROM device_hour`)
+			want(t, db, 1, `SELECT count FROM blocked_hour`)
 			want(t, db, 1, `SELECT count FROM query_hour`)
 			if n, _ := l.Dropped(); n != 0 {
 				t.Errorf("dropped = %d", n)
