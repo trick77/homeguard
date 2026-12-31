@@ -184,6 +184,9 @@ func TestInstall_nothingLaunchedWithoutBothPackages(t *testing.T) {
 		if len(f.launched) != 0 {
 			t.Errorf("%s: launched", version)
 		}
+		if _, err := os.Stat(f.dir); err == nil {
+			t.Errorf("%s: the downloads are still there", version)
+		}
 	}
 }
 
@@ -214,8 +217,9 @@ func TestInstallState_result(t *testing.T) {
 	for result, want := range map[string]string{
 		"failed 0.2.0":      "refused 0.2.0",
 		"rolled_back 0.2.0": "0.2.0 did not start",
-		"broken 0.2.0":      "neither 0.2.0",
+		"broken 0.2.0":      "going back failed",
 		"rolled_back 0.1.0": "", // installed by hand since
+		"rolled_back 0.0.9": "", // a later one was
 		"installing 0.1.0":  "", // the new release, before the script has written its result
 	} {
 		f.wrote(t, result)
