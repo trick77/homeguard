@@ -202,6 +202,76 @@ func TestIncidents_countsThoseCutOff(t *testing.T) {
 
 type incidentsCount struct{ listed, total int }
 
+// sortedDevices has names that sort differently with and without case, and one device without a name.
+func (f *fixture) sortedDevices() {
+	f.t.Helper()
+	f.exec(`INSERT INTO device (id, name, first_seen, last_seen) VALUES (1, 'Beta', 1, 1), (2, 'alpha', 1, 1), (3, '', 1, 1)`)
+	f.exec(`INSERT INTO device_addr (ip, device_id, last_seen) VALUES ('192.168.1.30', 3, 1), ('192.168.1.10', 1, 1)`)
+}
+
+func TestIncidents_sort(t *testing.T) {
+	f := signedIn(t)
+	f.sortedDevices()
+	f.exec(`INSERT INTO list (id, name, content, class) VALUES (101, 'Beta', '', 'threat'), (102, 'alpha', '', 'threat')`)
+	f.exec(`INSERT INTO incident (id, device_id, kind, indicator, list_id, class, state, count, first_seen, last_seen) VALUES
+		(1, 1, 'list', 'B.example', 101, 'threat', 'open', 5, 10, 50),
+		(2, 2, 'list', 'a.example', 102, 'threat', 'open', 2, 30, 30),
+		(3, 3, 'behaviour', 'behaviour', NULL, 'threat', 'open', 5, 20, 30),
+		(4, 1, 'list', 'c.example', 999, 'threat', 'open', 1, 20, 20),
+		(5, 2, 'list', 'd.example', 998, 'threat', 'open', 2, 5, 10),
+		(6, 2, 'list', 'e.example', 102, 'threat', 'resolved', 9, 99, 99)`)
+	want := func(params string, want ...int64) {
+		t.Helper()
+		got := []int64{}
+		for _, i := range get[incidentsBody](f, "incidents"+params).Incidents {
+			got = append(got, i.ID)
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("%q = %v, want %v", params, got, want)
+		}
+	}
+	want("", 1, 3, 2, 4, 5)
+	want("?dir=desc", 1, 3, 2, 4, 5)
+	want("?dir=asc", 5, 4, 3, 2, 1)
+	want("?sort=last", 1, 3, 2, 4, 5)
+	want("?sort=first", 2, 3, 4, 1, 5)
+	want("?sort=first&dir=asc", 5, 1, 3, 4, 2)
+	want("?sort=count", 1, 3, 2, 5, 4)
+	want("?sort=count&dir=asc", 4, 2, 5, 1, 3)
+	want("?sort=device", 3, 2, 5, 1, 4)
+	want("?sort=device&dir=desc", 1, 4, 2, 5, 3)
+	want("?sort=name", 2, 1, 3, 4, 5)
+	want("?sort=name&dir=desc", 5, 4, 3, 1, 2)
+	want("?sort=list", 2, 1, 3, 4, 5) // those without a list's name are last both ways
+	want("?sort=list&dir=desc", 1, 2, 3, 4, 5)
+	want("?sort=list&state=resolved", 6)
+	for _, params := range []string{"?sort=state", "?sort=i.count", "?dir=up", "?sort=count&dir=DESC"} {
+		f.call("GET", "incidents"+params, "", 400)
+	}
+
+	f.exec(`DELETE FROM list`)
+	want("?sort=list", 1, 3, 2, 4, 5)
+	want("?sort=list&dir=desc", 1, 3, 2, 4, 5)
+}
+
+func TestIncidents_sortsBeforeTheCut(t *testing.T) {
+	f := signedIn(t)
+	f.sortedDevices()
+	const all = maxIncidents + 4
+	f.exec(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?1)
+		INSERT INTO incident (device_id, indicator, class, state, count, first_seen, last_seen)
+		SELECT 1, i || '.example', 'threat', 'open', ?1 + 1 - i, 1, i FROM n`, all) // the older, the higher the count
+	b := get[incidentsBody](f, "incidents?sort=count&dir=desc")
+	if len(b.Incidents) != maxIncidents || b.Total != all {
+		t.Fatalf("%d of %d, want %d of %d", len(b.Incidents), b.Total, maxIncidents, all)
+	}
+	for n, i := range b.Incidents {
+		if int(i.Count) != all-n {
+			t.Fatalf("count %d at %d, want %d", i.Count, n, all-n)
+		}
+	}
+}
+
 func TestIncidentAllow(t *testing.T) {
 	f := signedIn(t)
 	f.household()

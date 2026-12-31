@@ -1,10 +1,13 @@
 package httpapi
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"fmt"
 	"net/http"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/trick77/homeguard/internal/addrinfo"
@@ -34,8 +37,55 @@ func (i incidentBody) found() bool {
 	return i.Origin == store.IncidentOriginLookback && i.Count == 1 && i.AskedAt != nil
 }
 
-// readIncidents returns at most limit incidents that match cond, latest first.
-func (a api) readIncidents(ctx context.Context, limit int, cond string, args ...any) ([]incidentBody, error) {
+// incidentsLatest is the order of the incidents i where nothing else is asked for.
+const incidentsLatest = `i.last_seen DESC, i.id DESC`
+
+// incidentSorts is what the incidents can be sorted by; names are those of the lists.
+func incidentSorts(names map[int64]string) map[string]sortKey {
+	return map[string]sortKey{
+		"device": deviceSort,
+		"name":   {expr: `i.indicator COLLATE NOCASE`},
+		"list":   listSort(names),
+		"count":  {expr: `i.count`, desc: true},
+		"first":  {expr: `i.first_seen`, desc: true},
+		"last":   {expr: `i.last_seen`, desc: true},
+	}
+}
+
+// listSort goes by the names of the lists. Incidents without one are last in both directions.
+func listSort(names map[int64]string) sortKey {
+	type list struct {
+		id   int64
+		name string
+	}
+	var ls []list
+	for id, name := range names {
+		if name != "" {
+			ls = append(ls, list{id, strings.Map(foldASCII, name)})
+		}
+	}
+	slices.SortFunc(ls, func(a, b list) int { return cmp.Or(cmp.Compare(a.name, b.name), cmp.Compare(a.id, b.id)) })
+	var rank strings.Builder
+	rank.WriteString(`CASE coalesce(i.list_id, 0) WHEN 0 THEN NULL`) // a CASE needs a WHEN, there may be no list
+	for n, l := range ls {
+		fmt.Fprintf(&rank, " WHEN %d THEN %d", l.id, n)
+	}
+	rank.WriteString(` END`)
+	return sortKey{expr: rank.String(), lead: `(` + rank.String() + `) IS NULL`}
+}
+
+// foldASCII folds like SQLite's NOCASE, by which the other columns go.
+func foldASCII(r rune) rune {
+	if 'A' <= r && r <= 'Z' {
+		return r + 'a' - 'A'
+	}
+	return r
+}
+
+// readIncidents returns the first incidents, at most limit, that match cond, in an order and its arguments.
+func (a api) readIncidents(
+	ctx context.Context, limit int, order string, orderArgs []any, cond string, args ...any,
+) ([]incidentBody, error) {
 	names, err := a.listNames(ctx)
 	if err != nil {
 		return nil, err
@@ -58,7 +108,7 @@ func (a api) readIncidents(ctx context.Context, limit int, cond string, args ...
 			i.state, i.count, i.first_seen, i.last_seen, i.passed_at IS NOT NULL, i.origin, i.asked_at,
 			d.muted_until
 		FROM incident i JOIN device d ON d.id = i.device_id
-		WHERE `+cond+` ORDER BY i.last_seen DESC, i.id DESC LIMIT ?`, append(args, limit)...)
+		WHERE `+cond+` ORDER BY `+order+` LIMIT ?`, slices.Concat(args, orderArgs, []any{limit})...)
 	if err != nil {
 		return nil, fmt.Errorf("read incidents: %w", err)
 	}
@@ -66,13 +116,14 @@ func (a api) readIncidents(ctx context.Context, limit int, cond string, args ...
 }
 
 type incidentsBody struct {
-	Incidents []incidentBody `json:"incidents"` // the latest maxIncidents
+	Incidents []incidentBody `json:"incidents"` // the first maxIncidents in the order asked for
 	Total     int            `json:"total"`
 }
 
 func (a api) incidents(w http.ResponseWriter, r *http.Request) error {
+	params := r.URL.Query()
 	cond, args := "i.state = ?", []any{store.IncidentOpen}
-	switch s := r.URL.Query().Get("state"); s {
+	switch s := params.Get("state"); s {
 	case "", store.IncidentOpen:
 	case store.IncidentResolved:
 		args[0] = s
@@ -81,7 +132,18 @@ func (a api) incidents(w http.ResponseWriter, r *http.Request) error {
 	default:
 		return badRequest("state is open, resolved or all")
 	}
-	is, err := a.readIncidents(r.Context(), maxIncidents, cond, args...)
+	var names map[int64]string
+	if params.Get("sort") == "list" {
+		var err error
+		if names, err = a.listNames(r.Context()); err != nil {
+			return err
+		}
+	}
+	order, orderArgs, err := sortOrder(params, incidentSorts(names), "last", incidentsLatest)
+	if err != nil {
+		return err
+	}
+	is, err := a.readIncidents(r.Context(), maxIncidents, order, orderArgs, cond, args...)
 	if err != nil {
 		return err
 	}
@@ -101,7 +163,7 @@ func (a api) incident(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	ctx := r.Context()
-	is, err := a.readIncidents(ctx, 1, "i.id = ?", id)
+	is, err := a.readIncidents(ctx, 1, incidentsLatest, nil, "i.id = ?", id)
 	if err != nil {
 		return err
 	}
@@ -110,7 +172,7 @@ func (a api) incident(w http.ResponseWriter, r *http.Request) error {
 	}
 	b := incidentDetail{incidentBody: is[0], Lookups: []lookupEntry{}, Signals: []signalBody{}}
 	if b.Kind == store.IncidentKindBehaviour {
-		b.Signals, err = a.readSignals(ctx, maxIncidentSignals, "s.incident_id = ?", id)
+		b.Signals, err = a.readSignals(ctx, maxIncidentSignals, signalsLatest, nil, "s.incident_id = ?", id)
 	} else {
 		b.Lookups, err = a.readLookups(ctx, b.DeviceID, b.Indicator, b.Origin == store.IncidentOriginLookback)
 	}
