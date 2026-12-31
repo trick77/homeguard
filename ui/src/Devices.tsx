@@ -43,7 +43,6 @@ import {
   formatPercent,
   formatRelative,
 } from "./format";
-import { SaveOrCancel } from "./Lists";
 import { Link, queriesPath } from "./router";
 import { type Sort, SortBy, type SortColumn, SortTh, useSort } from "./sort";
 import {
@@ -58,6 +57,7 @@ import {
   Pill,
   Problem,
   Remove,
+  SaveOrCancel,
   Section,
   stamped,
   TextField,
@@ -709,12 +709,12 @@ function RenameDevice({
 }) {
   const action = useAction();
   const [name, setName] = useState(device.name);
+  const next = name.trim();
+  // Also: a name that was looked up must not become a fixed one unasked.
+  const dirty = next !== device.name;
 
   async function submit(event: FormEvent) {
     event.preventDefault();
-    const next = name.trim();
-    // A name that was looked up must not become a fixed one unasked.
-    if (next === device.name) return onDone(false);
     if (await action.run(() => renameDevice(device.id, next))) onDone(true);
   }
 
@@ -730,7 +730,11 @@ function RenameDevice({
         value={name}
         onChange={setName}
       />
-      <SaveOrCancel busy={action.busy} onCancel={() => onDone(false)} />
+      <SaveOrCancel
+        busy={action.busy}
+        dirty={dirty}
+        onCancel={() => onDone(false)}
+      />
       {device.nameOwner && (
         <small className="basis-full">
           {device.autoName

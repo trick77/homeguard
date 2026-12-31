@@ -817,7 +817,10 @@ test("renames a device, empty for the automatic name", async () => {
   expect(field()).toHaveValue("garden-camera");
   expect(field()).toHaveFocus();
   expect(screen.queryByText(/about 2 minutes/)).not.toBeInTheDocument();
-  press("Save");
+  expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
+  type(" garden-camera ");
+  expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
+  press("Cancel");
   expect(screen.queryByLabelText(/^New name/)).not.toBeInTheDocument();
   expect(
     screen.getByRole("button", { name: "Rename garden-camera" }),

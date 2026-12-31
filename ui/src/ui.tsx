@@ -565,6 +565,29 @@ export function useAction(
   };
 }
 
+/** Of a form that was opened to change one thing, and closes again. */
+export function SaveOrCancel({
+  busy,
+  dirty,
+  onCancel,
+}: {
+  busy: boolean;
+  /** Something is not as it is stored. */
+  dirty: boolean;
+  onCancel: () => void;
+}) {
+  return (
+    <>
+      <Button type="submit" variant="primary" disabled={busy || !dirty}>
+        Save
+      </Button>
+      <Button disabled={busy} onClick={onCancel}>
+        Cancel
+      </Button>
+    </>
+  );
+}
+
 /** On a line of its own, in a row as well. */
 export function Problem({ of }: { of: Action }): ReactNode {
   return (

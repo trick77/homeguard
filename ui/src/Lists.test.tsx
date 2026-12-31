@@ -686,7 +686,8 @@ test("renames an own list, empty for the derived name", async () => {
   press(`Rename ${name}`);
   expect(field()).toHaveValue(name);
   expect(field()).toHaveFocus();
-  press("Save");
+  expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
+  press("Cancel");
   expect(screen.queryByLabelText(/^New name/)).not.toBeInTheDocument();
   expect(screen.getByRole("button", { name: `Rename ${name}` })).toHaveFocus();
   expect(backend.sent("PUT lists/2")).toEqual([]);
@@ -727,6 +728,7 @@ test("edits the content of a pasted list", async () => {
   press("Edit Mine");
   const field = await screen.findByLabelText(pasteLabel);
   expect(field).toHaveValue("ads.example");
+  expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
   type(field, " ");
   press("Save");
   expect(screen.getByRole("alert")).toHaveTextContent("Paste the list");

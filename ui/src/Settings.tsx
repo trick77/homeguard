@@ -580,13 +580,35 @@ function useDnsForm<T extends object>(
   const [edits, setEdits] = useState<Partial<T>>({});
   const [saved, setSaved] = useState(false);
   const form = { ...values, ...edits };
+  // Not whether there are any: the server may have caught up with them.
+  const dirty = (Object.keys(edits) as (keyof T)[]).some(
+    (key) => edits[key] !== values[key],
+  );
   return {
-    action,
-    saved,
     form,
+    row: {
+      busy: dns.busy,
+      saved,
+      dirty,
+      action,
+      onDiscard: () => {
+        setEdits({});
+        action.fail(undefined);
+      },
+    },
     edit: (part: Partial<T>) => {
       setSaved(false);
-      setEdits((before) => ({ ...before, ...part }));
+      // It was about what is no longer there.
+      action.fail(undefined);
+      // What is typed back follows the server again.
+      setEdits(
+        (before) =>
+          Object.fromEntries(
+            Object.entries({ ...before, ...part }).filter(
+              ([key, value]) => value !== values[key as keyof T],
+            ),
+          ) as Partial<T>,
+      );
     },
     submit: async (event: FormEvent) => {
       event.preventDefault();
@@ -617,7 +639,7 @@ function readNumbers<K extends NumberSetting>(
 }
 
 function RateLimit({ stored, dns }: { stored: Dns; dns: DnsState }) {
-  const { action, saved, form, edit, submit } = useDnsForm(
+  const { row, form, edit, submit } = useDnsForm(
     dns,
     {
       rateLimit: String(stored.rateLimit),
@@ -660,7 +682,7 @@ function RateLimit({ stored, dns }: { stored: Dns; dns: DnsState }) {
               onChange={(rateLimitExempt) => edit({ rateLimitExempt })}
             />
           </li>
-          <SaveRow busy={dns.busy} saved={saved} action={action} />
+          <SaveRow {...row} />
         </ul>
       </form>
     </Panel>
@@ -668,7 +690,7 @@ function RateLimit({ stored, dns }: { stored: Dns; dns: DnsState }) {
 }
 
 function Cache({ stored, dns }: { stored: Dns; dns: DnsState }) {
-  const { action, saved, form, edit, submit } = useDnsForm(
+  const { row, form, edit, submit } = useDnsForm(
     dns,
     {
       cacheSize: String(stored.cacheSize),
@@ -713,7 +735,7 @@ function Cache({ stored, dns }: { stored: Dns; dns: DnsState }) {
             value={form.cacheMaxTtl}
             onChange={(cacheMaxTtl) => edit({ cacheMaxTtl })}
           />
-          <SaveRow busy={dns.busy} saved={saved} action={action} />
+          <SaveRow {...row} />
         </ul>
       </form>
     </Panel>
@@ -1025,7 +1047,7 @@ function CacheRow({
 }
 
 function Retention({ stored, dns }: { stored: Dns; dns: DnsState }) {
-  const { action, saved, form, edit, submit } = useDnsForm(
+  const { row, form, edit, submit } = useDnsForm(
     dns,
     {
       keepQueriesDays: String(stored.keepQueriesDays),
@@ -1051,7 +1073,7 @@ function Retention({ stored, dns }: { stored: Dns; dns: DnsState }) {
               value={form.keepHistoryDays}
               onChange={(keepHistoryDays) => edit({ keepHistoryDays })}
             />
-            <SaveRow busy={dns.busy} saved={saved} action={action} />
+            <SaveRow {...row} />
           </ul>
         </form>
       </Panel>
@@ -1283,18 +1305,38 @@ function NumberRow({
 function SaveRow({
   busy,
   saved,
+  dirty,
   action,
+  onDiscard,
 }: {
   busy: boolean;
   saved: boolean;
+  /** Something is not as it is stored. */
+  dirty: boolean;
   action: Action;
+  onDiscard: () => void;
 }) {
   return (
     <li className="justify-end">
-      <span role="status" className="text-[13px] text-muted">
-        {saved && "Saved."}
+      <span
+        role="status"
+        className={`text-[13px] ${dirty ? "text-ochre" : "text-muted"}`}
+      >
+        {dirty ? "Unsaved changes" : saved && "Saved."}
       </span>
-      <Button type="submit" variant="primary" disabled={busy}>
+      {dirty && (
+        <Button
+          disabled={busy}
+          onClick={({ currentTarget }) => {
+            // The button that has the focus goes.
+            currentTarget.form?.querySelector("input")?.focus();
+            onDiscard();
+          }}
+        >
+          Discard
+        </Button>
+      )}
+      <Button type="submit" variant="primary" disabled={busy || !dirty}>
         Save
       </Button>
       <Problem of={action} />
@@ -1739,12 +1781,12 @@ function AddressDetails() {
   const [done, setDone] = useState("");
   // A new Remove for a new key: the last one is done with its own.
   const [saves, setSaves] = useState(0);
+  const sent = key.trim();
+  const dirty = sent !== "";
 
   async function submit(event: FormEvent) {
     event.preventDefault();
     setDone("");
-    const sent = key.trim();
-    if (!sent) return action.fail("Enter a key.");
     if (!(await action.run(() => setAddrInfoKey(sent)))) return;
     // What was typed meanwhile is not saved yet.
     setKey((now) => (now === key ? "" : now));
@@ -1796,7 +1838,11 @@ function AddressDetails() {
                   setKey(typed);
                 }}
               />
-              <Button type="submit" variant="primary" disabled={action.busy}>
+              <Button
+                type="submit"
+                variant="primary"
+                disabled={action.busy || !dirty}
+              >
                 Save
               </Button>
               {data.keySet && (

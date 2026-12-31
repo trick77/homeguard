@@ -11,8 +11,7 @@ import {
   setPolicyServices,
 } from "./api";
 import { counted, formatUntil } from "./format";
-import { SaveOrCancel } from "./Lists";
-import { Button, Problem, TextField, useAction } from "./ui";
+import { Button, Problem, SaveOrCancel, TextField, useAction } from "./ui";
 
 const groupNames: Record<ServiceGroup, string> = {
   social: "Social media",
@@ -262,6 +261,12 @@ export function ServicesGroup({
   );
 }
 
+/** The same text for the same times: a day taken out and put back goes last. */
+const comparable = (spans: Span[]) =>
+  JSON.stringify(
+    spans.map((span) => ({ ...span, days: [...span.days].sort() })),
+  );
+
 function EditServices({
   policy,
   catalogue,
@@ -283,6 +288,11 @@ function EditServices({
   const [spans, setSpans] = useState(opened.spans);
   const [search, setSearch] = useState("");
 
+  const moved = comparable(spans) !== comparable(opened.spans);
+  const added = [...chosen].filter((id) => !opened.services.includes(id));
+  const removed = opened.services.filter((id) => !chosen.has(id));
+  const dirty = moved || added.length > 0 || removed.length > 0;
+
   const set = (services: Service[], on: boolean) => {
     const next = new Set(chosen);
     for (const { id } of services) {
@@ -298,10 +308,6 @@ function EditServices({
       return action.fail("Choose at least one day for every free time.");
     if (spans.some(({ from, to }) => !from || !to))
       return action.fail("Enter when every free time starts and ends.");
-    const moved = JSON.stringify(spans) !== JSON.stringify(opened.spans);
-    const added = [...chosen].filter((id) => !opened.services.includes(id));
-    const removed = opened.services.filter((id) => !chosen.has(id));
-    if (!moved && !added.length && !removed.length) return onDone(false);
     // Only what was changed here, on the services as they are now: another
     // change may have come since this was opened.
     const saved = await action.run(async () => {
@@ -383,7 +389,11 @@ function EditServices({
         past the block.
       </p>
       <div className="flex flex-wrap gap-2">
-        <SaveOrCancel busy={action.busy} onCancel={() => onDone(false)} />
+        <SaveOrCancel
+          busy={action.busy}
+          dirty={dirty}
+          onCancel={() => onDone(false)}
+        />
         <Problem of={action} />
       </div>
     </form>

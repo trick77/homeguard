@@ -31,7 +31,7 @@ import {
   type YouTubeLevel,
 } from "./api";
 import { counted, formatUntil } from "./format";
-import { DomainPanels, SaveOrCancel } from "./Lists";
+import { DomainPanels } from "./Lists";
 import { Link, navigate, useQueryParam } from "./router";
 import { ServicesGroup } from "./Services";
 import {
@@ -42,6 +42,7 @@ import {
   Pill,
   Problem,
   Remove,
+  SaveOrCancel,
   Seg,
   stamped,
   Switch,
@@ -525,19 +526,23 @@ function RenameProfile({
 }) {
   const action = useAction(onLateProblem);
   const [name, setName] = useState(policy.name);
+  const next = name.trim();
+  const dirty = next !== policy.name;
 
   async function submit(event: FormEvent) {
     event.preventDefault();
-    const next = name.trim();
     if (!next) return action.fail("Enter a name.");
-    if (next === policy.name) return onDone(false);
     if (await action.run(() => renamePolicy(policy.id, next))) onDone(true);
   }
 
   return (
     <form noValidate className="form" onSubmit={(event) => void submit(event)}>
       <TextField label="New name" autoFocus value={name} onChange={setName} />
-      <SaveOrCancel busy={action.busy} onCancel={() => onDone(false)} />
+      <SaveOrCancel
+        busy={action.busy}
+        dirty={dirty}
+        onCancel={() => onDone(false)}
+      />
       <Problem of={action} />
     </form>
   );
