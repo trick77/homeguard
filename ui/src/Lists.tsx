@@ -70,6 +70,8 @@ const classNames: Record<ListClass, string> = {
   threat: "Threat",
   ads: "Ads & tracking",
   allow: "Exceptions",
+  resolvers: "Encrypted DNS",
+  engines: "Search engines",
 };
 
 /** What the server takes of a pasted list. */
@@ -94,8 +96,12 @@ export function Lists() {
   const enabling = useAction();
   const [lists, policies = []] = data?.value ?? [];
   const on = lists?.filter((list) => list.enabled) ?? [];
-  // A list of exceptions alone blocks nothing.
-  const blocking = on.some((list) => list.class !== "allow");
+  // The other classes only add to a profile's switches or make exceptions.
+  const blocking = on.some(
+    (list) => list.class === "ads" || list.class === "threat",
+  );
+  const onlyExceptions =
+    on.length > 0 && on.every((list) => list.class === "allow");
   const recommended = lists?.filter((list) => list.recommended) ?? [];
 
   async function enableRecommended() {
@@ -154,9 +160,17 @@ export function Lists() {
           <div className="status">
             <StatusLine
               state="warn"
-              title={on.length ? "Only exceptions are on" : "No list is on"}
+              title={
+                onlyExceptions
+                  ? "Only exceptions are on"
+                  : on.length
+                    ? "No threat or ads list is on"
+                    : "No list is on"
+              }
             >
-              Nothing is blocked and no threat can be detected
+              {on.length && !onlyExceptions
+                ? "No ads are blocked and no threat can be detected"
+                : "Nothing is blocked and no threat can be detected"}
             </StatusLine>
           </div>
         </>
@@ -189,6 +203,22 @@ export function Lists() {
             lead="Names on these lists are never blocked as ads. Threat lists still apply."
           >
             {rows("allow")}
+          </Section>
+          <Section
+            title="Encrypted DNS"
+            lead={
+              'Adds resolver names to what profiles with "DNS stays here" refuse; no effect elsewhere, and no signal.'
+            }
+          >
+            {rows("resolvers")}
+          </Section>
+          <Section
+            title="Search engines"
+            lead={
+              'Adds engines to what profiles with Safe Search block, but never a provider Safe Search redirects: use "Always blocked" for that.'
+            }
+          >
+            {rows("engines")}
           </Section>
         </>
       )}
@@ -336,8 +366,9 @@ function ListRow({
   });
   // The server refuses it for a list that is off, so both have to say on.
   const updatable = !list.pasted && list.enabled && toggle.checked;
-  // A threat list counts for every profile.
-  const perProfile = list.class !== "threat" && policies.length > 1;
+  // A profile cannot choose lists of the other classes.
+  const perProfile =
+    (list.class === "ads" || list.class === "allow") && policies.length > 1;
 
   return (
     <li className="items-start">
@@ -683,6 +714,8 @@ function AddList({ onDone }: { onDone: () => void }) {
             <option value="threat">{classNames.threat}</option>
             <option value="ads">{classNames.ads}</option>
             <option value="allow">{classNames.allow}</option>
+            <option value="resolvers">{classNames.resolvers}</option>
+            <option value="engines">{classNames.engines}</option>
           </select>
         </label>
         <Button type="submit" variant="primary" disabled={action.busy}>
