@@ -168,7 +168,9 @@ export function Lists() {
                     : "No list is on"
               }
             >
-              Nothing is blocked and no threat can be detected
+              {on.length && !onlyExceptions
+                ? "No ads or trackers are blocked and no threat can be detected"
+                : "Nothing is blocked and no threat can be detected"}
             </StatusLine>
           </div>
         </>
