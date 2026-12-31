@@ -2,6 +2,7 @@ package addrinfo
 
 import (
 	"errors"
+	"fmt"
 	"net/netip"
 	"reflect"
 	"slices"
@@ -80,6 +81,28 @@ func TestNetwork_lookedOrNot(t *testing.T) {
 			r.wantCalls(1)
 		}
 	}
+}
+
+// A gateway that learns to look is not waited for a whole day.
+func TestNetwork_askedAgainSoonerWhenItDidNotLook(t *testing.T) {
+	const answer = `{"results":[],"unmatched":[{"query":"2001:db8:1:200::/56"%s}]}`
+	r := newRig(t)
+	r.gw.set(reply(200, fmt.Sprintf(answer, "")))
+	r.network(StatusReady, home, day)
+	r.gw.set(reply(200, fmt.Sprintf(answer, `,"listed_addresses":[]`)))
+	r.now = t0.Add(blindFor)
+	if got := r.network(StatusReady, home, day); got == nil || got.Looked {
+		t.Errorf("asked again too soon: %+v", got)
+	}
+	r.wantCalls(1)
+	r.now = t0.Add(blindFor + time.Minute)
+	if got := r.network(StatusReady, home, day); got == nil || !got.Looked {
+		t.Errorf("still the answer without a look: %+v", got)
+	}
+	r.wantCalls(2)
+	r.now = r.now.Add(blindFor + time.Minute) // a real one counts for the day
+	r.network(StatusReady, home, day)
+	r.wantCalls(2)
 }
 
 func TestNetwork_withoutKeyOrPublicNetwork(t *testing.T) {
