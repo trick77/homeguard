@@ -37,7 +37,7 @@ const (
 type CacheOptions struct {
 	Size           int           // entries, 0 for no cache
 	MinTTL, MaxTTL time.Duration // of positive answers; MaxTTL 0 means the built-in 24 h
-	Optimistic     bool          // serve an expired positive answer at once and refresh it in the background
+	Optimistic     bool          // serve an expired answer at once and refresh it in the background, see lasts
 }
 
 // clamp puts the TTL of a positive answer within the limits; the upper one wins.
@@ -63,6 +63,7 @@ type entry struct {
 	stored   time.Time
 	ttl      time.Duration
 	positive bool
+	lasting  bool  // may be served stale, see lasts
 	bytes    int64 // see sizeOf
 }
 
@@ -84,8 +85,7 @@ func (e *entry) left(opt CacheOptions, now time.Time) (left time.Duration, ok bo
 		life = opt.clamp(life)
 	}
 	left = life - now.Sub(e.stored)
-	// A negative answer is never served stale: the name may exist by now.
-	return left, left > 0 || opt.Optimistic && e.positive && -left < maxStale
+	return left, left > 0 || opt.Optimistic && e.lasting && -left < maxStale
 }
 
 // cache is an LRU of upstream answers, each kept as long as its TTL and the options say.
@@ -255,7 +255,8 @@ func (c *cache) refreshed(k key, stored bool) {
 func (c *cache) put(k key, m *dns.Msg, generation uint64) bool {
 	ttl := ttlOf(m)
 	e := &entry{
-		key: k, msg: m.Copy(), stored: c.now(), ttl: ttl, positive: !m.Truncated && positive(m), bytes: sizeOf(k, m),
+		key: k, msg: m.Copy(), stored: c.now(), ttl: ttl, positive: !m.Truncated && positive(m), lasting: lasts(k, m),
+		bytes: sizeOf(k, m),
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -319,7 +320,7 @@ func (c *cache) removeIf(match func(key) bool) int {
 // The states of a CacheEntry.
 const (
 	CacheFresh  = "fresh"
-	CacheStale  = "stale"   // expired, served once more while it is refreshed
+	CacheStale  = "stale"   // expired, served once more while it is refreshed; without an Answer it is a CacheNoData
 	CacheNoName = "no_name" // the name does not exist
 	CacheNoData = "no_data" // the name exists, without a record of the type
 )
@@ -386,10 +387,10 @@ func (e *entry) describe(left time.Duration) CacheEntry {
 	switch {
 	case !e.positive && e.msg.Rcode == dns.RcodeNameError:
 		d.State = CacheNoName
-	case !e.positive:
-		d.State = CacheNoData
 	case left <= 0:
 		d.State, d.Seconds = CacheStale, int(-left/time.Second)
+	case !e.positive:
+		d.State = CacheNoData
 	}
 	if !e.positive {
 		return d
@@ -459,6 +460,20 @@ func conclusive(m *dns.Msg) bool {
 }
 
 func positive(m *dns.Msg) bool { return m.Rcode == dns.RcodeSuccess && answers(m) }
+
+// lasts reports whether m may be served stale. A negative answer may be wrong by now and would make the lookup fail, but
+// not where a client asks for the address besides: for A, AAAA and HTTPS at once, and it waits for the slowest. Most
+// names lack one of the latter two.
+func lasts(k key, m *dns.Msg) bool {
+	if !conclusive(m) || m.Rcode != dns.RcodeSuccess {
+		return false
+	}
+	switch k.qtype {
+	case dns.TypeAAAA, dns.TypeHTTPS, dns.TypeSVCB:
+		return true
+	}
+	return answers(m)
+}
 
 // ttlOf is how long the upstream lets m be kept, 0 for not at all: the lowest TTL in it, for a negative answer the
 // zone's SOA says (RFC 2308), an hour at most.

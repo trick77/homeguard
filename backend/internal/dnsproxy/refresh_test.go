@@ -24,6 +24,7 @@ import (
 type numbered struct {
 	calls atomic.Int32
 	down  atomic.Bool
+	empty atomic.Bool // the name exists without a record of the type
 	gate  chan struct{}
 	asked chan struct{} // gets one per call that waits
 }
@@ -46,7 +47,17 @@ func (u *numbered) Exchange(ctx context.Context, q *dns.Msg) (*dns.Msg, error) {
 		return broken(q)
 	}
 	m := new(dns.Msg).SetReply(q)
+	if u.empty.Load() {
+		h := dns.RR_Header{Name: "example.", Rrtype: dns.TypeSOA, Class: dns.ClassINET, Ttl: 60}
+		m.Ns = []dns.RR{&dns.SOA{Hdr: h, Ns: "ns.example.", Mbox: "root.example.", Minttl: 60}}
+		return m, nil
+	}
 	h := dns.RR_Header{Name: q.Question[0].Name, Rrtype: dns.TypeA, Class: dns.ClassINET, Ttl: 60}
+	if q.Question[0].Qtype == dns.TypeAAAA {
+		h.Rrtype = dns.TypeAAAA
+		m.Answer = []dns.RR{&dns.AAAA{Hdr: h, AAAA: net.ParseIP(fmt.Sprintf("2001:db8::%d", n))}}
+		return m, nil
+	}
 	m.Answer = []dns.RR{&dns.A{Hdr: h, A: net.IPv4(192, 0, 2, byte(n))}}
 	return m, nil
 }
@@ -128,6 +139,35 @@ func TestOptimistic_failedRefreshKeepsTheAnswerForHours(t *testing.T) {
 		time.Sleep(time.Second)
 		if m := ask(s, query("a.example.")); m.Rcode != dns.RcodeServerFailure {
 			t.Errorf("12 h after its expiry = %v", m)
+		}
+	})
+}
+
+func TestOptimistic_noDataGoesStaleToo(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		up := &numbered{}
+		up.empty.Store(true)
+		s := optimistic(up, nil)
+		aaaa := func() *dns.Msg { return ask(s, new(dns.Msg).SetQuestion("a.example.", dns.TypeAAAA)) }
+		stale := func(what string) {
+			t.Helper()
+			m := aaaa()
+			if m.Rcode != dns.RcodeSuccess || len(m.Answer) != 0 || len(m.Ns) != 1 || m.Ns[0].Header().Ttl != staleTTL {
+				t.Errorf("%s = %v, want no data for %d s", what, m, staleTTL)
+			}
+		}
+		aaaa()
+		time.Sleep(time.Minute)
+		up.down.Store(true)
+		stale("while the upstream is down")
+		synctest.Wait()
+		up.down.Store(false)
+		up.empty.Store(false)
+		stale("once the name has a record")
+		synctest.Wait()
+		wantAnswer(t, "refreshed", aaaa(), "2001:db8::3 60")
+		if st := s.Stats(); st.ServedStale != 2 || st.Refreshed != 1 || up.calls.Load() != 3 {
+			t.Errorf("stats = %+v after %d calls", st, up.calls.Load())
 		}
 	})
 }
