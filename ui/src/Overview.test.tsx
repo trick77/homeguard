@@ -208,7 +208,13 @@ const suggestion = (
 test("asks whether two devices are one, and takes the answer", async () => {
   let suggestions = [
     suggestion(),
-    suggestion({ id: 6, address: "fd00:1::4", held: true }),
+    suggestion({
+      id: 6,
+      name: "Living room",
+      address: "fd00:1::4",
+      held: true,
+      sameAs: { id: 2, name: "pc", lastSeen: minutesAgo(5), why: "address" },
+    }),
   ];
   const calls: string[] = [];
   let refusal = "";
@@ -226,20 +232,23 @@ test("asks whether two devices are one, and takes the answer", async () => {
   render(<Overview />);
   const section = await screen.findByRole("region", { name: "Same device?" });
   expect(section).toHaveTextContent(
-    "fd00:1::3 looks like pc, last seen 5 minutes ago: both look up the same rare names at the same moment.",
+    "fd00:1::3 is probably pc (last seen 5 minutes ago).Both look up the same rare names at the same moment. Merge them unless you own two of the same model. pc's profile then counts for both. This cannot be undone.",
+  );
+  expect(section).toHaveTextContent(
+    "Living room is probably pc (last seen 5 minutes ago).pc says it also uses an address of this device. A merge would change their settings. Review under Devices",
   );
   expect(
     within(section).getByRole("link", { name: "All 4 suggestions" }),
   ).toHaveAttribute("href", "/devices");
   // What a merge changes for a held one is said there.
   expect(
-    within(section).getByRole("link", { name: "Decide under Devices" }),
+    within(section).getByRole("link", { name: "Review under Devices" }),
   ).toHaveAttribute("href", "/devices");
   expect(within(section).getAllByRole("button")).toHaveLength(2);
 
   const merge = () =>
     fireEvent.click(
-      screen.getByRole("button", { name: "Merge fd00:1::3 into pc" }),
+      screen.getByRole("button", { name: "Yes, merge fd00:1::3 into pc" }),
     );
   refusal = "no such device";
   merge();
@@ -247,7 +256,7 @@ test("asks whether two devices are one, and takes the answer", async () => {
   refusal = "";
   merge();
   await waitFor(() =>
-    expect(section).not.toHaveTextContent("fd00:1::3 looks like pc"),
+    expect(section).not.toHaveTextContent("fd00:1::3 is probably pc"),
   );
   expect(calls).toHaveLength(2);
   expect(calls[1]).toMatch(/^POST .*devices\/5\/merge$/);
@@ -274,7 +283,7 @@ test("a suggestion is declined, and without any there is no section", async () =
   render(<Overview />);
   fireEvent.click(
     await screen.findByRole("button", {
-      name: "Different device: fd00:1::3 is not pc",
+      name: "No, different device: fd00:1::3 is not pc",
     }),
   );
   await waitFor(() =>
