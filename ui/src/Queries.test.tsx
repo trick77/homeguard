@@ -11,8 +11,11 @@ import type {
   AddressInfo,
   AddrInfoState,
   AddrInfoStatus,
+  DomainLookup,
+  Policy,
   Query,
   QueryPage,
+  Rules,
 } from "./api";
 import { Queries } from "./Queries";
 import { navigate } from "./router";
@@ -35,6 +38,7 @@ const query = (change: Partial<Query> = {}): Query => ({
   note: "",
   answerInfo: null,
   answerPublic: false,
+  policy: 1,
   ...change,
 });
 
@@ -95,6 +99,9 @@ function stubBackend(
             { id: 5, label: "", addresses: ["192.168.1.99"] },
           ],
         });
+      if (path === "/api/v1/rules")
+        return Response.json({ allow: [], block: [] } satisfies Rules);
+      if (path === "/api/v1/policies") return Response.json({ policies: [] });
       const search = path.replace("/api/v1/queries", "");
       asked.push(search);
       const answer = page(search);
@@ -781,4 +788,494 @@ test("an empty log and an empty answer read differently", async () => {
   expect(await screen.findByText("No queries yet.")).toBeInTheDocument();
   press("Allowed");
   expect(await screen.findByText("No queries match.")).toBeInTheDocument();
+});
+
+const policy = (id: number, more: Partial<Policy> = {}): Policy => ({
+  id,
+  name: id === 1 ? "Default" : "Kids",
+  default: id === 1,
+  allow: [],
+  block: [],
+  lists: [],
+  pausedUntil: null,
+  devices: 1,
+  safeSearch: false,
+  youtube: "",
+  services: [],
+  freeTimes: [],
+  servicesFreeUntil: null,
+  ...more,
+});
+
+const verdict = (change: Partial<DomainLookup> = {}): DomainLookup => ({
+  domain: "",
+  blocked: true,
+  rule: "ads.example",
+  source: "Ad networks",
+  class: "ads",
+  rewrite: [],
+  rewriteTarget: null,
+  safeSearch: null,
+  ...change,
+});
+const threat = () =>
+  Response.json(verdict({ source: "Botnets", class: "threat" }));
+
+/** A log with these queries over a backend that stores own domains. */
+function stubRules(
+  queries: Query[],
+  {
+    rules = { allow: [], block: [] },
+    policies = [policy(1), policy(2)],
+    pausedUntil = null,
+  }: {
+    rules?: Rules;
+    policies?: Policy[];
+    pausedUntil?: string | null;
+  } = {},
+) {
+  const backend = {
+    rules,
+    policies,
+    /** What a lookup answers, one after the other; then the last one again. */
+    lookups: [() => Response.json(verdict())] as (() =>
+      Response | Promise<Response>)[],
+    /** What refuses to store a rule. */
+    refusal: undefined as Response | undefined,
+    /** What a write waits for. */
+    held: undefined as Promise<void> | undefined,
+    looked: [] as string[],
+    written: [] as { call: string; body: unknown }[],
+    asked: stubBackend(() => ({ queries, next: null })),
+  };
+  const others = fetch;
+  vi.stubGlobal("fetch", async (path: string, init: RequestInit) => {
+    const call = `${init.method} ${path.replace("/api/v1/", "")}`;
+    if (call === "GET rules") return Response.json(backend.rules);
+    if (call === "GET policies")
+      return Response.json({ policies: backend.policies });
+    if (call === "GET pause") return Response.json({ until: pausedUntil });
+    if (call.startsWith("GET lookup")) {
+      backend.looked.push(call.replace("GET lookup", ""));
+      const [next] = backend.lookups;
+      if (backend.lookups.length > 1) backend.lookups.shift();
+      return next!();
+    }
+    const [, id, name] =
+      /^PUT (?:policies\/(\d+)\/)?rules\/(.+)$/.exec(call) ?? [];
+    if (!name) return others(path, init);
+    const body = JSON.parse(init.body as string) as { action: keyof Rules };
+    backend.written.push({ call, body });
+    await backend.held;
+    if (backend.refusal) return backend.refusal;
+    const store = <T extends Rules>(set: T): T => {
+      const without = (list: string[]) => list.filter((d) => d !== name);
+      const next = {
+        ...set,
+        allow: without(set.allow),
+        block: without(set.block),
+      };
+      next[body.action].push(name);
+      return next;
+    };
+    if (id === undefined) backend.rules = store(backend.rules);
+    else
+      backend.policies = backend.policies.map((p) =>
+        p.id === Number(id) ? store(p) : p,
+      );
+    return new Response(null, { status: 204 });
+  });
+  return backend;
+}
+
+/** One a list of ads blocked. */
+const listed = (change: Partial<Query> = {}) =>
+  query({
+    name: "cdn.ads.example",
+    domain: "ads.example",
+    result: "ad_blocked",
+    list: "Ad networks",
+    policy: 2,
+    ...change,
+  });
+
+const ask = async (name: string) =>
+  fireEvent.click(await screen.findByRole("button", { name }));
+const dialog = () => within(screen.getByRole("dialog"));
+const add = () => dialog().getByRole("button", { name: "Add" });
+const choose = (label: RegExp | string) =>
+  fireEvent.click(dialog().getByRole("radio", { name: label }));
+/** What the dialog says about other own rules. */
+const said = () =>
+  dialog()
+    .queryAllByRole("status")
+    .map((line) => line.textContent);
+const written = () =>
+  waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+
+test.each<[string, Partial<Query>, "Block" | "Allow" | undefined]>([
+  ["allowed", {}, "Block"],
+  ["redirected by Safe Search", { note: "safesearch" }, "Block"],
+  ["rewritten", { note: "rewritten" }, undefined],
+  ["let through by a pause", { note: "paused", list: "Ads" }, undefined],
+  [
+    "blocked by a list",
+    { result: "ad_blocked", list: "Ads", rule: "x.example" },
+    "Allow",
+  ],
+  [
+    "blocked by an own domain",
+    { result: "ad_blocked", rule: "x.example" },
+    undefined,
+  ],
+  ["pointing into the home", { result: "ad_blocked", note: "rebind" }, "Allow"],
+  ...(["safesearch", "service", "bypass", "frozen", "banned"] as const).map(
+    (note): [string, Partial<Query>, undefined] => [
+      `refused: ${note}`,
+      { result: "ad_blocked", note, list: "A list" },
+      undefined,
+    ],
+  ),
+  [
+    "blocked as a threat",
+    { result: "threat_blocked", list: "Botnets" },
+    undefined,
+  ],
+])("a query %s offers what can be done", async (_, change, action) => {
+  stubRules([
+    query({ ...change, name: "asked.example" }),
+    query({ id: 2, name: "other.example" }),
+  ]);
+  render(<Queries />);
+  // The own domains are there by now: every row shows what it offers.
+  await screen.findByRole("button", { name: "Block other.example" });
+  const row = within(screen.getByRole("row", { name: /asked\.example/ }));
+  expect(
+    row.queryAllByRole("button").map((button) => button.textContent),
+  ).toEqual(action ? [action] : []);
+});
+
+test("blocks the name in the device's profile and leaves the log alone", async () => {
+  const name = "mail.example";
+  const backend = stubRules([
+    query({ policy: 2 }),
+    query({ id: 2, policy: 2, name: `imap.${name}`, deviceName: "tablet" }),
+    query({ id: 3, policy: 1, deviceId: 5, deviceName: "desk" }),
+  ]);
+  render(<Queries />);
+  await screen.findByRole("button", { name: `Block imap.${name}` });
+  fireEvent.click(screen.getAllByRole("button", { name: `Block ${name}` })[0]!);
+  expect(
+    dialog().getByRole("heading", { name: "Block domain" }),
+  ).toBeInTheDocument();
+  const profile = dialog().getByRole("radio", { name: "Profile Kids" });
+  expect(profile).toBeChecked();
+  expect(profile).toHaveAccessibleDescription("the profile of laptop");
+  expect(dialog().getByRole("radio", { name })).toBeChecked();
+  // Its registrable domain is the name itself.
+  expect(dialog().getAllByRole("radio")).toHaveLength(3);
+  expect(
+    dialog().getByText(
+      "Covers the name and everything below it. Devices may keep the old answer until it expires.",
+    ),
+  ).toBeInTheDocument();
+  expect(said()).toEqual([]);
+  fireEvent.click(add());
+  const now = await screen.findAllByRole("link", {
+    name: "now blocked: mail.example (Kids)",
+  });
+  expect(backend.written).toEqual([
+    { call: "PUT policies/2/rules/mail.example", body: { action: "block" } },
+  ]);
+  expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  expect(now).toHaveLength(2);
+  expect(now[0]).toHaveAttribute("href", "/profiles?profile=2");
+
+  const [, first, second, third] = screen.getAllByRole("row");
+  for (const row of [first!, second!]) {
+    expect(within(row).getByText("allowed")).toBeInTheDocument();
+    expect(within(row).queryByRole("button")).not.toBeInTheDocument();
+  }
+  // Another profile.
+  expect(within(third!).queryByRole("link")).not.toBeInTheDocument();
+  expect(
+    within(third!).getByRole("button", { name: `Block ${name}` }),
+  ).toBeInTheDocument();
+  expect(backend.asked).toEqual([""]);
+});
+
+test("blocks the whole domain in every profile", async () => {
+  const backend = stubRules([
+    query({ policy: 2, name: "a.shop.example", domain: "shop.example" }),
+    query({ id: 2, policy: 1, name: "b.shop.example", domain: "shop.example" }),
+  ]);
+  render(<Queries />);
+  await ask("Block a.shop.example");
+  choose("All profiles");
+  choose("shop.example and everything below it");
+  fireEvent.click(add());
+  const now = await screen.findAllByRole("link", {
+    name: "now blocked: shop.example (all profiles)",
+  });
+  expect(now).toHaveLength(2);
+  expect(now[0]).toHaveAttribute("href", "/lists");
+  expect(backend.written).toEqual([
+    { call: "PUT rules/shop.example", body: { action: "block" } },
+  ]);
+});
+
+test("without a known device the default profile is chosen", async () => {
+  const backend = stubRules([query({ deviceId: 0, deviceName: "" })]);
+  render(<Queries />);
+  await ask("Block mail.example");
+  const profile = dialog().getByRole("radio", { name: "Profile Default" });
+  expect(profile).toBeChecked();
+  expect(profile).toHaveAccessibleDescription(
+    "No device is known for this entry.",
+  );
+  fireEvent.click(add());
+  await written();
+  expect(backend.written.map(({ call }) => call)).toEqual([
+    "PUT policies/1/rules/mail.example",
+  ]);
+});
+
+test("a profile removed since stands for the default one", async () => {
+  stubRules([query({ policy: 7 })]);
+  render(<Queries />);
+  await ask("Block mail.example");
+  expect(
+    dialog().getByRole("radio", { name: "Profile Default" }),
+  ).toBeChecked();
+});
+
+test("allows the name alone, and asks the threat lists twice", async () => {
+  const backend = stubRules([listed()]);
+  render(<Queries />);
+  await ask("Allow cdn.ads.example");
+  expect(add()).toBeDisabled();
+  expect(
+    dialog().getByRole("heading", { name: "Allow domain" }),
+  ).toBeInTheDocument();
+  expect(dialog().getAllByRole("radio")).toHaveLength(2);
+  expect(
+    dialog().getByText(
+      "Wins over every list for this name and everything below it.",
+    ),
+  ).toBeInTheDocument();
+  await waitFor(() => expect(add()).toBeEnabled());
+  fireEvent.click(add());
+  expect(
+    await screen.findByRole("link", {
+      name: "now allowed: cdn.ads.example (Kids)",
+    }),
+  ).toBeInTheDocument();
+  expect(backend.looked).toEqual(
+    Array(2).fill("?domain=cdn.ads.example&policy=2"),
+  );
+  expect(backend.written).toEqual([
+    { call: "PUT policies/2/rules/cdn.ads.example", body: { action: "allow" } },
+  ]);
+  expect(
+    screen.queryByRole("button", { name: "Allow cdn.ads.example" }),
+  ).not.toBeInTheDocument();
+});
+
+const threatText =
+  "A threat list blocks this name now. It is not allowed from the log.";
+
+test("a name on a threat list is not allowed", async () => {
+  const backend = stubRules([listed()]);
+  backend.lookups = [threat];
+  render(<Queries />);
+  await ask("Allow cdn.ads.example");
+  expect(await dialog().findByRole("alert")).toHaveTextContent(threatText);
+  expect(
+    dialog().queryByRole("button", { name: "Add" }),
+  ).not.toBeInTheDocument();
+  expect(backend.written).toEqual([]);
+});
+
+test("nor one that got on a threat list since the dialog opened", async () => {
+  const backend = stubRules([listed()]);
+  backend.lookups.push(threat);
+  render(<Queries />);
+  await ask("Allow cdn.ads.example");
+  await waitFor(() => expect(add()).toBeEnabled());
+  fireEvent.click(add());
+  expect(await dialog().findByRole("alert")).toHaveTextContent(threatText);
+  expect(backend.looked).toHaveLength(2);
+  expect(backend.written).toEqual([]);
+});
+
+const failed = () => Response.json({ error: "no lookup" }, { status: 500 });
+
+test.each([
+  ["when the dialog opens", 1],
+  ["at the click", 2],
+])("without an answer %s nothing is allowed", async (_, lookups) => {
+  const backend = stubRules([listed()]);
+  if (lookups === 1) backend.lookups = [failed];
+  else backend.lookups.push(failed);
+  render(<Queries />);
+  await ask("Allow cdn.ads.example");
+  if (lookups === 2) {
+    await waitFor(() => expect(add()).toBeEnabled());
+    fireEvent.click(add());
+  }
+  expect(await dialog().findByRole("alert")).toHaveTextContent("no lookup");
+  await waitFor(() => expect(add()).toBeDisabled());
+  expect(backend.looked).toHaveLength(lookups);
+  expect(backend.written).toEqual([]);
+});
+
+test("cancelled while it asks the threat lists, nothing is allowed", async () => {
+  const backend = stubRules([listed()]);
+  let answer!: (response: Response) => void;
+  backend.lookups.push(() => new Promise((resolve) => (answer = resolve)));
+  render(<Queries />);
+  await ask("Allow cdn.ads.example");
+  await waitFor(() => expect(add()).toBeEnabled());
+  fireEvent.click(add());
+  await waitFor(() => expect(backend.looked).toHaveLength(2));
+  fireEvent.click(dialog().getByRole("button", { name: "Cancel" }));
+  await act(async () => answer(Response.json(verdict())));
+  // The next one goes through: a write of the first would stand before it.
+  backend.lookups = [() => Response.json(verdict())];
+  await ask("Allow cdn.ads.example");
+  choose("All profiles");
+  await waitFor(() => expect(add()).toBeEnabled());
+  fireEvent.click(add());
+  await written();
+  expect(backend.written.map(({ call }) => call)).toEqual([
+    "PUT rules/cdn.ads.example",
+  ]);
+});
+
+const mail = { policy: 2, name: "a.mail.example", domain: "mail.example" };
+
+test("the same rule for every profile does not keep the profile from one", async () => {
+  stubRules([query(mail)], {
+    rules: { allow: [], block: ["mail.example"] },
+    policies: [policy(1), policy(2, { allow: ["a.mail.example"] })],
+  });
+  render(<Queries />);
+  expect(
+    await screen.findByText("now allowed: a.mail.example (Kids)"),
+  ).toBeInTheDocument();
+  await ask("Block a.mail.example");
+  expect(said()).toEqual(["Replaces your allow rule for a.mail.example."]);
+  expect(add()).toBeEnabled();
+  choose("All profiles");
+  expect(said()).toEqual([
+    "Your block rule for mail.example covers this already.",
+  ]);
+  expect(add()).toBeDisabled();
+  expect(dialog().getByRole("link", { name: "mail.example" })).toHaveAttribute(
+    "href",
+    "/lists",
+  );
+});
+
+test("the same domain with the other action is replaced", async () => {
+  const backend = stubRules([query(mail)], {
+    policies: [policy(1), policy(2, { allow: ["a.mail.example"] })],
+  });
+  render(<Queries />);
+  await ask("Block a.mail.example");
+  expect(said()).toEqual(["Replaces your allow rule for a.mail.example."]);
+  // The wider one leaves it, and it wins for the name.
+  choose("mail.example and everything below it");
+  expect(said()).toEqual([
+    "Your allow rule for a.mail.example stays and wins for that name.",
+  ]);
+  choose("a.mail.example");
+  fireEvent.click(add());
+  expect(
+    await screen.findByText("now blocked: a.mail.example (Kids)"),
+  ).toBeInTheDocument();
+  expect(backend.policies[1]).toMatchObject({
+    allow: [],
+    block: ["a.mail.example"],
+  });
+});
+
+test("a rule of the profile that wins is named, there and for every profile", async () => {
+  const backend = stubRules([query(mail)], {
+    policies: [policy(1), policy(2, { allow: ["mail.example"] })],
+  });
+  render(<Queries />);
+  await ask("Block a.mail.example");
+  expect(said()).toEqual([
+    "Your allow rule for mail.example wins, this one would change nothing.",
+  ]);
+  expect(add()).toBeDisabled();
+  expect(dialog().getByRole("link", { name: "mail.example" })).toHaveAttribute(
+    "href",
+    "/profiles?profile=2",
+  );
+  choose("All profiles");
+  expect(said()).toEqual([
+    "Profile Kids keeps its own rule for mail.example, which wins there.",
+  ]);
+  fireEvent.click(add());
+  await written();
+  expect(backend.written).toEqual([
+    { call: "PUT rules/a.mail.example", body: { action: "block" } },
+  ]);
+  // Nothing changed for this profile.
+  expect(
+    screen.getByText("now allowed: mail.example (Kids)"),
+  ).toBeInTheDocument();
+});
+
+test("says until when a pause holds a block back", async () => {
+  const at = (hours: number) => {
+    const time = new Date();
+    time.setHours(hours, 30, 0, 0);
+    return time.toISOString();
+  };
+  stubRules([query({ policy: 2 })], {
+    policies: [policy(1), policy(2, { pausedUntil: at(23) })],
+    pausedUntil: at(22),
+  });
+  render(<Queries />);
+  await ask("Block mail.example");
+  const hint = (time: string) =>
+    `Blocking is paused until ${time}, the rule counts from then.`;
+  expect(dialog().getByText(hint("23:30"))).toBeInTheDocument();
+  choose("All profiles");
+  expect(await dialog().findByText(hint("22:30"))).toBeInTheDocument();
+});
+
+test("a refused rule says why and the dialog stays", async () => {
+  const backend = stubRules([query({ policy: 2 })]);
+  backend.refusal = Response.json({ error: "not a domain" }, { status: 400 });
+  render(<Queries />);
+  await ask("Block mail.example");
+  fireEvent.click(add());
+  expect(await dialog().findByRole("alert")).toHaveTextContent("not a domain");
+  await waitFor(() => expect(add()).toBeEnabled());
+  backend.refusal = undefined;
+  fireEvent.click(add());
+  await written();
+  expect(backend.written).toHaveLength(2);
+});
+
+test("a rule refused after the dialog was closed says so on the page", async () => {
+  const backend = stubRules([query({ policy: 2 })]);
+  backend.refusal = Response.json({ error: "not stored" }, { status: 500 });
+  let go!: () => void;
+  backend.held = new Promise((resolve) => (go = resolve));
+  render(<Queries />);
+  await ask("Block mail.example");
+  fireEvent.click(add());
+  await waitFor(() => expect(backend.written).toHaveLength(1));
+  fireEvent(
+    screen.getByRole("dialog"),
+    new Event("cancel", { cancelable: true }),
+  );
+  expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  go();
+  expect(await screen.findByRole("alert")).toHaveTextContent("not stored");
 });

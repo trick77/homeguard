@@ -6,7 +6,7 @@ import {
   within,
 } from "@testing-library/react";
 
-import type { Policy, SafeSearch, ServiceCatalogue } from "./api";
+import type { Policy, Rules, SafeSearch, ServiceCatalogue } from "./api";
 import { Profiles } from "./Profiles";
 import { UnsavedDialog } from "./UnsavedDialog";
 
@@ -70,6 +70,22 @@ function stubBackend(policies: Policy[]) {
         const added = policy(9, { ...body });
         backend.policies = [...backend.policies, added];
         return Response.json(added, { status: 201 });
+      }
+      const [, owner, own] =
+        /^(?:PUT|DELETE) policies\/(\d+)\/rules\/(.+)$/.exec(call) ?? [];
+      if (own) {
+        const without = (domains: string[]) => domains.filter((d) => d !== own);
+        backend.policies = backend.policies.map((p) => {
+          if (p.id !== Number(owner)) return p;
+          const next = {
+            ...p,
+            allow: without(p.allow),
+            block: without(p.block),
+          };
+          if (body) next[body.action as keyof Rules].push(own);
+          return next;
+        });
+        return none();
       }
       const [, method, of, pause] =
         /^(\w+) policies\/(\d+)(\/pause)?$/.exec(call) ?? [];
@@ -451,7 +467,7 @@ test("renames a profile, the default one too", async () => {
   );
 });
 
-test("own domains are sent in full, on one list only, and build on what is stored", async () => {
+test("own domains are sent one at a time and build on what is stored", async () => {
   const backend = stubBackend([
     policy(1),
     policy(2, { name: "Kids", allow: ["a.example"], block: ["b.example"] }),
@@ -467,37 +483,40 @@ test("own domains are sent in full, on one list only, and build on what is store
   fireEvent.click(kids.getByRole("button", { name: "Allow domain" }));
   await waitFor(() => expect(allow).toHaveValue(""));
   expect(await kids.findByText("elsewhere.example")).toBeInTheDocument();
-  expect(backend.sent("PUT policies/2")).toEqual([
-    { allow: ["a.example", "b.example"], block: ["elsewhere.example"] },
-  ]);
+  expect(kids.getAllByText("b.example")).toHaveLength(1);
 
   fireEvent.click(kids.getByRole("button", { name: "Remove a.example" }));
   await waitFor(() =>
     expect(kids.queryByText("a.example")).not.toBeInTheDocument(),
   );
-  expect(backend.sent("PUT policies/2")[1]).toEqual({
+  expect(backend.calls.filter(({ call }) => !call.startsWith("GET "))).toEqual([
+    { call: "PUT policies/2/rules/b.example", body: { action: "allow" } },
+    { call: "DELETE policies/2/rules/a.example", body: undefined },
+  ]);
+  expect(backend.policies[1]).toMatchObject({
     allow: ["b.example"],
     block: ["elsewhere.example"],
   });
-  expect(backend.sent("PUT policies/1")).toEqual([]);
 });
 
-test("a domain for a profile that is gone says so", async () => {
+test("a refused domain says so beside the domains", async () => {
   const backend = stubBackend([policy(1), policy(2, { name: "Kids" })]);
+  const call = "PUT policies/2/rules/shop.example";
+  backend.failing.add(call);
   render(<Profiles />);
   const kids = await profile("Kids");
-  backend.policies = [policy(1)];
-  type(kids.getAllByLabelText("Domain")[0]!, "shop.example");
+  const [allow] = kids.getAllByLabelText("Domain");
+  type(allow!, "shop.example");
   fireEvent.click(kids.getByRole("button", { name: "Allow domain" }));
   const alert = await kids.findByRole("alert");
-  expect(alert).toHaveTextContent("This profile no longer exists.");
-  // Beside the domains, not at the top.
+  expect(alert).toHaveTextContent(`${call} failed`);
+  // Not at the top.
   expect(
     kids
       .getByRole("heading", { name: "Own domains" })
       .compareDocumentPosition(alert),
   ).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
-  expect(backend.sent("PUT policies/2")).toEqual([]);
+  expect(allow).toHaveValue("shop.example");
 });
 
 test("pauses one profile and resumes it", async () => {

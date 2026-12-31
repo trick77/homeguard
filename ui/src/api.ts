@@ -463,6 +463,10 @@ export interface Query extends AnswerDetails {
   note: QueryNote;
   /** The name of the blocked service, with that note only. */
   service?: string;
+  /** The device's policy today; the default one while no device is known. */
+  policy: number;
+  /** The registrable domain; missing when there is none or name is it. */
+  domain?: string;
 }
 
 export interface QueryFilter {
@@ -1347,9 +1351,6 @@ export const addPolicy = (name: string) =>
 export const renamePolicy = (id: number, name: string) =>
   request<void>(`policies/${id}`, { method: "PUT", body: { name } });
 
-export const setPolicyRules = (id: number, { allow, block }: Rules) =>
-  request<void>(`policies/${id}`, { method: "PUT", body: { allow, block } });
-
 export const setPolicySafeSearch = (id: number, safeSearch: boolean) =>
   request<void>(`policies/${id}`, { method: "PUT", body: { safeSearch } });
 
@@ -1432,8 +1433,18 @@ export const deleteList = (id: number) =>
 export const getRules = (signal?: AbortSignal) =>
   request<Rules>("rules", { signal });
 
-export const putRules = ({ allow, block }: Rules) =>
-  request<void>("rules", { method: "PUT", body: { allow, block } });
+const rulePath = (policy: number, domain: string) =>
+  `${policy === 0 ? "" : `policies/${policy}/`}rules/${encodeURIComponent(domain)}`;
+
+/**
+ * An own domain of a policy, with 0 of every one. The same domain with the
+ * other action is replaced. ApiError 400: not a domain.
+ */
+export const putRule = (policy: number, domain: string, action: keyof Rules) =>
+  request<void>(rulePath(policy, domain), { method: "PUT", body: { action } });
+
+export const deleteRule = (policy: number, domain: string) =>
+  request<void>(rulePath(policy, domain), { method: "DELETE" });
 
 export const getRewrites = (signal?: AbortSignal) =>
   request<{ rewrites: Rewrite[] }>("rewrites", { signal }).then(

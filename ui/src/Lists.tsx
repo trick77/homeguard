@@ -12,6 +12,7 @@ import {
   type BlockList,
   deleteList,
   deleteRewrite,
+  deleteRule,
   type DomainLookup,
   errorMessage,
   getListContent,
@@ -22,7 +23,7 @@ import {
   type ListClass,
   lookUpDomain,
   type Policy,
-  putRules,
+  putRule,
   refreshList,
   renameList,
   type Rewrite,
@@ -756,19 +757,20 @@ function OwnDomains({
       <p className="text-muted">Loading …</p>
     );
 
-  // A change sends the full body: it builds on the rules as they are now, or
-  // one written elsewhere meanwhile (an incident's "Allow name") is lost.
-  const change = (apply: (current: Rules) => Rules) =>
+  const change = (send: () => Promise<void>) =>
     action.run(async () => {
-      const next = apply(await getRules());
-      await putRules(next);
-      setRules(next);
+      await send();
       setRules(await getRules());
     });
 
   return (
     <>
-      <DomainPanels rules={rules} busy={action.busy} change={change} />
+      <DomainPanels
+        policy={0}
+        rules={rules}
+        busy={action.busy}
+        change={change}
+      />
       <Problem of={action} />
       <p className="note">
         Allowed domains win over every list.
@@ -781,48 +783,33 @@ function OwnDomains({
 
 /** What is always allowed and what is always blocked, side by side. */
 export function DomainPanels({
+  policy,
   rules,
   busy,
   change,
 }: {
+  /** Whose domains these are, see putRule. */
+  policy: number;
   rules: Rules;
   busy: boolean;
-  /** Resolves to whether the changed rules were stored. */
-  change: (apply: (current: Rules) => Rules) => Promise<boolean>;
+  /** Sends one change and loads the rules anew; resolves to whether it went through. */
+  change: (send: () => Promise<void>) => Promise<boolean>;
 }) {
-  const panel = (
-    title: string,
-    verb: string,
-    list: keyof Rules,
-    other: keyof Rules,
-  ) => (
+  const panel = (title: string, verb: string, action: keyof Rules) => (
     <DomainPanel
       title={title}
       verb={verb}
-      domains={rules[list]}
+      domains={rules[action]}
       busy={busy}
-      onAdd={(domain) =>
-        change((current) => ({
-          ...current,
-          [list]: current[list].includes(domain)
-            ? current[list]
-            : [...current[list], domain],
-          [other]: current[other].filter((entry) => entry !== domain),
-        }))
-      }
-      onRemove={(domain) =>
-        void change((current) => ({
-          ...current,
-          [list]: current[list].filter((entry) => entry !== domain),
-        }))
-      }
+      onAdd={(domain) => change(() => putRule(policy, domain, action))}
+      onRemove={(domain) => void change(() => deleteRule(policy, domain))}
     />
   );
 
   return (
     <div className="grid gap-4 lg:grid-cols-2">
-      {panel("Always allowed", "Allow domain", "allow", "block")}
-      {panel("Always blocked", "Block domain", "block", "allow")}
+      {panel("Always allowed", "Allow domain", "allow")}
+      {panel("Always blocked", "Block domain", "block")}
     </div>
   );
 }
@@ -849,8 +836,6 @@ function DomainPanel({
 
   async function submit(event: FormEvent) {
     event.preventDefault();
-    // As the backend writes it, or it is not found on the other list and stays
-    // on both.
     const domain = text.trim().toLowerCase().replace(/\.$/, "");
     if (/\s/.test(domain) || !domain.includes("."))
       return setProblem("Enter a domain like shop.example.");
