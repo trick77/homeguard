@@ -282,8 +282,8 @@ func (t *Tracker) handle(ctx context.Context, e event.Event, now time.Time) erro
 		_, queued, err = trackHit(ctx, tx, hit{
 			deviceID: deviceID, kind: store.IncidentKindList, indicator: indicator, listID: e.ListID, at: at,
 			passed: passed,
-		}, now, func(name string) (string, string) {
-			return threatMessage(deviceText(name, e.Client.String()), e.Name, at, passed)
+		}, now, func(name, addr string) (string, string) {
+			return threatMessage(deviceText(name, cmp.Or(addr, e.Client.String())), e.Name, at, passed)
 		})
 		return err
 	})
@@ -310,22 +310,22 @@ type hit struct {
 // bundleWindow, or has held ones still waiting. Here too a hit that passed goes out at once if that message said
 // "blocked". Behaviour is never held.
 // It returns the incident and the number of queued deliveries: the caller wakes the delivery loop after the commit.
-func trackHit(ctx context.Context, tx *sql.Tx, h hit, now time.Time, message func(name string) (title, body string)) (id, queued int64, err error) {
+func trackHit(ctx context.Context, tx *sql.Tx, h hit, now time.Time, message func(name, addr string) (title, body string)) (id, queued int64, err error) {
 	var (
-		name                       string
+		name, addr                 string
 		muted, notified, deviceAt  sql.NullInt64 // deviceAt: the last message about a listed name
 		notifiedPassed, devicePass bool
 		waiting                    bool // the device has held incidents
 	)
 	// All behaviour incidents of a device share one indicator: a resolved one says nothing about the next.
 	err = tx.QueryRowContext(ctx, `SELECT `+store.DeviceLabel+`, d.muted_until, i.notified_at, coalesce(i.notified_passed, 0),
-			d.threat_notified_at, d.threat_notified_passed,
+			d.threat_notified_at, d.threat_notified_passed, `+store.DeviceAddr+`,
 			EXISTS (SELECT 1 FROM incident WHERE device_id = d.id AND state = 'open' AND held = 1)
 		FROM device d LEFT JOIN incident i ON i.id = (SELECT id FROM incident
 			WHERE device_id = d.id AND indicator = ? AND (? <> ? OR state = ?) AND notified_at IS NOT NULL
 			ORDER BY notified_at DESC, id DESC LIMIT 1)
 		WHERE d.id = ?`, h.indicator, h.kind, store.IncidentKindBehaviour, store.IncidentOpen, h.deviceID).
-		Scan(&name, &muted, &notified, &notifiedPassed, &deviceAt, &devicePass, &waiting)
+		Scan(&name, &muted, &notified, &notifiedPassed, &deviceAt, &devicePass, &addr, &waiting)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, 0, ErrNotFound
 	}
@@ -356,7 +356,7 @@ func trackHit(ctx context.Context, tx *sql.Tx, h hit, now time.Time, message fun
 	if list && (devicePass || !h.passed) && holds(deviceAt, waiting, now) {
 		return id, 0, hold(ctx, tx, id)
 	}
-	title, body := message(name)
+	title, body := message(name, addr)
 	queued, err = queueDeliveries(ctx, tx, store.DeliveryIncident, id, title, body, now)
 	if err != nil || queued == 0 {
 		return id, 0, err
@@ -444,8 +444,8 @@ func flushDevice(ctx context.Context, tx *sql.Tx, deviceID int64, now time.Time)
 		name, addr string
 		muted      sql.NullInt64
 	)
-	err = tx.QueryRowContext(ctx, `SELECT `+store.DeviceLabel+`, muted_until, coalesce((SELECT ip FROM device_addr
-		WHERE device_id = d.id ORDER BY last_seen DESC, ip LIMIT 1), '') FROM device d WHERE id = ?`, deviceID).
+	err = tx.QueryRowContext(ctx, `SELECT `+store.DeviceLabel+`, muted_until, `+store.DeviceAddr+`
+		FROM device d WHERE id = ?`, deviceID).
 		Scan(&name, &muted, &addr)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, nil // removed or merged since dueDevices

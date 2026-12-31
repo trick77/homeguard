@@ -233,7 +233,7 @@ func (a api) suggestions(ctx context.Context, now time.Time) ([]suggestion, int,
 		s.SameAs.LastSeen = fromMillis(last)
 		return s, err
 	}, `SELECT d.id, `+store.DeviceLabel+`, `+deviceIP+`, o.id, `+sameAsLabel+`,
-			coalesce((SELECT ip FROM device_addr WHERE device_id = o.id ORDER BY last_seen DESC, ip LIMIT 1), ''),
+			coalesce((SELECT ip FROM device_addr WHERE device_id = o.id ORDER BY `+store.AddrOrder+` LIMIT 1), ''),
 			o.last_seen, d.same_as_why,
 			coalesce(d.frozen_at, d.banned_at, o.frozen_at, o.banned_at) IS NOT NULL
 				OR coalesce(d.policy_id, ?1) <> ?1 OR coalesce(o.policy_id, ?1) <> ?1

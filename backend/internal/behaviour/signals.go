@@ -466,8 +466,8 @@ func pick(ctx context.Context, tx *sql.Tx, s signal, th Thresholds) (picked []si
 
 func deviceName(ctx context.Context, tx *sql.Tx, id int64) (string, error) {
 	var name, ip string
-	err := tx.QueryRowContext(ctx, `SELECT `+store.DeviceLabel+`, coalesce((SELECT ip FROM device_addr
-		WHERE device_id = d.id ORDER BY last_seen DESC LIMIT 1), '') FROM device d WHERE id = ?`, id).Scan(&name, &ip)
+	err := tx.QueryRowContext(ctx, `SELECT `+store.DeviceLabel+`, `+store.DeviceAddr+` FROM device d WHERE id = ?`, id).
+		Scan(&name, &ip)
 	return plainDevice(name, ip), err
 }
 

@@ -8,7 +8,9 @@ const DeviceLabel = `(CASE WHEN d.name <> '' AND EXISTS (SELECT 1 FROM device tw
 		WHERE twin.name = d.name COLLATE NOCASE AND twin.id <> d.id)
 	THEN iif(length(d.name) > 40, substr(d.name, 1, 39) || '…', d.name) ||
 		coalesce('` + "\u2002·\u2002" + `' || coalesce(substr(nullif(d.mac, ''), -5),
-			(SELECT ip FROM (SELECT ip, max(last_seen) FROM device_addr WHERE device_id = d.id))), '')
+			-- As AddrOrder has it. An ORDER BY would show in the plan of the query log, where a sort is a mistake.
+			(SELECT ip FROM (SELECT ip, max(last_seen + iif(instr(ip, ':'), 0, 1 << 60)) FROM device_addr
+				WHERE device_id = d.id))), '')
 	ELSE d.name END)`
 
 // MaxTwinLabel is a cut name, what separates it and the longest IPv6 address.

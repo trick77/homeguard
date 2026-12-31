@@ -339,7 +339,7 @@ func TestOverview_numbers(t *testing.T) {
 	if b.Totals != (totalsBody{Queries: 21, AdBlocked: 4, ThreatBlocked: 2, Cached: 5}) {
 		t.Errorf("totals = %+v", b.Totals)
 	}
-	busiest := []topDevice{{1, "laptop", "2001:db8::10", 3, 3}, {2, "", "192.168.1.20", 2, 1}}
+	busiest := []topDevice{{1, "laptop", "192.168.1.10", 3, 3}, {2, "", "192.168.1.20", 2, 1}}
 	if !slices.Equal(b.TopDevices, busiest) {
 		t.Errorf("top devices = %+v", b.TopDevices)
 	}
