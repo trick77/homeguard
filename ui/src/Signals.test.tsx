@@ -330,6 +330,110 @@ test("?device= shows one device until all are asked for", async () => {
   expect(screen.queryByText(/^Only/)).not.toBeInTheDocument();
 });
 
+/** The last request for signals. */
+const asked = (backend: { calls: string[] }) =>
+  backend.calls.filter((call) => call.startsWith("GET signals")).pop();
+
+const head = (name: string) => screen.findByRole("columnheader", { name });
+
+test("a head sorts what is chosen, a second click turns it", async () => {
+  window.history.replaceState(null, "", "/signals?device=4");
+  const backend = stubBackend([signal({ state: "dismissed" })]);
+  render(<Signals />);
+  await screen.findByText("No open signals.");
+  expect(asked(backend)).toBe("GET signals?state=open&device=4");
+
+  await press("Closed");
+  fireEvent.change(screen.getByRole("combobox", { name: "Kind" }), {
+    target: { value: "beacon" },
+  });
+  const chosen = "GET signals?state=closed&device=4&kind=beacon";
+  await waitFor(() => expect(asked(backend)).toBe(chosen));
+  expect(await head("Last seen")).toHaveAttribute("aria-sort", "descending");
+
+  for (const [name, key, first, second] of [
+    ["Device", "device", "asc", "desc"],
+    ["Domain", "domain", "asc", "desc"],
+    ["First seen", "first", "desc", "asc"],
+    ["Count", "count", "desc", "asc"],
+  ] as const) {
+    for (const dir of [first, second]) {
+      await press(name);
+      await waitFor(() =>
+        expect(asked(backend)).toBe(`${chosen}&sort=${key}&dir=${dir}`),
+      );
+      // "Marked as normal" is empty, so there is one head of each name.
+      expect(await head(name)).toHaveAttribute(
+        "aria-sort",
+        dir === "asc" ? "ascending" : "descending",
+      );
+    }
+  }
+  expect(await head("Last seen")).not.toHaveAttribute("aria-sort");
+
+  await press("Last seen");
+  await waitFor(() => expect(asked(backend)).toBe(chosen));
+  await press("Last seen");
+  await waitFor(() =>
+    expect(asked(backend)).toBe(`${chosen}&sort=last&dir=asc`),
+  );
+});
+
+test("the rows stand as the API sorted them", async () => {
+  const backend = stubBackend([
+    signal({ deviceName: "tv", count: 5 }),
+    signal({ id: 2, deviceName: "nas", count: 90 }),
+    signal({ id: 3, deviceName: "plug", count: 7 }),
+  ]);
+  render(<Signals />);
+  await press("Count");
+  await waitFor(() =>
+    expect(asked(backend)).toBe("GET signals?state=open&sort=count&dir=desc"),
+  );
+  await screen.findByRole("row", { name: /^tv/ });
+  expect(
+    screen
+      .getAllByRole("row")
+      .slice(1)
+      .map((row) => /^[a-z]+/.exec(row.textContent)?.[0]),
+  ).toEqual(["tv", "nas", "plug"]);
+});
+
+test("Sort by and its button sort as the heads do", async () => {
+  const backend = stubBackend([signal()]);
+  render(<Signals />);
+  const select = screen.getByRole("combobox", { name: "Sort by" });
+  expect(select).toHaveValue("last");
+  fireEvent.change(select, { target: { value: "domain" } });
+  await waitFor(() =>
+    expect(asked(backend)).toBe("GET signals?state=open&sort=domain&dir=asc"),
+  );
+  await press("Ascending");
+  await waitFor(() =>
+    expect(asked(backend)).toBe("GET signals?state=open&sort=domain&dir=desc"),
+  );
+  expect(await head("Domain")).toHaveAttribute("aria-sort", "descending");
+  expect(window.location.search).toBe("?sort=domain&dir=desc");
+});
+
+test("the order in the address is asked for, sorting keeps the device", async () => {
+  window.history.replaceState(null, "", "/signals?device=3&sort=count");
+  const backend = stubBackend([signal({ deviceId: 3 })]);
+  render(<Signals />);
+  expect(await head("Count")).toHaveAttribute("aria-sort", "descending");
+  expect(asked(backend)).toBe(
+    "GET signals?state=open&device=3&sort=count&dir=desc",
+  );
+
+  await press("Device");
+  await waitFor(() =>
+    expect(asked(backend)).toBe(
+      "GET signals?state=open&device=3&sort=device&dir=asc",
+    ),
+  );
+  expect(window.location.search).toBe("?device=3&sort=device");
+});
+
 test("a linked device without signals is not said of all", async () => {
   window.history.replaceState(null, "", "/signals?device=9");
   stubBackend([signal()]);

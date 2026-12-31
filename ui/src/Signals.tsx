@@ -23,6 +23,7 @@ import {
   formatRelative,
 } from "./format";
 import { Link } from "./router";
+import { SortBy, type SortColumn, SortTh, useSort } from "./sort";
 import {
   announceSignalsChanged,
   Button,
@@ -50,6 +51,17 @@ const filters = [
   { value: "closed", label: "Closed" },
   { value: "all", label: "All" },
 ] as const satisfies { value: SignalFilter; label: string }[];
+
+/** Keys as the API knows them: it sorts, the answer holds only the top ones. */
+const columns = [
+  { key: "device", label: "Device", first: "asc" },
+  { key: "domain", label: "Domain", first: "asc" },
+  { key: "first", label: "First seen", first: "desc" },
+  { key: "last", label: "Last seen", first: "desc" },
+  { key: "count", label: "Count", first: "desc" },
+] as const satisfies SortColumn<string>[];
+
+type SortKey = (typeof columns)[number]["key"];
 
 const kindLabels: Record<SignalKind, string> = {
   new_destination: "New destination",
@@ -213,10 +225,16 @@ export function Signals() {
   const device = useLinkedDevice();
   const [filter, setFilter] = useState<SignalFilter>("open");
   const [kind, setKind] = useState<SignalKind>();
+  const sort = useSort<SortKey>(columns, "last");
+  // The API's own order is not asked for.
+  const order =
+    sort.key === "last" && sort.dir === "desc"
+      ? undefined
+      : { key: sort.key, dir: sort.dir };
   const { data, at, error, reload } = usePoll(
-    (signal) => getSignals(filter, signal, device, kind),
+    (signal) => getSignals(filter, signal, device, kind, order),
     pollEvery,
-    `${filter} ${device} ${kind}`,
+    `${filter} ${device} ${kind} ${sort.key} ${sort.dir}`,
   );
   const normals = usePoll(getNormals, pollEvery);
   useSignalsChanged(reload);
@@ -283,6 +301,7 @@ export function Signals() {
             </option>
           ))}
         </select>
+        <SortBy sort={sort} />
         {device !== undefined && (
           <p className="text-sm text-muted">
             Only{" "}
@@ -304,13 +323,13 @@ export function Signals() {
               <table className="t cards">
                 <thead>
                   <tr>
-                    <th>Device</th>
+                    <SortTh sort={sort} column="device" />
                     <th>Signal</th>
                     <th>What happened</th>
-                    <th>Domain</th>
-                    <th>First seen</th>
-                    <th>Last seen</th>
-                    <th className="num">Count</th>
+                    <SortTh sort={sort} column="domain" />
+                    <SortTh sort={sort} column="first" />
+                    <SortTh sort={sort} column="last" />
+                    <SortTh sort={sort} column="count" className="num" />
                     <th aria-label="State or actions" />
                   </tr>
                 </thead>
