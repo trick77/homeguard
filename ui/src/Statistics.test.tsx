@@ -60,6 +60,7 @@ const full: StatisticsData = {
     refreshed: 2_967,
     fromCache: 20_095,
     fromUpstream: 12_847,
+    fromRoutes: 0,
   },
   buckets: day,
   responseTime: {
@@ -237,6 +238,22 @@ test("response time in classes", async () => {
   expect(
     [...time.getByRole("list").children].map((item) => item.textContent),
   ).toEqual(["Median", "Spread of all answers from upstream"]);
+});
+
+test("a DNS route has its own upstreams and is not in the response time", async () => {
+  const [usual] = full.upstreams;
+  show({
+    cache: { ...full.cache, fromRoutes: 12 },
+    upstreams: [usual!, { ...usual!, route: "Sensitive", queries: 12 }],
+  });
+  const time = await region("Response time");
+  expect(
+    time.getByText("From the question to the answer, without DNS routes"),
+  ).toBeInTheDocument();
+  const [first, second] = rows(await region("Upstreams"));
+  expect(first).not.toContain("Sensitive");
+  expect(second).toContain("Sensitive");
+  expect(second).toContain("12 queries");
 });
 
 test("the courses skip the steps without data", async () => {

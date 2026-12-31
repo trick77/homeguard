@@ -358,8 +358,12 @@ function ListRow({
     send: (enabled) => setListEnabled(list.id, enabled),
     onDone: reload,
   });
-  // The server refuses it for a list that is off, so both have to say on.
-  const updatable = !list.pasted && list.enabled && toggle.checked;
+  // A route uses a list that is off, too.
+  const inUse = toggle.checked || list.routes.length > 0;
+  // The server refuses it for a list not in use, so both have to say it is.
+  const updatable =
+    !list.pasted &&
+    ((list.enabled && toggle.checked) || list.routes.length > 0);
   // A profile cannot choose lists of the other classes.
   const perProfile =
     (list.class === "ads" || list.class === "allow") && policies.length > 1;
@@ -391,12 +395,17 @@ function ListRow({
           <p className="name text-[13px] text-ochre">
             {!list.pasted && "Last download failed: "}
             {list.error}
-            {!list.pasted && toggle.checked && list.updatedAt && (
+            {!list.pasted && inUse && list.updatedAt && (
               <>
                 {/[.!?]$/.test(list.error) ? " " : ". "}
                 The copy from {formatDateTime(list.updatedAt)} stays active.
               </>
             )}
+          </p>
+        )}
+        {list.routes.length > 0 && (
+          <p className="name text-[13px] text-muted">
+            Routed by: {list.routes.join(", ")}
           </p>
         )}
         {(own || updatable) && (
@@ -615,6 +624,7 @@ function AddList({ onDone }: { onDone: () => void }) {
   const [content, setContent] = useState("");
   const [name, setName] = useState("");
   const [listClass, setListClass] = useState<ListClass>("threat");
+  const [unused, setUnused] = useState(false);
   useUnsaved(
     [url, content, name].some((text) => text.trim()),
     "Add list",
@@ -635,9 +645,11 @@ function AddList({ onDone }: { onDone: () => void }) {
         ...(source === "content" ? { content } : { url: address }),
         class: listClass,
         ...(name.trim() && { name: name.trim() }),
+        ...(listClass === "ads" && unused && { unused }),
       }),
     );
     if (!added) return;
+    setUnused(false);
     setUrl("");
     setContent("");
     setName("");
@@ -713,6 +725,16 @@ function AddList({ onDone }: { onDone: () => void }) {
             <option value="engines">{classNames.engines}</option>
           </select>
         </label>
+        {listClass === "ads" && (
+          <div className="flex basis-full items-center gap-2.5 text-[13px] text-ink-dim">
+            <Switch
+              label="Only for a DNS route"
+              checked={unused}
+              onChange={setUnused}
+            />
+            Only for a DNS route: it blocks in no profile
+          </div>
+        )}
         <Button type="submit" variant="primary" disabled={action.busy}>
           Add list
         </Button>
@@ -1103,11 +1125,25 @@ function CheckName({ policies }: { policies: Policy[] }) {
             )}
           </p>
         )}
+        {result?.route && !result.rewrite.length && (
+          <p className="name mt-1 text-[13px] text-muted">
+            {refused(result)
+              ? `Where it is not blocked, the DNS route ${result.route} asks for it.`
+              : `The DNS route ${result.route} asks for it.`}
+          </p>
+        )}
       </div>
       <Problem of={action} />
     </Panel>
   );
 }
+
+/** The name is answered here, so no resolver is asked for it. */
+const refused = ({ blocked, keepDns, service, safeSearch }: DomainLookup) =>
+  blocked ||
+  Boolean(keepDns) ||
+  Boolean(service && !service.freeUntil) ||
+  safeSearch !== null;
 
 /** With several profiles, a list that another one uses may have the name. */
 function verdict(

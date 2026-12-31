@@ -24,7 +24,7 @@ type listBody struct {
 	Class       filter.Class `json:"class"`
 	Enabled     bool         `json:"enabled"`  // an ads or allow list: in at least one policy
 	Policies    []int64      `json:"policies"` // ids of those that use it; [] for one of any other class
-	Routed      bool         `json:"routed"`   // a DNS route uses it
+	Routes      []string     `json:"routes"`   // the names of the DNS routes that use it
 	Recommended bool         `json:"recommended"`
 	Rules       int          `json:"rules"`
 	UpdatedAt   *time.Time   `json:"updatedAt"`   // null: never loaded
@@ -35,7 +35,7 @@ type listBody struct {
 func newListBody(l lists.List) listBody {
 	b := listBody{
 		ID: l.ID, Name: l.Name, Description: l.Description, URL: l.URL, Pasted: l.Pasted, Class: l.Class,
-		Enabled: l.Enabled, Policies: l.Policies, Routed: l.Routed, Recommended: l.Recommended, Rules: l.Rules,
+		Enabled: l.Enabled, Policies: l.Policies, Routes: []string{}, Recommended: l.Recommended, Rules: l.Rules,
 		UpdatedAt: optional(l.UpdatedAt), PublishedAt: optional(l.PublishedAt), Error: l.Error,
 	}
 	if l.CatalogID != "" {
@@ -53,9 +53,19 @@ func (a api) lists(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
+	rs, err := a.Lists.Routes(r.Context())
+	if err != nil {
+		return err
+	}
 	b := listsBody{Lists: make([]listBody, 0, len(ls))}
 	for _, l := range ls {
-		b.Lists = append(b.Lists, newListBody(l))
+		lb := newListBody(l)
+		for _, route := range rs {
+			if slices.Contains(route.Lists, l.ID) {
+				lb.Routes = append(lb.Routes, route.Name)
+			}
+		}
+		b.Lists = append(b.Lists, lb)
 	}
 	return ok(w, b)
 }

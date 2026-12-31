@@ -121,6 +121,9 @@ function Sections({
       <Cache data={data} chart={chart} late={answersLate} />
       <ResponseTime
         times={data.responseTime}
+        routed={
+          data.cache.fromRoutes > 0 || data.upstreams.some(({ route }) => route)
+        }
         chart={chart}
         late={answersLate}
       />
@@ -288,10 +291,13 @@ function Cache({
 
 function ResponseTime({
   times: { cache, upstream },
+  routed,
   chart,
   late,
 }: {
   times: StatisticsData["responseTime"];
+  /** There are DNS routes, whose times are left out here. */
+  routed: boolean;
   chart: Chart;
   late: string | undefined;
 }) {
@@ -308,7 +314,7 @@ function ResponseTime({
   return (
     <Section
       title="Response time"
-      lead="From the question to the answer"
+      lead={`From the question to the answer${routed ? ", without DNS routes" : ""}`}
       more={
         <More late={late}>
           {drawn && (
@@ -592,9 +598,14 @@ function Upstreams({
         <Panel>
           <ul className="rows">
             {upstreams.map((upstream) => (
-              <li key={upstream.address}>
+              <li key={`${upstream.route ?? ""} ${upstream.address}`}>
                 <span className="flex min-w-0 flex-[1_1_220px] flex-wrap items-center gap-x-2.5 gap-y-1">
                   <span className="mono name min-w-0">{upstream.address}</span>
+                  {upstream.route && (
+                    <span className="name min-w-0 text-[13px] text-muted">
+                      {upstream.route}
+                    </span>
+                  )}
                   <Pill variant={upstream.encrypted ? "plain" : "muted"}>
                     {upstream.encrypted ? "encrypted" : "unencrypted"}
                   </Pill>

@@ -21,6 +21,7 @@ const list = (id: number, more: Partial<BlockList> = {}): BlockList => ({
   class: "threat",
   enabled: false,
   policies: [],
+  routes: [],
   recommended: false,
   rules: 1000,
   updatedAt: new Date().toISOString(),
