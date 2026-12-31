@@ -115,6 +115,8 @@ const calm: OverviewData = {
   summary: null,
   learningDevices: 0,
   watchedDevices: 2,
+  suggestions: [],
+  suggestionCount: 0,
   steps: Array.from({ length: 144 }, (_, index) => ({
     start: new Date(2026, 11, 27, 0, 10 * index).toISOString(),
     allowed: 100,
@@ -190,6 +192,99 @@ const visibleChecks = () =>
   [...document.querySelectorAll(".status > ul > li")].map(
     (item) => item.textContent,
   );
+
+const suggestion = (
+  change: Partial<OverviewData["suggestions"][number]> = {},
+): OverviewData["suggestions"][number] => ({
+  id: 5,
+  name: "",
+  address: "fd00:1::3",
+  sameAs: { id: 2, name: "pc", lastSeen: minutesAgo(5), why: "lookups" },
+  sameAddress: "192.168.1.20",
+  held: false,
+  ...change,
+});
+
+test("asks whether two devices are one, and takes the answer", async () => {
+  let suggestions = [
+    suggestion(),
+    suggestion({ id: 6, address: "fd00:1::4", held: true }),
+  ];
+  const calls: string[] = [];
+  let refusal = "";
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url: string, init?: RequestInit) => {
+      if (!init?.method || init.method === "GET")
+        return Response.json({ ...calm, suggestions, suggestionCount: 4 });
+      calls.push(`${init.method} ${url}`);
+      if (refusal) return Response.json({ error: refusal }, { status: 409 });
+      suggestions = suggestions.slice(1);
+      return new Response(null, { status: 204 });
+    }),
+  );
+  render(<Overview />);
+  const section = await screen.findByRole("region", { name: "Same device?" });
+  expect(section).toHaveTextContent(
+    "fd00:1::3 looks like pc, last seen 5 minutes ago: both look up the same rare names at the same moment.",
+  );
+  expect(
+    within(section).getByRole("link", { name: "All 4 suggestions" }),
+  ).toHaveAttribute("href", "/devices");
+  // What a merge changes for a held one is said there.
+  expect(
+    within(section).getByRole("link", { name: "Decide under Devices" }),
+  ).toHaveAttribute("href", "/devices");
+  expect(within(section).getAllByRole("button")).toHaveLength(2);
+
+  const merge = () =>
+    fireEvent.click(
+      screen.getByRole("button", { name: "Merge fd00:1::3 into pc" }),
+    );
+  refusal = "no such device";
+  merge();
+  expect(await within(section).findByRole("alert")).toHaveTextContent(refusal);
+  refusal = "";
+  merge();
+  await waitFor(() =>
+    expect(section).not.toHaveTextContent("fd00:1::3 looks like pc"),
+  );
+  expect(calls).toHaveLength(2);
+  expect(calls[1]).toMatch(/^POST .*devices\/5\/merge$/);
+});
+
+test("a suggestion is declined, and without any there is no section", async () => {
+  const calls: string[] = [];
+  let suggestions = [suggestion()];
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url: string, init?: RequestInit) => {
+      if (init?.method === "DELETE") {
+        calls.push(url);
+        suggestions = [];
+        return new Response(null, { status: 204 });
+      }
+      return Response.json({
+        ...calm,
+        suggestions,
+        suggestionCount: suggestions.length,
+      });
+    }),
+  );
+  render(<Overview />);
+  fireEvent.click(
+    await screen.findByRole("button", {
+      name: "Different device: fd00:1::3 is not pc",
+    }),
+  );
+  await waitFor(() =>
+    expect(
+      screen.queryByRole("region", { name: "Same device?" }),
+    ).not.toBeInTheDocument(),
+  );
+  expect(calls).toHaveLength(1);
+  expect(calls[0]).toMatch(/devices\/5\/same-as$/);
+});
 
 test("the page has a name, and its state no full stop", async () => {
   show();
