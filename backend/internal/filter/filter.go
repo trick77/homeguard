@@ -293,6 +293,19 @@ func (f *Filter) Forget(rawURL string) {
 	}
 }
 
+// Carry makes the stored copy of one URL that of another, with its age, for a list that moved. It does nothing when
+// there is none or the other has its own.
+func (f *Filter) Carry(from, to string) {
+	f.setMu.Lock()
+	defer f.setMu.Unlock()
+	if _, err := os.Stat(f.path(to)); !errors.Is(err, os.ErrNotExist) {
+		return
+	}
+	if err := os.Rename(f.path(from), f.path(to)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		f.opt.Log.Warn("copy of a moved blocklist not kept", "url", display(to), logging.Err(err))
+	}
+}
+
 func (f *Filter) configured(rawURL string) bool {
 	f.mu.RLock()
 	defer f.mu.RUnlock()

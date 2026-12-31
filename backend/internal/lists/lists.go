@@ -128,11 +128,41 @@ func New(o Options) *Manager {
 
 // Start brings the catalogue into the database and loads the filter.
 func (m *Manager) Start(ctx context.Context) error {
-	err := m.tx(ctx, "start lists", func(tx *sql.Tx) error { return syncCatalogue(ctx, tx, m.entries()) })
+	var before, after []row
+	err := m.tx(ctx, "start lists", func(tx *sql.Tx) (err error) {
+		if before, err = readRows(ctx, tx); err != nil {
+			return err
+		}
+		if err = syncCatalogue(ctx, tx, m.entries()); err != nil {
+			return err
+		}
+		after, err = readRows(ctx, tx)
+		return err
+	})
 	if err != nil {
 		return err
 	}
+	m.carryCopies(before, after)
 	return m.Reload(ctx)
+}
+
+// carryCopies keeps the stored copy of every catalogue list whose URL changed: until the first download from the new
+// one, which may never succeed, the list would be empty. A URL that another list had or has keeps its own copy.
+func (m *Manager) carryCopies(before, after []row) {
+	had, has := make(map[string]bool, len(before)), make(map[string]bool, len(after))
+	old := make(map[int64]string, len(before)) // URL by list
+	for _, r := range before {
+		had[r.url] = true
+		old[r.id] = r.url
+	}
+	for _, r := range after {
+		has[r.url] = true
+	}
+	for _, r := range after {
+		if from := old[r.id]; from != "" && r.url != "" && from != r.url && !has[from] && !had[r.url] {
+			m.opt.Filter.Carry(from, r.url)
+		}
+	}
 }
 
 // classesForAll are the classes of the lists that count for every policy: list.enabled is their own switch, and they
