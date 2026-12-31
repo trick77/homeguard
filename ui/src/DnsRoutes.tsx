@@ -255,7 +255,7 @@ function RouteRow({
         />
       </div>
       {editing && (
-        <div className="basis-full">
+        <div className="basis-full pt-3">
           <RouteForm
             route={route}
             onClose={(changed) => {
