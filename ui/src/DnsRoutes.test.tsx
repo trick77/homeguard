@@ -23,8 +23,8 @@ const route = (id: number, more: Partial<DnsRoute> = {}): DnsRoute => ({
 });
 
 const lists = [
-  { id: 1, catalogId: "oisd-nsfw", name: "oisd nsfw", class: "ads" },
-  { id: 2, catalogId: "other", name: "Other", class: "ads" },
+  { id: 1, catalogId: "oisd-nsfw", name: "oisd nsfw", class: "nuisance" },
+  { id: 2, catalogId: "other", name: "Other", class: "nuisance" },
   { id: 3, catalogId: "bad", name: "Bad hosts", class: "threat" },
 ];
 
@@ -226,7 +226,7 @@ test("a list that is no longer one for a route can be taken out", async () => {
   ]);
   render(<DnsRoutes restored={0} />);
   expect(
-    await screen.findByText(/^Bad hosts is no longer an ads list/),
+    await screen.findByText(/^Bad hosts is no longer an ads & tracking list/),
   ).toBeInTheDocument();
   expect(screen.getByText(/^Its lists are gone/)).toBeInTheDocument();
   press("Edit route Route 1");
