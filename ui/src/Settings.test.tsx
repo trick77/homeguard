@@ -1399,6 +1399,51 @@ test("says why the features are not there", async () => {
   expect(await section.findByText(/GET features failed/)).toBeInTheDocument();
 });
 
+test.each<[string, () => Promise<void>]>([
+  [
+    "the update check was switched",
+    async () => {
+      fireEvent.click(
+        await screen.findByRole("switch", { name: "Check for updates" }),
+      );
+    },
+  ],
+  [
+    "a restore",
+    async () => {
+      choose("{}");
+      await screen.findByText(question);
+      press("Restore");
+    },
+  ],
+  [
+    "another tab was shown",
+    async () => {
+      press("DNS");
+      await screen.findByLabelText("Cache size");
+      press("System");
+    },
+  ],
+])("the features are asked for at once after %s", async (_, happen) => {
+  // The next round of a poll never comes, so it cannot bring the new answer.
+  const { setTimeout } = window;
+  vi.stubGlobal("setTimeout", (run: () => void, ms?: number) =>
+    ms === 10_000 ? 0 : setTimeout(run, ms),
+  );
+  const backend = stubBackend([]);
+  const asked = () => backend.sent("GET features").length;
+  renderTab("system");
+  const before = await featureRows();
+  expect(before[7]).toHaveTextContent("Update checkOn");
+  expect(asked()).toBe(1);
+
+  backend.features = [{ id: "update_check", state: "off", detail: "as told" }];
+  await happen();
+  await waitFor(() => expect(asked()).toBeGreaterThanOrEqual(2));
+  expect(await screen.findByText("Off, as told")).toBeVisible();
+  expect(asked()).toBe(2);
+});
+
 const updates = () => within(screen.getByRole("region", { name: "Updates" }));
 
 test("a newer release comes with its notes and how to install it", async () => {
