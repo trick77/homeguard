@@ -174,7 +174,12 @@ func (a api) setRule(w http.ResponseWriter, r *http.Request) error {
 }
 
 func (a api) removeRule(w http.ResponseWriter, r *http.Request) error {
-	return done(w, a.Lists.RemoveRule(r.Context(), everyPolicy, r.PathValue("domain")))
+	return a.dropRule(w, r, everyPolicy)
+}
+
+// dropRule removes the {domain} of the path from a policy, as long as it still has the ?action=.
+func (a api) dropRule(w http.ResponseWriter, r *http.Request, policy int64) error {
+	return done(w, a.Lists.RemoveRule(r.Context(), policy, r.PathValue("domain"), r.URL.Query().Get("action")))
 }
 
 // writeRule sets the {domain} of the path in a policy.

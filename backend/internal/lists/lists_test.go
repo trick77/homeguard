@@ -808,8 +808,10 @@ func TestSetRule(t *testing.T) {
 		"set nothing":       f.SetRule(t.Context(), everyPolicy, "", store.ActionBlock),
 		"set no action":     f.SetRule(t.Context(), everyPolicy, "bad.example", ""),
 		"set other action":  f.SetRule(t.Context(), everyPolicy, "bad.example", "Allow"),
-		"remove no domain":  f.RemoveRule(t.Context(), everyPolicy, "no domain"),
-		"remove the domain": f.RemoveRule(t.Context(), everyPolicy, "."),
+		"remove no domain":  f.RemoveRule(t.Context(), everyPolicy, "no domain", store.ActionBlock),
+		"remove the domain": f.RemoveRule(t.Context(), everyPolicy, ".", store.ActionBlock),
+		"remove no action":  f.RemoveRule(t.Context(), everyPolicy, "bad.example", ""),
+		"remove any action": f.RemoveRule(t.Context(), everyPolicy, "bad.example", "Block"),
 	} {
 		if !errors.Is(err, ErrInvalid) {
 			t.Errorf("%s: %v, want %v", what, err, ErrInvalid)
@@ -822,15 +824,24 @@ func TestRemoveRule(t *testing.T) {
 	f := newFixture(t)
 	f.start()
 	f.setRules(everyPolicy, store.ActionBlock, "bad.example", "other.example")
-	f.ok(f.RemoveRule(t.Context(), everyPolicy, "www.bad.example")) // covered, but no rule of its own
+	remove := func(domain, action string) {
+		t.Helper()
+		f.ok(f.RemoveRule(t.Context(), everyPolicy, domain, action))
+	}
+	remove("www.bad.example", store.ActionBlock) // covered, but no rule of its own
 	f.wantRules(nil, []string{"bad.example", "other.example"})
-	f.ok(f.RemoveRule(t.Context(), everyPolicy, " Bad.Example. "))
+	remove(" Bad.Example. ", store.ActionBlock)
 	f.wantRules(nil, []string{"other.example"})
 	if f.match("bad.example").Blocked || !f.match("other.example").Blocked {
 		t.Error("the filter missed the removal")
 	}
-	f.ok(f.RemoveRule(t.Context(), everyPolicy, "bad.example")) // gone already
-	f.ok(f.RemoveRule(t.Context(), everyPolicy, "other.example"))
+	remove("bad.example", store.ActionBlock) // gone already
+	remove("other.example", store.ActionAllow)
+	f.wantRules(nil, []string{"other.example"}) // blocked since it was seen as allowed
+	if !f.match("other.example").Blocked {
+		t.Error("the filter lost the block")
+	}
+	remove("other.example", store.ActionBlock)
 	f.wantRules(nil, nil)
 }
 

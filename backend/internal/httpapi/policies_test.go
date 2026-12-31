@@ -130,15 +130,18 @@ func TestPolicyRules(t *testing.T) {
 	}
 	f.call("PUT", "policies/2/rules/chat.example", `{"action":"allow"}`, 204)
 	want([]string{"chat.example"}, []string{"games.example"})
+	f.call("DELETE", "policies/2/rules/games.example?action=allow", "", 204)
+	f.call("DELETE", "policies/2/rules/games.example", "", 400)
+	want([]string{"chat.example"}, []string{"games.example"})
 	for range 2 { // gone already the second time
-		f.call("DELETE", "policies/2/rules/games.example", "", 204)
+		f.call("DELETE", "policies/2/rules/games.example?action=block", "", 204)
 		want([]string{"chat.example"}, nil)
 	}
 
 	// Id 0 stands for every policy inside, no route may pass it on.
 	for _, id := range []string{"0", "99", "x"} {
 		f.call("PUT", "policies/"+id+"/rules/x.example", `{"action":"block"}`, 404)
-		f.call("DELETE", "policies/"+id+"/rules/x.example", "", 404)
+		f.call("DELETE", "policies/"+id+"/rules/x.example?action=block", "", 404)
 	}
 	want([]string{"chat.example"}, nil)
 

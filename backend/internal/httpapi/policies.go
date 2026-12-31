@@ -135,7 +135,7 @@ func (a api) removePolicyRule(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	return done(w, a.Lists.RemoveRule(r.Context(), id, r.PathValue("domain")))
+	return a.dropRule(w, r, id)
 }
 
 // rulePolicy is the {id} of the path. everyPolicy is none here: a rule meant for one would count for all.
