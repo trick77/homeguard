@@ -554,6 +554,8 @@ export interface Device {
   bannedAt?: string;
   /** Only then it can be banned, and only then a ban is enforced. */
   macVisible: boolean;
+  /** Its addresses that a freeze and a ban miss all the same, missing for none. */
+  unenforced?: string[];
 }
 
 /** What came out of asking a device what it is. */
