@@ -14,7 +14,7 @@ Filtering DNS proxy for a home network. Go backend (`backend/`), React UI (`ui/`
 
 ## Why it is this way
 
-- Two classes, never mixed: ads block silently, never notify; a threat opens an incident, notifies and, when a list knows it, blocks. A notification for an ad would train the owner to ignore them.
+- Two classes, never mixed: ads and trackers block silently, never notify; a threat opens an incident, notifies and, when a list knows it, blocks. A notification for an ad would train the owner to ignore them.
 - Behaviour signal = "suspicious", never red: red is for threats. A single one never notifies at once, it waits for the digest; except on a freshly registered domain (owner's decision).
 - Learning phase files what it sees as normal for the device: one that arrives infected stays unnoticed for that behaviour. Accepted, the alternative floods on day one.
 - "New destination" counts only for quiet devices: a laptop asks for dozens of new domains a day.
@@ -41,7 +41,7 @@ Filtering DNS proxy for a home network. Go backend (`backend/`), React UI (`ui/`
 - Devices gone cold are deleted, never one with an incident (even resolved), a stored signal or a decision of the owner's: deleting takes those along (owner's decision). Not before 90 days: the profile lives as long.
 - Identify sends to IPv6 on-link only: a Thread border router (HomePod, Apple TV) announces a prefix of its own (fd…) in the LAN, the gateway has no address in it, so no MAC, and packets there leave to the provider.
 - Threat lists are never per policy: detection stays the same for every device, "Detection is limited" stays a statement about the whole network.
-- An allow list counts against ads lists only, never a threat list: a third party must not unlock a threat, the owner's own allow domains do.
+- An allow list counts against nuisance lists only, never a threat list: a third party must not unlock a threat, the owner's own allow domains do.
 - A pause lets everything through but still reports: a threat hit opens its incident and notifies, saying it was not blocked. What a list would have blocked stays out of the device profile.
 - Freeze is a snapshot of registrable domains, everything below one stays reachable: CDN and update hosts change. Price: a shared parent domain stays open.
 - Freeze is enforced by MAC only, never by IP: an address moves to another device (owner's decision). MAC not visible → not enforced. Frozen devices never merge by themselves: a device's own reported name must not lift or move a block.
