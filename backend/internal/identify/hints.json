@@ -1,0 +1,20 @@
+[
+  {"name": "connectivitycheck.android.com", "hint": "Android"},
+  {"name": "time.android.com", "hint": "Android"},
+  {"name": "connectivitycheck.gstatic.com", "hint": "Android or ChromeOS"},
+  {"name": "captive.apple.com", "hint": "Apple"},
+  {"name": "time-ios.apple.com", "hint": "iPhone or iPad"},
+  {"name": "time-macos.apple.com", "hint": "Mac"},
+  {"name": "www.msftconnecttest.com", "hint": "Windows or Xbox"},
+  {"name": "ipv6.msftconnecttest.com", "hint": "Windows or Xbox"},
+  {"name": "dns.msftncsi.com", "hint": "Windows or Xbox"},
+  {"name": "connectivity-check.ubuntu.com", "hint": "Ubuntu"},
+  {"name": "nmcheck.gnome.org", "hint": "Linux desktop"},
+  {"name": "network-test.debian.org", "hint": "Debian"},
+  {"name": "connectivitycheck.platform.hicloud.com", "hint": "Huawei"},
+  {"name": "connect.rom.miui.com", "hint": "Xiaomi"},
+  {"name": "conntest.nintendowifi.net", "hint": "Nintendo"},
+  {"name": "ctest.cdn.nintendo.net", "hint": "Nintendo"},
+  {"name": "fireoscaptiveportal.com", "hint": "Amazon device"},
+  {"name": "spectrum.s3.amazonaws.com", "hint": "Amazon device"}
+]
