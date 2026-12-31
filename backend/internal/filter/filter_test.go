@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"io"
 	"log/slog"
 	"maps"
 	"net/http"
@@ -325,6 +326,62 @@ func TestSetLists_startsWithTheStoredCopy(t *testing.T) {
 type roundTrip func(*http.Request) (*http.Response, error)
 
 func (f roundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+// slowBody brings a rule each time pause is over, left times, then nothing until ctx ends.
+type slowBody struct {
+	ctx   context.Context
+	pause time.Duration
+	left  int
+	ends  bool // after the last rule, in place of a stall
+}
+
+func (b *slowBody) Read(p []byte) (int, error) {
+	if b.left == 0 {
+		if b.ends {
+			return 0, io.EOF
+		}
+		<-b.ctx.Done()
+		return 0, b.ctx.Err()
+	}
+	select {
+	case <-b.ctx.Done():
+		return 0, b.ctx.Err()
+	case <-time.After(b.pause):
+	}
+	b.left--
+	return copy(p, fmt.Sprintf("||ads%d.example^\n", b.left)), nil
+}
+
+func (*slowBody) Close() error { return nil }
+
+func TestUpdate_aSlowDownload(t *testing.T) {
+	for name, tc := range map[string]struct {
+		body  slowBody
+		error string
+		took  time.Duration
+	}{
+		"slow, but it comes": {slowBody{pause: stallTimeout - time.Second, left: 10, ends: true}, "", 10 * (stallTimeout - time.Second)},
+		"stops midway":       {slowBody{pause: time.Second, left: 10}, errStalled.Error(), 10*time.Second + stallTimeout},
+		"a trickle":          {slowBody{pause: time.Second, left: 1 << 30}, context.DeadlineExceeded.Error(), downloadTimeout},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				o := options(t)
+				o.Client = &http.Client{Transport: roundTrip(func(r *http.Request) (*http.Response, error) {
+					body := tc.body
+					body.ctx = r.Context()
+					return &http.Response{StatusCode: http.StatusOK, Body: &body}, nil
+				})}
+				f := newFilter(o, "http://lists.example/a")
+				start := time.Now()
+				updateAll(t, f)
+				if got := f.Lists()[0]; got.Error != tc.error || time.Since(start) != tc.took {
+					t.Errorf("error %q after %v, want %q after %v", got.Error, time.Since(start), tc.error, tc.took)
+				}
+			})
+		})
+	}
+}
 
 func TestRun_retriesSoonerAfterAFailure(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
