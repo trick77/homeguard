@@ -111,6 +111,9 @@ function stubBackend(channels: Channel[]) {
       available: false,
       checkedAt: new Date().toISOString(),
       lastError: "",
+      installable: false,
+      installing: false,
+      installProblem: "",
     } as UpdateState,
     dns: {
       rateLimit: 20,
@@ -269,6 +272,13 @@ function stubBackend(channels: Channel[]) {
           return none();
         case "POST update/check":
           return backend.checkForUpdate();
+        case "POST update/install":
+          backend.update = {
+            ...backend.update,
+            installing: true,
+            installProblem: "",
+          };
+          return none();
         case "POST backup":
           return backend.restore();
         case "GET model":
@@ -1470,6 +1480,47 @@ test("a newer release comes with its notes and how to install it", async () => {
   expect(backend.sent("PUT update")).toEqual([{ enabled: false }]);
   expect(updates().queryByText("How to update")).not.toBeInTheDocument();
   expect(updates().queryByText("Up to date")).not.toBeInTheDocument();
+});
+
+test("installs a newer release where it can, after a confirmation", async () => {
+  const backend = stubBackend([]);
+  backend.update = {
+    ...backend.update,
+    latest: "0.2.0",
+    available: true,
+    installable: true,
+    installProblem: "0.2.0 did not start, the version before is back",
+  };
+  renderTab("system");
+  expect(
+    await screen.findByText(/^The last update failed: 0\.2\.0 did not start/),
+  ).toBeInTheDocument();
+  expect(updates().queryByText("How to update")).not.toBeInTheDocument();
+  const press = (name: string) =>
+    fireEvent.click(updates().getByRole("button", { name }));
+  press("Update now");
+  press("Cancel");
+  press("Update now");
+  expect(backend.sent("POST update/install")).toEqual([]);
+  press("Update and restart");
+  expect(await updates().findByText("Updating to 0.2.0 …")).toBeInTheDocument();
+  expect(backend.sent("POST update/install")).toEqual([{ version: "0.2.0" }]);
+  expect(updates().queryByRole("button", { name: /^Update/ })).toBeNull();
+  expect(updates().queryByText(/^The last update failed/)).toBeNull();
+
+  backend.update = {
+    ...backend.update,
+    version: "0.2.0",
+    available: false,
+    installing: false,
+  };
+  press("Check now"); // asks for the state again, as the next poll would
+  expect(
+    await updates().findByText("Updated from 0.1.0 to 0.2.0"),
+  ).toBeInTheDocument();
+  expect(
+    updates().getByRole("button", { name: "Reload the page" }),
+  ).toBeInTheDocument();
 });
 
 test("asks for a newer release at once, with the daily check off too", async () => {

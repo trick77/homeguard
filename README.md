@@ -60,7 +60,7 @@ Docker Compose, in the directory with `compose.yaml`:
 docker compose pull && docker compose up -d
 ```
 
-OPNsense, as root in the router's shell:
+OPNsense: Settings > System > Updates in the UI, or as root in the router's shell:
 
 ```sh
 fetch https://github.com/trick77/homeguard/releases/latest/download/homeguard-freebsd-amd64.pkg && pkg add -f ./homeguard-freebsd-amd64.pkg ; service configd status || service configd start

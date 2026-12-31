@@ -1,5 +1,5 @@
-// Package update asks GitHub once a day, and when told to, whether there is a newer release. It only tells: nothing here
-// installs one.
+// Package update asks GitHub once a day, and when told to, whether there is a newer release. Where
+// homeguard came as the package for OPNsense it installs that one too, on the owner's click only.
 package update
 
 import (

@@ -37,6 +37,7 @@ import {
   getModel,
   getUpdate,
   getUpstreams,
+  installUpdate,
   type ModelStatus,
   orderUpstreams,
   removeAddrInfoKey,
@@ -245,7 +246,7 @@ export function Settings() {
         </Section>
         <Section
           title="Updates"
-          lead="Once a day Homeguard asks GitHub for its latest release. It only tells you, it never installs one."
+          lead="Once a day Homeguard asks GitHub for its latest release. It never installs one by itself."
         >
           <Updates onChanged={() => setChanged((n) => n + 1)} />
         </Section>
@@ -1930,7 +1931,10 @@ function Updates({ onChanged }: { onChanged?: () => void }) {
     (signal) => stamped(getUpdate(signal)),
     pollEvery,
   );
-  const problem = error && <ErrorBox>{errorMessage(error)}</ErrorBox>;
+  // While it installs, no answer is what to expect.
+  const problem = error && !data?.value.installing && (
+    <ErrorBox>{errorMessage(error)}</ErrorBox>
+  );
   if (!data) return problem || <p className="text-muted">Loading …</p>;
   return (
     <div className="grid gap-4">
@@ -1968,6 +1972,8 @@ function UpdateRows({
   const checking = useAction();
   const { version, supported, latest, shown, available, checkedAt, lastError } =
     state;
+  // The page is still the one the old version delivered.
+  const [loaded] = useState(version);
   if (!supported)
     return (
       <p className="text-muted">
@@ -2022,7 +2028,20 @@ function UpdateRows({
           </div>
           <Problem of={checking} />
         </li>
-        {available && (
+        {version !== loaded && (
+          <li>
+            <p role="status" className="min-w-0 flex-[1_1_220px]">
+              Updated from {loaded} to {version}
+            </p>
+            <Button variant="primary" onClick={() => window.location.reload()}>
+              Reload the page
+            </Button>
+          </li>
+        )}
+        {available && state.installable && (
+          <Install key={latest} state={state} reload={reload} />
+        )}
+        {available && !state.installable && (
           <li>
             <div className="min-w-0 flex-[1_1_220px]">
               <p>How to update</p>
@@ -2048,6 +2067,66 @@ function UpdateRows({
         </li>
       </ul>
     </Panel>
+  );
+}
+
+function Install({
+  state: { version, latest, installing, installProblem },
+  reload,
+}: {
+  state: UpdateState;
+  reload: () => void;
+}) {
+  const action = useAction();
+  const [asked, setAsked] = useState(false);
+  return (
+    <li>
+      <div className="min-w-0 flex-[1_1_220px]">
+        <p>{installing ? `Updating to ${latest} …` : `Update to ${latest}`}</p>
+        <p className="text-[13px] text-muted">
+          DNS is down for a moment while it restarts. If {latest} does not
+          start, {version} comes back by itself; that can take a few minutes.
+        </p>
+        {!installing && installProblem && (
+          <p className="name text-[13px] text-ochre">
+            The last update failed: {installProblem}.
+          </p>
+        )}
+      </div>
+      {!installing &&
+        (asked ? (
+          <div
+            role="group"
+            aria-label="Confirm the update"
+            className="flex flex-wrap gap-2"
+          >
+            <Button
+              variant="primary"
+              disabled={action.busy}
+              onClick={async () => {
+                if (await action.run(() => installUpdate(latest))) {
+                  setAsked(false);
+                  reload();
+                }
+              }}
+            >
+              Update and restart
+            </Button>
+            <Button
+              autoFocus
+              disabled={action.busy}
+              onClick={() => setAsked(false)}
+            >
+              Cancel
+            </Button>
+          </div>
+        ) : (
+          <Button variant="primary" onClick={() => setAsked(true)}>
+            Update now
+          </Button>
+        ))}
+      <Problem of={action} />
+    </li>
   );
 }
 

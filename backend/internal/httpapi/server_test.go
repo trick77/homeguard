@@ -232,6 +232,9 @@ func newTokenFixture(t *testing.T, apiToken string) *fixture {
 			f.identifyIPs = ips
 			return f.identified, f.identifyErr
 		},
+		Installer: update.NewInstaller(update.InstallOptions{
+			Checker: f.updates, Database: filepath.Join(t.TempDir(), store.FileName), Script: "/nonexistent",
+		}),
 		Update: f.updates, Redirect: f.redirect, Detection: f.detection,
 		APIAccess: apiToken != "", Version: "v1", StartedAt: t0.Add(-time.Hour), Now: now,
 	})
@@ -434,6 +437,7 @@ var dataRoutes = []struct {
 	{"GET", "update", "", 200},
 	{"PUT", "update", `{"enabled":false}`, 204},
 	{"POST", "update/check", "", 204},
+	{"POST", "update/install", `{"version":"0.2.0"}`, 409},
 	{"GET", "upstreams", "", 200},
 	{"POST", "upstreams", `{"address":"tls://192.0.2.3"}`, 201},
 	{"PUT", "upstreams/order", `{"ids":[3,1,2]}`, 204},

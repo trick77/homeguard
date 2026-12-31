@@ -137,12 +137,18 @@ Back: Services > Homeguard, untick Enable, Apply, then enable the old service.
 
 ## Update
 
+Homeguard says on its overview when there is a newer release. Settings > System > Updates installs it: "Update now".
+DNS is down for a moment. If the new release does not answer within about 2 minutes, the old one comes back, with the
+database as it was before the update. What happened is in syslog, tag `homeguard`. If neither of them starts, both
+packages and the copy of the database are in `/var/db/homeguard/update`.
+
+By hand:
+
 ```sh
 fetch https://github.com/trick77/homeguard/releases/latest/download/homeguard-freebsd-amd64.pkg && pkg add -f ./homeguard-freebsd-amd64.pkg ; service configd status || service configd start
 ```
 
-Homeguard says on its overview when there is a newer release. System > Firmware does not list it, the package comes from
-no repository.
+System > Firmware does not list new releases, the package comes from no repository.
 
 The env file and `/var/db/homeguard` stay, an enabled service restarts. `configd` is restarted on the first install
 and when an update brings new actions for it; `pkg` may stop it again after its last look, hence the check behind the
