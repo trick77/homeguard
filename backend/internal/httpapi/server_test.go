@@ -15,6 +15,7 @@ import (
 	"testing"
 	"testing/fstest"
 	"time"
+	"unicode/utf8"
 
 	"github.com/trick77/toolkit/notify"
 
@@ -570,6 +571,75 @@ func TestDevices_macsAndSameAs(t *testing.T) {
 	}
 	if s := ds[1].SameAs; s == nil || s.ID != 3 || s.Name != "phone" || !s.LastSeen.Equal(t0.Add(-8*24*time.Hour)) {
 		t.Errorf("suggestion = %+v", s)
+	}
+}
+
+// Devices of one name are told apart wherever one is named; the name itself stays, the form to rename one has it.
+func TestDeviceLabel(t *testing.T) {
+	f := signedIn(t)
+	f.household()
+	f.signals()
+	f.query(time.Minute, 1, "a.example", "allowed", "", nil)
+	labels := func() []string {
+		var out []string
+		ds := get[devicesBody](f, "devices").Devices
+		slices.SortFunc(ds, func(a, b deviceBody) int { return int(a.ID - b.ID) })
+		for _, d := range ds {
+			out = append(out, d.Label)
+		}
+		return out
+	}
+	if got := labels(); !slices.Equal(got, []string{"laptop", ""}) {
+		t.Errorf("labels = %q", got)
+	}
+	f.exec(`UPDATE device SET name = 'Laptop', same_as = 1 WHERE id = 2`)
+	f.exec(`INSERT INTO device (id, name, first_seen, last_seen) VALUES (3, 'laptop', ?1, ?1), (4, 'laptop', ?1, ?1)`, at(time.Hour))
+	f.exec(`INSERT INTO device_addr (ip, device_id, last_seen) VALUES ('fd00::a:1239', 3, 1)`)
+	const first = "laptop\u2002·\u200200:01"
+	if got, want := labels(), []string{
+		first, "Laptop\u2002·\u2002192.168.1.20", "laptop\u2002·\u2002fd00::a:1239", "laptop",
+	}; !slices.Equal(got, want) {
+		t.Errorf("labels = %q, want %q", got, want)
+	}
+	// Sorted by it, the rows of one stay together.
+	f.exec(`INSERT INTO incident (id, device_id, indicator, class, state, count, first_seen, last_seen) VALUES
+		(11, 4, 'a.example', 'threat', 'open', 1, 1, 1), (12, 3, 'a.example', 'threat', 'open', 1, 2, 2),
+		(13, 4, 'b.example', 'threat', 'open', 1, 3, 3), (14, 3, 'b.example', 'threat', 'open', 1, 4, 4)`)
+	var order []int64
+	for _, i := range get[incidentsBody](f, "incidents?sort=device").Incidents {
+		if i.ID > 10 {
+			order = append(order, i.DeviceID)
+		}
+	}
+	if !slices.Equal(order, []int64{4, 4, 3, 3}) {
+		t.Errorf("sorted by device: %v", order)
+	}
+	o := get[overviewBody](f, "overview")
+	for where, got := range map[string]string{
+		"queries":     get[queriesBody](f, "queries").Queries[0].DeviceName,
+		"incident":    get[incidentDetail](f, "incidents/1").DeviceName,
+		"signals":     get[signalsBody](f, "signals").Signals[0].DeviceName,
+		"top devices": o.TopDevices[0].Name,
+		"suggestion":  o.Suggestions[0].SameAs.Name,
+		"same as": get[devicesBody](f, "devices").Devices[slices.IndexFunc(get[devicesBody](f, "devices").Devices,
+			func(d deviceBody) bool { return d.ID == 2 })].SameAs.Name,
+		"merge": get[mergeTargetsBody](f, "devices/merge-targets").Devices[0].Name,
+	} {
+		if got != first {
+			t.Errorf("%s: %q, want %q", where, got, first)
+		}
+	}
+	if d := get[devicesBody](f, "devices").Devices[0]; d.Name != "laptop" {
+		t.Errorf("name = %q", d.Name)
+	}
+
+	// A long name gives way, not what tells the two apart.
+	const address = "2001:0db8:1111:2222:3333:4444:5555:6666"
+	f.exec(`UPDATE device SET name = ?`, strings.Repeat("n", 80))
+	f.exec(`UPDATE device_addr SET ip = ? WHERE device_id = 3`, address)
+	want := strings.Repeat("n", 39) + "…\u2002·\u2002" + address
+	if got := labels()[2]; got != want || utf8.RuneCountInString(got) != store.MaxTwinLabel {
+		t.Errorf("label = %q, want %q", got, want)
 	}
 }
 

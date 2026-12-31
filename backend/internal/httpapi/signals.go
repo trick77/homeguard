@@ -83,7 +83,7 @@ func (a api) readSignals(
 		s.Reason = behaviour.Reason(s.Kind, s.Subject, detail)
 		s.FirstSeen, s.LastSeen, s.RegisteredAt = fromMillis(first), fromMillis(last), nullTime(registered)
 		return s, err
-	}, `SELECT s.id, s.device_id, d.name, `+deviceIP+`, s.kind, s.subject, s.detail, s.state, s.count, s.first_seen,
+	}, `SELECT s.id, s.device_id, `+store.DeviceLabel+`, `+deviceIP+`, s.kind, s.subject, s.detail, s.state, s.count, s.first_seen,
 			s.last_seen, s.incident_id, s.verdict, s.damped, (SELECT registered_at FROM domain_age WHERE domain = s.subject)
 		FROM signal s JOIN device d ON d.id = s.device_id
 		WHERE `+cond+` ORDER BY `+order+` LIMIT ?`, slices.Concat(args, orderArgs, []any{limit})...)
@@ -207,7 +207,7 @@ func (a api) normals(w http.ResponseWriter, r *http.Request) error {
 		err := rows.Scan(&n.ID, &n.DeviceID, &n.DeviceName, &n.DeviceIP, &n.Kind, &n.Subject, &created)
 		n.SubjectName, n.CreatedAt = subjectName(n.Kind, n.Subject), fromMillis(created)
 		return n, err
-	}, `SELECT n.id, n.device_id, d.name, `+deviceIP+`, n.kind, n.subject, n.created_at
+	}, `SELECT n.id, n.device_id, `+store.DeviceLabel+`, `+deviceIP+`, n.kind, n.subject, n.created_at
 		FROM normal n JOIN device d ON d.id = n.device_id
 		WHERE n.source = ? ORDER BY n.created_at DESC, n.id DESC`, store.NormalOwner)
 	if err != nil {

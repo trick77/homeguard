@@ -5,6 +5,8 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+
+	"github.com/trick77/homeguard/internal/store"
 )
 
 // sortKey is a column a table can be sorted by. Its SQL is the program's own, never text of a request.
@@ -19,7 +21,7 @@ type sortKey struct {
 }
 
 // deviceSort goes by what the UI calls device d.
-var deviceSort = sortKey{expr: `CASE WHEN d.name <> '' THEN d.name ELSE ` + deviceIP + ` END COLLATE NOCASE`}
+var deviceSort = sortKey{expr: `CASE WHEN d.name <> '' THEN ` + store.DeviceLabel + ` ELSE ` + deviceIP + ` END COLLATE NOCASE`}
 
 // sortOrder turns the request's sort and dir into what follows ORDER BY, and its arguments. def is the key without a
 // sort; latest puts equal rows in order and never turns.

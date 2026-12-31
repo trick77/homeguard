@@ -74,7 +74,7 @@ func (a api) queries(w http.ResponseWriter, r *http.Request) error {
 // queriesStatement is the SELECT for a page of the query log under queryFilter's WHERE clause; the last argument is the
 // limit. By id, which is the order of writing: a time is no unique cursor.
 func queriesStatement(where string) string {
-	return `SELECT q.id, q.ts, coalesce(q.device_id, 0), coalesce(d.name, ''), q.client_ip, q.name, q.qtype, q.result,
+	return `SELECT q.id, q.ts, coalesce(q.device_id, 0), coalesce(` + store.DeviceLabel + `, ''), q.client_ip, q.name, q.qtype, q.result,
 			q.cached, q.rcode, coalesce(q.list_id, 0), q.rule, q.answer_ip, q.duration_ms, q.note,
 			` + addrinfo.Columns + `
 		FROM query q LEFT JOIN device d ON d.id = q.device_id LEFT JOIN addr_info ai ON ai.addr = q.answer_ip` +

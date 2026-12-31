@@ -161,7 +161,7 @@ func undigested(ctx context.Context, tx *sql.Tx, now time.Time) ([]digestSignal,
 			s.registered = time.UnixMilli(registered.Int64)
 		}
 		return s, nil
-	}, `SELECT s.id, s.device_id, s.kind, s.subject, s.detail, s.first_seen, d.name,
+	}, `SELECT s.id, s.device_id, s.kind, s.subject, s.detail, s.first_seen, `+store.DeviceLabel+`,
 		coalesce((SELECT ip FROM device_addr WHERE device_id = d.id ORDER BY last_seen DESC LIMIT 1), ''),
 		coalesce(d.muted_until, 0) > ?1, a.registered_at,
 		s.subject <> '' AND EXISTS (SELECT 1 FROM signal y WHERE y.kind = ?2 AND y.subject = s.subject

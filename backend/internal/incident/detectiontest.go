@@ -24,7 +24,8 @@ func (t *Tracker) handleTest(ctx context.Context, e event.Event, deviceID int64,
 			name  string
 			muted sql.NullInt64
 		)
-		err := tx.QueryRowContext(ctx, `SELECT name, muted_until FROM device WHERE id = ?`, deviceID).Scan(&name, &muted)
+		err := tx.QueryRowContext(ctx, `SELECT `+store.DeviceLabel+`, muted_until FROM device d WHERE id = ?`, deviceID).
+			Scan(&name, &muted)
 		if err != nil {
 			return err
 		}
