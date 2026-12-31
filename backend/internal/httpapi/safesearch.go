@@ -1,8 +1,11 @@
 package httpapi
 
 import (
+	"context"
 	"net/http"
 
+	"github.com/trick77/homeguard/internal/dnsproxy"
+	"github.com/trick77/homeguard/internal/filter"
 	"github.com/trick77/homeguard/internal/safesearch"
 )
 
@@ -22,22 +25,28 @@ func (a api) safeSearch(w http.ResponseWriter, _ *http.Request) error {
 
 type safeSearchLookup struct {
 	Action   string `json:"action"`   // redirect or block
-	Provider string `json:"provider"` // "" for a block
+	Provider string `json:"provider"` // for a block the name of the list that knows the engine, "" for a built-in one
 	Target   string `json:"target"`   // the provider's safe-search name, "" for a block
 }
 
 // lookupSafeSearch is what a policy's Safe Search does with a normalized name, nil for nothing.
-func (a api) lookupSafeSearch(policy int64, name string) *safeSearchLookup {
+func (a api) lookupSafeSearch(ctx context.Context, policy int64, name string) (*safeSearchLookup, error) {
 	o := a.Proxy.LookupSafeSearch(policy, name)
-	switch {
-	case o.Redirect != "":
-		return &safeSearchLookup{Action: "redirect", Provider: safesearch.Provider(o.Redirect), Target: o.Redirect}
-	case o.Block != "":
-		// The filter's own source: in the answer it may be the name of a list, which could be "allow" too.
-		if v := a.Filter.Match(policy, name); v.Allowed && v.Source == "allow" {
-			return nil // the owner's allow domain unlocks it
-		}
-		return &safeSearchLookup{Action: "block"}
+	if o.Redirect != "" {
+		return &safeSearchLookup{
+			Action: "redirect", Provider: safesearch.Provider(o.Redirect), Target: o.Redirect,
+		}, nil
 	}
-	return nil
+	var listed filter.Verdict
+	if o.Search {
+		listed = dnsproxy.ListedEngine(a.Filter, name)
+	}
+	if o.Block == "" && !listed.Blocked || a.ownAllows(policy, name) {
+		return nil, nil //nolint:nilnil // null in the answer
+	}
+	source, err := a.sourceOf(ctx, listed)
+	if err != nil {
+		return nil, err
+	}
+	return &safeSearchLookup{Action: "block", Provider: source}, nil
 }

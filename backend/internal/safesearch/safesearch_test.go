@@ -128,6 +128,32 @@ func TestProvider(t *testing.T) {
 	}
 }
 
+func TestRedirected(t *testing.T) {
+	for domain, want := range map[string]bool{
+		"www.google.com":               true,
+		"google.com":                   true,
+		"com":                          true,
+		"google.co.uk":                 true,
+		googleTarget:                   true,
+		"www.bing.com":                 true,
+		"bing.com":                     true,
+		"youtube.com":                  true,
+		"googleapis.com":               true,
+		"restrictmoderate.youtube.com": true,
+		"restrict.youtube.com":         true,
+		"lite.duckduckgo.com":          false,
+		"maps.google.com":              false,
+		"x.www.google.com":             false,
+		"oogle.com":                    false,
+		"example.org":                  false,
+		"":                             false,
+	} {
+		if got := Redirected(domain); got != want {
+			t.Errorf("Redirected(%q) = %v", domain, got)
+		}
+	}
+}
+
 func TestEntries(t *testing.T) {
 	e := Entries()
 	if want := []string{"Google", "Bing", "DuckDuckGo", "Brave Search", "Ecosia"}; !slices.Equal(e.Enforced, want) {

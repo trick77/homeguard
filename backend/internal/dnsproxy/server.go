@@ -33,6 +33,8 @@ const (
 // Matcher decides about a normalized name for the clients of a policy.
 type Matcher interface {
 	Match(policy int64, name string) filter.Verdict
+	// Listed is the verdict of the lists of class filter.Resolvers or filter.Engines, which Match leaves out.
+	Listed(class filter.Class, name string) filter.Verdict
 }
 
 // Local sends the home network's own names to the resolver that knows them, usually the router.
@@ -503,6 +505,8 @@ func (blockNothing) Match(int64, string) filter.Verdict {
 	return filter.Verdict{Allowed: true, Source: "allow"}
 }
 
+func (blockNothing) Listed(filter.Class, string) filter.Verdict { return filter.Verdict{} }
+
 // clientAddr is the address in a, unmapped and without a zone.
 func clientAddr(a net.Addr) (netip.Addr, bool) {
 	var (
@@ -655,7 +659,7 @@ func (s *Server) answerSafe(
 		return s.block(req), blockedBy(v, false, false)
 	}
 	// Also after the lists, or a threat would lose its name.
-	held := s.held(client, name, v, policy, safe)
+	held := s.held(client, name, v, by, policy, safe)
 	refused := held.result != event.Allowed
 	if refused && !paused {
 		if held.frozen || held.service {
@@ -672,7 +676,7 @@ func (s *Server) answerSafe(
 	// What a list would have done comes first, as without the pause; so does a threat found behind the name.
 	if refused && !v.Blocked && d.passed != event.ThreatBlocked {
 		cutTTLs(m)
-		d.passed, d.frozen, d.service, d.rule, d.listID = held.result, held.frozen, held.service, held.rule, 0
+		d.passed, d.frozen, d.service, d.rule, d.listID = held.result, held.frozen, held.service, held.rule, held.listID
 	}
 	if client.IsValid() { // the target of a rewrite is the owner's choice, and homeguard's own lookups are no browser's
 		return s.keepOut(req, m, name, v, d, paused)
@@ -704,8 +708,11 @@ func (s *Server) answerLocal(
 }
 
 // held is the decision on what client may ask for, whatever a pause says: event.Allowed, or why name, whose verdict is
-// v, is refused. ownDNS is set for every resolver's name.
-func (s *Server) held(client netip.Addr, name string, v filter.Verdict, policy int64, safe *safeTable) decision {
+// v, is refused. ownDNS is set for every name of a resolver that ships in the binary, for one that only a list knows
+// when it is refused for that.
+func (s *Server) held(
+	client netip.Addr, name string, v filter.Verdict, by Matcher, policy int64, safe *safeTable,
+) decision {
 	d := decision{result: event.Allowed}
 	if !client.IsValid() {
 		return d
@@ -716,9 +723,15 @@ func (s *Server) held(client netip.Addr, name string, v filter.Verdict, policy i
 		return d
 	}
 	// Before the freeze: only NXDOMAIN tells an Apple device to do without its relay.
-	if known && s.keepDNS.Load().of(policy) {
-		d.result, d.rule = event.AdBlocked, host
-		return d
+	if s.keepDNS.Load().of(policy) {
+		if known {
+			d.result, d.rule = event.AdBlocked, host
+			return d
+		}
+		if listed := by.Listed(filter.Resolvers, name); listed.Blocked {
+			d.result, d.ownDNS, d.rule, d.listID = event.AdBlocked, true, listed.Rule, listed.ListID
+			return d
+		}
 	}
 	// Before the freeze too: the owner blocked the service, a signal for every try would say nothing new.
 	if blocked := s.services.Load().of(policy); blocked.find(name) != "" {
@@ -748,12 +761,14 @@ func (s *Server) answerUnlisted(
 	if found.Redirect != "" { // also while paused: a redirect is no block
 		return s.redirected(ctx, deadline, req, found.Redirect, v, by, policy, paused)
 	}
-	if found.Block != "" && !v.Blocked && !ownAllow(v) {
-		v = engineBlock(found.Block)
-		if !paused {
-			d := blockedBy(v, false, false)
-			d.safeSearch = true
-			return s.block(req), d
+	if !v.Blocked && !ownAllow(v) {
+		if engine := engineBlock(found, by, name); engine.Blocked {
+			v = engine
+			if !paused {
+				d := blockedBy(v, false, false)
+				d.safeSearch = true
+				return s.block(req), d
+			}
 		}
 	}
 	resp, cached, asked := s.forward(ctx, deadline, s.up.Load(), req, name)

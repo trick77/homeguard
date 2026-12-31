@@ -318,7 +318,9 @@ func wire(
 func safeSearch(by map[int64]safesearch.Choice) map[int64]dnsproxy.SafeSearch {
 	out := make(map[int64]dnsproxy.SafeSearch, len(by))
 	for policy, c := range by {
-		out[policy] = dnsproxy.SafeSearch{Redirect: safesearch.Redirects(c), Block: safesearch.Blocked(c)}
+		out[policy] = dnsproxy.SafeSearch{
+			Redirect: safesearch.Redirects(c), Block: safesearch.Blocked(c), Search: c.Search,
+		}
 	}
 	return out
 }

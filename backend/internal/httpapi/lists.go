@@ -23,7 +23,7 @@ type listBody struct {
 	Pasted      bool         `json:"pasted"` // its content is at /content
 	Class       filter.Class `json:"class"`
 	Enabled     bool         `json:"enabled"`  // an ads or allow list: in at least one policy
-	Policies    []int64      `json:"policies"` // ids of those that use it; [] for a threat list, which counts for all
+	Policies    []int64      `json:"policies"` // ids of those that use it; [] for one of any other class
 	Recommended bool         `json:"recommended"`
 	Rules       int          `json:"rules"`
 	UpdatedAt   *time.Time   `json:"updatedAt"`   // null: never loaded
@@ -188,8 +188,9 @@ type lookupBody struct {
 	SafeSearch *safeSearchLookup `json:"safeSearch"`
 	// Decoy is the decoy name that covers this one, before all of the above; "" for none or when the owner allows it.
 	Decoy string `json:"decoy,omitempty"`
-	// KeepDNS is the resolver's host the policy's "DNS stays here" refuses the name for, and KeepDNSName whose it is.
-	// Both count only without a rewrite and unless Blocked, but before SafeSearch; "" for none.
+	// KeepDNS is the resolver's host the policy's "DNS stays here" refuses the name for, and KeepDNSName whose it is,
+	// or the domain of a list's rule and the list's name. Both count only without a rewrite and unless Blocked, but
+	// before SafeSearch; "" for none.
 	KeepDNS     string `json:"keepDns,omitempty"`
 	KeepDNSName string `json:"keepDnsName,omitempty"`
 	// Service is the one of the policy's blocked services the name belongs to. It counts only without a rewrite and
@@ -219,10 +220,12 @@ func (a api) lookup(w http.ResponseWriter, r *http.Request) error {
 	}
 	b := lookupBody{
 		Domain: d, Blocked: v.Blocked, Rule: v.Rule, Source: v.Source, Class: v.Class, Rewrite: []string{},
-		SafeSearch: a.lookupSafeSearch(policy, d), Decoy: a.Proxy.LookupDecoy(policy, d),
-		Service: a.lookupService(policy, d),
+		Decoy: a.Proxy.LookupDecoy(policy, d), Service: a.lookupService(policy, d),
 	}
 	if b.KeepDNS, b.KeepDNSName, err = a.lookupKeepDNS(r.Context(), policy, d); err != nil {
+		return err
+	}
+	if b.SafeSearch, err = a.lookupSafeSearch(r.Context(), policy, d); err != nil {
 		return err
 	}
 	for _, rw := range a.Proxy.LookupRewrite(d) {
@@ -240,10 +243,15 @@ func (a api) lookup(w http.ResponseWriter, r *http.Request) error {
 }
 
 // lookupKeepDNS returns the resolver's host a normalized name is refused for by the policy's "DNS stays here", and whose
-// it is; both "" when it is not, or when the owner allows the name.
+// it is, or the domain of a list's rule and the list's name; both "" when it is not refused, or when the owner allows
+// the name.
 func (a api) lookupKeepDNS(ctx context.Context, policy int64, name string) (host, provider string, err error) {
 	p, host, known := owndns.Find(name)
-	if v := a.Filter.Match(policy, name); !known || v.Allowed && v.Source == "allow" {
+	var listed filter.Verdict
+	if !known {
+		listed = a.Filter.Listed(filter.Resolvers, name)
+	}
+	if !known && !listed.Blocked || a.ownAllows(policy, name) {
 		return "", "", nil
 	}
 	ps, err := a.Lists.Policies(ctx)
@@ -253,24 +261,45 @@ func (a api) lookupKeepDNS(ctx context.Context, policy int64, name string) (host
 	if !slices.ContainsFunc(ps, func(p lists.Policy) bool { return p.ID == policy && p.KeepDNS }) {
 		return "", "", nil
 	}
-	return host, p.Name, nil
+	if known {
+		return host, p.Name, nil
+	}
+	provider, err = a.sourceOf(ctx, listed)
+	return listed.Rule, provider, err
+}
+
+// ownAllows reports whether an allow domain of the owner's covers a normalized name. The filter's own source: in an
+// answer it may be the name of a list, which could be "allow" too.
+func (a api) ownAllows(policy int64, name string) bool {
+	v := a.Filter.Match(policy, name)
+	return v.Allowed && v.Source == "allow"
+}
+
+// sourceOf is v.Source, or the name of the list v comes from.
+func (a api) sourceOf(ctx context.Context, v filter.Verdict) (string, error) {
+	if v.ListID == 0 {
+		return v.Source, nil
+	}
+	names, err := a.listNames(ctx)
+	if err != nil {
+		return "", err
+	}
+	if n, known := names[v.ListID]; known {
+		return n, nil
+	}
+	return v.Source, nil // removed meanwhile: its URL has to do
 }
 
 // verdict is what the filter says about a normalized name for the devices of a policy.
 func (a api) verdict(ctx context.Context, policy int64, name string) (targetBody, error) {
 	v := a.Filter.Match(policy, name)
-	b := targetBody{Blocked: v.Blocked, Rule: v.Rule, Source: v.Source}
+	source, err := a.sourceOf(ctx, v)
+	if err != nil {
+		return targetBody{}, err
+	}
+	b := targetBody{Blocked: v.Blocked, Rule: v.Rule, Source: source}
 	if v.Blocked {
 		b.Class = v.Class
-	}
-	if v.ListID != 0 {
-		names, err := a.listNames(ctx)
-		if err != nil {
-			return targetBody{}, err
-		}
-		if n, known := names[v.ListID]; known { // removed meanwhile: its URL has to do
-			b.Source = n
-		}
 	}
 	return b, nil
 }

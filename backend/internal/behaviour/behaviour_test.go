@@ -1580,6 +1580,16 @@ func TestBypass_notForPrivateRelay(t *testing.T) {
 	})
 }
 
+// A resolver only a list of the owner's knows: refused, but whose it is nobody can say.
+func TestBypass_notForAListedResolver(t *testing.T) {
+	inBubble(t, func(_ *testing.T, r *rig) {
+		r.start()
+		now := time.Now()
+		r.record(elsewhere(3, "dns.resolver.example", true, now), elsewhere(3, "dns.google", true, now))
+		r.wantSignals(3, "bypass google open 1")
+	})
+}
+
 func TestBypass_neverEscalates(t *testing.T) {
 	inBubble(t, func(t *testing.T, r *rig) {
 		r.opt.Registered = nil

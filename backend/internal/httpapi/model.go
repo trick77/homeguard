@@ -86,7 +86,7 @@ type policyBody struct {
 	Default     bool       `json:"default"` // the one of new devices, it cannot be removed
 	Allow       []string   `json:"allow"`   // its own domains, on top of those of /rules
 	Block       []string   `json:"block"`
-	Lists       []int64    `json:"lists"` // ids of the ads and allow lists it uses; threat lists count for all
+	Lists       []int64    `json:"lists"` // ids of the ads and allow lists it uses, no others: they count for all
 	SafeSearch  bool       `json:"safeSearch"`
 	YouTube     string     `json:"youtube"`     // moderate or strict, "" for off
 	KeepDNS     bool       `json:"keepDns"`     // refuses the names of other encrypted resolvers
