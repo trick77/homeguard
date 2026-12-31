@@ -219,23 +219,23 @@ test("the menu changes the view and the path", async () => {
     nav.getAllByRole("link").map((link) => link.textContent!.trim()),
   ).toEqual([
     "Overview",
-    "Incidents",
-    "Signals",
     "Queries",
-    "Statistics",
+    "Signals",
     "Devices",
     "Profiles",
     "Lists",
+    "Statistics",
+    "Incidents",
     "Settings",
   ]);
   for (const name of [
-    "Incidents",
-    "Signals",
     "Queries",
-    "Statistics",
+    "Signals",
     "Devices",
     "Profiles",
     "Lists",
+    "Statistics",
+    "Incidents",
     "Settings",
   ]) {
     fireEvent.click(nav.getByRole("link", { name }));

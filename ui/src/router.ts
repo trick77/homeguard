@@ -7,13 +7,13 @@ import {
 
 export const paths = [
   "/",
-  "/incidents",
-  "/signals",
   "/queries",
-  "/statistics",
+  "/signals",
   "/devices",
   "/profiles",
   "/lists",
+  "/statistics",
+  "/incidents",
   "/settings",
 ] as const;
 

@@ -42,7 +42,7 @@ func Handler(d fs.FS) http.Handler {
 
 // routes are the paths of ui/src/router.ts; a test compares the two.
 var routes = []string{
-	"/", "/incidents", "/signals", "/queries", "/statistics", "/devices", "/profiles", "/lists", "/settings",
+	"/", "/queries", "/signals", "/devices", "/profiles", "/lists", "/statistics", "/incidents", "/settings",
 }
 
 // shellRoute is the app's route allowlist. Anything else is a real 404, so a typo does not look like an empty page.
