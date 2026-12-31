@@ -38,6 +38,8 @@ type world struct {
 	networks []string // that reached the gateway
 
 	networkErr error
+
+	log strings.Builder // what the Checker logs
 }
 
 func newWorld() *world {
@@ -50,6 +52,13 @@ func (w *world) change(f func()) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	f()
+}
+
+// Write takes what the Checker logs.
+func (w *world) Write(line []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.log.Write(line)
 }
 
 func (w *world) RoundTrip(r *http.Request) (*http.Response, error) {
@@ -121,7 +130,7 @@ func (w *world) NetworkWithin(
 func running(t *testing.T, w *world, f func(t *testing.T, c *Checker), networks ...string) {
 	t.Helper()
 	synctest.Test(t, func(t *testing.T) {
-		o := Options{HTTP: &http.Client{Transport: w}, Gateway: w, Log: slog.New(slog.DiscardHandler)}
+		o := Options{HTTP: &http.Client{Transport: w}, Gateway: w, Log: slog.New(slog.NewTextHandler(w, nil))}
 		for _, n := range networks {
 			o.Networks = append(o.Networks, netip.MustParsePrefix(n))
 		}
@@ -350,14 +359,47 @@ func TestNetwork_onceADay(t *testing.T) {
 	})
 }
 
+// An answer without a look is none, but it is neither asked for nor logged again every hour.
 func TestNetwork_gatewayDoesNotLook(t *testing.T) {
 	w := newWorld()
 	w.blind = true
 	running(t, w, func(t *testing.T, c *Checker) {
-		// Nothing to ask again every hour, and nothing to claim.
-		time.Sleep(rateEvery - time.Second)
-		if s := want(t, c, "blind", false, v4, v6); s.Network != nil || len(w.networks) != 1 {
-			t.Errorf("%+v, asked %v", s.Network, w.networks)
+		blind := func(when string, answers int) {
+			t.Helper()
+			s := want(t, c, when, false, v4, v6)
+			if s.Network != nil || !s.NetworkFailing || len(w.networks) != answers {
+				t.Errorf("%s: %+v, failing %v, asked %v", when, s.Network, s.NetworkFailing, w.networks)
+			}
+			const warning = "answered without looking into the IPv6 network 2001:db8:4a1:1::/64"
+			var got string
+			w.change(func() { got = w.log.String() })
+			if strings.Count(got, warning) != answers || strings.Count(got, "\n") != answers {
+				t.Errorf("%s: logged %q, want %d warnings", when, got, answers)
+			}
+		}
+		blind("at the start", 1)
+		time.Sleep(lookEvery)
+		blind("an hour later", 1)
+		time.Sleep(rateEvery - lookEvery - time.Second)
+		blind("before a day", 1)
+		w.change(func() {
+			if len(w.asked) != 2*24 {
+				t.Errorf("asked %v, want both every hour", w.asked)
+			}
+		})
+		time.Sleep(time.Second)
+		blind("the next answer", 2)
+
+		// Without a newer answer the old one stays none.
+		w.change(func() { w.down = true })
+		time.Sleep(rateEvery)
+		if s := want(t, c, "gateway down", false, v4, v6); s.Network != nil || !s.NetworkFailing {
+			t.Errorf("gateway down: %+v, failing %v", s.Network, s.NetworkFailing)
+		}
+		w.change(func() { w.down, w.blind = false, false })
+		time.Sleep(lookEvery)
+		if s := want(t, c, "it looks", false, v4, v6); s.Network == nil || s.NetworkFailing {
+			t.Errorf("it looks: %+v, failing %v", s.Network, s.NetworkFailing)
 		}
 	})
 }

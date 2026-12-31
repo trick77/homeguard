@@ -78,8 +78,9 @@ type publicAddrBody struct {
 	KeySet    bool             `json:"keySet"`    // false: nothing is checked
 	Failing   bool             `json:"failing"`   // a check ended and addresses is not all there should be
 	Addresses []ownAddressBody `json:"addresses"` // the home's own, IPv4 first
-	Network   *ownNetworkBody  `json:"network"`   // null: no IPv6 at home, or nobody looked into it
-	// NetworkFailing: a check ended and there is no answer about the IPv6 network. No part of failing.
+	Network   *ownNetworkBody  `json:"network"`   // null: no IPv6 at home, or not checked
+	// NetworkFailing: a check ended and the IPv6 network is not checked, also when the gateway answered without looking
+	// into it. No part of failing.
 	NetworkFailing bool       `json:"networkFailing"`
 	CheckedAt      *time.Time `json:"checkedAt"` // of the oldest of addresses and network, null without one
 }

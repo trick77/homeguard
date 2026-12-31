@@ -73,11 +73,13 @@ type Options struct {
 type State struct {
 	KeySet    bool            // false: nothing is asked
 	Addresses []addrinfo.Info // IPv4 first; without those whose rating is missing or too old
-	// Network is the home's IPv6 network: every device has an address of its own there. nil: there is none, or nobody
-	// looked into it.
-	Network        *addrinfo.Network
-	Failing        bool // a check ended and Addresses is not all there should be
-	NetworkFailing bool // a check ended without an answer about the network, or that is too old
+	// Network is the home's IPv6 network: every device has an address of its own there. nil: there is none, or it is not
+	// checked, then NetworkFailing says so once a check ended.
+	Network *addrinfo.Network
+	Failing bool // a check ended and Addresses is not all there should be
+	// NetworkFailing: a check ended without an answer about the network, that is too old, or the gateway answered
+	// without looking into it.
+	NetworkFailing bool
 }
 
 // own is the home's address in a family.
@@ -97,6 +99,13 @@ type Checker struct {
 	network *addrinfo.Network // nil: none yet
 	changes []time.Time       // within rateEvery, at most maxChanges
 	checked bool
+	blind   blindAnswer // the last one check returned an error for
+}
+
+// blindAnswer tells apart the gateway's answers without a look into the network.
+type blindAnswer struct {
+	prefix string
+	at     time.Time
 }
 
 // New returns a Checker that asks nothing until Run.
@@ -141,7 +150,7 @@ func (c *Checker) State(ctx context.Context) (State, error) {
 		switch n := c.network; {
 		case n == nil || n.CheckedAt.Before(oldest):
 			s.NetworkFailing = c.checked
-		case n.Looked:
+		case n.Looked: // a guard, checkNetwork lets no other through
 			s.Network = n
 		}
 	}
@@ -268,7 +277,8 @@ func (c *Checker) mayAsk(found [len(families)]string) bool {
 }
 
 // checkNetwork asks which addresses are listed in the home's IPv6 network, the one around addr. What it returns with an
-// error is an older answer, nil for none.
+// error is an older answer, nil for none. An answer without a look into the network is none either; it comes back from
+// the gateway's store every hour for a day, only the first time is an error.
 func (c *Checker) checkNetwork(ctx context.Context, addr string) (*addrinfo.Network, error) {
 	p, err := c.networkOf(addr)
 	if err != nil {
@@ -284,9 +294,21 @@ func (c *Checker) checkNetwork(ctx context.Context, addr string) (*addrinfo.Netw
 		return nil, err
 	}
 	if n == nil || n.CheckedAt.Before(c.opt.Now().Add(-ratedWithin)) {
+		if n != nil && !n.Looked {
+			n = nil
+		}
 		return n, fmt.Errorf("the gateway did not check the IPv6 network, its state is %s", gateway.Status)
 	}
-	return n, nil
+	if n.Looked {
+		return n, nil
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.blind.prefix == n.Prefix && c.blind.at.Equal(n.CheckedAt) {
+		return nil, nil
+	}
+	c.blind = blindAnswer{prefix: n.Prefix, at: n.CheckedAt}
+	return nil, fmt.Errorf("the gateway answered without looking into the IPv6 network %s", n.Prefix)
 }
 
 // keep takes over infos and network. A family whose address was not found keeps what it had, until that is too old; one
