@@ -1,6 +1,10 @@
 export type Result = "allowed" | "ad_blocked" | "threat_blocked";
-/** allow: exceptions from the lists of ads, never from those of threats. */
-export type ListClass = "ads" | "threat" | "allow";
+/**
+ * allow: exceptions from the lists of ads, never from those of threats.
+ * resolvers: more names for "DNS stays here". engines: more search engines for
+ * Safe Search to block.
+ */
+export type ListClass = "ads" | "threat" | "allow" | "resolvers" | "engines";
 /**
  * Why a query got another answer than usual. paused: a list would have blocked
  * it. rewritten: the owner's own answer. safesearch: answered with the safe
@@ -92,7 +96,7 @@ export interface TopDevice {
 
 export interface TopBlocked {
   name: string;
-  class: Exclude<ListClass, "allow">;
+  class: Extract<ListClass, "ads" | "threat">;
   count: number;
 }
 
@@ -594,7 +598,7 @@ export interface BlockList {
   class: ListClass;
   /** Of the class ads or allow: at least one policy uses it. */
   enabled: boolean;
-  /** The ids of those that use it; [] for a threat list, it counts for all. */
+  /** The ids of those that use it; [] for every other class, no policy picks those. */
   policies: number[];
   recommended: boolean;
   rules: number;

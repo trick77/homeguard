@@ -554,6 +554,70 @@ test("exceptions have their own section and block nothing by themselves", async 
   expect(heads.indexOf("Exceptions")).toBe(heads.indexOf("Ads & tracking") + 1);
 });
 
+test("lists of resolvers and of search engines have one switch for all profiles", async () => {
+  const backend = stubBackend([
+    list(1, { name: "More resolvers", class: "resolvers" }),
+    list(2, { name: "More engines", class: "engines" }),
+  ]);
+  backend.policies = [policy(1, "Default"), policy(2, "Kids")];
+  render(<Lists />);
+  await line("No list is on");
+  expect(
+    region("Encrypted DNS").getByText(/profiles with "DNS stays here" refuse/),
+  ).toBeInTheDocument();
+  expect(
+    region("Search engines").getByText(/profiles with Safe Search block/),
+  ).toBeInTheDocument();
+  for (const [id, title, name] of [
+    [1, "Encrypted DNS", "More resolvers"],
+    [2, "Search engines", "More engines"],
+  ] as const) {
+    expect(section(title)).toHaveLength(1);
+    const toggle = region(title).getByRole("switch");
+    expect(toggle).toHaveAccessibleName(`Enable ${name}`);
+    expect(toggle).not.toBeChecked();
+    expect(region(title).queryByRole("group")).not.toBeInTheDocument();
+    expect(screen.getByText(name)).not.toHaveClass("text-muted");
+    fireEvent.click(toggle);
+    await waitFor(() =>
+      expect(backend.sent(`PUT lists/${id}`)).toEqual([{ enabled: true }]),
+    );
+    // Neither finds a threat or an ad.
+    expect(await line("No threat or ads list is on")).toHaveTextContent(
+      "No ads are blocked and no threat can be detected",
+    );
+    expect(toggle).toBeChecked();
+  }
+  expect(
+    backend.calls.filter(({ call }) => call.startsWith("PUT policies/")),
+  ).toEqual([]);
+});
+
+test.each([
+  ["resolvers", "Encrypted DNS"],
+  ["engines", "Search engines"],
+])("adds own lists of the class %s", async (listClass, title) => {
+  const backend = stubBackend([list(1)]);
+  render(<Lists />);
+  await line("No list is on");
+  type(screen.getByLabelText("Class"), listClass);
+  expect(screen.getByLabelText("Class")).toHaveDisplayValue(title);
+  type(screen.getByLabelText("URL"), "https://my.example/list.txt");
+  press("Add list");
+  await region(title).findByRole("switch", {
+    name: "Enable my.example/list.txt",
+  });
+  press("Paste or upload");
+  type(screen.getByLabelText(pasteLabel), "one.example");
+  type(screen.getByLabelText("Name (optional)"), "Mine");
+  press("Add list");
+  await region(title).findByRole("switch", { name: "Enable Mine" });
+  expect(backend.sent("POST lists")).toEqual([
+    { url: "https://my.example/list.txt", class: listClass },
+    { content: "one.example", class: listClass, name: "Mine" },
+  ]);
+});
+
 const pasteLabel = "List, one entry per line";
 /** A file whose size does not follow from its text. */
 const file = (text: string, size = text.length) =>

@@ -296,6 +296,40 @@ test("says what refused a name that no list blocked", async () => {
   }
 });
 
+test("names the list that made a profile's switch refuse a name", async () => {
+  stubBackend(() => ({
+    queries: [
+      query({
+        name: "dns.resolver.example",
+        result: "ad_blocked",
+        note: "bypass",
+        list: "More resolvers",
+        rule: "resolver.example",
+      }),
+      query({
+        id: 2,
+        name: "www.engine.example",
+        result: "ad_blocked",
+        note: "safesearch",
+        list: "More engines",
+        rule: "engine.example",
+      }),
+    ],
+    next: null,
+  }));
+  render(<Queries />);
+  const row = async (name: RegExp) =>
+    within(await screen.findByRole("row", { name }));
+  const resolver = await row(/dns\.resolver\.example/);
+  expect(resolver.getByText("DNS stays here")).toBeInTheDocument();
+  expect(
+    resolver.getByText("More resolvers: resolver.example"),
+  ).toBeInTheDocument();
+  const engine = await row(/www\.engine\.example/);
+  expect(engine.getByText("safe search blocked")).toBeInTheDocument();
+  expect(engine.getByText("More engines: engine.example")).toBeInTheDocument();
+});
+
 test("result, device and Enter in the search add to the request", async () => {
   const asked = stubBackend(one);
   render(<Queries />);
