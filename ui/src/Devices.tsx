@@ -45,6 +45,7 @@ import {
 } from "./format";
 import { SaveOrCancel } from "./Lists";
 import { Link, queriesPath } from "./router";
+import { type Sort, SortBy, type SortColumn, SortTh, useSort } from "./sort";
 import {
   announceIncidentsChanged,
   announceSignalsChanged,
@@ -67,7 +68,51 @@ import {
 const maxAddresses = 3;
 const learningDays = 7;
 
+type SortKey = "device" | "last" | "queries" | "blocked" | "behaviour";
+
+const sortColumns: readonly SortColumn<SortKey>[] = [
+  { key: "device", label: "Device", first: "asc" },
+  { key: "last", label: "Last lookup", first: "desc" },
+  { key: "queries", label: "Queries", first: "desc" },
+  { key: "blocked", label: "Blocked", first: "desc" },
+  { key: "behaviour", label: "Behaviour", first: "desc" },
+];
+
+const collator = new Intl.Collator(undefined, {
+  sensitivity: "base",
+  numeric: true,
+});
+
+const labelOf = ({ name, addresses }: Device) =>
+  deviceLabel(name, addresses[0]);
+const byLastSeen = (a: Device, b: Device) =>
+  Date.parse(a.lastSeen) - Date.parse(b.lastSeen);
+const isLearning = ({ learning }: Device) =>
+  Number(learning.state === "learning");
+
+/** Each ascending. */
+const comparators: Record<SortKey, (a: Device, b: Device) => number> = {
+  device: (a, b) => collator.compare(labelOf(a), labelOf(b)),
+  last: byLastSeen,
+  queries: (a, b) => a.queries - b.queries,
+  blocked: (a, b) => a.blocked - b.blocked,
+  // What needs attention ranks highest.
+  behaviour: (a, b) =>
+    a.openIncidents - b.openIncidents ||
+    a.openSignals - b.openSignals ||
+    isLearning(a) - isLearning(b),
+};
+
+/** Equal ones: the last seen first, whatever the direction. */
+function sorted(devices: Device[], { key, dir }: Sort<SortKey>): Device[] {
+  const turn = dir === "asc" ? 1 : -1;
+  return [...devices].sort(
+    (a, b) => turn * comparators[key](a, b) || byLastSeen(b, a) || b.id - a.id,
+  );
+}
+
 export function Devices() {
+  const sort = useSort(sortColumns, "last");
   const { data, error, reload } = usePoll(
     (signal) => stamped(Promise.all([getDevices(signal), getPolicies(signal)])),
     15_000,
@@ -114,6 +159,12 @@ export function Devices() {
       />
       {devices && (
         <div className="mt-7">
+          {devices.length > 0 && (
+            // Hidden where SortBy is, else its margin leaves a gap.
+            <div className="filters min-[820px]:hidden">
+              <SortBy sort={sort} />
+            </div>
+          )}
           <Panel>
             {devices.length === 0 ? (
               <Empty>
@@ -123,15 +174,15 @@ export function Devices() {
               <table className="t cards devices">
                 <thead>
                   <tr>
-                    <th>Device</th>
-                    <th>Last lookup</th>
-                    <th className="num">Queries</th>
-                    <th className="num">Blocked</th>
-                    <th>Behaviour</th>
+                    <SortTh sort={sort} column="device" />
+                    <SortTh sort={sort} column="last" />
+                    <SortTh sort={sort} column="queries" className="num" />
+                    <SortTh sort={sort} column="blocked" className="num" />
+                    <SortTh sort={sort} column="behaviour" />
                   </tr>
                 </thead>
                 <tbody>
-                  {devices.map((device) => (
+                  {sorted(devices, sort).map((device) => (
                     <DeviceRow
                       key={device.id}
                       device={device}

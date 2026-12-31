@@ -263,6 +263,176 @@ function stubBackend(devices: Device[], policies = [policy(1, "Default")]) {
 
 afterEach(() => {
   vi.unstubAllGlobals();
+  window.history.replaceState(null, "", "/");
+});
+
+/** The devices' names as listed, top down. */
+const listed = () =>
+  screen
+    .getAllByRole("button", { expanded: false })
+    .map((button) => within(button).getByTitle(/./).textContent);
+const head = (name: string) => screen.getByRole("columnheader", { name });
+const sortByHead = (name: string) =>
+  fireEvent.click(within(head(name)).getByRole("button"));
+
+/** The comboboxes but for the one of the order. */
+const otherChoices = () =>
+  screen
+    .getAllByRole("combobox")
+    .filter((choice) => choice.getAttribute("aria-label") !== "Sort by");
+
+const seenAt = (minute: number) =>
+  new Date(2026, 11, 2, 9, minute).toISOString();
+
+/** Every column orders these differently. */
+const mixed = () => [
+  device({
+    id: 1,
+    name: "cam 10",
+    lastSeen: seenAt(2),
+    queries: 30,
+    blocked: 2,
+    openSignals: 1,
+  }),
+  device({
+    id: 2,
+    name: "Cam 9",
+    lastSeen: seenAt(3),
+    queries: 10,
+    blocked: 1,
+    openIncidents: 1,
+  }),
+  device({
+    id: 3,
+    name: "",
+    addresses: ["10.0.0.7"],
+    lastSeen: seenAt(1),
+    queries: 20,
+    blocked: 3,
+  }),
+];
+
+async function showMixed(search = "") {
+  window.history.replaceState(null, "", `/devices${search}`);
+  stubBackend(mixed());
+  render(<Devices />);
+  await screen.findByText("3 devices");
+}
+
+test("starts with the last lookup on top", async () => {
+  await showMixed();
+  expect(listed()).toEqual(["Cam 9", "cam 10", "10.0.0.7"]);
+  expect(head("Last lookup")).toHaveAttribute("aria-sort", "descending");
+  expect(window.location.search).toBe("");
+});
+
+test.each([
+  ["Device", "device", "asc", ["10.0.0.7", "Cam 9", "cam 10"]],
+  ["Queries", "queries", "desc", ["cam 10", "10.0.0.7", "Cam 9"]],
+  ["Blocked", "blocked", "desc", ["10.0.0.7", "cam 10", "Cam 9"]],
+  ["Behaviour", "behaviour", "desc", ["Cam 9", "cam 10", "10.0.0.7"]],
+])(
+  "the head %s sorts, a second click turns it",
+  async (label, key, first, names) => {
+    await showMixed();
+    sortByHead(label);
+    expect(listed()).toEqual(names);
+    expect(head(label)).toHaveAttribute("aria-sort", `${first}ending`);
+    expect(head("Last lookup")).not.toHaveAttribute("aria-sort");
+    expect(window.location.search).toBe(`?sort=${key}`);
+
+    const turned = first === "asc" ? "desc" : "asc";
+    sortByHead(label);
+    expect(listed()).toEqual([...names].reverse());
+    expect(head(label)).toHaveAttribute("aria-sort", `${turned}ending`);
+    expect(window.location.search).toBe(`?sort=${key}&dir=${turned}`);
+  },
+);
+
+test("the head of the standard order turns it and back", async () => {
+  await showMixed();
+  sortByHead("Last lookup");
+  expect(listed()).toEqual(["10.0.0.7", "cam 10", "Cam 9"]);
+  expect(head("Last lookup")).toHaveAttribute("aria-sort", "ascending");
+  expect(window.location.search).toBe("?dir=asc");
+  sortByHead("Last lookup");
+  expect(listed()).toEqual(["Cam 9", "cam 10", "10.0.0.7"]);
+  expect(window.location.search).toBe("");
+});
+
+test("starts with the order in the address", async () => {
+  await showMixed("?sort=queries");
+  expect(listed()).toEqual(["cam 10", "10.0.0.7", "Cam 9"]);
+  expect(head("Queries")).toHaveAttribute("aria-sort", "descending");
+});
+
+test("sorts by the choice above the cards too", async () => {
+  await showMixed();
+  fireEvent.change(screen.getByRole("combobox", { name: "Sort by" }), {
+    target: { value: "blocked" },
+  });
+  expect(listed()).toEqual(["10.0.0.7", "cam 10", "Cam 9"]);
+  expect(window.location.search).toBe("?sort=blocked");
+  fireEvent.click(screen.getByRole("button", { name: "Descending" }));
+  expect(listed()).toEqual(["Cam 9", "cam 10", "10.0.0.7"]);
+  expect(screen.getByRole("button", { name: "Ascending" })).toBeVisible();
+});
+
+test("behaviour: incidents, then signals, then learning, then watching", async () => {
+  const learning = {
+    state: "learning",
+    activeDays: 2,
+    learnedAt: null,
+  } as const;
+  stubBackend([
+    device({ id: 1, name: "watching", lastSeen: seenAt(9) }),
+    device({ id: 2, name: "learning", lastSeen: seenAt(1), learning }),
+    device({ id: 3, name: "signals", lastSeen: seenAt(1), openSignals: 9 }),
+    device({ id: 4, name: "one", lastSeen: seenAt(9), openIncidents: 1 }),
+    device({
+      id: 5,
+      name: "one and signals",
+      lastSeen: seenAt(1),
+      openIncidents: 1,
+      openSignals: 2,
+    }),
+    device({ id: 6, name: "two", lastSeen: seenAt(1), openIncidents: 2 }),
+  ]);
+  render(<Devices />);
+  await screen.findByText("6 devices");
+  sortByHead("Behaviour");
+  expect(listed()).toEqual([
+    "two",
+    "one and signals",
+    "one",
+    "signals",
+    "learning",
+    "watching",
+  ]);
+});
+
+test("equal ones stay by last lookup in both directions", async () => {
+  stubBackend([
+    device({ id: 1, name: "early", lastSeen: seenAt(1) }),
+    device({ id: 2, name: "late, low id", lastSeen: seenAt(2) }),
+    device({ id: 3, name: "late, high id", lastSeen: seenAt(2) }),
+    device({ id: 4, name: "busy", lastSeen: seenAt(0), queries: 9_000 }),
+  ]);
+  render(<Devices />);
+  await screen.findByText("4 devices");
+  const equal = ["late, high id", "late, low id", "early"];
+  sortByHead("Queries");
+  expect(listed()).toEqual(["busy", ...equal]);
+  sortByHead("Queries");
+  expect(listed()).toEqual([...equal, "busy"]);
+});
+
+test("a click on a head unfolds no device", async () => {
+  await showMixed();
+  sortByHead("Device");
+  expect(
+    screen.queryByRole("button", { expanded: true }),
+  ).not.toBeInTheDocument();
 });
 
 test("lists who is online but does not ask", async () => {
@@ -434,18 +604,20 @@ test("a row stays unfolded when the list is loaded again", async () => {
 
 test("says below the name what the device is", async () => {
   const v6 = "fd00::1";
-  stubBackend([
-    device({
-      vendor: "Example Cameras Ltd",
-      kind: "camera",
-      addresses: [v6, "192.168.1.52"],
-    }),
-    device({ id: 2, name: "phone", vendor: "ignored", randomMac: true }),
-    device({ id: 3, name: "plug", addresses: [v6] }),
-    device({ id: 4, name: "gadget", vendor: "Samsung", kind: "other" }),
-    device({ id: 5, name: "", kind: "tv" }),
-    device({ id: 6, name: "", addresses: [v6, "192.168.1.60"] }),
-  ]);
+  stubBackend(
+    [
+      device({
+        vendor: "Example Cameras Ltd",
+        kind: "camera",
+        addresses: [v6, "192.168.1.52"],
+      }),
+      device({ id: 2, name: "phone", vendor: "ignored", randomMac: true }),
+      device({ id: 3, name: "plug", addresses: [v6] }),
+      device({ id: 4, name: "gadget", vendor: "Samsung", kind: "other" }),
+      device({ id: 5, name: "", kind: "tv" }),
+      device({ id: 6, name: "", addresses: [v6, "192.168.1.60"] }),
+    ].map((each) => ({ ...each, lastSeen: seenAt(10 - each.id) })),
+  );
   render(<Devices />);
   await screen.findByRole("table");
   expect(
@@ -558,7 +730,7 @@ test("with one profile there is none to choose", async () => {
   stubBackend([device({})]);
   render(<Devices />);
   await unfold("garden-camera");
-  expect(screen.queryByRole("combobox")).not.toBeInTheDocument();
+  expect(otherChoices()).toEqual([]);
   expect(screen.queryByText("Profile")).not.toBeInTheDocument();
 });
 
@@ -596,7 +768,7 @@ test("a refused profile goes back and says why", async () => {
   backend.policyFails = true;
   render(<Devices />);
   await unfold("garden-camera");
-  const choice = await screen.findByRole("combobox");
+  const choice = await screen.findByRole("combobox", { name: /^Profile of/ });
   fireEvent.change(choice, { target: { value: "2" } });
   expect(await screen.findByRole("alert")).toHaveTextContent("no such profile");
   expect(choice).toHaveDisplayValue("Default");
@@ -836,7 +1008,7 @@ test("merges two devices by hand, after asking", async () => {
 
   press(open);
   expect(screen.getByText("Loading …")).toBeVisible();
-  expect(screen.queryByRole("combobox")).not.toBeInTheDocument();
+  expect(otherChoices()).toEqual([]);
   answer();
   expect(await loaded()).toHaveFocus();
   expect(screen.queryByText("Loading …")).not.toBeInTheDocument();
@@ -886,7 +1058,7 @@ test("says why there is nothing to merge with when the devices do not load", asy
   press("Same device as…: garden-camera");
   expect(await screen.findByRole("alert")).toHaveTextContent("internal error");
   expect(screen.queryByText("Loading …")).not.toBeInTheDocument();
-  expect(screen.queryByRole("combobox")).not.toBeInTheDocument();
+  expect(otherChoices()).toEqual([]);
   press("Cancel");
   expect(screen.queryByRole("alert")).not.toBeInTheDocument();
 });
@@ -910,7 +1082,7 @@ test("says so when the name given by the owner replaces one that was looked up",
   render(<Devices />);
   await unfold("garden-camera");
   press("Same device as…: garden-camera");
-  const select = await screen.findByRole("combobox");
+  const select = await screen.findByLabelText(/is the same device as$/);
   fireEvent.change(select, { target: { value: "2" } });
   expect(screen.getByText(/cannot be undone/)).toHaveTextContent(
     "tablet keeps its profile and takes the name garden-camera.",
@@ -932,7 +1104,7 @@ test("a single device has none to be merged with", async () => {
   await unfold("garden-camera");
   press("Same device as…: garden-camera");
   expect(await screen.findByText("There is no other device.")).toBeVisible();
-  expect(screen.queryByRole("combobox")).not.toBeInTheDocument();
+  expect(otherChoices()).toEqual([]);
 });
 
 test("unfolds the earlier MACs, and says which one was recognised by its name", async () => {
@@ -1163,7 +1335,7 @@ test("a merge says which frozen profile stays", async () => {
   );
   const asked = async (name: string, into: string) => {
     press(`Same device as…: ${name}`);
-    fireEvent.change(await screen.findByRole("combobox"), {
+    fireEvent.change(await screen.findByLabelText(/is the same device as$/), {
       target: { value: into },
     });
     const text = screen.getByText(/cannot be undone/).textContent;
