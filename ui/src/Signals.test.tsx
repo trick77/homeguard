@@ -53,6 +53,8 @@ function stubBackend(signals: Signal[], normals: Normal[] = []) {
     failing: false,
     /** Those the answer leaves out. */
     cutOff: 0,
+    /** In place of those counted from the signals. */
+    figures: {} as { unusual?: number; damped?: number },
     reasons: [] as string[],
     calls: [] as string[],
   };
@@ -81,9 +83,13 @@ function stubBackend(signals: Signal[], normals: Normal[] = []) {
             (!device || s.deviceId === Number(device)) &&
             (!kind || s.kind === kind),
         );
+        const open = found.filter((s) => s.state === "open");
         return Response.json({
           signals: found,
           total: found.length + backend.cutOff,
+          unusual: open.filter((s) => !s.damped).length,
+          damped: open.filter((s) => s.damped).length,
+          ...backend.figures,
           reasons: backend.reasons,
         });
       }
@@ -458,12 +464,15 @@ test("empty lists say so", async () => {
   expect(await screen.findByText("No signals.")).toBeInTheDocument();
 });
 
-test("those that are cut off may be damped, the count says so", async () => {
-  stubBackend([signal()]).cutOff = 1_300;
+test("the figures are the answer's, those cut off count too", async () => {
+  const backend = stubBackend([damped()]);
+  backend.cutOff = 1_300;
+  backend.figures = { unusual: 1_201, damped: 100 };
   render(<Signals />);
   expect(
-    await screen.findByText("At least 1 thing looks unusual"),
+    await screen.findByText("1,201 things look unusual"),
   ).toBeInTheDocument();
+  expect(screen.getByText("100 rated likely harmless")).toBeInTheDocument();
   expect(screen.getByText("Showing the latest 1.")).toBeInTheDocument();
 });
 
@@ -508,11 +517,13 @@ test("a new order leaves the rows and the focus until it is there", async () => 
   expect(button).toHaveFocus();
 });
 
-test("nothing is said of those that are cut off when the rest is damped", async () => {
-  stubBackend([damped()]).cutOff = 1_300;
-  const { container } = render(<Signals />);
-  expect(await screen.findByText("1 rated likely harmless")).toBeVisible();
-  expect(container.querySelector(".status-line")).toBeNull();
+test("nothing looks unusual when those cut off are damped too", async () => {
+  const backend = stubBackend([damped()]);
+  backend.cutOff = 1_300;
+  backend.figures = { damped: 1_301 };
+  render(<Signals />);
+  expect(await screen.findByText("Nothing looks unusual")).toBeInTheDocument();
+  expect(screen.getByText("1,301 rated likely harmless")).toBeInTheDocument();
 });
 
 test("each signal shows its verdict, closed ones too", async () => {

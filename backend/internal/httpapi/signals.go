@@ -109,7 +109,12 @@ func subjectName(kind, subject string) string {
 type signalsBody struct {
 	Signals []signalBody `json:"signals"` // the first maxSignals in the order asked for
 	Total   int          `json:"total"`
-	Reasons []string     `json:"reasons"` // why detection is limited, as in the overview
+
+	// Of all that match the filter, not only of those in Signals.
+	Unusual int `json:"unusual"` // open and not damped, those waiting for their verdict included
+	Damped  int `json:"damped"`  // open and damped
+
+	Reasons []string `json:"reasons"` // why detection is limited, as in the overview
 }
 
 func (a api) signals(w http.ResponseWriter, r *http.Request) error {
@@ -126,12 +131,12 @@ func (a api) signals(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	total := len(ss)
-	if total == maxSignals {
-		if err := a.DB.QueryRowContext(r.Context(), `SELECT count(*) FROM signal s WHERE `+cond, args...).
-			Scan(&total); err != nil {
-			return fmt.Errorf("count signals: %w", err)
-		}
+	var total, unusual, damped int
+	if err := a.DB.QueryRowContext(r.Context(), `SELECT count(*), count(*) FILTER (WHERE s.state = ? AND s.damped = 0),
+		count(*) FILTER (WHERE s.state = ? AND s.damped = 1) FROM signal s WHERE `+cond,
+		slices.Concat([]any{store.SignalOpen, store.SignalOpen}, args)...).
+		Scan(&total, &unusual, &damped); err != nil {
+		return fmt.Errorf("count signals: %w", err)
 	}
 	ls, err := a.Lists.Lists(r.Context())
 	if err != nil {
@@ -141,7 +146,7 @@ func (a api) signals(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	return ok(w, signalsBody{Signals: ss, Total: total, Reasons: reasons})
+	return ok(w, signalsBody{Signals: ss, Total: total, Unusual: unusual, Damped: damped, Reasons: reasons})
 }
 
 // signalFilter turns the request's filters into a condition and its arguments.

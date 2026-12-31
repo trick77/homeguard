@@ -44,11 +44,14 @@ const incidentsLatest = `i.last_seen DESC, i.id DESC`
 func incidentSorts(names map[int64]string) map[string]sortKey {
 	return map[string]sortKey{
 		"device": deviceSort,
-		"name":   {expr: `i.indicator COLLATE NOCASE`},
-		"list":   listSort(names),
-		"count":  {expr: `i.count`, desc: true},
-		"first":  {expr: `i.first_seen`, desc: true},
-		"last":   {expr: `i.last_seen`, desc: true},
+		// Behaviour has no name that was asked for, its indicator is a constant: last in both directions.
+		"name": {
+			expr: `i.indicator COLLATE NOCASE`, lead: `i.kind = ?`, leadArgs: []any{store.IncidentKindBehaviour},
+		},
+		"list":  listSort(names),
+		"count": {expr: `i.count`, desc: true},
+		"first": {expr: `i.first_seen`, desc: true},
+		"last":  {expr: `i.last_seen`, desc: true},
 	}
 }
 
