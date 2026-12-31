@@ -39,6 +39,8 @@ type deviceBody struct {
 	BannedAt *time.Time `json:"bannedAt,omitempty"`
 	// MACVisible is whether its MAC is visible here: only then it can be banned, and only then a ban is enforced.
 	MACVisible bool `json:"macVisible"`
+	// Unenforced are those of its addresses a freeze and a ban miss all the same: only the device says they are its own.
+	Unenforced []string `json:"unenforced,omitempty"`
 }
 
 // deviceMAC is one MAC of a device.

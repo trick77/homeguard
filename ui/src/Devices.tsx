@@ -353,6 +353,16 @@ function ProfileChoice({
   );
 }
 
+/** Which addresses of a held device are not held, "" for none. */
+function exceptFor({ unenforced }: Device): string {
+  if (!unenforced) return "";
+  const named =
+    unenforced.length > 2
+      ? counted(unenforced.length, "of its address", "of its addresses")
+      : unenforced.join(" and ");
+  return `, but not for ${named}: the router does not know ${unenforced.length > 1 ? "their" : "its"} MAC address.`;
+}
+
 /** Holds a device to the domains it knows. */
 function FreezeDevice({
   device,
@@ -406,10 +416,10 @@ function FreezeDevice({
         )
       ) : (
         <>
-          <span>
+          <span className="min-w-0 wrap-anywhere">
             {device.freeze === "mac"
               ? "Frozen, not enforced here: its MAC address is not visible."
-              : `Frozen since ${formatDay(device.frozenAt)}`}
+              : `Frozen since ${formatDay(device.frozenAt)}${exceptFor(device)}`}
           </span>
           <Button
             variant="plain"
@@ -469,9 +479,9 @@ function BanDevice({
     >
       {device.bannedAt !== undefined ? (
         <>
-          <span>
+          <span className="min-w-0 wrap-anywhere">
             {device.macVisible
-              ? `Banned since ${formatDay(device.bannedAt)}`
+              ? `Banned since ${formatDay(device.bannedAt)}${exceptFor(device)}`
               : "Banned, not enforced here: its MAC address is not visible."}
           </span>
           <Remove
@@ -1014,7 +1024,9 @@ function DeviceRow(props: DetailsProps) {
                 </span>{" "}
                 {/* The spaces part the words when the button is read out. */}
                 {device.bannedAt !== undefined &&
-                  (device.macVisible ? (
+                  (device.macVisible && device.unenforced ? (
+                    <Pill variant="warn">Banned, not everywhere</Pill>
+                  ) : device.macVisible ? (
                     <Pill>Banned</Pill>
                   ) : (
                     <Pill variant="warn">Banned, not enforced</Pill>
@@ -1022,6 +1034,8 @@ function DeviceRow(props: DetailsProps) {
                 {device.frozenAt !== undefined &&
                   (device.freeze === "mac" ? (
                     <Pill variant="warn">Frozen, not enforced</Pill>
+                  ) : device.unenforced ? (
+                    <Pill variant="warn">Frozen, not everywhere</Pill>
                   ) : (
                     <Pill>Frozen</Pill>
                   ))}{" "}

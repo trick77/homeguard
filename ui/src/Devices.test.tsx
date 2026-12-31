@@ -1205,6 +1205,25 @@ test("says where a device cannot be banned, and where a ban is not enforced", as
   expect(screen.getByText("Banned, not enforced")).toHaveClass("pill", "warn");
 });
 
+test("names the addresses a ban and a freeze miss", async () => {
+  const held = { bannedAt: new Date().toISOString() };
+  stubBackend([
+    device({
+      ...held,
+      name: "tablet",
+      frozenAt: held.bannedAt,
+      unenforced: ["fd00:1::3"],
+    }),
+  ]);
+  render(<Devices />);
+  const missed =
+    /, but not for fd00:1::3: the router does not know its MAC address\.$/;
+  expect((await banOf("tablet")).getByText(missed)).toBeInTheDocument();
+  expect(screen.getAllByText(missed)).toHaveLength(2);
+  for (const pill of ["Banned, not everywhere", "Frozen, not everywhere"])
+    expect(screen.getByText(pill)).toHaveClass("pill", "warn");
+});
+
 test("bans a device after asking, also while it is learning, and lifts the ban", async () => {
   const backend = stubBackend([device({ freeze: "learning" })]);
   render(<Devices />);

@@ -703,6 +703,27 @@ func TestDevices_ban(t *testing.T) {
 	}
 }
 
+// A ban misses an address only the device itself says is its own: the list names it.
+func TestDevices_unenforced(t *testing.T) {
+	f := signedIn(t)
+	f.household()
+	f.macs()
+	told := netip.MustParseAddr("fd00:1::3")
+	f.exec(`INSERT INTO device_addr (ip, device_id, last_seen) VALUES ('fd00:1::3', 1, 1)`)
+	f.ok(f.devices.Told(t.Context(), map[netip.Addr]string{told: "02:00:00:00:00:01"}, f.now))
+	want := func(addrs ...string) {
+		t.Helper()
+		if d := get[devicesBody](f, "devices").Devices[0]; d.ID != 1 || !slices.Equal(d.Unenforced, addrs) {
+			t.Errorf("device = %+v, want unenforced %q", d, addrs)
+		}
+	}
+	want() // nothing is enforced for it here
+	f.visible = map[netip.Addr]string{netip.MustParseAddr("192.168.1.10"): "02:00:00:00:00:01"}
+	want("fd00:1::3")
+	f.visible[told] = "02:00:00:00:00:01"
+	want()
+}
+
 func TestDevices_freeze(t *testing.T) {
 	f := signedIn(t)
 	f.household()

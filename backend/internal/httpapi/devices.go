@@ -88,6 +88,9 @@ func (a api) devices(w http.ResponseWriter, r *http.Request) error {
 		if err != nil {
 			return d, err
 		}
+		if visible[d.ID] {
+			d.Unenforced = a.Devices.OnlyTold(d.Addresses, now)
+		}
 		d.MACs, err = parseMACs(macs)
 		return d, err
 	}, `SELECT d.id, d.name, coalesce(d.mac, ''), d.kind, d.first_seen, d.last_seen, d.queries, d.blocked,
