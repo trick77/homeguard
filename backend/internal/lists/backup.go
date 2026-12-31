@@ -198,7 +198,10 @@ func (m *Manager) Backup(ctx context.Context, tx *sql.Tx) (Backup, error) {
 	for _, r := range routes {
 		rb := RouteBackup{Name: r.Name, Domains: r.Domains, Lists: []ListRef{}, Upstreams: []string{}}
 		for _, id := range r.Lists {
-			rb.Lists = append(rb.Lists, byID[id])
+			// An own one may have been an entry of the catalogue, of another class by then: a restore refuses it.
+			if ref := byID[id]; ref.CatalogID != "" || ref.Class == filter.Ads {
+				rb.Lists = append(rb.Lists, ref)
+			}
 		}
 		slices.SortFunc(rb.Lists, ListRef.compare)
 		for _, u := range r.Upstreams {
@@ -376,16 +379,14 @@ func checkRouteBackup(b RouteBackup, known map[ListRef]filter.Class) (checkedRou
 		if class != "" && class != filter.Ads { // that of the catalogue's is not known here
 			return checkedRoute{}, fmt.Errorf("%w: its list %d is not of the class ads", ErrInvalid, i+1)
 		}
-		n.Lists = append(n.Lists, int64(i)+1) // any: that there is one is all checkRoute asks for
 	}
 	for _, address := range b.Upstreams {
 		n.Upstreams = append(n.Upstreams, NewRouteUpstream{Address: address})
 	}
-	r, err := checkRoute(n)
+	r, err := checkRouteContent(n) // an earlier restore may have left it without any list
 	if err != nil {
 		return checkedRoute{}, err
 	}
-	r.Lists = nil
 	r.Upstreams, err = checkRouteUpstreams(n.Upstreams, nil)
 	return checkedRoute{Route: r, refs: b.Lists}, err
 }
@@ -582,8 +583,8 @@ func restoreOwn(ctx context.Context, tx *sql.Tx, o ownList, id int64) (int64, er
 	return id, nil
 }
 
-// restoreRoutes makes the routes rs; one of the same name keeps its id. A list that was skipped is left out, and so is
-// one that is of another class by now.
+// restoreRoutes makes the routes rs; one of the same name keeps its id. A list that was skipped is left out, even if
+// it was all the route is for: the owner sees the route and that it covers nothing.
 func restoreRoutes(ctx context.Context, tx *sql.Tx, rs []checkedRoute, ls restoring) error {
 	have, err := readRoutes(ctx, tx)
 	if err != nil {
@@ -608,7 +609,7 @@ func restoreRoutes(ctx context.Context, tx *sql.Tx, rs []checkedRoute, ls restor
 			return err
 		}
 		for _, ref := range r.refs {
-			if id, ok := ls.ids[ref]; ok && ls.class[id] == filter.Ads && !slices.Contains(r.Lists, id) {
+			if id, ok := ls.ids[ref]; ok && !slices.Contains(r.Lists, id) {
 				r.Lists = append(r.Lists, id)
 			}
 		}

@@ -855,6 +855,8 @@ export interface DnsRoute {
     error: string;
     /** The names of the profiles that block it: they never ask for its names. */
     blockedIn: string[];
+    /** An update made it a list of another class: the route no longer goes by it. */
+    unfit: boolean;
   }[];
   /** In the order they are asked. */
   upstreams: {

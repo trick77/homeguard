@@ -11,6 +11,7 @@ import (
 	"github.com/trick77/ship/kit/httpx"
 
 	"github.com/trick77/homeguard/internal/dnsconf"
+	"github.com/trick77/homeguard/internal/filter"
 	"github.com/trick77/homeguard/internal/lists"
 )
 
@@ -23,6 +24,8 @@ type routeListBody struct {
 	Loaded    bool     `json:"loaded"`    // until it is, its names go to the usual upstreams
 	Error     string   `json:"error"`     // of the last download
 	BlockedIn []string `json:"blockedIn"` // the profiles that block it: there none of its names is asked for
+	// Unfit is set when the catalogue made it a list of another class than ads: the route no longer goes by it.
+	Unfit bool `json:"unfit"`
 }
 
 type routeUpstreamEntry struct {
@@ -75,13 +78,14 @@ func (a api) dnsRouteBodies(ctx context.Context, rs []lists.Route) ([]dnsRouteBo
 			}
 			lb := routeListBody{
 				ID: l.ID, Name: l.Name, Loaded: !l.UpdatedAt.IsZero(), Error: l.Error, BlockedIn: []string{},
+				Unfit: l.Class != filter.Ads,
 			}
 			for _, p := range ps {
 				if slices.Contains(l.Policies, p.ID) {
 					lb.BlockedIn = append(lb.BlockedIn, p.Name)
 				}
 			}
-			b.NoEffect = b.NoEffect && len(lb.BlockedIn) == len(ps)
+			b.NoEffect = b.NoEffect && !lb.Unfit && len(lb.BlockedIn) == len(ps)
 			b.Lists = append(b.Lists, lb)
 		}
 		for _, u := range r.Upstreams {

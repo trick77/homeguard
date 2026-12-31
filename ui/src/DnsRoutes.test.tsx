@@ -210,8 +210,43 @@ test("a refused move goes back", async () => {
   expect(names()).toEqual(["Route 1", "Route 2"]);
 });
 
+const list: DnsRoute["lists"][number] = {
+  id: 1,
+  name: "Adult",
+  loaded: true,
+  error: "",
+  blockedIn: [],
+  unfit: false,
+};
+
+test("a list that is no longer one for a route can be taken out", async () => {
+  const backend = stubBackend([
+    route(1, { lists: [{ ...list, id: 3, name: "Bad hosts", unfit: true }] }),
+    route(2, { domains: [] }),
+  ]);
+  render(<DnsRoutes restored={0} />);
+  expect(
+    await screen.findByText(/^Bad hosts is no longer an ads list/),
+  ).toBeInTheDocument();
+  expect(screen.getByText(/^Its lists are gone/)).toBeInTheDocument();
+  press("Edit route Route 1");
+  fireEvent.click(
+    await screen.findByRole("switch", { name: "Route Bad hosts" }),
+  );
+  press("Save");
+  await waitFor(() =>
+    expect(backend.sent("PUT dns-routes/1")).toEqual([
+      {
+        name: "Route 1",
+        domains: ["site1.example"],
+        lists: [],
+        upstreams: [{ id: 10 }],
+      },
+    ]),
+  );
+});
+
 test("says what keeps a route from doing its work", async () => {
-  const list = { id: 1, name: "Adult", loaded: true, error: "", blockedIn: [] };
   stubBackend([
     route(1, {
       failedSince: new Date().toISOString(),

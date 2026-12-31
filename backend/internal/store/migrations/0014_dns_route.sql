@@ -22,8 +22,9 @@ CREATE TABLE dns_route_list (
 CREATE INDEX dns_route_list_list ON dns_route_list (list_id);
 
 -- The resolvers of a route, asked in the order of position. address is as in upstream, but always an encrypted one.
+-- AUTOINCREMENT: a form left open names those it keeps by id, which must never be another one by then.
 CREATE TABLE dns_route_upstream (
-    id       INTEGER PRIMARY KEY,
+    id       INTEGER PRIMARY KEY AUTOINCREMENT,
     route_id INTEGER NOT NULL REFERENCES dns_route (id) ON DELETE CASCADE,
     position INTEGER NOT NULL,
     address  TEXT    NOT NULL,

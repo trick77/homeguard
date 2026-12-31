@@ -282,7 +282,7 @@ function shortened(domains: string[]): string[] {
 
 /** What keeps the route from doing what the owner may expect. */
 function Hints({
-  route: { lists, upstreams, failedSince, noEffect },
+  route: { domains, lists, upstreams, failedSince, noEffect },
 }: {
   route: DnsRoute;
 }) {
@@ -290,8 +290,16 @@ function Hints({
   const hints = [
     failedSince &&
       `The resolvers of this route stopped answering ${formatRelative(failedSince)}: its names do not resolve.`,
+    domains.length + lists.length === 0 &&
+      "Its lists are gone, so it is for no name: all go to the usual upstreams.",
     ...lists
-      .filter(({ loaded }) => !loaded)
+      .filter(({ unfit }) => unfit)
+      .map(
+        ({ name }) =>
+          `${name} is no longer an ads list: its names go to the usual upstreams.`,
+      ),
+    ...lists
+      .filter(({ loaded, unfit }) => !loaded && !unfit)
       .map(
         ({ name, error }) =>
           `${name} is not loaded yet${error && ` (${error})`}: its names go to the usual upstreams until it is.`,
@@ -332,8 +340,11 @@ function RouteForm({
 }) {
   const action = useAction();
   const { data: all, error } = usePoll(getLists, pollEvery);
-  // Only names that are to be blocked can be routed, no threats or exceptions.
-  const lists = all?.filter((list) => list.class === "ads");
+  // No threats or exceptions, unless one became that: it has to be taken out.
+  const lists = all?.filter(
+    (list) =>
+      list.class === "ads" || route?.lists.some(({ id }) => id === list.id),
+  );
   const [name, setName] = useState(route?.name ?? template?.name ?? "");
   const [domains, setDomains] = useState(route?.domains.join("\n") ?? "");
   // undefined: not touched, so the template's list still counts.

@@ -106,6 +106,67 @@ func TestRoutes(t *testing.T) {
 	}
 }
 
+func TestChangeRoute_newResolverFirst(t *testing.T) {
+	r := newRouting(t)
+	route := r.add(NewRoute{Name: "R", Domains: []string{"a.example"}, Upstreams: at("tls://192.0.2.1")})
+	first := route.Upstreams[0].ID
+	change := func(us ...NewRouteUpstream) (Route, error) {
+		return r.ChangeRoute(t.Context(), route.ID, NewRoute{Name: "R", Domains: []string{"a.example"}, Upstreams: us})
+	}
+	changed, err := change(NewRouteUpstream{Address: "tls://192.0.2.2"}, NewRouteUpstream{ID: first})
+	r.ok(err)
+	if us := changed.Upstreams; len(us) != 2 || us[1].ID != first || us[0].ID == first {
+		t.Errorf("upstreams = %+v, want the new one, then the one it had", us)
+	}
+	// A form still open with the first one must not get the one that came in its place.
+	if _, err := change(at("tls://192.0.2.3")...); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := change(NewRouteUpstream{ID: first}); !errors.Is(err, ErrInvalid) {
+		t.Errorf("an outdated id stored %+v, %v", got, err)
+	}
+}
+
+// A routed list that is off and becomes a threat list in the catalogue must not start to block for everybody.
+func TestStart_routedListOfAnotherClass(t *testing.T) {
+	r := newRouting(t)
+	r.storeCopy(threat.URL, "||listed.example^")
+	l, err := r.Add(t.Context(), NewList{URL: threat.URL, Class: filter.Ads, Unused: true})
+	r.ok(err)
+	r.add(NewRoute{Name: "R", Lists: []int64{l.ID}, Upstreams: at("tls://192.0.2.9")})
+	if !r.opt.Filter.ListedIn([]int64{l.ID}, "listed.example") {
+		t.Fatal("the list is not loaded, this proves nothing")
+	}
+	r.catalogue(threat)
+	r.start()
+	if r.match("listed.example").Blocked {
+		t.Error("blocked by a list that is off")
+	}
+	if rs, err := r.Routes(t.Context()); err != nil || !slices.Equal(rs[0].Lists, []int64{l.ID}) {
+		t.Errorf("routes = %+v, %v, want the list still shown there", rs, err)
+	}
+	r.restore(r.backup())
+}
+
+// A list this version does not know was all the route is for: it stays, and a backup of that can be restored again.
+func TestRestore_routeWithoutItsList(t *testing.T) {
+	r := newRouting(t)
+	b := Backup{
+		Catalogue: []CatalogueBackup{{ID: "from-the-future", Enabled: new(false)}}, Own: []OwnBackup{},
+		Allow: []string{}, Block: []string{}, Policies: []PolicyBackup{home()},
+		Routes: []RouteBackup{{
+			Name: "R", Domains: []string{}, Lists: []ListRef{{CatalogID: "from-the-future"}},
+			Upstreams: []string{secretResolver},
+		}},
+	}
+	for range 2 {
+		if r.restore(b); !slices.Equal(r.names(), []string{"R"}) {
+			t.Errorf("routes = %q", r.names())
+		}
+		b = r.backup()
+	}
+}
+
 func TestAddRoute_refused(t *testing.T) {
 	r := newRouting(t, ads, threat)
 	r.add(NewRoute{Name: "Taken", Domains: []string{"a.example"}, Upstreams: at("tls://192.0.2.9")})
@@ -232,7 +293,6 @@ func TestCheckBackup_routes(t *testing.T) {
 		"its list 1 is not of the class":   func(b *RouteBackup) { b.Lists = []ListRef{{Name: "Bad", Class: filter.Threat}} },
 		"needs a resolver":                 func(b *RouteBackup) { b.Upstreams = nil },
 		"encrypted resolvers only":         func(b *RouteBackup) { b.Upstreams = []string{"192.0.2.1"} },
-		"needs a domain or a list":         func(b *RouteBackup) { b.Domains = nil },
 		`DNS route 1 "": invalid input: a`: func(b *RouteBackup) { b.Name = "" },
 	} {
 		route := RouteBackup{Name: "R", Domains: []string{"a.example"}, Upstreams: []string{secretResolver}}

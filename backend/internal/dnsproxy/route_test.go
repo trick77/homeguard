@@ -22,6 +22,7 @@ type spy struct {
 	name  string
 	names []string
 	down  bool
+	rcode int // of an answer without records, 0 for a proper one
 }
 
 func (u *spy) String() string  { return u.name }
@@ -34,6 +35,10 @@ func (u *spy) Exchange(_ context.Context, q *dns.Msg) (*dns.Msg, error) {
 		return broken(q)
 	}
 	m := new(dns.Msg).SetReply(q)
+	if u.rcode != 0 {
+		m.Rcode = u.rcode
+		return m, nil
+	}
 	h := dns.RR_Header{Name: q.Question[0].Name, Rrtype: dns.TypeA, Class: dns.ClassINET, Ttl: 60}
 	m.Answer = []dns.RR{&dns.A{Hdr: h, A: net.IPv4(192, 0, 2, 1)}}
 	return m, nil
@@ -163,6 +168,27 @@ func TestRoute_failsClosed(t *testing.T) {
 			t.Errorf("failures = %v after an answer", got)
 		}
 	})
+}
+
+// A resolver that refuses all, as one whose account ran out, is a failure too; one name it cannot answer is none.
+func TestRoute_refused(t *testing.T) {
+	s, usual, other := routedServer(t)
+	other.rcode = dns.RcodeServerFailure
+	askFrom(s, listedAdult, "a.adult.example.")
+	if got := s.RouteFailures(); len(got) != 0 {
+		t.Errorf("failures = %v after a SERVFAIL", got)
+	}
+	other.rcode = dns.RcodeRefused
+	askFrom(s, listedAdult, "b.adult.example.")
+	if got := s.RouteFailures(); got[5].IsZero() {
+		t.Errorf("failures = %v, want route 5", got)
+	}
+	other.rcode = 0
+	askFrom(s, listedAdult, "c.adult.example.")
+	if got := s.RouteFailures(); len(got) != 0 {
+		t.Errorf("failures = %v after an answer", got)
+	}
+	usual.wantAsked(t)
 }
 
 func TestRoute_refreshInTheBackground(t *testing.T) {
