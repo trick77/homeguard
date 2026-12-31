@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/binary"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"net/netip"
 	"slices"
@@ -188,11 +189,12 @@ type merged struct {
 }
 
 // undecided returns the new devices that reported a name an older one did before, and that nothing was decided about
-// although the time to wait for the older one is over.
+// although the time to wait for the older one is over. A suggestion by what they look up is no decision: a name may merge.
 func (d *Devices) undecided(ctx context.Context, now time.Time) ([]undecided, error) {
 	rows, err := d.opt.DB.QueryContext(ctx, `SELECT DISTINCT d.id, c.claim
 		FROM device d JOIN device_claim c ON c.device_id = d.id
-		WHERE d.first_seen > ?1 AND d.first_seen <= ?2 AND d.same_as IS NULL AND d.same_as_off = 0 AND c.seen_at >= ?3
+		WHERE d.first_seen > ?1 AND d.first_seen <= ?2 AND (d.same_as IS NULL OR d.same_as_why = '`+whyLookups+`')
+			AND d.same_as_off = 0 AND c.seen_at >= ?3
 			AND EXISTS (SELECT 1 FROM device_claim oc JOIN device o ON o.id = oc.device_id
 				WHERE oc.claim = c.claim AND oc.seen_at >= ?3 AND o.same_as_off = 0
 					AND (o.first_seen, o.id) < (d.first_seen, d.id))
@@ -292,8 +294,7 @@ func (d *Devices) match(ctx context.Context, tx *sql.Tx, id int64, key string, n
 	lastSeen := max(older.lastSeen, d.asked[older.id].UnixMilli())
 	if factoryName(key) || !newer.isNew(now) || !newer.gainless || !older.gainless || lastSeen >= newer.firstSeen ||
 		!older.randomMACs || !newer.randomMACs {
-		_, err := tx.ExecContext(ctx, `UPDATE device SET same_as = ? WHERE id = ?`, older.id, newer.id)
-		return merged{}, false, err
+		return merged{}, false, note(ctx, tx, newer.id, older.id, whyName)
 	}
 	if err := merge(ctx, tx, newer.id, older.id, JoinedName); err != nil {
 		return merged{}, false, err
@@ -309,16 +310,47 @@ func (d *Devices) match(ctx context.Context, tx *sql.Tx, id int64, key string, n
 func (d *Devices) NotSame(ctx context.Context, id int64) error {
 	d.mu.Lock() // a match under way would write its suggestion, or merge the two, after the owner's word
 	defer d.mu.Unlock()
-	res, err := d.opt.DB.ExecContext(ctx, `UPDATE device SET same_as = NULL, same_as_off = 1 WHERE id = ?`, id)
-	if err != nil {
+	err := d.notSame(ctx, id)
+	if err != nil && !errors.Is(err, ErrNotFound) {
 		return fmt.Errorf("decline a suggestion: %w", err)
 	}
+	return err
+}
+
+func (d *Devices) notSame(ctx context.Context, id int64) error {
+	tx, err := d.opt.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := unnoteReverse(ctx, tx, id); err != nil {
+		return err
+	}
+	res, err := tx.ExecContext(ctx, `UPDATE device SET same_as = NULL, same_as_why = '', same_as_off = 1 WHERE id = ?`, id)
+	if err != nil {
+		return err
+	}
 	if n, err := res.RowsAffected(); err != nil {
-		return fmt.Errorf("decline a suggestion: %w", err)
+		return err
 	} else if n == 0 {
 		return ErrNotFound
 	}
-	return nil
+	return tx.Commit()
+}
+
+// note suggests that device id is the device other.
+func note(ctx context.Context, tx *sql.Tx, id, other int64, why string) error {
+	if _, err := tx.ExecContext(ctx, `UPDATE device SET same_as = ?, same_as_why = ? WHERE id = ?`, other, why, id); err != nil {
+		return err
+	}
+	return unnoteReverse(ctx, tx, id)
+}
+
+// unnoteReverse takes back that the device id is suggested to be is suggested to be id: the owner would be asked twice.
+func unnoteReverse(ctx context.Context, tx *sql.Tx, id int64) error {
+	_, err := tx.ExecContext(ctx, `UPDATE device SET same_as = NULL, same_as_why = ''
+		WHERE same_as = ?1 AND id = (SELECT same_as FROM device WHERE id = ?1)`, id)
+	return err
 }
 
 func (c claimant) isNew(now time.Time) bool {

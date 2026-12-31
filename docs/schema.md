@@ -110,6 +110,7 @@ Go types:
 - `httpapi.learningBody` (internal/httpapi): learningBody is how far a device's profile is.
 - `httpapi.mergeTarget` (internal/httpapi): mergeTarget is a device another one can be merged into.
 - `httpapi.sameAsBody` (internal/httpapi): sameAsBody is the device another one may well be. It carries what the UI shows: the list leaves out one not seen for long.
+- `httpapi.suggestion` (internal/httpapi): suggestion is a device that may well be another one, for the overview.
 - `lookback.device` (internal/lookback): device is a device to look back at.
 
 | Column | Type | Null | Default | PK |
@@ -137,6 +138,7 @@ Go types:
 | `frozen_at` | INTEGER | yes |  |  |
 | `auto_name` | TEXT | no | `''` |  |
 | `banned_at` | INTEGER | yes |  |  |
+| `same_as_why` | TEXT | no | `''` |  |
 
 Foreign keys:
 
@@ -153,6 +155,7 @@ Checks:
 - `CHECK (name_owner IN (0, 1))`
 - `CHECK (same_as_off IN (0, 1))`
 - `CHECK (threat_notified_passed IN (0, 1))`
+- `CHECK (same_as_why IN ('', 'name', 'address', 'lookups'))`
 
 ## device_addr
 
@@ -840,6 +843,7 @@ erDiagram
         INTEGER frozen_at
         TEXT auto_name
         INTEGER banned_at
+        TEXT same_as_why
     }
     device_addr {
         TEXT ip PK

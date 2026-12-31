@@ -112,7 +112,7 @@ func (d *Devices) join(ctx context.Context, ip netip.Addr, mac string, now time.
 		return err
 	}
 	if touched || others || !gainless {
-		if _, err := tx.ExecContext(ctx, `UPDATE device SET same_as = ? WHERE id = ?`, to, from); err != nil {
+		if err := note(ctx, tx, from, to, whyAddress); err != nil {
 			return err
 		}
 		return tx.Commit()

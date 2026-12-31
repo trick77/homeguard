@@ -448,7 +448,7 @@ func merge(ctx context.Context, tx *sql.Tx, from, to int64, joined string) error
 			AND f.source = device_claim.source AND f.claim = device_claim.claim`,
 		`UPDATE OR IGNORE device_claim SET device_id = ?2 WHERE device_id = ?1`,
 		// One that was suggested to be to would be suggested to be itself.
-		`UPDATE device SET same_as = iif(id = ?2, NULL, ?2) WHERE same_as = ?1`,
+		`UPDATE device SET same_as = iif(id = ?2, NULL, ?2), same_as_why = iif(id = ?2, '', same_as_why) WHERE same_as = ?1`,
 		// Only one incident per name may be open: the older device's takes in the other. notified_at too, or the next
 		// hit sends the same message again; notified_passed tells what that message said, so it comes from the same side.
 		`UPDATE incident SET count = incident.count + f.count, first_seen = min(incident.first_seen, f.first_seen),
