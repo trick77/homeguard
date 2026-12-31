@@ -397,6 +397,7 @@ function QueryRow({
                 .join(": ")}
             </small>
           )}
+        {query.route && <small className="name">via {query.route}</small>}
         {ruled && rule && profile && <RuleNow rule={rule} profile={profile} />}
       </td>
       <td>

@@ -174,6 +174,16 @@ test("shows result, reason and answer of a query", async () => {
   ).not.toBeInTheDocument();
 });
 
+test("names the DNS route a query took", async () => {
+  stubBackend(() => ({
+    queries: [query({ route: "Sensitive" }), query({ id: 2 })],
+    next: null,
+  }));
+  render(<Queries />);
+  expect(await screen.findByText("via Sensitive")).toBeInTheDocument();
+  expect(screen.getAllByText(/^via /)).toHaveLength(1);
+});
+
 test("says which queries were let through or rewritten", async () => {
   stubBackend(() => ({
     queries: [

@@ -467,6 +467,8 @@ export interface Query extends AnswerDetails {
   policy: number;
   /** The registrable domain; missing when there is none or name is it. */
   domain?: string;
+  /** The name of the DNS route it was asked by, while there is one. */
+  route?: string;
 }
 
 export interface QueryFilter {
@@ -652,6 +654,8 @@ export interface BlockList {
   enabled: boolean;
   /** The ids of those that use it; [] for every other class, no policy picks those. */
   policies: number[];
+  /** The names of the DNS routes that use it. */
+  routes: string[];
   recommended: boolean;
   rules: number;
   /** The download. */
@@ -662,9 +666,12 @@ export interface BlockList {
 }
 
 /** A list of the owner's own; without a name it gets a derived one. */
-export type NewList = { class: ListClass; name?: string } & (
-  { url: string } | { content: string }
-);
+export type NewList = {
+  class: ListClass;
+  name?: string;
+  /** Switched on in no profile: it is meant for a DNS route. */
+  unused?: boolean;
+} & ({ url: string } | { content: string });
 
 export interface Pause {
   /** null: not paused. */
@@ -762,6 +769,8 @@ export interface StatisticsCache {
   refreshed: number;
   fromCache: number;
   fromUpstream: number;
+  /** Part of fromUpstream: by a DNS route, so in none of the response times. */
+  fromRoutes: number;
 }
 
 export interface StatisticsTimes {
@@ -783,6 +792,8 @@ export interface StatisticsList {
 }
 
 export interface StatisticsUpstream extends Upstream {
+  /** The name of the DNS route it is of; none for the usual ones. */
+  route?: string;
   queries: number;
   failed: number;
   medianMs: TimeClassMs;
@@ -828,6 +839,44 @@ export interface DnsUpstream {
   /** Of dnssec; null before the first probe. */
   checkedAt: string | null;
 }
+
+/** Names that are asked elsewhere than all others. */
+export interface DnsRoute {
+  id: number;
+  name: string;
+  /** Each with all below it. */
+  domains: string[];
+  lists: {
+    id: number;
+    name: string;
+    /** Until it is, its names go to the usual upstreams. */
+    loaded: boolean;
+    /** Of the last download, "" for none. */
+    error: string;
+    /** The names of the profiles that block it: they never ask for its names. */
+    blockedIn: string[];
+  }[];
+  /** In the order they are asked. */
+  upstreams: {
+    id: number;
+    /** Shortened: two can show the same one. */
+    address: string;
+    /** It is among the upstreams for all other names too. */
+    usual: boolean;
+  }[];
+  /** Since when none of its upstreams answered; null: they do, or none was asked. */
+  failedSince: string | null;
+  /** Every profile blocks all it is for. */
+  noEffect: boolean;
+}
+
+/** An upstream the route has already goes by its id: its full address is not known here. */
+export type NewDnsRoute = {
+  name: string;
+  domains: string[];
+  lists: number[];
+  upstreams: ({ id: number } | { address: string })[];
+};
 
 export interface Rewrite {
   id: number;
@@ -967,6 +1016,8 @@ export interface DomainLookup {
    * rewrite and a block, before Safe Search. freeUntil null: blocked now.
    */
   service?: { name: string; domain: string; freeUntil: string | null };
+  /** The name of the DNS route it takes when none of the above answers it. */
+  route?: string;
 }
 
 /** What the owner has to know after a restore; all empty when it took everything. */
@@ -1550,6 +1601,26 @@ export const orderUpstreams = (ids: number[]) =>
 /** ApiError 400 for the last one. */
 export const deleteUpstream = (id: number) =>
   request<void>(`upstreams/${id}`, { method: "DELETE" });
+
+/** In the order they are looked at: the first that fits a name counts. */
+export const getDnsRoutes = (signal?: AbortSignal) =>
+  request<{ routes: DnsRoute[] }>("dns-routes", { signal }).then(
+    (body) => body.routes,
+  );
+
+/** Asks its upstreams first, as addUpstream does; so does changeDnsRoute for new ones. */
+export const addDnsRoute = (route: NewDnsRoute) =>
+  request<DnsRoute>("dns-routes", { method: "POST", body: route });
+
+export const changeDnsRoute = (id: number, route: NewDnsRoute) =>
+  request<void>(`dns-routes/${id}`, { method: "PUT", body: route });
+
+/** Takes the ids of all of them. */
+export const orderDnsRoutes = (ids: number[]) =>
+  request<void>("dns-routes/order", { method: "PUT", body: { ids } });
+
+export const deleteDnsRoute = (id: number) =>
+  request<void>(`dns-routes/${id}`, { method: "DELETE" });
 
 export const getChannels = (signal?: AbortSignal) =>
   request<{ channels: Channel[] }>("channels", { signal }).then(

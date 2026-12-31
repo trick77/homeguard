@@ -13,7 +13,7 @@ func TestDNSRoutes(t *testing.T) {
 	f := signedIn(t)
 	list := parse[listBody](t, f.call("POST", "lists",
 		`{"content":"||adult.example^","class":"ads","name":"Adult","unused":true}`, 201))
-	if list.Enabled || list.Routed {
+	if list.Enabled || len(list.Routes) != 0 {
 		t.Errorf("list = %+v, want it unused", list)
 	}
 	f.call("POST", "policies", `{"name":"Kids"}`, 201)
@@ -30,6 +30,12 @@ func TestDNSRoutes(t *testing.T) {
 	}
 	if !slices.Equal(added.Upstreams, want) {
 		t.Errorf("upstreams = %+v, want %+v", added.Upstreams, want)
+	}
+
+	for _, l := range get[listsBody](f, "lists").Lists {
+		if l.ID == list.ID && !slices.Equal(l.Routes, []string{"Sensitive"}) {
+			t.Errorf("routes of the list = %q", l.Routes)
+		}
 	}
 
 	route := func() dnsRouteBody { t.Helper(); return get[dnsRoutesBody](f, "dns-routes").Routes[0] }

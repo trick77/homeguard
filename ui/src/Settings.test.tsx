@@ -203,6 +203,8 @@ function stubBackend(channels: Channel[]) {
         return none();
       }
       switch (call) {
+        case "GET dns-routes":
+          return Response.json({ routes: [] });
         case "GET upstreams":
           return Response.json({ upstreams: backend.upstreams });
         case "POST upstreams": {

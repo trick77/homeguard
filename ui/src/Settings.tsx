@@ -54,6 +54,7 @@ import {
   type UpdateState,
 } from "./api";
 import { DetectionTest } from "./DetectionTest";
+import { DnsRoutes } from "./DnsRoutes";
 import {
   counted,
   formatDateTime,
@@ -206,6 +207,7 @@ export function Settings() {
         >
           <div className="grid gap-4">
             <Upstreams restored={restored} />
+            <DnsRoutes restored={restored} />
             <DnsLoaded of={dns}>
               {(stored) => (
                 <>
