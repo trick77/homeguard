@@ -1,19 +1,27 @@
-import { type CSSProperties, useEffect, useRef, useState } from "react";
+import {
+  type PointerEvent,
+  type ReactNode,
+  type RefObject,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
 
 import {
   counted,
   deviceLabel,
-  formatDateTime,
   formatDay,
   formatDuration,
   formatInteger,
+  formatPercent,
+  formatShort,
+  formatSpan,
+  formatStep,
   formatTime,
   formatTimeClass,
 } from "./format";
-import type { HourCounts, Mark, Statistics, StatisticsBucket } from "./api";
+import type { Mark, StatisticsBucket, StepCounts, TimeClassCount } from "./api";
 import { usePressOutside } from "./ui";
-
-type Step = Statistics["step"];
 
 const fullHeight = 230;
 const lowHeight = 160;
@@ -23,7 +31,8 @@ const top = 16;
 const underAxis = 34;
 
 /** Half of "18:00" and of "27 Dec", which must not run over the right edge. */
-const halfLabel: Record<Step, number> = { hour: 17, day: 20 };
+const halfClock = 17;
+const halfDay = 20;
 
 /** What "27 Dec" needs with the space to the next one. */
 const daySpace = 50;
@@ -70,6 +79,226 @@ function innerStep(max: number): number {
 const total = <T,>(items: T[], of: (item: T) => number) =>
   items.reduce((sum, item) => sum + of(item), 0);
 
+/** What a chart has one column for. */
+interface Step {
+  start: string;
+}
+
+/** Where the steps stand in a drawing. */
+interface Columns {
+  steps: Step[];
+  /** How long one is. */
+  stepMinutes: number;
+  /** Of the drawing. */
+  width: number;
+  /** Where the first one begins. */
+  left: number;
+  /** The width of one. */
+  slot: number;
+}
+
+/**
+ * Where a step's bar stands. With room it takes a share of its slot; below 4 px
+ * it fills the slot, on whole pixels, so that neighbours neither leave a seam
+ * nor overlap.
+ */
+function barsIn({ left, slot }: Columns, share: number) {
+  const dense = slot < 4;
+  return {
+    /** For the group around the bars. */
+    rendering: dense ? ("crispEdges" as const) : undefined,
+    dense,
+    of(index: number) {
+      if (!dense)
+        return {
+          x: left + slot * (index + (1 - share) / 2),
+          width: slot * share,
+        };
+      const x = Math.round(left + slot * index);
+      const end = Math.round(left + slot * (index + 1));
+      return { x, width: Math.max(1, end - x) };
+    },
+  };
+}
+
+/**
+ * The labels below the axis: clock times within a day, else dates, each with a
+ * faint line where its day begins.
+ */
+function TimeAxis({
+  columns: { steps, stepMinutes, width, left, slot },
+  top,
+  bottom,
+  dy,
+}: {
+  columns: Columns;
+  top: number;
+  bottom: number;
+  /** The labels' baseline below the axis. */
+  dy: number;
+}) {
+  const label = (key: string, x: number, text: string) => (
+    <text
+      key={key}
+      x={x}
+      y={bottom + dy}
+      textAnchor="middle"
+      className="fill-muted text-[12px] tabular-nums"
+    >
+      {text}
+    </text>
+  );
+  if (stepMinutes < 60) {
+    const every = width < 600 ? 6 : 3;
+    return steps.map(({ start }, index) => {
+      const at = new Date(start);
+      // The hour's first step.
+      return at.getHours() % every === 0 && at.getMinutes() < stepMinutes
+        ? label(
+            start,
+            Math.min(left + slot * (index + 0.5), width - halfClock),
+            clock(start),
+          )
+        : null;
+    });
+  }
+  // By the date, not by 00:00: some days begin at another time.
+  const days = steps.flatMap(({ start }, index) => {
+    const at = new Date(start);
+    const begins =
+      index === 0
+        ? at.getHours() === 0
+        : at.getDate() !== new Date(steps[index - 1]!.start).getDate();
+    return begins ? [{ start, x: left + slot * index }] : [];
+  });
+  const every = Math.ceil((daySpace * stepMinutes) / (slot * 24 * 60));
+  const labelX = (x: number) => Math.min(x, width - halfDay);
+  const today = days.length - 1;
+  return days
+    .filter(
+      ({ x }, index) =>
+        // Counted from the end, so that today has its label. Moved in from the
+        // edge, it may need the place of the one before.
+        index === today ||
+        ((today - index) % every === 0 &&
+          labelX(days[today]!.x) - labelX(x) >= daySpace),
+    )
+    .map(({ start, x }) => (
+      <g key={start}>
+        <line
+          x1={x}
+          x2={x}
+          y1={top}
+          y2={bottom + 5}
+          className="stroke-grid-minor"
+        />
+        {label(start, labelX(x), dayAndMonth(start))}
+      </g>
+    ));
+}
+
+/** Where the next one begins: the first can be cut, a day have 23 hours. */
+function endOf({ steps, stepMinutes }: Columns, index: number): Date {
+  const next = steps[index + 1];
+  if (next) return new Date(next.start);
+  const end = new Date(steps[index]!.start);
+  end.setMinutes(end.getMinutes() + stepMinutes);
+  return end;
+}
+
+/**
+ * The frame of a chart with one column per step. The whole column answers the
+ * pointer, not only the bar: it is marked, its tooltip stands beside it.
+ */
+function Plot({
+  chart,
+  columns,
+  height,
+  marked: [markTop, markBottom],
+  label,
+  tipTop,
+  tip,
+  children,
+}: {
+  /** The element the width is measured of. */
+  chart: RefObject<HTMLDivElement | null>;
+  columns: Columns;
+  height: number;
+  /** From where to where the column under the pointer is marked. */
+  marked: [top: number, bottom: number];
+  /** For screen readers. */
+  label: string;
+  tipTop: number;
+  /** What the tooltip says of a step below its time. */
+  tip: (index: number) => ReactNode;
+  children: ReactNode;
+}) {
+  const { steps, width, left, slot } = columns;
+  // Not above: the pointer must not draw all the bars again.
+  const [shown, setShown] = useState<number>();
+  // A finger that lifts leaves the tooltip open, until it presses elsewhere.
+  usePressOutside(chart, () => setShown(undefined));
+
+  const show = (event: PointerEvent<SVGSVGElement>) => {
+    const box = event.currentTarget.getBoundingClientRect();
+    const x = ((event.clientX - box.left) * width) / box.width;
+    const index = Math.floor((x - left) / slot);
+    setShown(index >= 0 && index < steps.length ? index : undefined);
+  };
+
+  const step = shown === undefined ? undefined : steps[shown];
+  const from = left + slot * (shown ?? 0);
+  const markWidth = Math.max(slot, 2);
+  return (
+    <div ref={chart} className="relative min-w-0">
+      <svg
+        viewBox={`0 0 ${width} ${height}`}
+        role="img"
+        aria-label={label}
+        // A finger moves along the steps, the page still scrolls.
+        className="block h-auto w-full touch-pan-y"
+        onPointerMove={show}
+        onPointerDown={show}
+        onPointerLeave={(event) => {
+          if (event.pointerType !== "touch") setShown(undefined);
+        }}
+      >
+        {children}
+        {step && (
+          <rect
+            data-shown={step.start}
+            x={from + (slot - markWidth) / 2}
+            y={markTop}
+            width={markWidth}
+            height={markBottom - markTop}
+            // A narrow one would go unseen.
+            opacity={slot < 8 ? 0.2 : 0.06}
+            className="fill-ink"
+          />
+        )}
+      </svg>
+      {step && (
+        <div
+          className="chart-tip"
+          style={{
+            top: tipTop,
+            // On the side with more room, and never wider than that.
+            ...(from + slot / 2 < width / 2
+              ? {
+                  left: from + slot + 8,
+                  maxWidth: width - from - slot - 8,
+                }
+              : { right: width - from + 8, maxWidth: from - 8 }),
+          }}
+        >
+          <b>{formatSpan(new Date(step.start), endOf(columns, shown!))}</b>
+          {tip(shown!)}
+        </div>
+      )}
+    </div>
+  );
+}
+
 interface Part {
   value: number;
   fill: string;
@@ -77,30 +306,25 @@ interface Part {
   minHeight?: number;
 }
 
-interface Bar {
-  /** The start of its hour or day. */
-  start: string;
-  /** Shows on hover. */
-  title: string;
+interface Bar extends Step {
   /** Stacked, the first at the bottom. */
   parts: Part[];
 }
 
-/** One stacked bar per hour or day over a labelled axis. */
+/** One stacked bar per step over a labelled axis. */
 function Bars({
   bars,
-  step,
+  stepMinutes,
   label,
+  tip,
   height = fullHeight,
-  formatValue = formatInteger,
 }: {
   bars: Bar[];
-  step: Step;
+  stepMinutes: number;
   /** For screen readers. */
   label: string;
+  tip: (index: number) => ReactNode;
   height?: number;
-  /** Of the grid lines. */
-  formatValue?: (value: number) => string;
 }) {
   const { ref, width } = useWidth(840);
   const right = width - 8;
@@ -113,103 +337,74 @@ function Bars({
   const lineStep = gridStep(highest);
   const scale = (bottom - top) / (3 * lineStep);
   const slot = (right - left) / Math.max(1, bars.length);
-  const barWidth = slot * 0.72;
-
-  /** The middle of a label, the last one kept off the right edge. */
-  const labelX = (index: number) =>
-    Math.min(left + slot * (index + 0.5), width - halfLabel[step]);
-  // Counted from the end, so that today has its label.
-  const everyDays = Math.ceil(daySpace / slot);
-  const today = bars.length - 1;
-  const axisLabel = (start: string, index: number): string | undefined => {
-    if (step === "day") {
-      const due = (today - index) % everyDays === 0;
-      // Moved in from the edge, today's may need the place of the one before.
-      const free = index === today || labelX(today) - labelX(index) >= daySpace;
-      return due && free ? dayAndMonth(start) : undefined;
-    }
-    return new Date(start).getHours() % 6 === 0
-      ? formatTime(start).slice(0, 5)
-      : undefined;
-  };
+  const columns = { steps: bars, stepMinutes, width, left, slot };
+  const bar = barsIn(columns, 0.72);
 
   return (
-    <div ref={ref} className="min-w-0">
-      <svg
-        viewBox={`0 0 ${width} ${height}`}
-        role="img"
-        aria-label={label}
-        className="block h-auto w-full"
+    <Plot
+      chart={ref}
+      columns={columns}
+      height={height}
+      marked={[top, bottom]}
+      label={label}
+      tipTop={6}
+      tip={tip}
+    >
+      {highest > 0 &&
+        [1, 2, 3].map((line) => (
+          <GridLine
+            key={line}
+            y={bottom - line * lineStep * scale}
+            right={right}
+            text={formatInteger(line * lineStep)}
+          />
+        ))}
+      <TimeAxis columns={columns} top={top} bottom={bottom} dy={18} />
+      <g shapeRendering={bar.rendering}>
+        {bars.map(({ start, parts }, index) =>
+          stack(parts, scale, bottom).map((part) => (
+            <rect
+              key={`${start} ${part.fill}`}
+              {...bar.of(index)}
+              y={part.y}
+              height={part.height}
+              className={part.fill}
+            />
+          )),
+        )}
+      </g>
+      <line
+        x1={left}
+        x2={right}
+        y1={bottom}
+        y2={bottom}
+        className="stroke-axis"
+      />
+    </Plot>
+  );
+}
+
+function GridLine({
+  y,
+  right,
+  text,
+}: {
+  y: number;
+  right: number;
+  text: string;
+}) {
+  return (
+    <g>
+      <line x1={left} x2={right} y1={y} y2={y} className="stroke-grid" />
+      <text
+        x={left - 8}
+        y={y + 4}
+        textAnchor="end"
+        className="fill-muted text-[12px]"
       >
-        {highest > 0 &&
-          [1, 2, 3].map((line) => {
-            const y = bottom - line * lineStep * scale;
-            return (
-              <g key={line}>
-                <line
-                  x1={left}
-                  x2={right}
-                  y1={y}
-                  y2={y}
-                  className="stroke-grid"
-                />
-                <text
-                  x={left - 8}
-                  y={y + 4}
-                  textAnchor="end"
-                  className="fill-muted text-[12px]"
-                >
-                  {formatValue(line * lineStep)}
-                </text>
-              </g>
-            );
-          })}
-        {bars.map((bar, index) => {
-          const slotLeft = left + slot * index;
-          const text = axisLabel(bar.start, index);
-          return (
-            <g key={bar.start} data-hour={bar.start}>
-              <title>{bar.title}</title>
-              {/* The whole column answers the pointer, not only the bar. */}
-              <rect
-                x={slotLeft}
-                y={top}
-                width={slot}
-                height={bottom - top}
-                className="fill-transparent"
-              />
-              {stack(bar.parts, scale, bottom).map((part) => (
-                <rect
-                  key={part.fill}
-                  x={slotLeft + (slot - barWidth) / 2}
-                  y={part.y}
-                  width={barWidth}
-                  height={part.height}
-                  className={part.fill}
-                />
-              ))}
-              {text && (
-                <text
-                  x={labelX(index)}
-                  y={bottom + 18}
-                  textAnchor="middle"
-                  className="fill-muted text-[12px]"
-                >
-                  {text}
-                </text>
-              )}
-            </g>
-          );
-        })}
-        <line
-          x1={left}
-          x2={right}
-          y1={bottom}
-          y2={bottom}
-          className="stroke-axis"
-        />
-      </svg>
-    </div>
+        {text}
+      </text>
+    </g>
   );
 }
 
@@ -235,7 +430,7 @@ const threatLane = 16;
 const signalLane = 42;
 /** Between a mark's middle and what stands beside it. */
 const besideMark = 13;
-/** What a tooltip lists of an hour's marks. */
+/** What a tooltip lists of a step's marks. */
 const marksListed = 4;
 
 const shorten = (text: string, length: number) =>
@@ -253,56 +448,55 @@ const nameOf = (mark: Mark) =>
   shorten(deviceLabel(mark.deviceName, mark.deviceIp), 24);
 
 /**
- * The day by the hour, what was blocked stacked on what was allowed. On top
- * what stood out, in the hour it happened.
+ * The day by the step, what was blocked stacked on what was allowed. On top
+ * what stood out, in the step it happened.
  */
 export function DayChart({
-  hours,
+  steps,
+  stepMinutes,
   marks,
   startedAt,
 }: {
-  hours: HourCounts[];
+  steps: StepCounts[];
+  stepMinutes: number;
   marks: Mark[];
   startedAt: string;
 }) {
   const { ref, width } = useWidth(840);
-  const [shown, setShown] = useState<number>();
-  // A finger that lifts leaves the tooltip open, until it presses elsewhere.
-  usePressOutside(ref, () => setShown(undefined));
 
   const narrow = width < 600;
   const height = narrow ? 280 : 320;
   const left = narrow ? 52 : 66;
-  const slot = (width - left) / Math.max(1, hours.length);
-  const barWidth = Math.min(slot * 0.76, 44);
+  const slot = (width - left) / Math.max(1, steps.length);
+  const columns = { steps, stepMinutes, width, left, slot };
+  const bar = barsIn(columns, 0.76);
   const middle = (index: number) => left + slot * (index + 0.5);
 
   /** -1 for a time outside of the chart. */
-  const hourOf = (at: string) => {
-    const since = (hour: HourCounts) => Date.parse(at) - Date.parse(hour.hour);
-    return hours.findIndex(
-      (hour) => since(hour) >= 0 && since(hour) < 3_600_000,
-    );
-  };
+  const stepOf = (at: string) =>
+    steps.findIndex(({ start }) => {
+      const since = Date.parse(at) - Date.parse(start);
+      return since >= 0 && since < stepMinutes * 60_000;
+    });
   const placed = marks
-    .map((mark) => ({ ...mark, hour: hourOf(mark.at) }))
-    .filter(({ hour }) => hour >= 0);
+    .map((mark) => ({ ...mark, step: stepOf(mark.at) }))
+    .filter(({ step }) => step >= 0);
   const isThreat = (mark: Mark) => mark.kind === "threat";
   const threats = placed.filter(isThreat);
   const signals = placed.filter((mark) => !isThreat(mark));
   // A blocked threat counts, also when no mark tells of it.
-  const threatHours = hours.flatMap(({ threatBlocked }, index) =>
-    threatBlocked > 0 || threats.some(({ hour }) => hour === index)
+  const threatSteps = steps.flatMap(({ threatBlocked }, index) =>
+    threatBlocked > 0 || threats.some(({ step }) => step === index)
       ? [index]
       : [],
   );
-  const signalHours = hours.flatMap((_, index) =>
-    signals.some(({ hour }) => hour === index) ? [index] : [],
+  const signalSteps = steps.flatMap((_, index) =>
+    signals.some(({ step }) => step === index) ? [index] : [],
   );
-  const queries = hours.map(
-    (hour) => hour.allowed + hour.adBlocked + hour.threatBlocked,
+  const queries = steps.map(
+    (step) => step.allowed + step.adBlocked + step.threatBlocked,
   );
-  const start = hourOf(startedAt);
+  const start = stepOf(startedAt);
   // With queries before it, it was only an update.
   const showsStart =
     start > 0 && queries.slice(0, start).every((count) => count === 0);
@@ -319,13 +513,13 @@ export function DayChart({
     { length: Math.floor(highest / lineStep) },
     (_, index) => (index + 1) * lineStep,
   );
-  const bars = hours.map((hour) =>
+  const bars = steps.map((step) =>
     stack(
       [
-        { value: hour.allowed, fill: "fill-other" },
-        { value: hour.adBlocked, fill: "fill-s1" },
+        { value: step.allowed, fill: "fill-other" },
+        { value: step.adBlocked, fill: "fill-s1" },
         {
-          value: hour.threatBlocked,
+          value: step.threatBlocked,
           fill: "fill-danger",
           minHeight: minVisible,
         },
@@ -338,203 +532,167 @@ export function DayChart({
     Math.min(bottom, ...bars[index]!.map(({ y }) => y));
 
   const all = {
-    allowed: total(hours, ({ allowed }) => allowed),
-    ads: total(hours, ({ adBlocked }) => adBlocked),
-    threats: total(hours, ({ threatBlocked }) => threatBlocked),
+    allowed: total(steps, ({ allowed }) => allowed),
+    ads: total(steps, ({ adBlocked }) => adBlocked),
+    threats: total(steps, ({ threatBlocked }) => threatBlocked),
   };
+  const over = `Queries per ${formatStep(stepMinutes)} over the last 24 hours`;
   const label = empty
-    ? "Queries per hour over the last 24 hours: no queries yet"
-    : `Queries per hour over the last 24 hours: ${formatInteger(all.allowed)} allowed, ` +
+    ? `${over}: no queries yet`
+    : `${over}: ${formatInteger(all.allowed)} allowed, ` +
       `${counted(all.ads, "ad")} blocked, ${counted(all.threats, "threat")} blocked`;
 
   return (
-    <div ref={ref} className="relative min-w-0">
-      <svg
-        viewBox={`0 0 ${width} ${height}`}
-        role="img"
-        aria-label={label}
-        className="block h-auto w-full"
-        onPointerLeave={(event) => {
-          if (event.pointerType !== "touch") setShown(undefined);
-        }}
-      >
-        {lines.map((value) => (
-          <g key={value}>
-            <line
-              x1={left}
-              x2={width}
-              y1={bottom - value * scale}
-              y2={bottom - value * scale}
-              className="stroke-grid-minor"
-            />
-            <text
-              x={left - 10}
-              y={bottom - value * scale + 4}
-              textAnchor="end"
-              className="fill-muted text-[12px] tabular-nums"
-            >
-              {formatInteger(value)}
-            </text>
-          </g>
-        ))}
-        {[
-          { name: "Threats", y: threatLane },
-          { name: "Signals", y: signalLane },
-        ].map(({ name, y }) => (
-          <g key={name}>
-            <text x={0} y={y + 4} className="fill-muted text-[12px]">
-              {name}
-            </text>
-            <line
-              x1={left}
-              x2={width}
-              y1={y}
-              y2={y}
-              className="stroke-grid-minor"
-            />
-          </g>
-        ))}
-        {hours.map((hour, index) => (
-          <g key={hour.hour}>
-            {bars[index]!.map((part) => (
-              <rect
-                key={part.fill}
-                x={middle(index) - barWidth / 2}
-                y={part.y}
-                width={barWidth}
-                height={part.height}
-                className={part.fill}
-              />
-            ))}
-            {new Date(hour.hour).getHours() % (narrow ? 6 : 3) === 0 && (
-              <text
-                x={Math.min(middle(index), width - halfLabel.hour)}
-                y={bottom + 17}
-                textAnchor="middle"
-                className="fill-muted text-[12px] tabular-nums"
-              >
-                {clock(hour.hour)}
-              </text>
-            )}
-          </g>
-        ))}
-        <line
-          x1={left}
-          x2={width}
-          y1={bottom}
-          y2={bottom}
-          className="stroke-axis"
+    <Plot
+      chart={ref}
+      columns={columns}
+      height={height}
+      marked={[0, height]}
+      label={label}
+      // Below the lanes.
+      tipTop={58}
+      tip={(index) => (
+        <DayTip
+          step={steps[index]!}
+          // Threats first: the list is cut off.
+          marks={[...threats, ...signals].filter(({ step }) => step === index)}
         />
-        {empty && (
+      )}
+    >
+      {lines.map((value) => (
+        <g key={value}>
+          <line
+            x1={left}
+            x2={width}
+            y1={bottom - value * scale}
+            y2={bottom - value * scale}
+            className="stroke-grid-minor"
+          />
           <text
-            x={(left + width) / 2}
-            y={(plotTop + bottom) / 2}
-            textAnchor="middle"
-            className="fill-muted text-[14px]"
+            x={left - 10}
+            y={bottom - value * scale + 4}
+            textAnchor="end"
+            className="fill-muted text-[12px] tabular-nums"
           >
-            No queries yet
+            {formatInteger(value)}
           </text>
-        )}
-        {/* All stems first: none may cross a mark. */}
-        {[
-          { of: threatHours, from: threatLane, stroke: "stroke-danger" },
-          { of: signalHours, from: signalLane, stroke: "stroke-ochre" },
-        ].map(({ of, from, stroke }) =>
-          of.map((index) => (
-            <line
-              key={`${from} ${index}`}
-              x1={middle(index)}
-              x2={middle(index)}
-              y1={from}
-              y2={Math.max(from, barTop(index) - 4)}
-              strokeOpacity={0.45}
-              className={stroke}
+        </g>
+      ))}
+      {[
+        { name: "Threats", y: threatLane },
+        { name: "Signals", y: signalLane },
+      ].map(({ name, y }) => (
+        <g key={name}>
+          <text x={0} y={y + 4} className="fill-muted text-[12px]">
+            {name}
+          </text>
+          <line
+            x1={left}
+            x2={width}
+            y1={y}
+            y2={y}
+            className="stroke-grid-minor"
+          />
+        </g>
+      ))}
+      <g shapeRendering={bar.rendering}>
+        {steps.map((step, index) =>
+          bars[index]!.map((part) => (
+            <rect
+              key={`${step.start} ${part.fill}`}
+              {...bar.of(index)}
+              y={part.y}
+              height={part.height}
+              className={part.fill}
             />
           )),
         )}
-        {showsStart && (
-          <Start
-            at={startedAt}
-            x={left + slot * start}
-            y={plotTop - 14}
-            bottom={bottom}
-            // Where there is more room.
-            before={start > hours.length / 2}
+      </g>
+      <TimeAxis columns={columns} top={plotTop} bottom={bottom} dy={17} />
+      <line
+        x1={left}
+        x2={width}
+        y1={bottom}
+        y2={bottom}
+        className="stroke-axis"
+      />
+      {empty && (
+        <text
+          x={(left + width) / 2}
+          y={(plotTop + bottom) / 2}
+          textAnchor="middle"
+          className="fill-muted text-[14px]"
+        >
+          No queries yet
+        </text>
+      )}
+      {/* All stems first: none may cross a mark. */}
+      {[
+        { of: threatSteps, from: threatLane, stroke: "stroke-danger" },
+        { of: signalSteps, from: signalLane, stroke: "stroke-ochre" },
+      ].map(({ of, from, stroke }) =>
+        of.map((index) => (
+          <line
+            key={`${from} ${index}`}
+            x1={middle(index)}
+            x2={middle(index)}
+            y1={from}
+            y2={Math.max(from, barTop(index) - 4)}
+            strokeOpacity={0.45}
+            className={stroke}
           />
-        )}
-        <LaneLabel
-          marks={threats}
-          hours={threatHours}
-          y={threatLane}
-          middle={middle}
-          from={left}
-          to={width}
-        />
-        <LaneLabel
-          marks={signals}
-          hours={signalHours}
-          y={signalLane}
-          middle={middle}
-          from={left}
-          to={width}
-        />
-        {threatHours.map((index) => (
-          <rect
-            key={index}
-            data-mark="threat"
-            x={middle(index) - 5}
-            y={threatLane - 5}
-            width={10}
-            height={10}
-            transform={`rotate(45 ${middle(index)} ${threatLane})`}
-            className="fill-danger"
-          />
-        ))}
-        {signalHours.map((index) => (
-          <circle
-            key={index}
-            data-mark="signal"
-            cx={middle(index)}
-            cy={signalLane}
-            r={5}
-            strokeWidth={2}
-            className="fill-bg stroke-ochre"
-          />
-        ))}
-        {/* The whole column answers the pointer, not only the bar. */}
-        {hours.map((hour, index) => (
-          <rect
-            key={hour.hour}
-            data-hour={hour.hour}
-            x={left + slot * index}
-            y={0}
-            width={slot}
-            height={height}
-            className={shown === index ? "fill-ink/5" : "fill-transparent"}
-            onPointerEnter={() => setShown(index)}
-          />
-        ))}
-      </svg>
-      {shown !== undefined && hours[shown] && (
-        <HourTip
-          hour={hours[shown]}
-          // Threats first: the list is cut off.
-          marks={[...threats, ...signals].filter(({ hour }) => hour === shown)}
-          style={
-            // On the side with more room, and never wider than that.
-            shown < hours.length / 2
-              ? {
-                  left: left + slot * (shown + 1) + 8,
-                  maxWidth: width - left - slot * (shown + 1) - 8,
-                }
-              : {
-                  right: width - left - slot * shown + 8,
-                  maxWidth: left + slot * shown - 8,
-                }
-          }
+        )),
+      )}
+      {showsStart && (
+        <Start
+          at={startedAt}
+          x={left + slot * start}
+          y={plotTop - 14}
+          bottom={bottom}
+          // Where there is more room.
+          before={start > steps.length / 2}
         />
       )}
-    </div>
+      <LaneLabel
+        marks={threats}
+        steps={threatSteps}
+        y={threatLane}
+        middle={middle}
+        from={left}
+        to={width}
+      />
+      <LaneLabel
+        marks={signals}
+        steps={signalSteps}
+        y={signalLane}
+        middle={middle}
+        from={left}
+        to={width}
+      />
+      {threatSteps.map((index) => (
+        <rect
+          key={index}
+          data-mark="threat"
+          x={middle(index) - 5}
+          y={threatLane - 5}
+          width={10}
+          height={10}
+          transform={`rotate(45 ${middle(index)} ${threatLane})`}
+          className="fill-danger"
+        />
+      ))}
+      {signalSteps.map((index) => (
+        <circle
+          key={index}
+          data-mark="signal"
+          cx={middle(index)}
+          cy={signalLane}
+          r={5}
+          strokeWidth={2}
+          className="fill-bg stroke-ochre"
+        />
+      ))}
+    </Plot>
   );
 }
 
@@ -579,51 +737,56 @@ function Start({
 }
 
 /**
- * Names a lane's latest mark: right of it, or left of the marks in the hours
- * next to it. Away where it would cover another one.
+ * Names a lane's latest mark: right of it, or left of the marks too close to it
+ * for a name in between. Away where it would cover another one.
  */
 function LaneLabel({
   marks,
-  hours,
+  steps,
   y,
   middle,
   from,
   to,
 }: {
   /** Oldest first. */
-  marks: (Mark & { hour: number })[];
+  marks: (Mark & { step: number })[];
   /** Those with a mark in this lane, in order, also one nobody is known of. */
-  hours: number[];
+  steps: number[];
   y: number;
   middle: (index: number) => number;
   /** The lane's ends. */
   from: number;
   to: number;
 }) {
-  if (hours.length === 0)
+  if (steps.length === 0)
     return <LaneText x={from} y={y} text="None" className="fill-muted" />;
   const mark = marks
     .filter(({ deviceName, deviceIp }) => deviceName || deviceIp)
     .pop();
   if (!mark) return null;
-  let first = mark.hour;
-  while (hours.includes(first - 1)) first--;
-  let last = mark.hour;
-  while (hours.includes(last + 1)) last++;
-  const before = hours.filter((hour) => hour < first).pop();
-  const after = hours.find((hour) => hour > last);
-  const start = middle(first) - besideMark;
-  const end = middle(last) + besideMark;
+  /** Whether the lane's mark number n stands close to the one before it. */
+  const close = (n: number) =>
+    n > 0 &&
+    n < steps.length &&
+    middle(steps[n]!) - middle(steps[n - 1]!) < 2 * besideMark;
+  let first = steps.indexOf(mark.step);
+  let last = first;
+  while (close(first)) first--;
+  while (close(last + 1)) last++;
+  const before = steps[first - 1];
+  const after = steps[last + 1];
+  const start = middle(steps[first]!) - besideMark;
+  const end = middle(steps[last]!) + besideMark;
   const roomBefore =
     start - (before === undefined ? from : middle(before) + besideMark);
   // Behind a later mark it would name that one.
   const roomAfter =
-    last > mark.hour
+    steps[last]! > mark.step
       ? 0
       : (after === undefined ? to : middle(after) - besideMark) - end;
   const others = new Set(
     marks
-      .filter(({ hour }) => hour >= first && hour <= last)
+      .filter(({ step }) => step >= steps[first]! && step <= steps[last]!)
       .map(({ deviceId }) => deviceId),
   );
   others.delete(mark.deviceId);
@@ -669,22 +832,13 @@ function LaneText({
   );
 }
 
-function HourTip({
-  hour,
-  marks,
-  style,
-}: {
-  hour: HourCounts;
-  marks: Mark[];
-  style: CSSProperties;
-}) {
+function DayTip({ step, marks }: { step: StepCounts; marks: Mark[] }) {
   const more = marks.length - marksListed;
   return (
-    <div className="chart-tip" style={style}>
-      <b>{formatDateTime(hour.hour)}</b>
-      <span>{formatInteger(hour.allowed)} allowed</span>
-      <span>{counted(hour.adBlocked, "ad")} blocked</span>
-      <span>{counted(hour.threatBlocked, "threat")} blocked</span>
+    <>
+      <span>{formatInteger(step.allowed)} allowed</span>
+      <span>{counted(step.adBlocked, "ad")} blocked</span>
+      <span>{counted(step.threatBlocked, "threat")} blocked</span>
       {marks.slice(0, marksListed).map((mark, index) => (
         <span
           key={index}
@@ -694,50 +848,120 @@ function HourTip({
         </span>
       ))}
       {more > 0 && <span>and {formatInteger(more)} more</span>}
-    </div>
+    </>
   );
 }
 
 interface StatisticsChart {
   /** One per step. */
   buckets: StatisticsBucket[];
-  step: Step;
+  stepMinutes: number;
   /** What they cover: "24 hours". */
   span: string;
 }
 
-const over = ({ step, span }: StatisticsChart) =>
-  `per ${step} over the last ${span}`;
-
-const startOf = (bucket: StatisticsBucket, step: Step) =>
-  step === "day" ? formatDay(bucket.start) : formatDateTime(bucket.start);
+const over = ({ stepMinutes, span }: StatisticsChart) =>
+  `per ${formatStep(stepMinutes)} over the last ${span}`;
 
 /** Stacked: answers from the cache, answers from an upstream. */
 export function AnswersChart(props: StatisticsChart) {
-  const { buckets, step } = props;
-  const text = (fromCache: number, fromUpstream: number) =>
-    `${formatInteger(fromCache)} from the cache, ${formatInteger(fromUpstream)} from an upstream`;
+  const { buckets, stepMinutes } = props;
   const cache = total(buckets, (bucket) => bucket.fromCache);
   const upstream = total(buckets, (bucket) => bucket.fromUpstream);
   return (
     <Bars
-      step={step}
-      label={`Answers ${over(props)}: ${text(cache, upstream)}`}
+      stepMinutes={stepMinutes}
+      label={`Answers ${over(props)}: ${formatInteger(cache)} from the cache, ${formatInteger(upstream)} from an upstream`}
       bars={buckets.map((bucket) => ({
         start: bucket.start,
-        title: `${startOf(bucket, step)}: ${text(bucket.fromCache, bucket.fromUpstream)}`,
         parts: [
           { value: bucket.fromCache, fill: "fill-s1" },
           { value: bucket.fromUpstream, fill: "fill-other" },
         ],
       }))}
+      tip={(index) => {
+        const { fromCache, fromUpstream } = buckets[index]!;
+        const answers = fromCache + fromUpstream;
+        return (
+          <>
+            <span>{formatInteger(fromCache)} from the cache</span>
+            <span>{formatInteger(fromUpstream)} from an upstream</span>
+            {answers > 0 && (
+              <span className="text-muted">
+                {formatPercent(fromCache, answers)} from the cache
+              </span>
+            )}
+          </>
+        );
+      }}
     />
   );
 }
 
-/** The median class of the upstreams' response time. */
+/** The bounds of the response time classes in ms; one more class lies above. */
+const classBounds = [1, 2, 5, 10, 20, 50, 100, 200, 500, 1_000, 2_000, 5_000];
+const longest = classBounds[classBounds.length - 1]!;
+/** What the scale shows below the first class and above the last one. */
+const fastestShown = 0.5;
+const slowestShown = 10_000;
+
+const lowerOf = (ms: number) =>
+  classBounds.filter((bound) => bound < ms).pop() ?? fastestShown;
+const upperOf = (ms: number) => (ms > longest ? slowestShown : ms);
+
+/** "10–20 ms", "500 ms–1 s" */
+function classSpan(ms: number): string {
+  if (ms > longest) return `over ${formatDuration(longest)}`;
+  const high = formatDuration(ms);
+  if (ms <= classBounds[0]!) return `up to ${high}`;
+  const low = formatDuration(lowerOf(ms));
+  const unit = / \S+$/.exec(high)![0];
+  return `${low.endsWith(unit) ? low.slice(0, -unit.length) : low}–${high}`;
+}
+
+/**
+ * The class that so many percent of the answers lie within, and which part of
+ * the class it takes for that; undefined without an answer.
+ */
+export function classAt(
+  classes: TimeClassCount[],
+  percent: number,
+): { ms: number; part: number } | undefined {
+  const wanted = (total(classes, ({ count }) => count) * percent) / 100;
+  let passed = 0;
+  for (const { ms, count } of classes) {
+    if (count > 0 && passed + count >= wanted)
+      return { ms, part: (wanted - passed) / count };
+    passed += count;
+  }
+  return undefined;
+}
+
+/** The median, placed in its class as if the answers lay evenly in it. */
+function medianOf(classes: TimeClassCount[]): number | undefined {
+  const found = classAt(classes, 50);
+  if (!found) return undefined;
+  const low = lowerOf(found.ms);
+  return low * (upperOf(found.ms) / low) ** found.part;
+}
+
+/**
+ * How the upstreams' response times spread: each class shaded by its share of
+ * the step's answers, the median a mark on top. The scale is logarithmic.
+ */
 export function UpstreamTimeChart(props: StatisticsChart) {
-  const { buckets, step } = props;
+  const { buckets, stepMinutes } = props;
+  const { ref, width } = useWidth(840);
+  const right = width - 8;
+  const bottom = fullHeight - underAxis;
+  const slot = (right - left) / Math.max(1, buckets.length);
+  const columns = { steps: buckets, stepMinutes, width, left, slot };
+  const bar = barsIn(columns, 0.72);
+  const y = (ms: number) =>
+    bottom -
+    (Math.log(ms / fastestShown) / Math.log(slowestShown / fastestShown)) *
+      (bottom - top);
+
   const measured = buckets
     .map((bucket) => bucket.upstreamClassMs)
     .filter((ms) => ms !== null);
@@ -749,39 +973,118 @@ export function UpstreamTimeChart(props: StatisticsChart) {
     best === worst
       ? formatTimeClass(best)
       : `at best ${formatTimeClass(best)}, at worst ${formatTimeClass(worst)}`;
+
   return (
-    <Bars
-      step={step}
-      height={lowHeight}
+    <Plot
+      chart={ref}
+      columns={columns}
+      height={fullHeight}
+      marked={[top, bottom]}
       label={`Median response time of the upstreams ${over(props)}: ${values}`}
-      formatValue={formatDuration}
-      bars={buckets.map((bucket) => ({
-        start: bucket.start,
-        title: `${startOf(bucket, step)}: ${formatTimeClass(bucket.upstreamClassMs)}`,
-        parts: [
-          {
-            value: bucket.upstreamClassMs ?? 0,
-            fill: "fill-s1",
-            minHeight: minVisible,
-          },
-        ],
-      }))}
-    />
+      tipTop={6}
+      tip={(index) => <TimeTip classes={buckets[index]!.upstreamClasses} />}
+    >
+      {[1, 10, 100, 1_000, longest].map((ms) => (
+        <GridLine
+          key={ms}
+          y={Math.round(y(ms))}
+          right={right}
+          text={formatDuration(ms)}
+        />
+      ))}
+      <TimeAxis columns={columns} top={top} bottom={bottom} dy={18} />
+      <g shapeRendering={bar.rendering}>
+        {buckets.map(({ start, upstreamClasses: classes }, index) => {
+          const answers = total(classes, ({ count }) => count);
+          return classes.map(({ ms, count }) => {
+            // On whole pixels: a class has the same edges in every column.
+            const from = Math.round(y(upperOf(ms)));
+            return (
+              <rect
+                key={`${start} ${ms}`}
+                {...bar.of(index)}
+                y={from}
+                height={Math.round(y(lowerOf(ms))) - from}
+                // Not in proportion: a small share would go unseen.
+                opacity={Math.min(1, 0.09 + 0.9 * (count / answers) ** 0.6)}
+                className="fill-s1"
+              />
+            );
+          });
+        })}
+      </g>
+      <g shapeRendering={bar.rendering}>
+        {buckets.map(({ start, upstreamClasses }, index) => {
+          const median = medianOf(upstreamClasses);
+          if (median === undefined) return null;
+          const at = y(median);
+          return (
+            <rect
+              key={start}
+              data-mark="median"
+              {...bar.of(index)}
+              y={bar.dense ? Math.round(at) - 1 : at - 1.25}
+              height={bar.dense ? 2 : 2.5}
+              className="fill-ink"
+            />
+          );
+        })}
+      </g>
+      <line
+        x1={left}
+        x2={right}
+        y1={bottom}
+        y2={bottom}
+        className="stroke-axis"
+      />
+    </Plot>
+  );
+}
+
+/** How many classes a tooltip lists. */
+const classesListed = 3;
+
+function TimeTip({ classes }: { classes: TimeClassCount[] }) {
+  const median = medianOf(classes);
+  const slow = classAt(classes, 95);
+  if (median === undefined || !slow)
+    return <span>No answer from upstream</span>;
+  const answers = total(classes, ({ count }) => count);
+  return (
+    <>
+      <span>
+        Median about{" "}
+        {median < 10 ? `${formatShort(median)} ms` : formatDuration(median)}
+      </span>
+      <span>
+        {slow.ms > longest
+          ? `Slowest 5% over ${formatDuration(longest)}`
+          : `95% within ${formatDuration(slow.ms)}`}
+      </span>
+      <span>{counted(answers, "answer")} from upstream</span>
+      {[...classes]
+        .sort((a, b) => b.count - a.count)
+        .slice(0, classesListed)
+        .map(({ ms, count }) => (
+          <span key={ms} className="text-muted">
+            {classSpan(ms)}: {formatPercent(count, answers)}
+          </span>
+        ))}
+    </>
   );
 }
 
 /** Queries the rate limit dropped. */
 export function LimitedChart(props: StatisticsChart) {
-  const { buckets, step } = props;
+  const { buckets, stepMinutes } = props;
   const dropped = total(buckets, (bucket) => bucket.limited);
   return (
     <Bars
-      step={step}
+      stepMinutes={stepMinutes}
       height={lowHeight}
       label={`Dropped queries ${over(props)}: ${formatInteger(dropped)} dropped`}
       bars={buckets.map((bucket) => ({
         start: bucket.start,
-        title: `${startOf(bucket, step)}: ${formatInteger(bucket.limited)} dropped`,
         parts: [
           {
             value: bucket.limited,
@@ -790,6 +1093,9 @@ export function LimitedChart(props: StatisticsChart) {
           },
         ],
       }))}
+      tip={(index) => (
+        <span>{formatInteger(buckets[index]!.limited)} dropped</span>
+      )}
     />
   );
 }

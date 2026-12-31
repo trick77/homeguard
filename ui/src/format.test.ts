@@ -11,6 +11,8 @@ import {
   formatPercent,
   formatRelative,
   formatShort,
+  formatSpan,
+  formatStep,
   formatTime,
   formatTimeClass,
   formatUntil,
@@ -58,6 +60,18 @@ test("day", () => {
   expect(formatDay(now.toISOString(), now)).toBe("27 Dec");
   const older = new Date(2025, 0, 2, 0, 4);
   expect(formatDay(older.toISOString(), now)).toBe("2 Jan 2025");
+});
+
+test("a step's span and name", () => {
+  const at = (hours: number, minutes = 0) =>
+    new Date(2026, 11, 27, hours, minutes);
+  expect(formatSpan(at(14), at(14, 10))).toBe("27 Dec, 14:00–14:10");
+  expect(formatSpan(at(20), at(24))).toBe("27 Dec, 20:00–24:00");
+  expect([10, 60, 240].map(formatStep)).toEqual([
+    "10 minutes",
+    "hour",
+    "4 hours",
+  ]);
 });
 
 test("time class", () => {

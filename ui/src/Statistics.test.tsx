@@ -17,26 +17,35 @@ const hour = (day: number, hours: number) =>
 const buckets = (
   count: number,
   change: (index: number) => Partial<StatisticsBucket> = () => ({}),
+  minutes = 10,
 ) =>
-  // Local time, the last one is 27 Dec 15:00.
+  // Local time, the last one is 27 Dec 17:00.
   Array.from({ length: count }, (_, index): StatisticsBucket => ({
-    start: hour(27, 15 - (count - 1 - index)),
+    start: new Date(
+      2026,
+      11,
+      27,
+      17,
+      -minutes * (count - 1 - index),
+    ).toISOString(),
     fromCache: 0,
     fromUpstream: 0,
     upstreamClassMs: null,
+    upstreamClasses: [],
     limited: 0,
     ...change(index),
   }));
 
-const day = buckets(24, (index) => ({
+const day = buckets(144, (index) => ({
   fromCache: 60,
   fromUpstream: 40,
   upstreamClassMs: 20,
+  upstreamClasses: [{ ms: 20, count: 40 }],
   limited: index === 5 ? 500 : index === 6 ? 46 : 0,
 }));
 
 const full: StatisticsData = {
-  step: "hour",
+  stepMinutes: 10,
   startedAt: hour(21, 9),
   since: {
     answers: day[0]!.start,
@@ -97,7 +106,7 @@ const empty: StatisticsData = {
   ...full,
   since: { answers: null, names: null, upstreams: null },
   cache: { ...full.cache, fromCache: 0, fromUpstream: 0 },
-  buckets: buckets(24),
+  buckets: buckets(144),
   responseTime: {
     cache: { medianMs: null, p95Ms: null },
     upstream: { medianMs: null, p95Ms: null },
@@ -140,8 +149,18 @@ const asked = () =>
     .mocked(fetch)
     .mock.calls.map(([path]) => String(path).replace("/api/v1/", ""));
 const pressed = () => screen.getByRole("button", { pressed: true });
-const titles = (chart: HTMLElement) =>
-  [...chart.querySelectorAll("title")].map((title) => title.textContent);
+/** What the tooltip says of one of a chart's columns. */
+function tipOf(chart: HTMLElement, index: number, count: number) {
+  // Drawn 840 wide, the columns lie between 56 and 832.
+  vi.spyOn(chart, "getBoundingClientRect").mockReturnValue(
+    new DOMRect(0, 0, 840, 230),
+  );
+  fireEvent.pointerMove(chart, {
+    clientX: 56 + (776 * (index + 0.5)) / count,
+  });
+  const lines = chart.parentElement!.querySelector(".chart-tip")!.children;
+  return [...lines].map((line) => line.textContent);
+}
 
 test.each([
   ["24h", 5_000],
@@ -197,9 +216,12 @@ test("the cache with its hit rate", async () => {
     ),
   ).toBeInTheDocument();
   expect(
-    titles(cache.getByRole("img", { name: /^Answers per hour/ })),
-  ).toHaveLength(24);
-  expect(container.querySelectorAll("rect.fill-other")).toHaveLength(24);
+    cache.getByText("Answers per 10 minutes, blocked ones not counted"),
+  ).toBeInTheDocument();
+  expect(
+    cache.getByRole("img", { name: /^Answers per 10 minutes over/ }),
+  ).toBeInTheDocument();
+  expect(container.querySelectorAll("rect.fill-other")).toHaveLength(144);
 });
 
 test("response time in classes", async () => {
@@ -212,12 +234,14 @@ test("response time in classes", async () => {
     ["Slow from upstream", "> 5 s", "95th percentile"],
   ]);
   expect(time.getByRole("img")).toHaveAccessibleName(/: ≤ 20 ms$/);
-  expect(time.getByText("Median from upstream, per hour")).toBeInTheDocument();
+  expect(
+    [...time.getByRole("list").children].map((item) => item.textContent),
+  ).toEqual(["Median", "Spread of all answers from upstream"]);
 });
 
-test("the courses skip the hours without data", async () => {
+test("the courses skip the steps without data", async () => {
   show({
-    buckets: buckets(24, (index) =>
+    buckets: buckets(144, (index) =>
       index < 3
         ? {
             fromCache: 10 * index,
@@ -388,61 +412,137 @@ test("upstreams and the rate limit", async () => {
 
   const limit = await region("Rate limit");
   expect(
-    limit.getByText("546 queries dropped, in 2 of 24 hours"),
+    limit.getByText("546 queries dropped, in 2 of 144 steps of 10 minutes"),
   ).toBeInTheDocument();
+  expect(limit.getByText("Dropped per 10 minutes")).toBeInTheDocument();
   expect(limit.getByText("192.168.1.47").parentElement).toHaveTextContent(
     "Dropped most: 192.168.1.47, 498 of 546",
   );
   expect(limit.getByRole("img")).toHaveAccessibleName(
-    "Dropped queries per hour over the last 24 hours: 546 dropped",
+    "Dropped queries per 10 minutes over the last 24 hours: 546 dropped",
   );
 });
 
-test("7 days are bundled into days of local time", async () => {
-  // From 20 Dec 16:00 to 27 Dec 15:00: eight days, the outer two cut.
-  const week = buckets(168, (index) => {
-    const at = new Date(2026, 11, 20, 16 + index);
-    const change = { fromCache: 10, limited: 1 };
-    if (at.getDate() === 21) {
-      // By the hours alone it would be 10, by the answers it is 200.
-      if (at.getHours() < 5)
-        return { ...change, fromUpstream: 1, upstreamClassMs: 10 };
-      if (at.getHours() === 5)
-        return { ...change, fromUpstream: 100, upstreamClassMs: 200 };
-      // Neither has a say.
-      if (at.getHours() === 6)
-        return { ...change, fromUpstream: 0, upstreamClassMs: 5_001 };
-      if (at.getHours() === 7)
-        return { ...change, fromUpstream: 900, upstreamClassMs: null };
-    }
-    return change;
-  });
+test("7 days stay in hours", async () => {
+  const week = buckets(168, () => ({ fromCache: 10, limited: 1 }), 60);
   const from = week[0]!.start;
-  show(
+  const { container } = show(
     {
-      step: "day",
+      stepMinutes: 60,
       buckets: week,
       since: { answers: from, names: from, upstreams: from },
     },
     "/statistics?range=7d",
   );
   const cache = await region("Cache");
-  const answers = titles(cache.getByRole("img", { name: /^Answers/ }));
-  expect(answers).toHaveLength(8);
-  expect(answers[0]).toMatch(/^20 Dec( 2026)?: 80 from the cache, 0 from/);
-  expect(answers[1]).toMatch(/^21 Dec( 2026)?: 240 from the cache, 1,005 from/);
-  expect(answers[7]).toMatch(/^27 Dec( 2026)?: 160 from the cache, 0 from/);
-
-  const time = await region("Response time");
-  const medians = titles(time.getByRole("img")).map(
-    (title) => title.split(": ")[1],
-  );
-  expect(medians).toEqual(["–", "≤ 200 ms", "–", "–", "–", "–", "–", "–"]);
-  expect(time.getByText("Median from upstream, per day")).toBeInTheDocument();
   expect(
-    screen.getByText("546 queries dropped, in 8 of 8 days"),
+    cache.getByText("Answers per hour, blocked ones not counted"),
+  ).toBeInTheDocument();
+  expect(
+    tipOf(cache.getByRole("img", { name: /^Answers per hour/ }), 167, 168)[0],
+  ).toBe("27 Dec, 17:00–18:00");
+  expect(container.querySelectorAll("rect.fill-ochre")).toHaveLength(168);
+  const limit = await region("Rate limit");
+  expect(limit.getByText("Dropped per hour")).toBeInTheDocument();
+  expect(
+    limit.getByText("546 queries dropped, in 168 of 168 hours"),
   ).toBeInTheDocument();
   expect(screen.getAllByText(/, last 7 days$/)).toHaveLength(2);
+});
+
+test("30 days are bundled into 4 hours of local time", async () => {
+  // From 27 Nov 18:00 to 27 Dec 17:00: the outer two steps are cut.
+  const month = buckets(
+    720,
+    (index) => {
+      const change = { fromCache: 10, limited: index < 2 ? 3 : 0 };
+      // 28 Nov 00:00 to 04:00.
+      switch (index) {
+        case 6:
+          return {
+            ...change,
+            fromUpstream: 5,
+            upstreamClassMs: 10,
+            upstreamClasses: [
+              { ms: 10, count: 4 },
+              { ms: 500, count: 1 },
+            ],
+          };
+        case 7:
+          return {
+            ...change,
+            fromUpstream: 1,
+            upstreamClassMs: 10,
+            upstreamClasses: [{ ms: 10, count: 1 }],
+          };
+        case 9:
+          // By the hours alone the median would be 10.
+          return {
+            ...change,
+            fromUpstream: 14,
+            upstreamClassMs: 200,
+            upstreamClasses: [
+              { ms: 5, count: 1 },
+              { ms: 200, count: 13 },
+            ],
+          };
+        default:
+          return change;
+      }
+    },
+    60,
+  );
+  const from = month[0]!.start;
+  const { container } = show(
+    {
+      stepMinutes: 60,
+      buckets: month,
+      since: { answers: from, names: from, upstreams: from },
+    },
+    "/statistics?range=30d",
+  );
+  const cache = await region("Cache");
+  expect(
+    cache.getByText("Answers per 4 hours, blocked ones not counted"),
+  ).toBeInTheDocument();
+  const answers = cache.getByRole("img", { name: /^Answers per 4 hours/ });
+  expect(answers.querySelectorAll("rect.fill-s1")).toHaveLength(181);
+  expect(tipOf(answers, 0, 181).slice(0, 2)).toEqual([
+    "27 Nov, 18:00–20:00",
+    "20 from the cache",
+  ]);
+  expect(tipOf(answers, 1, 181)[0]).toBe("27 Nov, 20:00–24:00");
+  expect(tipOf(answers, 2, 181)).toEqual([
+    "28 Nov, 00:00–04:00",
+    "40 from the cache",
+    "20 from an upstream",
+    "66.7% from the cache",
+  ]);
+  expect(tipOf(answers, 180, 181).slice(0, 2)).toEqual([
+    "27 Dec, 16:00–20:00",
+    "20 from the cache",
+  ]);
+
+  const time = (await region("Response time")).getByRole("img");
+  // Of all 20 answers, not of the hours: 1 within 5 ms, 5 within 10 ms.
+  expect(time).toHaveAccessibleName(/per 4 hours .*: ≤ 200 ms$/);
+  expect(tipOf(time, 2, 181)).toEqual([
+    "28 Nov, 00:00–04:00",
+    "Median about 124 ms",
+    "95% within 200 ms",
+    "20 answers from upstream",
+    "100–200 ms: 65%",
+    "5–10 ms: 25%",
+    "2–5 ms: 5%",
+  ]);
+  expect(container.querySelectorAll("[data-mark=median]")).toHaveLength(1);
+
+  const limit = await region("Rate limit");
+  expect(limit.getByText("Dropped per 4 hours")).toBeInTheDocument();
+  expect(
+    limit.getByText("546 queries dropped, in 1 of 181 steps of 4 hours"),
+  ).toBeInTheDocument();
+  expect(screen.getAllByText(/, last 30 days$/)).toHaveLength(2);
 });
 
 test("only what starts late says since when", async () => {
@@ -496,7 +596,7 @@ test("a section without data says so and draws nothing", async () => {
 
 test("answers from the cache alone have no chart of the upstreams", async () => {
   show({
-    buckets: buckets(24, () => ({ fromCache: 5 })),
+    buckets: buckets(144, () => ({ fromCache: 5 })),
     responseTime: { ...empty.responseTime, cache: { medianMs: 1, p95Ms: 1 } },
   });
   const time = await region("Response time");

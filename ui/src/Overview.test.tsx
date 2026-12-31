@@ -115,13 +115,14 @@ const calm: OverviewData = {
   summary: null,
   learningDevices: 0,
   watchedDevices: 2,
-  hours: Array.from({ length: 24 }, (_, index) => ({
-    hour: new Date(2026, 11, 27, index).toISOString(),
+  steps: Array.from({ length: 144 }, (_, index) => ({
+    start: new Date(2026, 11, 27, 0, 10 * index).toISOString(),
     allowed: 100,
     adBlocked: 10,
     threatBlocked: 0,
     cached: 60,
   })),
+  stepMinutes: 10,
   totals: {
     queries: 48_211,
     adBlocked: 9_874,
@@ -593,13 +594,26 @@ test("an incident counted but not listed is linked", async () => {
 });
 
 test("the tiles of the protection", async () => {
-  show();
+  show({
+    // The running step has just begun.
+    steps: calm.steps.map((step, index) =>
+      index === 143 ? { ...step, allowed: 0, adBlocked: 0, cached: 0 } : step,
+    ),
+  });
   const queries = await tile("Queries");
   expect(queries).toHaveTextContent("Queries48,211last 24 hours");
-  // Without the running hour.
-  expect(
-    queries.querySelector("polyline")!.getAttribute("points")!.split(" "),
-  ).toHaveLength(23);
+  // Every fourth of 143, and flat: without the running one.
+  const points = queries
+    .querySelector("polyline")!
+    .getAttribute("points")!
+    .split(" ");
+  expect(points).toHaveLength(36);
+  expect(points[35]).toBe("80.0,10.0");
+  const lately = within(screen.getByRole("region", { name: "Last 24 hours" }));
+  expect(lately.getByText("Queries per 10 minutes")).toBeInTheDocument();
+  expect(lately.getByRole("img")).toHaveAccessibleName(
+    /^Queries per 10 minutes over the last 24 hours: 14,300 allowed/,
+  );
   expect(await tile("Ads blocked")).toHaveTextContent(
     "9,87420.5% of all queries",
   );
@@ -872,8 +886,8 @@ test("a fresh start has nothing to draw and says so", async () => {
     lastThreatAt: null,
     startedAt: new Date().toISOString(),
     totals: { queries: 0, adBlocked: 0, threatBlocked: 0, cached: 0 },
-    hours: calm.hours.map(({ hour }) => ({
-      hour,
+    steps: calm.steps.map(({ start }) => ({
+      start,
       allowed: 0,
       adBlocked: 0,
       threatBlocked: 0,

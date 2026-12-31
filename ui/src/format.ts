@@ -83,6 +83,18 @@ export function formatTime(iso: string): string {
   return seconds.format(new Date(iso));
 }
 
+/** "27 Dec, 14:00–14:10"; up to midnight "27 Dec, 20:00–24:00" */
+export function formatSpan(start: Date, end: Date): string {
+  const until = minutes.format(end);
+  return `${day.format(start)}, ${minutes.format(start)}–${until === "00:00" ? "24:00" : until}`;
+}
+
+/** What stands after "per": 10 → "10 minutes", 60 → "hour", 240 → "4 hours" */
+export function formatStep(ofMinutes: number): string {
+  if (ofMinutes < 60) return `${ofMinutes} minutes`;
+  return ofMinutes === 60 ? "hour" : `${ofMinutes / 60} hours`;
+}
+
 const units: [Intl.RelativeTimeFormatUnit, number][] = [
   ["year", 365 * 86_400],
   ["month", 30 * 86_400],

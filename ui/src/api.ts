@@ -70,8 +70,8 @@ export interface Check {
   text: string;
 }
 
-export interface HourCounts {
-  hour: string;
+export interface StepCounts {
+  start: string;
   allowed: number;
   adBlocked: number;
   threatBlocked: number;
@@ -153,8 +153,9 @@ export interface Overview {
   summary: Summary | null;
   learningDevices: number;
   watchedDevices: number;
-  /** 24, oldest first. */
-  hours: HourCounts[];
+  /** Oldest first, from a full hour to the running step. */
+  steps: StepCounts[];
+  stepMinutes: number;
   totals: Totals;
   topDevices: TopDevice[];
   topBlocked: TopBlocked[];
@@ -696,13 +697,20 @@ export type StatisticsRange = "24h" | "7d" | "30d";
  */
 export type TimeClassMs = number | null;
 
+/** How many answers took as long as the class says. */
+export interface TimeClassCount {
+  ms: number;
+  count: number;
+}
+
 export interface StatisticsBucket {
-  /** The hour's start. */
   start: string;
   fromCache: number;
   fromUpstream: number;
   /** The median class of the answers an upstream was asked for. */
   upstreamClassMs: TimeClassMs;
+  /** All of those answers, fastest first; no class without one. */
+  upstreamClasses: TimeClassCount[];
   /** Queries the rate limit dropped. */
   limited: number;
 }
@@ -742,8 +750,8 @@ export interface StatisticsUpstream extends Upstream {
 }
 
 export interface Statistics {
-  /** How the UI bundles the hourly buckets. */
-  step: "hour" | "day";
+  /** How long a bucket is: 10 for 24 hours, else 60. */
+  stepMinutes: number;
   /** Of the server: the cache's evicted, servedStale and refreshed count from then. */
   startedAt: string;
   /** The oldest hour with data within the range, per source; null: none. */
@@ -753,7 +761,7 @@ export interface Statistics {
     upstreams: string | null;
   };
   cache: StatisticsCache;
-  /** Always hours, oldest first, every hour of the range present. */
+  /** Oldest first, every one of the range present. */
   buckets: StatisticsBucket[];
   responseTime: { cache: StatisticsTimes; upstream: StatisticsTimes };
   /** Most frequent first; the server sends at most six and the rest as "other". */
