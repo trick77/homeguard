@@ -394,6 +394,17 @@ func TestOwnDNS(t *testing.T) {
 	}
 }
 
+// Known to the product, a name would be refused without its list.
+func TestListed(t *testing.T) {
+	w := mustNew(t, 1, 4)
+	if _, _, ok := owndns.Find(ListedResolver); ok || !w.Exists(ListedResolver) {
+		t.Errorf("%s: known to the product %v, exists %v", ListedResolver, ok, w.Exists(ListedResolver))
+	}
+	if ok := behaviour.Under(ListedEngine, safesearch.Entries().Blocked); ok || !w.Exists(ListedEngine) {
+		t.Errorf("%s: known to the product %v, exists %v", ListedEngine, ok, w.Exists(ListedEngine))
+	}
+}
+
 func TestScenarios_lookupNames(t *testing.T) {
 	label := regexp.MustCompile(`^[0-9a-f]{32}$`)
 	eachWorld(t, func(t *testing.T, w *World, _ int) {

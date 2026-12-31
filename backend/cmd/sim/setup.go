@@ -132,7 +132,10 @@ func poll(ctx context.Context, every time.Duration, check func() (bool, error), 
 
 // listsAt returns the URLs of the lists of the server at base.
 func listsAt(base string) seed.Lists {
-	return seed.Lists{AdsURL: base + "/ads.txt", ThreatURL: base + "/threat.txt"}
+	return seed.Lists{
+		AdsURL: base + "/ads.txt", ThreatURL: base + "/threat.txt",
+		ResolversURL: base + "/resolvers.txt", EnginesURL: base + "/engines.txt",
+	}
 }
 
 // setUpWhenReady waits for the server, logs in with password, adds the lists and the notification channel of the
@@ -150,7 +153,9 @@ func (c *client) setUpWhenReady(
 	}
 	listsURL = strings.TrimSuffix(listsURL, "/")
 	urls := listsAt(listsURL)
-	if err := c.addLists(ctx, map[string]string{urls.AdsURL: "ads", urls.ThreatURL: "threat"}); err != nil {
+	if err := c.addLists(ctx, map[string]string{
+		urls.AdsURL: "ads", urls.ThreatURL: "threat", urls.ResolversURL: "resolvers", urls.EnginesURL: "engines",
+	}); err != nil {
 		return err
 	}
 	if err := c.addChannel(ctx, "generic+"+listsURL+"/notify", printf); err != nil {
@@ -168,7 +173,7 @@ func (c *client) setUpWhenReady(
 	if err := c.setUpKids(ctx, kid, printf); err != nil {
 		return err
 	}
-	return c.waitLists(ctx, []string{urls.AdsURL, urls.ThreatURL})
+	return c.waitLists(ctx, []string{urls.AdsURL, urls.ThreatURL, urls.ResolversURL, urls.EnginesURL})
 }
 
 func (c *client) waitReady(ctx context.Context) error {

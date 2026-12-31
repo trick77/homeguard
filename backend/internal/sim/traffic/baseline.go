@@ -21,6 +21,7 @@ const (
 	beaconStream     = 0
 	rotateStream     = 1
 	safeSearchStream = 2
+	listedStream     = 3
 	mixStream        = 1000 // of the first device, the others follow, then the guest
 	choiceStream     = 2000 // likewise
 )
