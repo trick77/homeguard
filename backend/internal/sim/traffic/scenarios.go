@@ -39,6 +39,7 @@ const (
 	VPN            = "vpn"
 	Rebind         = "rebind"
 	Border         = "border"
+	Twins          = "twins"
 	Flood          = "flood"
 )
 
@@ -96,7 +97,7 @@ const (
 func DefaultScenarios() []string {
 	return []string{
 		Ads, Threat, NewDestination, NXBurst, LookupData, Beacon, Rotate, Guest, SafeSearch, Lookback, Freeze, Ban,
-		Bypass, Listed, Service, VPN, Rebind, Border,
+		Bypass, Listed, Service, VPN, Rebind, Border, Twins,
 	}
 }
 
@@ -248,7 +249,7 @@ func Run(ctx context.Context, o Options) error {
 		Ads: r.ads, Threat: r.threat, NewDestination: r.newDestination, NXBurst: r.nxBurst,
 		LookupData: r.lookupData, Beacon: r.beacon, Rotate: r.rotate, Guest: r.guest,
 		SafeSearch: r.safeSearch, Lookback: r.lookback, Freeze: r.freeze, Ban: r.ban, Bypass: r.bypass,
-		Listed: r.listed, Service: r.service, VPN: r.vpn, Rebind: r.rebind, Border: r.border,
+		Listed: r.listed, Service: r.service, VPN: r.vpn, Rebind: r.rebind, Border: r.border, Twins: r.twins,
 		Flood: r.flood,
 	} {
 		if r.on[name] {
@@ -600,6 +601,35 @@ func (r *runner) reticent(ctx context.Context) {
 		}
 		r.ask(ctx, stable(d), name, dns.TypeA, false)
 		r.ask(ctx, from, name, dns.TypeA, false)
+	}
+}
+
+// twins has each of the devices that share a name ask now and then, all along: one that went quiet when the other came
+// would be the same one under a new MAC.
+func (r *runner) twins(ctx context.Context) {
+	var wg sync.WaitGroup
+	defer wg.Wait()
+	told := map[string]bool{}
+	for i, d := range r.world.Twins {
+		if !told[d.Name] {
+			told[d.Name] = true
+			expect := "devices of their own, told apart by the end of their MAC"
+			if d.Kind == world.Watch { // of three nobody can say which two would be one
+				expect += ", after 10 minutes one that looks like the other"
+			}
+			r.started(ctx, stage{
+				scenario: Twins, from: stable(d), what: "now and then, as others of that name do", expect: expect,
+			})
+		}
+		wg.Go(func() {
+			rng := newRand(r.seed, twinStream+uint64(i)) //nolint:gosec // an index
+			for {
+				r.ask(ctx, stable(d), d.Names[rng.IntN(len(d.Names))], dns.TypeA, false)
+				if !pause(ctx, searchGap(rng)) {
+					return
+				}
+			}
+		})
 	}
 }
 

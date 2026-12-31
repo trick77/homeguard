@@ -66,6 +66,8 @@ const (
 	// workLaptop is the first device: it leaves the house on workdays, see Activity.
 	workLaptop = "work-laptop"
 	guestName  = "handy-gast"
+	meshName   = "mesh-knoten"
+	watchName  = "watch"
 )
 
 // Kind is the sort of device a simulated client is.
@@ -83,16 +85,18 @@ const (
 	Tablet   Kind = "tablet"
 	Console  Kind = "console"
 	Computer Kind = "computer"
+	Mesh     Kind = "mesh"  // a Wi-Fi access point, only among World.Twins
+	Watch    Kind = "watch" // only among World.Twins
 )
 
 // quiet says whether devices of this kind rarely ask for anything new.
 func (k Kind) quiet() bool {
-	return k == Sensor || k == Camera || k == Printer
+	return k == Sensor || k == Camera || k == Printer || k == Mesh || k == Watch
 }
 
 // randomMAC says whether devices of this kind make up a MAC address per network instead of showing their vendor's.
 func (k Kind) randomMAC() bool {
-	return k == Phone || k == Tablet || k == Laptop
+	return k == Phone || k == Tablet || k == Laptop || k == Watch
 }
 
 // Device is one simulated client.
@@ -202,6 +206,7 @@ const (
 type World struct {
 	Devices     []*Device // the first four are laptop, phone, TV and sensor
 	Guest       *Device   // a phone that is not in Devices: it joins the network later
+	Twins       []*Device // not in Devices: three access points that report one name, and two watches that do
 	Local       []string  // names of the home network: every device's, without the guest's, and what clients look for
 	AdNames     []string  // host names on the ads list, under domains of their own
 	ThreatNames []string  // host names on the threat list, under domains of their own
@@ -252,6 +257,16 @@ func New(seed int64, devices int) (*World, error) {
 		w.ThreatNames = append(w.ThreatNames, g.host(threatHosts))
 	}
 	w.Scenarios = g.scenarios(w.ThreatNames[0])
+	// Drawn last: a kept database knows the names above.
+	for range 3 {
+		w.Twins = append(w.Twins, g.device(meshName, Mesh, false, nil))
+	}
+	for range 2 {
+		w.Twins = append(w.Twins, g.device(watchName, Watch, false, nil))
+	}
+	for _, d := range w.Twins {
+		w.know(d.Names...)
+	}
 
 	for _, d := range w.All() {
 		w.know(d.Names...)
@@ -376,11 +391,11 @@ func (w *World) Exists(name string) bool {
 	return ok && w.known[domain]
 }
 
-// PTR returns the host name of the device, the guest or Silent with that IPv4 address ("wohnzimmer-tv.lan"), false for any
-// other address. IPv6 ones are unknown as they are to a router: its DHCP never handed them out.
+// PTR returns the host name of the device, the guest, a twin or Silent with that IPv4 address ("wohnzimmer-tv.lan"),
+// false for any other address. IPv6 ones are unknown as they are to a router: its DHCP never handed them out.
 func (w *World) PTR(addr netip.Addr) (string, bool) {
 	addr = addr.Unmap()
-	for _, d := range append(w.withGuest(), &Silent) {
+	for _, d := range w.named() {
 		if d.V4 == addr {
 			return d.Name + "." + LocalDomain, true
 		}
@@ -388,14 +403,14 @@ func (w *World) PTR(addr netip.Addr) (string, bool) {
 	return "", false
 }
 
-// LocalAddr returns the addresses of a device, the guest or Silent by its name in the home network ("wohnzimmer-tv.lan");
-// v6 is the zero Addr when it has none. ok is false for any other name.
+// LocalAddr returns the addresses of a device, the guest, the first of the twins or Silent by its name in the home
+// network ("wohnzimmer-tv.lan"); v6 is the zero Addr when it has none. ok is false for any other name.
 func (w *World) LocalAddr(name string) (v4, v6 netip.Addr, ok bool) {
 	host, ok := strings.CutSuffix(name, "."+LocalDomain)
 	if !ok {
 		return netip.Addr{}, netip.Addr{}, false
 	}
-	for _, d := range append(w.withGuest(), &Silent) {
+	for _, d := range w.named() {
 		if d.Name == host {
 			return d.V4, d.V6, true
 		}
@@ -404,6 +419,9 @@ func (w *World) LocalAddr(name string) (v4, v6 netip.Addr, ok bool) {
 }
 
 func (w *World) withGuest() []*Device { return append(w.All(), w.Guest) }
+
+// named returns every device the router has a name for.
+func (w *World) named() []*Device { return append(append(w.withGuest(), w.Twins...), &Silent) }
 
 // Addr4 returns the IPv4 address of an existing name, from 198.51.100.0/24. It depends on the name only, in every
 // world; with so few addresses many names share one.
@@ -619,11 +637,12 @@ var vendorPrefixes = map[Kind][]string{
 	Speaker:  {"c4:38:75", "f0:f6:c1", "c8:7b:23"},             // Sonos, Bose
 	Console:  {"e8:da:20", "ec:c4:0d", "fc:0f:e6", "fc:ca:40"}, // Nintendo, Sony
 	Computer: {"fc:b3:bc", "fc:34:97", "f8:db:88"},             // Intel, ASUSTek, Dell
+	Mesh:     {"90:9a:4a"},                                     // TP-Link
 }
 
 // appleNames are the host names of Apple devices, deviceNames those of all others. No name is in two lists or ends in
 // a number: the numbering of repeats could then give one twice. workLaptop and guestName are in none for the same
-// reason.
+// reason, nor are meshName and watchName.
 var appleNames = map[Kind][]string{
 	Laptop: {"macbook-anna", "macbook-jonas", "macbook-buero", "macbook-mia"},
 	Phone:  {"iphone-anna", "iphone-jonas", "iphone-mia", "iphone-papa", "iphone-mama"},
