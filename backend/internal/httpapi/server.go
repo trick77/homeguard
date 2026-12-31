@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"log/slog"
 	"net/http"
+	"net/netip"
 	"strconv"
 	"time"
 
@@ -23,6 +24,7 @@ import (
 	"github.com/trick77/homeguard/internal/dnsconf"
 	"github.com/trick77/homeguard/internal/dnsproxy"
 	"github.com/trick77/homeguard/internal/filter"
+	"github.com/trick77/homeguard/internal/identify"
 	"github.com/trick77/homeguard/internal/incident"
 	"github.com/trick77/homeguard/internal/lists"
 	"github.com/trick77/homeguard/internal/llm"
@@ -73,6 +75,8 @@ type Options struct {
 	// Model is llm.Service's State; nil: no model is set up.
 	Model    func(ctx context.Context) (llm.State, error)
 	AddrInfo *addrinfo.Service
+	// Identify is identify.Prober's.
+	Identify func(ctx context.Context, device int64, ips []netip.Addr) (identify.Result, error)
 	// OwnAddr is ownaddr.Checker's State.
 	OwnAddr   func(ctx context.Context) (ownaddr.State, error)
 	Update    *update.Checker
@@ -157,6 +161,7 @@ func (a api) patterns() map[string]handler {
 		"PUT /api/v1/devices/{id}/policy":     a.setDevicePolicy,
 		"PUT /api/v1/devices/{id}/name":       a.renameDevice,
 		"POST /api/v1/devices/{id}/merge":     a.mergeDevice,
+		"POST /api/v1/devices/{id}/identify":  a.identifyDevice,
 		"DELETE /api/v1/devices/{id}/same-as": a.declineSameAs,
 		"DELETE /api/v1/devices/{id}":         a.removeDevice,
 		"GET /api/v1/policies":                a.policies,
@@ -286,6 +291,8 @@ func (h handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, http.StatusConflict, incident.ErrNoIndicator.Error())
 	case errors.Is(err, incident.ErrDecoy):
 		httpx.WriteError(w, http.StatusConflict, incident.ErrDecoy.Error())
+	case errors.Is(err, identify.ErrRunning):
+		httpx.WriteError(w, http.StatusConflict, identify.ErrRunning.Error())
 	case errors.Is(err, device.ErrLearning):
 		httpx.WriteError(w, http.StatusConflict, device.ErrLearning.Error())
 	case errors.Is(err, device.ErrNoMAC):

@@ -27,6 +27,7 @@ import (
 	"github.com/trick77/homeguard/internal/dnsconf"
 	"github.com/trick77/homeguard/internal/dnsproxy"
 	"github.com/trick77/homeguard/internal/filter"
+	"github.com/trick77/homeguard/internal/identify"
 	"github.com/trick77/homeguard/internal/incident"
 	"github.com/trick77/homeguard/internal/lists"
 	"github.com/trick77/homeguard/internal/llm"
@@ -73,6 +74,10 @@ type fixture struct {
 	detection *detectiontest.Tester
 	ownAddr   ownaddr.State
 	bodies    bytes.Buffer // every answer so far
+
+	identified  identify.Result
+	identifyErr error
+	identifyIPs []netip.Addr // it was last called with
 
 	probeErr error                      // of a new upstream
 	dnssec   map[string]dnsproxy.DNSSEC // by full address, probed at t0
@@ -221,7 +226,11 @@ func newTokenFixture(t *testing.T, apiToken string) *fixture {
 		Dropped: func() (uint64, time.Time) { return f.dropped, t0 },
 		Model:   func(context.Context) (llm.State, error) { return f.model, nil }, AddrInfo: addresses,
 		OwnAddr: func(context.Context) (ownaddr.State, error) { return f.ownAddr, nil },
-		Update:  f.updates, Redirect: f.redirect, Detection: f.detection,
+		Identify: func(_ context.Context, _ int64, ips []netip.Addr) (identify.Result, error) {
+			f.identifyIPs = ips
+			return f.identified, f.identifyErr
+		},
+		Update: f.updates, Redirect: f.redirect, Detection: f.detection,
 		Version: "v1", StartedAt: t0.Add(-time.Hour), Now: now,
 	})
 	return f
@@ -405,6 +414,7 @@ var dataRoutes = []struct {
 	{"PUT", "devices/1/policy", `{"policy":2}`, 204},
 	{"DELETE", "policies/2", "", 204},
 	{"PUT", "devices/1/name", `{"name":"Laptop"}`, 204},
+	{"POST", "devices/1/identify", "", 200},
 	{"DELETE", "devices/1/same-as", "", 204},
 	{"PUT", "devices/1/freeze", "", 409}, // still learning
 	{"GET", "devices/1/frozen", "", 200},
