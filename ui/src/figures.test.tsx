@@ -62,13 +62,30 @@ test("a spark needs two points and ends on the last one", () => {
   expect(points(container).map(([, y]) => y)).toEqual([10, 10]);
 });
 
-test("a spark thins out a long course but keeps its end", () => {
-  const { container } = render(
-    <TileSpark values={[...Array<number>(143).fill(0), 9]} />,
+test("a spark bundles a long course into means, from its end", () => {
+  // Groups of four, the first one has two.
+  const values = Array<number>(138).fill(0);
+  const { container, rerender } = render(
+    <TileSpark values={[...values.slice(1), 9]} />,
   );
-  const drawn = points(container);
-  expect(drawn.length).toBeLessThanOrEqual(40);
-  expect(drawn[drawn.length - 1]).toEqual([80, 4]);
+  const ys = () => points(container).map(([, y]) => y);
+  expect(points(container)).toHaveLength(35);
+  expect(points(container)[34]).toEqual([80, 4]);
+  expect(ys().slice(0, 34)).toEqual(Array(34).fill(16));
+
+  // No value is lost, wherever it lies in its group.
+  for (const index of [134, 135, 136, 137]) {
+    rerender(
+      <TileSpark values={values.map((_, i) => (i === index ? 8 : 0))} />,
+    );
+    expect(ys()[34]).toBe(4);
+  }
+  // 8 of two values are a mean of 4, 8 of four one of 2.
+  rerender(
+    <TileSpark values={values.map((_, i) => (i === 0 || i === 60 ? 8 : 0))} />,
+  );
+  expect(ys()[0]).toBe(4);
+  expect(ys()[15]).toBe(10);
 });
 
 test("a status line has its state, its detail and what stands beside", () => {

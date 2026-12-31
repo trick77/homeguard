@@ -218,6 +218,7 @@ function Plot({
   label,
   tipTop,
   tip,
+  markAt,
   children,
 }: {
   /** The element the width is measured of. */
@@ -231,6 +232,8 @@ function Plot({
   tipTop: number;
   /** What the tooltip says of a step below its time. */
   tip: (index: number) => ReactNode;
+  /** The step whose mark lies at a point: a mark is wider than its step. */
+  markAt?: (x: number, y: number) => number | undefined;
   children: ReactNode;
 }) {
   const { steps, width, left, slot } = columns;
@@ -242,7 +245,8 @@ function Plot({
   const show = (event: PointerEvent<SVGSVGElement>) => {
     const box = event.currentTarget.getBoundingClientRect();
     const x = ((event.clientX - box.left) * width) / box.width;
-    const index = Math.floor((x - left) / slot);
+    const y = ((event.clientY - box.top) * height) / box.height;
+    const index = markAt?.(x, y) ?? Math.floor((x - left) / slot);
     setShown(index >= 0 && index < steps.length ? index : undefined);
   };
 
@@ -428,6 +432,11 @@ const clock = (iso: string) => formatTime(iso).slice(0, 5);
 /** The middle of the two lanes on top of the day's chart. */
 const threatLane = 16;
 const signalLane = 42;
+/** Half the height of a lane, they touch. */
+const halfLane = (signalLane - threatLane) / 2;
+/** From a mark's middle to its outer edge: a diamond's corner, a ring's line. */
+const threatRadius = 7;
+const signalRadius = 6;
 /** Between a mark's middle and what stands beside it. */
 const besideMark = 13;
 /** What a tooltip lists of a step's marks. */
@@ -467,7 +476,9 @@ export function DayChart({
   const narrow = width < 600;
   const height = narrow ? 280 : 320;
   const left = narrow ? 52 : 66;
-  const slot = (width - left) / Math.max(1, steps.length);
+  // Room for the running step's mark, which is wider than the step.
+  const right = width - 8;
+  const slot = (right - left) / Math.max(1, steps.length);
   const columns = { steps, stepMinutes, width, left, slot };
   const bar = barsIn(columns, 0.76);
   const middle = (index: number) => left + slot * (index + 0.5);
@@ -484,15 +495,30 @@ export function DayChart({
   const isThreat = (mark: Mark) => mark.kind === "threat";
   const threats = placed.filter(isThreat);
   const signals = placed.filter((mark) => !isThreat(mark));
-  // A blocked threat counts, also when no mark tells of it.
-  const threatSteps = steps.flatMap(({ threatBlocked }, index) =>
-    threatBlocked > 0 || threats.some(({ step }) => step === index)
+  // A blocked threat counts, also when no mark tells of it. Not an estimated
+  // one: nobody knows that it was in this step.
+  const threatSteps = steps.flatMap(({ threatBlocked, estimated }, index) =>
+    (threatBlocked > 0 && !estimated) ||
+    threats.some(({ step }) => step === index)
       ? [index]
       : [],
   );
   const signalSteps = steps.flatMap((_, index) =>
     signals.some(({ step }) => step === index) ? [index] : [],
   );
+  const markAt = (x: number, y: number) => {
+    if (y >= signalLane + halfLane) return undefined;
+    const nearest = (of: number[], radius: number) => {
+      const away = (index: number) => Math.abs(middle(index) - x);
+      return of
+        .filter((index) => away(index) <= radius)
+        .sort((a, b) => away(a) - away(b))[0];
+    };
+    const threat = nearest(threatSteps, threatRadius);
+    const signal = nearest(signalSteps, signalRadius);
+    // The pointer's own lane first.
+    return y < threatLane + halfLane ? (threat ?? signal) : (signal ?? threat);
+  };
   const queries = steps.map(
     (step) => step.allowed + step.adBlocked + step.threatBlocked,
   );
@@ -551,6 +577,7 @@ export function DayChart({
       label={label}
       // Below the lanes.
       tipTop={58}
+      markAt={markAt}
       tip={(index) => (
         <DayTip
           step={steps[index]!}
@@ -563,7 +590,7 @@ export function DayChart({
         <g key={value}>
           <line
             x1={left}
-            x2={width}
+            x2={right}
             y1={bottom - value * scale}
             y2={bottom - value * scale}
             className="stroke-grid-minor"
@@ -588,7 +615,7 @@ export function DayChart({
           </text>
           <line
             x1={left}
-            x2={width}
+            x2={right}
             y1={y}
             y2={y}
             className="stroke-grid-minor"
@@ -611,14 +638,14 @@ export function DayChart({
       <TimeAxis columns={columns} top={plotTop} bottom={bottom} dy={17} />
       <line
         x1={left}
-        x2={width}
+        x2={right}
         y1={bottom}
         y2={bottom}
         className="stroke-axis"
       />
       {empty && (
         <text
-          x={(left + width) / 2}
+          x={(left + right) / 2}
           y={(plotTop + bottom) / 2}
           textAnchor="middle"
           className="fill-muted text-[14px]"
@@ -653,21 +680,24 @@ export function DayChart({
           before={start > steps.length / 2}
         />
       )}
-      <LaneLabel
-        marks={threats}
-        steps={threatSteps}
-        y={threatLane}
-        middle={middle}
-        from={left}
-        to={width}
-      />
+      {/* Not "None" when there were some, only nobody knows when. */}
+      {(threatSteps.length > 0 || all.threats === 0) && (
+        <LaneLabel
+          marks={threats}
+          steps={threatSteps}
+          y={threatLane}
+          middle={middle}
+          from={left}
+          to={right}
+        />
+      )}
       <LaneLabel
         marks={signals}
         steps={signalSteps}
         y={signalLane}
         middle={middle}
         from={left}
-        to={width}
+        to={right}
       />
       {threatSteps.map((index) => (
         <rect
@@ -839,6 +869,11 @@ function DayTip({ step, marks }: { step: StepCounts; marks: Mark[] }) {
       <span>{formatInteger(step.allowed)} allowed</span>
       <span>{counted(step.adBlocked, "ad")} blocked</span>
       <span>{counted(step.threatBlocked, "threat")} blocked</span>
+      {step.estimated && (
+        <span className="text-muted">
+          The hour&apos;s count, spread over its steps
+        </span>
+      )}
       {marks.slice(0, marksListed).map((mark, index) => (
         <span
           key={index}
@@ -937,12 +972,16 @@ export function classAt(
   return undefined;
 }
 
-/** The median, placed in its class as if the answers lay evenly in it. */
+/**
+ * The median, placed in its class as if the answers lay evenly in it. The
+ * class above the last bound has no end to place it by: its lower edge.
+ */
 function medianOf(classes: TimeClassCount[]): number | undefined {
   const found = classAt(classes, 50);
   if (!found) return undefined;
   const low = lowerOf(found.ms);
-  return low * (upperOf(found.ms) / low) ** found.part;
+  if (found.ms > longest) return low;
+  return low * (found.ms / low) ** found.part;
 }
 
 /**
@@ -1053,8 +1092,9 @@ function TimeTip({ classes }: { classes: TimeClassCount[] }) {
   return (
     <>
       <span>
-        Median about{" "}
-        {median < 10 ? `${formatShort(median)} ms` : formatDuration(median)}
+        {classAt(classes, 50)!.ms > longest
+          ? `Median over ${formatDuration(longest)}`
+          : `Median about ${median < 10 ? `${formatShort(median)} ms` : formatDuration(median)}`}
       </span>
       <span>
         {slow.ms > longest

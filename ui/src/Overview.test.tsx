@@ -121,6 +121,7 @@ const calm: OverviewData = {
     adBlocked: 10,
     threatBlocked: 0,
     cached: 60,
+    estimated: false,
   })),
   stepMinutes: 10,
   totals: {
@@ -602,7 +603,7 @@ test("the tiles of the protection", async () => {
   });
   const queries = await tile("Queries");
   expect(queries).toHaveTextContent("Queries48,211last 24 hours");
-  // Every fourth of 143, and flat: without the running one.
+  // 143 in fours, and flat: without the running one.
   const points = queries
     .querySelector("polyline")!
     .getAttribute("points")!
@@ -892,6 +893,7 @@ test("a fresh start has nothing to draw and says so", async () => {
       adBlocked: 0,
       threatBlocked: 0,
       cached: 0,
+      estimated: false,
     })),
     engine: {
       ...engine,

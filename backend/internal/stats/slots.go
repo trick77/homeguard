@@ -17,6 +17,7 @@ type Slot struct {
 	UpstreamClasses                           map[int64]int64 // answers from an upstream by time class, nil: none
 	UpstreamClass                             int64           // the median of them, 0: none
 	Limited                                   int64           // queries the rate limit dropped
+	Spread                                    bool            // a counter holds a part of its hour's, when it was is a guess
 }
 
 const (
@@ -36,7 +37,10 @@ const (
 const slotsPerHour = int(time.Hour / store.Slot)
 
 // slotCounts are the counters of one slot.
-type slotCounts map[counter]int64
+type slotCounts struct {
+	of     map[counter]int64
+	spread bool // see Slot.Spread
+}
 
 // ReadSlots returns every slot since <= start < until, oldest first, also empty ones. since is truncated to the hour,
 // until to the slot. What only the hourly counters know, from before the first slot was counted, is spread evenly over
@@ -50,7 +54,7 @@ func ReadSlots(ctx context.Context, db *sql.DB, since, until time.Time) ([]Slot,
 	hours := int((until.Sub(since) + time.Hour - 1) / time.Hour)
 	counts := make([]slotCounts, hours*slotsPerHour)
 	for i := range counts {
-		counts[i] = make(slotCounts)
+		counts[i].of = make(map[counter]int64)
 	}
 	shown := int(until.Sub(since) / store.Slot)
 	if err := readSlotCounts(ctx, db, since, counts, shown); err != nil {
@@ -75,7 +79,7 @@ func readSlotCounts(ctx context.Context, db *sql.DB, since time.Time, counts []s
 	first := since.UnixMilli()
 	end := first + int64(len(counts))*store.Slot.Milliseconds()
 	err = eachCount(ctx, tx, slotsQuery, first, end, func(at int64, c counter, n int64) {
-		counts[(at-first)/store.Slot.Milliseconds()][c] += n
+		counts[(at-first)/store.Slot.Milliseconds()].of[c] += n
 	})
 	if err != nil {
 		return err
@@ -97,7 +101,7 @@ func readSlotCounts(ctx context.Context, db *sql.DB, since time.Time, counts []s
 	return eachCount(ctx, tx, slotHoursQuery, first, coarseEnd, func(hour int64, c counter, n int64) {
 		from := int((hour - first) / store.Slot.Milliseconds())
 		for _, slot := range counts[from : from+slotsPerHour] {
-			n -= slot[c]
+			n -= slot.of[c]
 		}
 		if n > 0 {
 			spread(counts[from:min(from+slotsPerHour, coarse)], c, n)
@@ -108,13 +112,14 @@ func readSlotCounts(ctx context.Context, db *sql.DB, since time.Time, counts []s
 // spread adds n to the counter c of slots, evenly, and the rest of the division to the earliest.
 func spread(slots []slotCounts, c counter, n int64) {
 	each, rest := n/int64(len(slots)), n%int64(len(slots))
-	for i, slot := range slots {
+	for i := range slots {
 		add := each
 		if int64(i) < rest {
 			add++
 		}
 		if add > 0 {
-			slot[c] += add
+			slots[i].of[c] += add
+			slots[i].spread = true
 		}
 	}
 }
@@ -140,9 +145,9 @@ func eachCount(
 }
 
 func newSlot(start time.Time, counts slotCounts) Slot {
-	s := Slot{Start: start}
+	s := Slot{Start: start, Spread: counts.spread}
 	var upstream classes
-	for c, n := range counts {
+	for c, n := range counts.of {
 		switch c.kind {
 		case store.SlotAllowed:
 			s.Allowed += n

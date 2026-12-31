@@ -77,6 +77,8 @@ export interface StepCounts {
   threatBlocked: number;
   /** Part of allowed. */
   cached: number;
+  /** Holds a part of the hour's count, spread over its steps. */
+  estimated: boolean;
 }
 
 export interface Totals {
