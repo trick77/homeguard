@@ -36,6 +36,8 @@ type Proxy interface {
 	LookupRewrite(name string) []dnsproxy.Rewrite
 	LookupSafeSearch(policy int64, name string) dnsproxy.SafeSearchOutcome
 	LookupService(policy int64, name string) (domain string, freeUntil time.Time)
+	LookupRoute(name string) int64
+	RouteFailures() map[int64]time.Time
 }
 
 type pauseBody struct {

@@ -45,22 +45,27 @@ func (a api) queries(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
+	routes, err := a.routeNames(r.Context())
+	if err != nil {
+		return err
+	}
 	qs, err := selectAll(r.Context(), a.DB, func(rows *sql.Rows) (queryBody, error) {
 		var (
 			q            queryBody
 			ts, list     int64
+			route        int64
 			qtype, rcode int
 			info         addrinfo.Row
 		)
 		err := rows.Scan(append([]any{
 			&q.ID, &ts, &q.DeviceID, &q.DeviceName, &q.ClientIP, &q.Name, &qtype, &q.Result, &q.Cached, &rcode, &list,
-			&q.Rule, &q.AnswerIP, &q.DurationMS, &q.Note, &q.Policy,
+			&q.Rule, &q.AnswerIP, &q.DurationMS, &q.Note, &q.Policy, &route,
 		}, info.Dest()...)...)
 		if d, ok := behaviour.Registrable(q.Name); ok && d != q.Name {
 			q.Domain = d
 		}
 		q.TS, q.Qtype, q.Rcode, q.List = fromMillis(ts), qtypeName(qtype), rcodeName(rcode), names[list]
-		q.Service = blockedService(q.Note, q.Rule)
+		q.Service, q.Route = blockedService(q.Note, q.Rule), routes[route]
 		q.AnswerInfo, q.AnswerPublic = info.Info(), publicAnswer(q.AnswerIP)
 		return q, err
 	}, queriesStatement(where), append(args, limit+1)...) // one more than a page tells whether it ends
@@ -81,7 +86,8 @@ func (a api) queries(w http.ResponseWriter, r *http.Request) error {
 func queriesStatement(where string) string {
 	return `SELECT q.id, q.ts, coalesce(q.device_id, 0), coalesce(` + store.DeviceLabel + `, ''), q.client_ip, q.name, q.qtype, q.result,
 			q.cached, q.rcode, coalesce(q.list_id, 0), q.rule, q.answer_ip, q.duration_ms, q.note,
-			coalesce(d.policy_id, ` + strconv.FormatInt(filter.DefaultPolicy, 10) + `), ` + addrinfo.Columns + `
+			coalesce(d.policy_id, ` + strconv.FormatInt(filter.DefaultPolicy, 10) + `), coalesce(q.route_id, 0),
+			` + addrinfo.Columns + `
 		FROM query q LEFT JOIN device d ON d.id = q.device_id LEFT JOIN addr_info ai ON ai.addr = q.answer_ip` +
 		where + ` ORDER BY q.id DESC LIMIT ?`
 }

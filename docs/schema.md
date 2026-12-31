@@ -2,7 +2,7 @@
 
 # Database schema
 
-30 tables; the diagram is at the end. Go types are the `model.go` structs whose rows they hold.
+34 tables; the diagram is at the end. Go types are the `model.go` structs whose rows they hold.
 
 ## addr_info
 
@@ -246,6 +246,78 @@ Indexes:
 Checks:
 
 - `CHECK (joined IN ('seen', 'name', 'owner'))`
+
+## dns_route
+
+Go types:
+
+- `lists.Route` (internal/lists): Route sends the names of its domains and lists to resolvers of its own, for every policy: a name blocked in one is not asked for at all.
+
+| Column | Type | Null | Default | PK |
+| --- | --- | --- | --- | --- |
+| `id` | INTEGER | no |  | 1 |
+| `position` | INTEGER | no |  |  |
+| `name` | TEXT | no |  |  |
+
+Indexes:
+
+- `sqlite_autoindex_dns_route_1` (`name`) unique
+
+## dns_route_domain
+
+Go types:
+
+- `lists.routeDomain` (internal/lists): routeDomain is a domain of a route's own.
+
+| Column | Type | Null | Default | PK |
+| --- | --- | --- | --- | --- |
+| `route_id` | INTEGER | no |  | 1 |
+| `domain` | TEXT | no |  | 2 |
+
+Foreign keys:
+
+- `route_id` → `dns_route` (`id`), on delete CASCADE
+
+## dns_route_list
+
+Go types:
+
+- `lists.routeList` (internal/lists): routeList is a list whose names go by a route.
+
+| Column | Type | Null | Default | PK |
+| --- | --- | --- | --- | --- |
+| `route_id` | INTEGER | no |  | 1 |
+| `list_id` | INTEGER | no |  | 2 |
+
+Foreign keys:
+
+- `list_id` → `list` (`id`), on delete CASCADE
+- `route_id` → `dns_route` (`id`), on delete CASCADE
+
+Indexes:
+
+- `dns_route_list_list` (`list_id`)
+
+## dns_route_upstream
+
+Go types:
+
+- `lists.RouteUpstream` (internal/lists): RouteUpstream is a resolver of a route. Its address may hold an account's key: show and log String.
+
+| Column | Type | Null | Default | PK |
+| --- | --- | --- | --- | --- |
+| `id` | INTEGER | no |  | 1 |
+| `route_id` | INTEGER | no |  |  |
+| `position` | INTEGER | no |  |  |
+| `address` | TEXT | no |  |  |
+
+Foreign keys:
+
+- `route_id` → `dns_route` (`id`), on delete CASCADE
+
+Indexes:
+
+- `sqlite_autoindex_dns_route_upstream_1` (`route_id`, `address`) unique
 
 ## domain_age
 
@@ -536,6 +608,7 @@ Go types:
 | `answer_ip` | TEXT | no | `''` |  |
 | `duration_ms` | INTEGER | no |  |  |
 | `note` | TEXT | no | `''` |  |
+| `route_id` | INTEGER | yes |  |  |
 
 Foreign keys:
 
@@ -870,6 +943,25 @@ erDiagram
         INTEGER last_seen
         TEXT joined
     }
+    dns_route {
+        INTEGER id PK
+        INTEGER position
+        TEXT name
+    }
+    dns_route_domain {
+        INTEGER route_id PK, FK
+        TEXT domain PK
+    }
+    dns_route_list {
+        INTEGER route_id PK, FK
+        INTEGER list_id PK, FK
+    }
+    dns_route_upstream {
+        INTEGER id PK
+        INTEGER route_id FK
+        INTEGER position
+        TEXT address
+    }
     domain_age {
         TEXT domain PK
         INTEGER registered_at
@@ -976,6 +1068,7 @@ erDiagram
         TEXT answer_ip
         INTEGER duration_ms
         TEXT note
+        INTEGER route_id
     }
     query_hour {
         INTEGER hour PK
@@ -1053,6 +1146,10 @@ erDiagram
     device_claim }o--|| device : "device_id"
     device_domain }o--|| device : "device_id"
     device_mac }o--|| device : "device_id"
+    dns_route_domain }o--|| dns_route : "route_id"
+    dns_route_list }o--|| list : "list_id"
+    dns_route_list }o--|| dns_route : "route_id"
+    dns_route_upstream }o--|| dns_route : "route_id"
     frozen_domain }o--|| device : "device_id"
     incident }o--o| incident : "notified_with"
     incident }o--|| device : "device_id"

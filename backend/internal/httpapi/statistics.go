@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/trick77/homeguard/internal/dnsconf"
+	"github.com/trick77/homeguard/internal/dnsproxy"
 	"github.com/trick77/homeguard/internal/filter"
 	"github.com/trick77/homeguard/internal/lists"
 	"github.com/trick77/homeguard/internal/stats"
@@ -31,6 +32,7 @@ type cacheStatsBody struct {
 	Refreshed    uint64 `json:"refreshed"`
 	FromCache    int64  `json:"fromCache"` // this and the next: in the range
 	FromUpstream int64  `json:"fromUpstream"`
+	FromRoutes   int64  `json:"fromRoutes"` // the part of fromUpstream by a DNS route, in none of the times
 }
 
 type bucketBody struct {
@@ -38,7 +40,7 @@ type bucketBody struct {
 	FromCache       int64        `json:"fromCache"`
 	FromUpstream    int64        `json:"fromUpstream"`
 	UpstreamClassMs *int64       `json:"upstreamClassMs"` // a time class as all below, null: nothing measured
-	UpstreamClasses []classCount `json:"upstreamClasses"` // of fromUpstream, the fastest first, without empty ones
+	UpstreamClasses []classCount `json:"upstreamClasses"` // of fromUpstream but for the DNS routes, the fastest first, without empty ones
 	Limited         int64        `json:"limited"`
 }
 
@@ -96,6 +98,7 @@ const unusedLists = -5
 
 type upstreamStatsBody struct {
 	upstreamBody
+	Route    string `json:"route,omitempty"` // the name of the DNS route it is of, missing for the usual ones
 	Queries  int64  `json:"queries"`
 	Failed   int64  `json:"failed"`
 	MedianMs *int64 `json:"medianMs"`
@@ -180,6 +183,10 @@ func (a api) statistics(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
+	routes, err := a.Lists.Routes(r.Context())
+	if err != nil {
+		return err
+	}
 	now := a.DNS()
 	b := statisticsBody{
 		StepMinutes: int(step / time.Minute), StartedAt: a.StartedAt.UTC(),
@@ -189,6 +196,7 @@ func (a api) statistics(w http.ResponseWriter, r *http.Request) error {
 		Cache: cacheStatsBody{
 			Entries: now.CacheEntries, Size: now.CacheSize, Evicted: now.Evicted, ServedStale: now.ServedStale,
 			Refreshed: now.Refreshed, FromCache: rep.FromCache, FromUpstream: rep.FromUpstream,
+			FromRoutes: rep.FromRoutes,
 		},
 		Buckets:      buckets,
 		ResponseTime: responseTimeBody{Cache: newTimesBody(rep.Cache), Upstream: newTimesBody(rep.Upstream)},
@@ -197,7 +205,7 @@ func (a api) statistics(w http.ResponseWriter, r *http.Request) error {
 		TopNames:     make([]nameCount, 0, len(rep.Names)),
 		HiddenNames:  hidden,
 		Lists:        listCountsOf(ls, rep.Lists),
-		Upstreams:    upstreamStats(ups, rep.Upstreams),
+		Upstreams:    upstreamStats(ups, routes, rep.Upstreams),
 		RateLimit:    rateLimitBody{Dropped: rep.Limited},
 	}
 	for _, c := range topCounts(rep.Types, qtypeName) {
@@ -288,25 +296,40 @@ func listCountsOf(ls []lists.List, counts []stats.ListCount) []listCount {
 	return out
 }
 
-// upstreamStats has a row per configured upstream. Those that are shown alike are counted as one, so they share a row.
-func upstreamStats(configured []dnsconf.Upstream, counts []stats.UpstreamCount) []upstreamStatsBody {
-	byAddress := make(map[string]stats.UpstreamCount, len(counts))
+// upstreamStats has a row per configured upstream, then one per resolver of each DNS route. Those of one route, or of
+// none, that are shown alike are counted as one, so they share a row.
+func upstreamStats(
+	configured []dnsconf.Upstream, routes []lists.Route, counts []stats.UpstreamCount,
+) []upstreamStatsBody {
+	type key struct {
+		route   int64
+		address string
+	}
+	byKey := make(map[key]stats.UpstreamCount, len(counts))
 	for _, c := range counts {
-		byAddress[c.Address] = c
+		byKey[key{c.Route, c.Address}] = c
 	}
 	out := make([]upstreamStatsBody, 0, len(configured))
-	seen := make(map[string]bool, len(configured))
-	for _, u := range configured {
-		s := u.String()
-		if seen[s] {
-			continue
+	seen := make(map[key]bool, len(configured))
+	add := func(route int64, name string, u dnsproxy.Upstream) {
+		k := key{route, u.String()}
+		if seen[k] {
+			return
 		}
-		seen[s] = true
-		c := byAddress[s]
+		seen[k] = true
+		c := byKey[k]
 		out = append(out, upstreamStatsBody{
-			upstreamBody: upstreamBody{Address: s, Encrypted: u.Encrypted()},
-			Queries:      c.Queries, Failed: c.Failed, MedianMs: timeClass(c.Median),
+			upstreamBody: upstreamBody{Address: k.address, Encrypted: u.Encrypted()}, Route: name,
+			Queries: c.Queries, Failed: c.Failed, MedianMs: timeClass(c.Median),
 		})
+	}
+	for _, u := range configured {
+		add(0, "", u.Upstream)
+	}
+	for _, r := range routes {
+		for _, u := range r.Upstreams {
+			add(r.ID, r.Name, u.Upstream)
+		}
 	}
 	return out
 }

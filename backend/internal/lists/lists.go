@@ -20,6 +20,7 @@ import (
 	"github.com/trick77/ship/kit/logging"
 
 	"github.com/trick77/homeguard/internal/catalog"
+	"github.com/trick77/homeguard/internal/dnsproxy"
 	"github.com/trick77/homeguard/internal/filter"
 	"github.com/trick77/homeguard/internal/safesearch"
 	"github.com/trick77/homeguard/internal/services"
@@ -65,6 +66,10 @@ type Options struct {
 	OnKeepDNS func(on map[int64]bool)
 	// OnServices is told in the same way which services each policy blocks, and when not.
 	OnServices func(by map[int64]services.Choice)
+	// OnRoutes is told in the same way of the DNS routes, in their order. Their upstreams are new values every time.
+	OnRoutes func([]Route)
+	// Probe asks a new resolver of a route before it is stored. A dnsproxy.CheckError is shown. nil for dnsproxy.Check.
+	Probe func(ctx context.Context, u dnsproxy.Upstream) error
 	// OnThreats is called when the filter may know threats it did not before: after the download of a threat list and
 	// after every Reload. It must not wait, Reload holds a lock. nil: not called.
 	OnThreats func()
@@ -90,6 +95,7 @@ type List struct {
 	Class       filter.Class
 	Enabled     bool    // an ads or allow list: in at least one policy; another one for all of them
 	Policies    []int64 // those that use it, never nil; none but for an ads or allow list
+	Routed      bool    // a DNS route uses it
 	Recommended bool
 	Rules       int
 	UpdatedAt   time.Time // zero: never loaded; of the last change for a pasted one
@@ -101,6 +107,8 @@ type List struct {
 type NewList struct {
 	URL, Content, Name string
 	Class              filter.Class
+	// Unused leaves an ads or allow list out of every policy, for one meant for a DNS route: else it would block there.
+	Unused bool
 }
 
 // New returns a Manager; Start fills the filter.
@@ -119,6 +127,12 @@ func New(o Options) *Manager {
 	}
 	if o.OnServices == nil {
 		o.OnServices = func(map[int64]services.Choice) {}
+	}
+	if o.OnRoutes == nil {
+		o.OnRoutes = func([]Route) {}
+	}
+	if o.Probe == nil {
+		o.Probe = dnsproxy.Check
 	}
 	if o.OnThreats == nil {
 		o.OnThreats = func() {}
@@ -191,7 +205,8 @@ type querier interface {
 // readRows reads every list without the content of the pasted ones, which can be large.
 func readRows(ctx context.Context, db querier) ([]row, error) {
 	rows, err := db.QueryContext(ctx, `SELECT id, coalesce(catalog_id, ''), name, coalesce(url, ''),
-		content IS NOT NULL, class, enabled, rules, updated_at, error FROM list ORDER BY id`)
+		content IS NOT NULL, class, enabled, EXISTS (SELECT 1 FROM dns_route_list WHERE list_id = list.id), rules,
+		updated_at, error FROM list ORDER BY id`)
 	if err != nil {
 		return nil, fmt.Errorf("read lists: %w", err)
 	}
@@ -199,8 +214,8 @@ func readRows(ctx context.Context, db querier) ([]row, error) {
 	var out []row
 	for rows.Next() {
 		var r row
-		if err := rows.Scan(&r.id, &r.catalogID, &r.name, &r.url, &r.pasted, &r.class, &r.enabled, &r.rules, &r.updated,
-			&r.err); err != nil {
+		if err := rows.Scan(&r.id, &r.catalogID, &r.name, &r.url, &r.pasted, &r.class, &r.enabled, &r.routed, &r.rules,
+			&r.updated, &r.err); err != nil {
 			return nil, fmt.Errorf("read lists: %w", err)
 		}
 		out = append(out, r)
@@ -213,7 +228,8 @@ func readRows(ctx context.Context, db querier) ([]row, error) {
 
 // readContents is the content of every pasted list in use, by id.
 func readContents(ctx context.Context, db querier) (map[int64]string, error) {
-	rows, err := db.QueryContext(ctx, `SELECT id, content FROM list WHERE enabled = 1 AND content IS NOT NULL`)
+	rows, err := db.QueryContext(ctx, `SELECT id, content FROM list WHERE content IS NOT NULL
+		AND (enabled = 1 OR EXISTS (SELECT 1 FROM dns_route_list WHERE list_id = list.id))`)
 	if err != nil {
 		return nil, fmt.Errorf("read pasted lists: %w", err)
 	}
@@ -255,7 +271,7 @@ func available(entries []catalog.Entry, rows []row) map[string]catalog.Entry {
 		again = false
 		own := make(map[string]filter.Class) // by URL
 		for _, r := range rows {
-			if _, ok := out[r.catalogID]; !ok && !r.pasted && (r.catalogID == "" || r.enabled) {
+			if _, ok := out[r.catalogID]; !ok && !r.pasted && (r.catalogID == "" || r.inUse()) {
 				own[r.url] = r.class
 			}
 		}
@@ -292,7 +308,7 @@ func syncCatalogue(ctx context.Context, tx *sql.Tx, entries []catalog.Entry) err
 		case r.pasted: // no URL an entry could take over
 		case r.catalogID == "":
 			own[r.url] = r
-		case !ok && r.enabled:
+		case !ok && r.inUse():
 			_, err = tx.ExecContext(ctx, `UPDATE list SET catalog_id = NULL WHERE id = ?`, r.id)
 			own[r.url] = r
 		case !ok:
@@ -334,6 +350,10 @@ func syncEntry(ctx context.Context, tx *sql.Tx, e catalog.Entry, known, own map[
 		if isOwn {
 			if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO policy_list (policy_id, list_id)
 				SELECT policy_id, ? FROM policy_list WHERE list_id = ?`, r.id, mine.id); err != nil {
+				return err
+			}
+			if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO dns_route_list (route_id, list_id)
+				SELECT route_id, ? FROM dns_route_list WHERE list_id = ?`, r.id, mine.id); err != nil {
 				return err
 			}
 			if _, err := tx.ExecContext(ctx, `DELETE FROM list WHERE id = ?`, mine.id); err != nil {
@@ -452,14 +472,14 @@ func (m *Manager) Lists(ctx context.Context) ([]List, error) {
 	order := make(map[int64]int, len(rows))
 	for _, r := range rows {
 		l := List{ID: r.id, Name: ownName(r), Pasted: r.pasted, Class: r.class, Enabled: r.enabled, Rules: r.rules,
-			Error: r.err, Policies: append([]int64{}, usedBy[r.id]...)}
+			Error: r.err, Policies: append([]int64{}, usedBy[r.id]...), Routed: r.routed}
 		if !r.pasted {
 			l.URL = display(r.url)
 		}
 		if r.updated != nil {
 			l.UpdatedAt = time.UnixMilli(*r.updated)
 		}
-		if s, ok := live[r.id]; ok && r.enabled {
+		if s, ok := live[r.id]; ok && r.inUse() {
 			l.Rules, l.PublishedAt, l.Error = s.Rules, s.PublishedAt, s.Error
 			if !r.pasted { // the filter does not know when it was pasted
 				l.UpdatedAt = s.UpdatedAt
@@ -554,7 +574,7 @@ func checkName(name string) (string, error) {
 
 // checkNew returns n as it is stored, with its content.
 func checkNew(n NewList) (r row, content string, err error) {
-	r = row{url: strings.TrimSpace(n.URL), pasted: strings.TrimSpace(n.Content) != "", class: n.Class, enabled: true}
+	r = row{url: strings.TrimSpace(n.URL), pasted: strings.TrimSpace(n.Content) != "", class: n.Class, enabled: !n.Unused}
 	if r.pasted == (r.url != "") {
 		return row{}, "", fmt.Errorf("%w: a list has either a URL or content", ErrInvalid)
 	}
@@ -705,6 +725,9 @@ func (m *Manager) Remove(ctx context.Context, id int64) error {
 		if rawURL, err = ownURL(ctx, tx, id); err != nil {
 			return err
 		}
+		if err = unrouted(ctx, tx, id); err != nil {
+			return err
+		}
 		_, err = tx.ExecContext(ctx, `DELETE FROM list WHERE id = ?`, id)
 		return err
 	})
@@ -846,6 +869,10 @@ func (m *Manager) Reload(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	routes, err := m.Routes(ctx)
+	if err != nil {
+		return err
+	}
 	policies := make([]filter.PolicySpec, 0, len(ps))
 	choices := make(map[int64]safesearch.Choice, len(ps))
 	keepDNS := make(map[int64]bool, len(ps))
@@ -858,9 +885,9 @@ func (m *Manager) Reload(ctx context.Context) error {
 	}
 	var specs []filter.ListSpec
 	for _, r := range rows {
-		content, inUse := contents[r.id]
+		content, known := contents[r.id]
 		// A pasted list without one was removed or switched off between the two reads; that change reloads too.
-		if r.enabled && (inUse || !r.pasted) {
+		if r.inUse() && (known || !r.pasted) {
 			specs = append(specs, filter.ListSpec{
 				ID: r.id, URL: r.url, Content: content, Pasted: r.pasted, Class: r.class,
 			})
@@ -868,6 +895,7 @@ func (m *Manager) Reload(ctx context.Context) error {
 	}
 	m.opt.Filter.SetPolicies(allow, block, policies)
 	m.opt.Filter.SetLists(specs)
+	m.opt.OnRoutes(routes) // after the lists they go by
 	m.opt.OnSafeSearch(choices)
 	m.opt.OnKeepDNS(keepDNS)
 	m.opt.OnServices(blocked)

@@ -24,6 +24,7 @@ type listBody struct {
 	Class       filter.Class `json:"class"`
 	Enabled     bool         `json:"enabled"`  // an ads or allow list: in at least one policy
 	Policies    []int64      `json:"policies"` // ids of those that use it; [] for one of any other class
+	Routed      bool         `json:"routed"`   // a DNS route uses it
 	Recommended bool         `json:"recommended"`
 	Rules       int          `json:"rules"`
 	UpdatedAt   *time.Time   `json:"updatedAt"`   // null: never loaded
@@ -34,7 +35,7 @@ type listBody struct {
 func newListBody(l lists.List) listBody {
 	b := listBody{
 		ID: l.ID, Name: l.Name, Description: l.Description, URL: l.URL, Pasted: l.Pasted, Class: l.Class,
-		Enabled: l.Enabled, Policies: l.Policies, Recommended: l.Recommended, Rules: l.Rules,
+		Enabled: l.Enabled, Policies: l.Policies, Routed: l.Routed, Recommended: l.Recommended, Rules: l.Rules,
 		UpdatedAt: optional(l.UpdatedAt), PublishedAt: optional(l.PublishedAt), Error: l.Error,
 	}
 	if l.CatalogID != "" {
@@ -64,6 +65,7 @@ type addListBody struct {
 	Content string       `json:"content"`
 	Name    string       `json:"name"` // "" for a derived one
 	Class   filter.Class `json:"class"`
+	Unused  bool         `json:"unused"` // in no profile: it is meant for a DNS route
 }
 
 func (a api) addList(w http.ResponseWriter, r *http.Request) error {
@@ -212,6 +214,9 @@ type lookupBody struct {
 	// Service is the one of the policy's blocked services the name belongs to. It counts only without a rewrite and
 	// unless Blocked, but before SafeSearch; missing for none.
 	Service *serviceLookup `json:"service,omitempty"`
+	// Route is the name of the DNS route whose resolvers are asked for the name, if anybody is: a rewrite and every block
+	// come first. Missing for none.
+	Route string `json:"route,omitempty"`
 }
 
 type targetBody struct { // as in lookupBody
@@ -243,6 +248,13 @@ func (a api) lookup(w http.ResponseWriter, r *http.Request) error {
 	}
 	if b.SafeSearch, err = a.lookupSafeSearch(r.Context(), policy, d); err != nil {
 		return err
+	}
+	if id := a.Proxy.LookupRoute(d); id != 0 {
+		names, err := a.routeNames(r.Context())
+		if err != nil {
+			return err
+		}
+		b.Route = names[id]
 	}
 	for _, rw := range a.Proxy.LookupRewrite(d) {
 		b.Rewrite = append(b.Rewrite, rw.Answer)

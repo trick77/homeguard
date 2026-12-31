@@ -95,7 +95,7 @@ func TestStatistics_empty(t *testing.T) {
 	for key, want := range map[string]string{
 		"stepMinutes": `10`, "startedAt": `"2026-03-01T11:30:00Z"`,
 		"since":        `{"answers":null,"names":null,"upstreams":null}`,
-		"cache":        `{"entries":0,"size":0,"evicted":0,"servedStale":0,"refreshed":0,"fromCache":0,"fromUpstream":0}`,
+		"cache":        `{"entries":0,"size":0,"evicted":0,"servedStale":0,"refreshed":0,"fromCache":0,"fromUpstream":0,"fromRoutes":0}`,
 		"responseTime": `{"cache":{"medianMs":null,"p95Ms":null},"upstream":{"medianMs":null,"p95Ms":null}}`,
 		"types":        `[]`, "codes": `[]`, "topNames": `[]`, "hiddenNames": `[]`, "lists": `[]`,
 		"rateLimit": `{"dropped":0,"top":null}`,
@@ -240,11 +240,20 @@ func TestUpstreamStats_shownAlike(t *testing.T) {
 		}
 		ups = append(ups, dnsconf.Upstream{Upstream: u})
 	}
-	got := upstreamStats(ups, []stats.UpstreamCount{{Address: ups[1].String(), Queries: 5, Failed: 1}})
+	// A route's own resolver is a row of its own, even one that is also a usual upstream.
+	routes := []lists.Route{{ID: 4, Name: "R", Upstreams: []lists.RouteUpstream{{ID: 1, Upstream: ups[1].Upstream}}}}
+	got := upstreamStats(ups, routes, []stats.UpstreamCount{
+		{Address: ups[1].String(), Queries: 5, Failed: 1}, {Route: 4, Address: ups[1].String(), Queries: 2, Median: 50},
+		{Route: 3, Address: ups[1].String(), Queries: 9}, // of a route that is gone
+	})
 	want := []upstreamStatsBody{
 		{upstreamBody: upstreamBody{ups[0].String(), false}},
 		{upstreamBody: upstreamBody{ups[1].String(), true}, Queries: 5, Failed: 1},
 		{upstreamBody: upstreamBody{ups[3].String(), true}},
+		{upstreamBody: upstreamBody{ups[1].String(), true}, Route: "R", Queries: 2, MedianMs: got[len(got)-1].MedianMs},
+	}
+	if ms := want[3].MedianMs; ms == nil || *ms != 50 {
+		t.Errorf("median of the route = %v, want 50", ms)
 	}
 	if !slices.Equal(got, want) {
 		t.Errorf("upstreams = %+v, want %+v", got, want)

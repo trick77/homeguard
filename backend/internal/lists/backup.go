@@ -22,6 +22,16 @@ type Backup struct {
 	Allow     []string          `json:"allow"` // for every policy
 	Block     []string          `json:"block"`
 	Policies  []PolicyBackup    `json:"policies"` // the default one first, then by name
+	// Routes are in the order they are looked at. They may be missing, for none: older files do not have them.
+	Routes []RouteBackup `json:"routes,omitempty"`
+}
+
+// RouteBackup is one DNS route.
+type RouteBackup struct {
+	Name      string    `json:"name"`
+	Domains   []string  `json:"domains"`
+	Lists     []ListRef `json:"lists"`
+	Upstreams []string  `json:"upstreams"` // full addresses in the order they are asked
 }
 
 // CatalogueBackup is one list of the catalogue.
@@ -181,6 +191,21 @@ func (m *Manager) Backup(ctx context.Context, tx *sql.Tx) (Backup, error) {
 		}
 		return cmp.Compare(x.Name, y.Name)
 	})
+	routes, err := readRoutes(ctx, tx)
+	if err != nil {
+		return Backup{}, err
+	}
+	for _, r := range routes {
+		rb := RouteBackup{Name: r.Name, Domains: r.Domains, Lists: []ListRef{}, Upstreams: []string{}}
+		for _, id := range r.Lists {
+			rb.Lists = append(rb.Lists, byID[id])
+		}
+		slices.SortFunc(rb.Lists, ListRef.compare)
+		for _, u := range r.Upstreams {
+			rb.Upstreams = append(rb.Upstreams, u.Address())
+		}
+		b.Routes = append(b.Routes, rb)
+	}
 	return b, nil
 }
 
@@ -235,6 +260,13 @@ type CheckedBackup struct {
 	allow, block []string
 	policies     []PolicyBackup
 	unknown      []string // as in Restored.SkippedServices
+	routes       []checkedRoute
+}
+
+// checkedRoute is a route whose lists are still named as in the file.
+type checkedRoute struct {
+	Route
+	refs []ListRef
 }
 
 type ownList struct {
@@ -311,7 +343,51 @@ func CheckBackup(b Backup) (CheckedBackup, error) {
 	if defaults != 1 {
 		return c, fmt.Errorf("profiles: %w: exactly one is the default", ErrInvalid)
 	}
-	return c, nil
+	c.routes, err = checkRoutes(b.Routes, known)
+	return c, err
+}
+
+// checkRoutes asks no resolver: a restore has to work without internet.
+func checkRoutes(rs []RouteBackup, known map[ListRef]filter.Class) ([]checkedRoute, error) {
+	if len(rs) > maxRoutes {
+		return nil, fmt.Errorf("DNS routes: %w: there can be no more than %d", ErrInvalid, maxRoutes)
+	}
+	var out []checkedRoute
+	for i, b := range rs {
+		r, err := checkRouteBackup(b, known)
+		if err == nil && slices.ContainsFunc(out, func(o checkedRoute) bool { return o.Name == r.Name }) {
+			err = fmt.Errorf("%w: its name is there twice", ErrInvalid)
+		}
+		if err != nil {
+			return nil, fmt.Errorf("DNS route %d %.80q: %w", i+1, b.Name, err)
+		}
+		out = append(out, r)
+	}
+	return out, nil
+}
+
+func checkRouteBackup(b RouteBackup, known map[ListRef]filter.Class) (checkedRoute, error) {
+	n := NewRoute{Name: b.Name, Domains: b.Domains}
+	for i, ref := range b.Lists {
+		class, ok := known[ref]
+		if !ok {
+			return checkedRoute{}, fmt.Errorf("%w: its list %d is not in the file", ErrInvalid, i+1)
+		}
+		if class != "" && class != filter.Ads { // that of the catalogue's is not known here
+			return checkedRoute{}, fmt.Errorf("%w: its list %d is not of the class ads", ErrInvalid, i+1)
+		}
+		n.Lists = append(n.Lists, int64(i)+1) // any: that there is one is all checkRoute asks for
+	}
+	for _, address := range b.Upstreams {
+		n.Upstreams = append(n.Upstreams, NewRouteUpstream{Address: address})
+	}
+	r, err := checkRoute(n)
+	if err != nil {
+		return checkedRoute{}, err
+	}
+	r.Lists = nil
+	r.Upstreams, err = checkRouteUpstreams(n.Upstreams, nil)
+	return checkedRoute{Route: r, refs: b.Lists}, err
 }
 
 func checkOwn(l OwnBackup) (o ownList, err error) {
@@ -372,7 +448,14 @@ type Restored struct {
 // list by URL, a pasted one by name and class, a policy by name. Nothing in memory follows before AfterRestore.
 func (m *Manager) RestoreTx(ctx context.Context, tx *sql.Tx, c CheckedBackup) (Restored, error) {
 	out := Restored{SkippedServices: c.unknown}
+	// First: a list only the routes from before use must not count as in use.
+	if _, err := tx.ExecContext(ctx, `DELETE FROM dns_route_list`); err != nil {
+		return Restored{}, fmt.Errorf("restore lists: %w", err)
+	}
 	ls, err := restoreLists(ctx, tx, c, m.entries(), &out)
+	if err == nil {
+		err = restoreRoutes(ctx, tx, c.routes, ls)
+	}
 	if err == nil {
 		err = restorePolicies(ctx, tx, c.policies, &out)
 	}
@@ -497,6 +580,43 @@ func restoreOwn(ctx context.Context, tx *sql.Tx, o ownList, id int64) (int64, er
 		}
 	}
 	return id, nil
+}
+
+// restoreRoutes makes the routes rs; one of the same name keeps its id. A list that was skipped is left out, and so is
+// one that is of another class by now.
+func restoreRoutes(ctx context.Context, tx *sql.Tx, rs []checkedRoute, ls restoring) error {
+	have, err := readRoutes(ctx, tx)
+	if err != nil {
+		return err
+	}
+	ids := make(map[string]int64, len(have))
+	for _, h := range have {
+		if slices.ContainsFunc(rs, func(r checkedRoute) bool { return r.Name == h.Name }) {
+			ids[h.Name] = h.ID
+			continue
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM dns_route WHERE id = ?`, h.ID); err != nil {
+			return err
+		}
+	}
+	for i, r := range rs {
+		if r.ID = ids[r.Name]; r.ID == 0 {
+			if r.ID, err = insertRoute(ctx, tx, r.Name, i); err != nil {
+				return err
+			}
+		} else if _, err := tx.ExecContext(ctx, `UPDATE dns_route SET position = ? WHERE id = ?`, i, r.ID); err != nil {
+			return err
+		}
+		for _, ref := range r.refs {
+			if id, ok := ls.ids[ref]; ok && ls.class[id] == filter.Ads && !slices.Contains(r.Lists, id) {
+				r.Lists = append(r.Lists, id)
+			}
+		}
+		if err := writeRoute(ctx, tx, r.Route); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func restorePolicies(ctx context.Context, tx *sql.Tx, ps []PolicyBackup, out *Restored) error {
