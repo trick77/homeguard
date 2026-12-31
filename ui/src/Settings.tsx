@@ -1974,7 +1974,7 @@ function Features({
     <div className="grid gap-4">
       {problem}
       <Panel>
-        <ul className="rows">
+        <ul className="features">
           {data.map((feature) => (
             <FeatureRow key={feature.id} feature={feature} />
           ))}
@@ -1990,7 +1990,7 @@ function FeatureRow({ feature: { id, state, detail } }: { feature: Feature }) {
   const { label, dot } = featureState[state];
   return (
     <li>
-      <div className="flex min-w-0 flex-[1_1_180px] items-start gap-3">
+      <div className="flex min-w-0 flex-1 items-start gap-3">
         <span className={`dot mt-[7px] ${dot}`} aria-hidden />
         <div className="min-w-0">
           <p className="name">{name}</p>
