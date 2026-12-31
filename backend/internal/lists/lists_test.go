@@ -198,6 +198,45 @@ func (f *fixture) storeCopy(url, content string) {
 	f.ok(os.WriteFile(filepath.Join(f.dir, "list-"+hex.EncodeToString(sum[:8])+".txt"), []byte(content), 0o600))
 }
 
+// A list that moved goes on blocking from its last good copy, and counts as old as that is.
+func TestStart_movedListKeepsItsCopy(t *testing.T) {
+	f := newFixture(t, threat)
+	f.start()
+	f.storeCopy(threat.URL, "||bad.example^\n")
+	f.ok(f.SetEnabled(t.Context(), f.lists()[0].ID, true))
+	before := f.lists()[0]
+	if before.Rules != 1 || before.UpdatedAt.IsZero() {
+		t.Fatalf("list = %+v, want the stored copy in use", before)
+	}
+
+	moved := threat
+	moved.URL = "https://new.example/t.txt"
+	f.catalogue(moved)
+	f.start()
+	if v := f.match("bad.example"); !v.Blocked {
+		t.Errorf("verdict = %+v, want blocked", v)
+	}
+	rows, err := readRows(t.Context(), f.st.DB)
+	f.ok(err)
+	if r := rows[0]; r.url != moved.URL || r.rules != 1 || r.updated == nil || *r.updated != before.UpdatedAt.UnixMilli() {
+		t.Errorf("row = %+v, want the new URL with the rules and the age of the copy", r)
+	}
+}
+
+func TestStart_swappedURLsKeepTheirOwnCopies(t *testing.T) {
+	f := newFixture(t, ads, threat)
+	f.start()
+	f.storeCopy(ads.URL, "||ad.example^\n")
+	f.ok(f.SetEnabled(t.Context(), f.lists()[1].ID, true))
+	a, b := ads, threat
+	a.URL, b.URL = threat.URL, ads.URL
+	f.catalogue(a, b)
+	f.start()
+	if v := f.match("ad.example"); !v.Blocked {
+		t.Errorf("verdict = %+v, want blocked by the copy of the URL", v)
+	}
+}
+
 // dohEntry is the built-in catalogue's list of resolvers, before is the catalogue without it.
 func dohEntry(t *testing.T) (doh catalog.Entry, before []catalog.Entry) {
 	t.Helper()
