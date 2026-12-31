@@ -128,15 +128,15 @@ func TestPool_soleUpstreamGetsLonger(t *testing.T) {
 	}{
 		{
 			"one, slow", []Upstream{&timed{"one", slow, reply(dns.RcodeSuccess)}}, true, slow,
-			[]UpstreamCounters{{"one", 1, 0, map[int]uint64{int(slow.Milliseconds()): 1}}},
+			[]UpstreamCounters{{"one", 1, 0, map[int]uint64{int(slow.Milliseconds()): 1}, 0}},
 		},
 		{
 			"one, dead", []Upstream{slowUpstream{}}, false, soleTimeout,
-			[]UpstreamCounters{{"slow", 1, 1, map[int]uint64{}}},
+			[]UpstreamCounters{{"slow", 1, 1, map[int]uint64{}, 0}},
 		},
 		{
 			"two, the first dead", []Upstream{slowUpstream{}, &timed{"two", 0, reply(dns.RcodeSuccess)}}, true, attemptTimeout,
-			[]UpstreamCounters{{"slow", 1, 1, map[int]uint64{}}, {"two", 1, 0, map[int]uint64{0: 1}}},
+			[]UpstreamCounters{{"slow", 1, 1, map[int]uint64{}, 0}, {"two", 1, 0, map[int]uint64{0: 1}, 0}},
 		},
 	} {
 		synctest.Test(t, func(t *testing.T) {

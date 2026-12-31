@@ -100,7 +100,7 @@ func ListedEngine(by Matcher, name string) filter.Verdict {
 func (s *Server) redirected(
 	ctx context.Context, deadline time.Time, req *dns.Msg, target string, v filter.Verdict, by Matcher, policy int64,
 	paused bool,
-) (*dns.Msg, decision) {
+) (_ *dns.Msg, d decision) {
 	q := req.Question[0]
 	if q.Qtype != dns.TypeA && q.Qtype != dns.TypeAAAA {
 		// Without data, never the upstream's: a browser would take the real address from the HTTPS record.
@@ -113,7 +113,9 @@ func (s *Server) redirected(
 	}
 	treq := req.Copy()
 	treq.Question[0].Name = dns.Fqdn(target)
-	m, cached, asked := s.forward(ctx, deadline, s.up.Load(), treq, target)
+	to := s.poolFor(target)
+	m, cached, asked := s.forward(ctx, deadline, to, treq, target)
+	defer func() { d.route = to.routeID() }()
 	if !isThreat(threat) {
 		threat = blockedAlias(m, by, policy)
 	}

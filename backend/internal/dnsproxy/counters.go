@@ -27,6 +27,7 @@ type UpstreamCounters struct {
 	Queries  uint64         // attempts
 	Failed   uint64         // those of them with an error, or an answer that says nothing about the name (see noAnswer)
 	Millis   map[int]uint64 // duration of the others, per whole millisecond; above 5000 under 5001
+	Route    int64          // the ID of the route it was asked for, 0 for none: the same one may serve both
 }
 
 // TakeCounters returns what was counted since the last call and starts over. The home network's own resolver does not
@@ -39,21 +40,21 @@ func (s *Server) TakeCounters() Counters {
 // was not taken yet, nor the queries still under way on the old one.
 type attempts struct {
 	mu sync.Mutex
-	by []UpstreamCounters // one per name
+	by []UpstreamCounters // one per route and name
 }
 
-// add counts an attempt at u. A nil a counts nothing.
-func (a *attempts) add(u Upstream, took time.Duration, answered bool) {
+// add counts an attempt at u for a route, 0 for none. A nil a counts nothing.
+func (a *attempts) add(route int64, u Upstream, took time.Duration, answered bool) {
 	if a == nil {
 		return
 	}
 	name := u.String()
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	n := slices.IndexFunc(a.by, func(c UpstreamCounters) bool { return c.Upstream == name })
+	n := slices.IndexFunc(a.by, func(c UpstreamCounters) bool { return c.Upstream == name && c.Route == route })
 	if n < 0 {
 		n = len(a.by)
-		a.by = append(a.by, UpstreamCounters{Upstream: name, Millis: map[int]uint64{}})
+		a.by = append(a.by, UpstreamCounters{Upstream: name, Route: route,Millis: map[int]uint64{}})
 	}
 	c := &a.by[n]
 	c.Queries++

@@ -47,7 +47,9 @@ func (s *Server) keepOut(
 		return m, d
 	}
 	// The address is the rule: nothing else in the log tells where the name led.
-	refused := decision{result: event.AdBlocked, rebind: true, rule: addr.String(), cached: d.cached, upstream: d.upstream}
+	refused := decision{
+		result: event.AdBlocked, rebind: true, rule: addr.String(), cached: d.cached, upstream: d.upstream, route: d.route,
+	}
 	if paused {
 		cutTTLs(m)
 		refused.result, refused.passed = event.Allowed, event.AdBlocked

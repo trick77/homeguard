@@ -51,6 +51,9 @@ type Options struct {
 	Clients   []netip.Prefix
 	CacheSize int
 	Matcher   Matcher
+	// Listed reports whether one of these lists, by ID, has a blocking rule for a normalized name, for the routes. From
+	// memory only, like Policy; nil: never.
+	Listed func(lists []int64, name string) bool
 	// Policy is the policy of a client, from memory only: called on every query. nil: always filter.DefaultPolicy.
 	Policy func(client netip.Addr) int64
 	// Frozen reports whether a client is a frozen device and a normalized name outside what it may ask for, and the
@@ -70,8 +73,8 @@ type Options struct {
 const failedWindow = 10 * time.Minute
 
 // Stats counts queries since the start. Failed ones are those that got no upstream's answer within their time, even if
-// the request they shared with others brought one afterwards; the home network's own resolver does not count, detection
-// works without it.
+// the request they shared with others brought one afterwards; the home network's own resolver and those of a route do not
+// count, detection works without them.
 type Stats struct {
 	Queries, Blocked, Cached, Failed uint64
 	FailedLately                     uint64    // the part of Failed within the last 10 minutes
@@ -111,6 +114,9 @@ type Server struct {
 	safeSearch atomic.Pointer[safeTables]
 	keepDNS    atomic.Pointer[keepDNS]
 	services   atomic.Pointer[serviceTables]
+
+	routesMu sync.Mutex // held by SetRoutes
+	routes   atomic.Pointer[[]*route]
 
 	rebindProtection atomic.Bool
 
@@ -268,9 +274,13 @@ func (s *Server) countFailure(to *pool) {
 	if s.background.ctx.Err() != nil { // cut off by the shutdown says nothing about the upstream
 		return
 	}
+	now := time.Now()
+	if to.route != nil {
+		to.route.noteFailure(now)
+		return
+	}
 	s.failMu.Lock()
 	defer s.failMu.Unlock()
-	now := time.Now()
 	s.failed++
 	s.failedLately.add(now, 1)
 	s.lastFailed = now
@@ -400,6 +410,7 @@ type decision struct {
 	upstream   bool // an upstream was asked, even if a block replaced its answer
 	listID     int64
 	rule       string
+	route      int64 // of the route the answer came by, also from the cache or replaced by a block; 0 for none
 
 	freeUntil time.Time // of held: the end of the free time that lets the name of a blocked service through
 }
@@ -432,7 +443,7 @@ func newEvent(req, resp *dns.Msg, d decision) event.Event {
 	e := event.Event{
 		Result: d.result, Passed: d.passed, Rewritten: d.rewritten, SafeSearch: d.safeSearch,
 		Frozen: d.frozen, OwnDNS: d.ownDNS, Service: d.service, Banned: d.banned, Rebind: d.rebind, Cached: d.cached,
-		Upstream: d.upstream, Rcode: resp.Rcode, ListID: d.listID, Rule: d.rule,
+		Upstream: d.upstream, Rcode: resp.Rcode, ListID: d.listID, Rule: d.rule, Route: d.route,
 	}
 	if len(req.Question) > 0 {
 		e.Name, e.Qtype = filter.Normalize(req.Question[0].Name), req.Question[0].Qtype
@@ -747,7 +758,18 @@ func (s *Server) answerUnlisted(
 			}
 		}
 	}
-	resp, cached, asked := s.forward(ctx, deadline, s.up.Load(), req, name)
+	to := s.poolFor(name)
+	m, d := s.answerFrom(ctx, deadline, to, req, name, by, policy, v, paused)
+	d.route = to.routeID()
+	return m, d
+}
+
+// answerFrom is the answer of to for answerUnlisted, held to what is behind the name.
+func (s *Server) answerFrom(
+	ctx context.Context, deadline time.Time, to *pool, req *dns.Msg, name string, by Matcher, policy int64,
+	v filter.Verdict, paused bool,
+) (*dns.Msg, decision) {
+	resp, cached, asked := s.forward(ctx, deadline, to, req, name)
 	if v.Blocked {
 		// A block would have ended here, but now the client gets the whole chain: an ad's name must not hide a threat.
 		if v.Class != filter.Threat {

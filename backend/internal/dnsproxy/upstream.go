@@ -367,6 +367,7 @@ type pool struct {
 	ups   []Upstream
 	log   *slog.Logger
 	count *attempts // nil: not counted
+	route *route    // nil: of none
 
 	mu       sync.Mutex
 	first    int
@@ -453,6 +454,9 @@ func (p *pool) Exchange(ctx context.Context, q *dns.Msg) (*dns.Msg, error) {
 		if firstErr != nil {
 			p.failed(first, n, start, firstErr)
 		}
+		if p.route != nil {
+			p.route.noteAnswer()
+		}
 		return r, nil
 	}
 	if refusal != nil {
@@ -486,7 +490,7 @@ func (p *pool) attempt(ctx context.Context, u Upstream, q *dns.Msg) (*dns.Msg, e
 	r, err := attempt(ctx, limit, u, q)
 	// Cut off by the shutdown or the query's own timeout: that says nothing about the upstream.
 	if err == nil || ended(ctx) == nil {
-		p.count.add(u, time.Since(start), err == nil && !noAnswer(r.Rcode))
+		p.count.add(p.routeID(), u, time.Since(start), err == nil && !noAnswer(r.Rcode))
 	}
 	return r, err
 }
