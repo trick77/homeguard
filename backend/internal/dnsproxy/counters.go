@@ -54,7 +54,7 @@ func (a *attempts) add(route int64, u Upstream, took time.Duration, answered boo
 	n := slices.IndexFunc(a.by, func(c UpstreamCounters) bool { return c.Upstream == name && c.Route == route })
 	if n < 0 {
 		n = len(a.by)
-		a.by = append(a.by, UpstreamCounters{Upstream: name, Route: route,Millis: map[int]uint64{}})
+		a.by = append(a.by, UpstreamCounters{Upstream: name, Route: route, Millis: map[int]uint64{}})
 	}
 	c := &a.by[n]
 	c.Queries++

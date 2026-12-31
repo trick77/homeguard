@@ -147,7 +147,9 @@ func newTokenFixture(t *testing.T, apiToken string) *fixture {
 		Dir: t.TempDir(), Refresh: time.Hour, Client: http.DefaultClient, Log: slog.New(slog.DiscardHandler),
 		OnUpdate: func(s filter.ListState) { f.lists.Updated(s) },
 	})
-	f.proxy = &countingProxy{Server: dnsproxy.New(dnsproxy.Options{Matcher: f.filter, Log: log, Now: now})}
+	f.proxy = &countingProxy{Server: dnsproxy.New(dnsproxy.Options{
+		Matcher: f.filter, Listed: f.filter.ListedIn, Log: log, Now: now,
+	})}
 	f.lists = lists.New(lists.Options{
 		DB: st.DB, Filter: f.filter, Log: slog.New(slog.DiscardHandler), Now: now,
 		OnSafeSearch: func(by map[int64]safesearch.Choice) { // as in cmd/homeguard
@@ -160,6 +162,18 @@ func newTokenFixture(t *testing.T, apiToken string) *fixture {
 			f.proxy.SetSafeSearch(out)
 		},
 		OnServices: func(by map[int64]services.Choice) { f.proxy.SetServices(by) },
+		OnRoutes: func(rs []lists.Route) { // as in cmd/homeguard
+			var out []dnsproxy.Route
+			for _, r := range rs {
+				p := dnsproxy.Route{ID: r.ID, Domains: r.Domains, Lists: r.Lists}
+				for _, u := range r.Upstreams {
+					p.Upstreams = append(p.Upstreams, u.Upstream)
+				}
+				out = append(out, p)
+			}
+			f.proxy.SetRoutes(out)
+		},
+		Probe: func(context.Context, dnsproxy.Upstream) error { return f.probeErr },
 	})
 	f.ok(f.lists.Start(t.Context()))
 	f.devices = device.New(device.Options{
@@ -442,6 +456,11 @@ var dataRoutes = []struct {
 	{"POST", "upstreams", `{"address":"tls://192.0.2.3"}`, 201},
 	{"PUT", "upstreams/order", `{"ids":[3,1,2]}`, 204},
 	{"DELETE", "upstreams/1", "", 204},
+	{"GET", "dns-routes", "", 200},
+	{"POST", "dns-routes", `{"name":"R","domains":["a.example"],"upstreams":[{"address":"tls://192.0.2.9"}]}`, 201},
+	{"PUT", "dns-routes/order", `{"ids":[1]}`, 204},
+	{"PUT", "dns-routes/1", `{"name":"S","domains":["b.example"],"upstreams":[{"id":1}]}`, 204},
+	{"DELETE", "dns-routes/1", "", 204},
 	{"POST", "redirect-check", "", 201},
 	{"GET", "redirect-check/unknown", "", 404},
 	{"POST", "detection-test", "", 201},

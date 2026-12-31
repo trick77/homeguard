@@ -213,6 +213,11 @@ func (a api) patterns() map[string]handler {
 		"POST /api/v1/upstreams":              a.addUpstream,
 		"PUT /api/v1/upstreams/order":         a.orderUpstreams,
 		"DELETE /api/v1/upstreams/{id}":       a.removeUpstream,
+		"GET /api/v1/dns-routes":              a.dnsRoutes,
+		"POST /api/v1/dns-routes":             a.addDNSRoute,
+		"PUT /api/v1/dns-routes/order":        a.orderDNSRoutes,
+		"PUT /api/v1/dns-routes/{id}":         a.changeDNSRoute,
+		"DELETE /api/v1/dns-routes/{id}":      a.removeDNSRoute,
 		"POST /api/v1/redirect-check":         a.startRedirectCheck,
 		"GET /api/v1/redirect-check/{id}":     a.redirectCheck,
 		"POST /api/v1/detection-test":         a.startDetectionTest,
@@ -273,6 +278,7 @@ func (h handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, http.StatusBadRequest, err.Error())
 	case errors.Is(err, lists.ErrNotFound), errors.Is(err, incident.ErrNotFound), errors.Is(err, behaviour.ErrNotFound),
 		errors.Is(err, dnsconf.ErrNotFound), errors.Is(err, lists.ErrPolicyNotFound), errors.Is(err, device.ErrNotFound),
+		errors.Is(err, lists.ErrRouteNotFound),
 		errors.Is(err, redirect.ErrNotFound), errors.Is(err, detectiontest.ErrNotFound),
 		errors.Is(err, silent.ErrNotFound), errors.Is(err, sql.ErrNoRows):
 		httpx.WriteError(w, http.StatusNotFound, "not found")
@@ -290,6 +296,8 @@ func (h handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, http.StatusConflict, lists.ErrCatalogue.Error())
 	case errors.Is(err, lists.ErrPolicyExists):
 		httpx.WriteError(w, http.StatusConflict, lists.ErrPolicyExists.Error())
+	case errors.Is(err, lists.ErrRouteExists):
+		httpx.WriteError(w, http.StatusConflict, lists.ErrRouteExists.Error())
 	case errors.Is(err, lists.ErrDefaultPolicy):
 		httpx.WriteError(w, http.StatusConflict, lists.ErrDefaultPolicy.Error())
 	case errors.Is(err, incident.ErrNameTaken):

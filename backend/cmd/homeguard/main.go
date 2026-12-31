@@ -212,12 +212,13 @@ func wire(
 		OnSafeSearch:  func(by map[int64]safesearch.Choice) { proxy.SetSafeSearch(safeSearch(by)) },
 		OnKeepDNS:     func(on map[int64]bool) { proxy.SetKeepDNS(on) },
 		OnServices:    func(by map[int64]services.Choice) { proxy.SetServices(by) },
+		OnRoutes:      func(rs []lists.Route) { proxy.SetRoutes(proxyRoutes(rs)) },
 		OnThreats:     func() { earlier.Wake() },
 	})
 	redirects, tests := redirect.New(nil), detectiontest.New(nil)
 	proxy = dnsproxy.New(dnsproxy.Options{
 		Local: cfg.Local, Clients: cfg.Clients, CacheSize: cfg.CacheSize,
-		Matcher: tests.Matcher(f), Policy: func(client netip.Addr) int64 { return devices.Policy(client) },
+		Matcher: tests.Matcher(f), Listed: f.ListedIn, Policy: func(client netip.Addr) int64 { return devices.Policy(client) },
 		Frozen:   func(client netip.Addr, name string) (string, bool) { return devices.Refused(client, name) },
 		Banned:   func(client netip.Addr) bool { return devices.Banned(client) },
 		Check:    func(q redirect.Query) bool { return redirects.Asked(q) || tests.Asked(q) },
@@ -351,6 +352,18 @@ func newAddrInfo(
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		},
 	})
+}
+
+func proxyRoutes(rs []lists.Route) []dnsproxy.Route {
+	out := make([]dnsproxy.Route, 0, len(rs))
+	for _, r := range rs {
+		p := dnsproxy.Route{ID: r.ID, Domains: r.Domains, Lists: r.Lists}
+		for _, u := range r.Upstreams {
+			p.Upstreams = append(p.Upstreams, u.Upstream)
+		}
+		out = append(out, p)
+	}
+	return out
 }
 
 // newDNSConf hands the owner's DNS settings to whoever they are for.

@@ -253,6 +253,7 @@ type queryBody struct {
 	Service    string    `json:"service,omitempty"` // the name of the blocked service with note service
 	Policy     int64     `json:"policy"`            // the device's today, the default one without a device
 	Domain     string    `json:"domain,omitempty"`  // the registrable one name is below, missing when there is none
+	Route      string    `json:"route,omitempty"`   // the name of the DNS route the answer came by, while there is one
 
 	AnswerInfo   *addrinfo.Info `json:"answerInfo"`   // of answerIp, stale or not, null when nothing is stored
 	AnswerPublic bool           `json:"answerPublic"` // answerIp can be looked up
