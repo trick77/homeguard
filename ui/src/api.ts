@@ -555,6 +555,7 @@ export interface Device {
   randomMac: boolean;
   /** Guessed by the model, e.g. "tv"; "" when unknown. See deviceKindLabel. */
   kind: string;
+  /** IPv4 first, then the last seen. */
   addresses: string[];
   firstSeen: string;
   lastSeen: string;
