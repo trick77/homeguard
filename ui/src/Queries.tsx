@@ -1,4 +1,11 @@
-import { useEffect, useEffectEvent, useId, useMemo, useState } from "react";
+import {
+  type ComponentProps,
+  useEffect,
+  useEffectEvent,
+  useId,
+  useMemo,
+  useState,
+} from "react";
 
 import {
   type AddressInfo,
@@ -6,12 +13,16 @@ import {
   errorMessage,
   getAddrInfo,
   getDevices,
+  getPolicies,
   getQueries,
+  getRules,
   lookUpAddresses,
+  type Policy,
   type Query,
   type QueryFilter,
   type QueryNote,
   type Result,
+  type Rules,
 } from "./api";
 import {
   deviceLabel,
@@ -21,6 +32,8 @@ import {
   formatRelative,
   formatTime,
 } from "./format";
+import { ownRule, type RuleAction } from "./ownRules";
+import { profileOf, RuleDialog, ruleActionFor, RuleNow } from "./QueryRule";
 import { Link, navigate, queriesPath, useQueryParam } from "./router";
 import {
   Button,
@@ -81,6 +94,14 @@ export function Queries() {
   const [loadingMore, setLoadingMore] = useState(false);
   const { data: devices, error: devicesError } = usePoll(getDevices, 60_000);
   const details = useAddressDetails();
+  const {
+    data: own,
+    error: ownError,
+    reload: reloadOwn,
+  } = usePoll(getOwnRules, 60_000);
+  const [asking, setAsking] = useState<{ query: Query; action: RuleAction }>();
+  const askedProfile = asking && profileOf(asking.query, own?.policies);
+  const [ruleProblem, setRuleProblem] = useState<string>();
 
   useEffect(() => {
     const controller = new AbortController();
@@ -142,11 +163,23 @@ export function Queries() {
 
   const busy = loaded?.filter !== filter;
   const queries = loaded?.queries;
+  const pollError = devicesError ?? ownError;
   const problem =
-    loaded?.problem ?? (devicesError && errorMessage(devicesError));
+    ruleProblem ?? loaded?.problem ?? (pollError && errorMessage(pollError));
   return (
     <>
       {problem && <ErrorBox>{problem}</ErrorBox>}
+      {own && askedProfile && (
+        <RuleDialog
+          {...asking}
+          profile={askedProfile}
+          rules={own.rules}
+          onClose={() => setAsking(undefined)}
+          // The log is not asked anew: on a busy one the row would move away.
+          onWritten={reloadOwn}
+          onLateProblem={setRuleProblem}
+        />
+      )}
       <PageHead title="Queries" sub={!loaded && "Loading …"} />
       <div className="filters">
         <input
@@ -216,7 +249,15 @@ export function Queries() {
                   : "No queries match."}
               </Empty>
             ) : (
-              <QueryTable queries={queries} details={details} />
+              <QueryTable
+                queries={queries}
+                details={details}
+                own={own}
+                onAsk={(query, action) => {
+                  setRuleProblem(undefined);
+                  setAsking({ query, action });
+                }}
+              />
             )}
           </Panel>
           {loaded!.next !== null && (
@@ -238,16 +279,35 @@ export function Queries() {
   );
 }
 
+/** The owner's own domains: those for every profile, and each profile's. */
+interface OwnRules {
+  rules: Rules;
+  policies: Policy[];
+}
+
+async function getOwnRules(signal: AbortSignal): Promise<OwnRules> {
+  const [rules, policies] = await Promise.all([
+    getRules(signal),
+    getPolicies(signal),
+  ]);
+  return { rules, policies };
+}
+
 function QueryTable({
   queries,
   details,
+  own,
+  onAsk,
 }: {
   queries: Query[];
   details: AddressDetails;
+  /** undefined until they are there: what a row offers depends on them. */
+  own: OwnRules | undefined;
+  onAsk: (query: Query, action: RuleAction) => void;
 }) {
   return (
     <div className="table-scroll">
-      <table className="t min-w-[960px]">
+      <table className="t min-w-[1060px]">
         <thead>
           <tr>
             <th>Time</th>
@@ -257,54 +317,87 @@ function QueryTable({
             <th>Result</th>
             <th>Answer</th>
             <th className="num">Duration</th>
+            <th aria-label="Block or allow" />
           </tr>
         </thead>
         <tbody>
           {queries.map((query) => (
-            <tr key={query.id}>
-              <td>
-                <LogTime ts={query.ts} />
-              </td>
-              <td>
-                {deviceLabel(query.deviceName, query.clientIp)}
-                {query.deviceName && (
-                  <small className="mono">{query.clientIp}</small>
-                )}
-              </td>
-              <td>
-                <span className="name">{query.name}</span>
-              </td>
-              <td>{query.qtype}</td>
-              <td>
-                <ResultPill
-                  result={query.result}
-                  cached={query.cached}
-                  note={query.note}
-                />
-                {(query.result !== "allowed" || passedNotes[query.note]) &&
-                  (query.list || query.rule) && (
-                    <small className="name">
-                      {[query.service, query.list, query.rule]
-                        .filter(Boolean)
-                        .join(": ")}
-                    </small>
-                  )}
-              </td>
-              <td>
-                <Answer
-                  ip={query.answerIp}
-                  rcode={query.rcode}
-                  isPublic={query.answerPublic}
-                  stored={query.answerInfo}
-                  details={details}
-                />
-              </td>
-              <td className="num">{formatDuration(query.durationMs)}</td>
-            </tr>
+            <QueryRow
+              key={query.id}
+              query={query}
+              details={details}
+              own={own}
+              onAsk={onAsk}
+            />
           ))}
         </tbody>
       </table>
     </div>
+  );
+}
+
+function QueryRow({
+  query,
+  details,
+  own,
+  onAsk,
+}: Omit<ComponentProps<typeof QueryTable>, "queries"> & { query: Query }) {
+  const profile = profileOf(query, own?.policies);
+  const rule = own && ownRule(query.name, profile, own.rules);
+  const action = ruleActionFor(query);
+  return (
+    <tr>
+      <td>
+        <LogTime ts={query.ts} />
+      </td>
+      <td>
+        {deviceLabel(query.deviceName, query.clientIp)}
+        {query.deviceName && <small className="mono">{query.clientIp}</small>}
+      </td>
+      <td>
+        <span className="name">{query.name}</span>
+      </td>
+      <td>{query.qtype}</td>
+      <td>
+        <ResultPill
+          result={query.result}
+          cached={query.cached}
+          note={query.note}
+        />
+        {(query.result !== "allowed" || passedNotes[query.note]) &&
+          (query.list || query.rule) && (
+            <small className="name">
+              {[query.service, query.list, query.rule]
+                .filter(Boolean)
+                .join(": ")}
+            </small>
+          )}
+        {rule && profile && <RuleNow rule={rule} profile={profile} />}
+      </td>
+      <td>
+        <Answer
+          ip={query.answerIp}
+          rcode={query.rcode}
+          isPublic={query.answerPublic}
+          stored={query.answerInfo}
+          details={details}
+        />
+      </td>
+      <td className="num">{formatDuration(query.durationMs)}</td>
+      <td className="num">
+        {profile && action && rule?.action !== action && (
+          <Button
+            variant="plain"
+            // No higher than a line of the row.
+            className="-my-1"
+            aria-label={`${action === "block" ? "Block" : "Allow"} ${query.name}`}
+            onClick={() => onAsk(query, action)}
+          >
+            {action === "block" ? "Block" : "Allow"}
+          </Button>
+        )}
+      </td>
+    </tr>
   );
 }
 

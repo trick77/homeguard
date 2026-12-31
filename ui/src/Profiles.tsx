@@ -10,7 +10,6 @@ import {
 
 import {
   addPolicy,
-  ApiError,
   deletePolicy,
   errorMessage,
   getPolicies,
@@ -21,11 +20,9 @@ import {
   type Policy,
   renamePolicy,
   resumePolicy,
-  type Rules,
   type SafeSearch,
   type ServiceCatalogue,
   setPolicyKeepDns,
-  setPolicyRules,
   setPolicySafeSearch,
   setPolicyYouTube,
   type YouTubeLevel,
@@ -298,14 +295,8 @@ function Profile({
     onDone: reload,
   });
 
-  // A change sends both lists: it builds on the domains as they are now, or
-  // one written elsewhere meanwhile is lost.
-  const changeRules = async (apply: (current: Rules) => Rules) => {
-    const done = await domains.run(async () => {
-      const current = (await getPolicies()).find((other) => other.id === id);
-      if (!current) throw new ApiError(404, "This profile no longer exists.");
-      await setPolicyRules(id, apply(current));
-    });
+  const changeRules = async (send: () => Promise<void>) => {
+    const done = await domains.run(send);
     if (done) reload();
     return done;
   };
@@ -458,7 +449,12 @@ function Profile({
           These domains count for this profile only and win over the ones under{" "}
           <Link to="/lists">Lists</Link>, which count for every profile.
         </p>
-        <DomainPanels rules={policy} busy={domains.busy} change={changeRules} />
+        <DomainPanels
+          policy={id}
+          rules={policy}
+          busy={domains.busy}
+          change={changeRules}
+        />
         <Problem of={domains} />
       </div>
       <Limits />

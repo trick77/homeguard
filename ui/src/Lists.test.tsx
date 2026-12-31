@@ -301,6 +301,14 @@ function stubBackend(
           }),
         });
       }
+      const [, own] = /^(?:PUT|DELETE) rules\/(.+)$/.exec(call) ?? [];
+      if (own) {
+        const without = (domains: string[]) => domains.filter((d) => d !== own);
+        const { allow, block } = backend.rules;
+        backend.rules = { allow: without(allow), block: without(block) };
+        if (body) backend.rules[body.action as keyof Rules].push(own);
+        return none();
+      }
       switch (call) {
         case "GET lists":
           return Response.json({ lists: backend.lists });
@@ -329,9 +337,6 @@ function stubBackend(
         }
         case "GET rules":
           return Response.json(backend.rules);
-        case "PUT rules":
-          backend.rules = body;
-          return none();
         default:
           throw new Error(`unexpected ${call}`);
       }
@@ -356,6 +361,9 @@ const section = (name: string) =>
   within(screen.getByRole("region", { name })).getAllByRole("listitem");
 const region = (name: string) => within(screen.getByRole("region", { name }));
 const ownDomains = () => region("Own domains");
+/** What was sent to change the own domains. */
+const ruleWrites = ({ calls }: ReturnType<typeof stubBackend>) =>
+  calls.filter(({ call }) => /^(PUT|DELETE) rules/.test(call));
 const nameToCheck = () => region("Check a name").getByLabelText("Name");
 
 test("lists stand in the section of their class, enabled ones count", async () => {
@@ -908,7 +916,7 @@ test("removes an own list after asking, never one of the catalogue", async () =>
   expect(screen.queryByText(name)).not.toBeInTheDocument();
 });
 
-test("own domains are sent in full and stand on one list only", async () => {
+test("own domains are sent one at a time and stand on one list only", async () => {
   const backend = stubBackend([list(1)], {
     allow: ["a.example"],
     block: ["b.example", "c.example"],
@@ -922,14 +930,12 @@ test("own domains are sent in full and stand on one list only", async () => {
     press("Allow domain");
     expect(ownDomains().getByRole("alert")).toHaveTextContent("Enter a domain");
   }
-  expect(backend.sent("PUT rules")).toEqual([]);
+  expect(ruleWrites(backend)).toEqual([]);
 
   type(allow!, " B.Example ");
   press("Allow domain");
   await waitFor(() => expect(allow).toHaveValue(""));
-  expect(backend.sent("PUT rules")).toEqual([
-    { allow: ["a.example", "b.example"], block: ["c.example"] },
-  ]);
+  expect(screen.getAllByText("b.example")).toHaveLength(1);
 
   type(block!, "a.example");
   press("Block domain");
@@ -938,13 +944,18 @@ test("own domains are sent in full and stand on one list only", async () => {
   await waitFor(() =>
     expect(screen.queryByText("c.example")).not.toBeInTheDocument(),
   );
-  expect(backend.sent("PUT rules").slice(1)).toEqual([
-    { allow: ["b.example"], block: ["c.example", "a.example"] },
-    { allow: ["b.example"], block: ["a.example"] },
+  expect(ruleWrites(backend)).toEqual([
+    { call: "PUT rules/b.example", body: { action: "allow" } },
+    { call: "PUT rules/a.example", body: { action: "block" } },
+    { call: "DELETE rules/c.example", body: undefined },
   ]);
+  expect(backend.rules).toEqual({
+    allow: ["b.example"],
+    block: ["a.example"],
+  });
 });
 
-test("a domain with the root dot is the one on the other list", async () => {
+test("a domain goes without its root dot", async () => {
   const backend = stubBackend([list(1)], {
     allow: ["shop.example"],
     block: [],
@@ -959,8 +970,8 @@ test("a domain with the root dot is the one on the other list", async () => {
   type(block!, " Shop.Example. ");
   press("Block domain");
   await waitFor(() => expect(block).toHaveValue(""));
-  expect(backend.sent("PUT rules")).toEqual([
-    { allow: [], block: ["shop.example"] },
+  expect(ruleWrites(backend)).toEqual([
+    { call: "PUT rules/shop.example", body: { action: "block" } },
   ]);
 });
 
@@ -972,28 +983,20 @@ test("a change of the own domains keeps a rule written elsewhere", async () => {
   press("Remove a.example");
   expect(await screen.findByText("elsewhere.example")).toBeInTheDocument();
   expect(screen.queryByText("a.example")).not.toBeInTheDocument();
-
-  // Already there: not a second time.
-  const [allow] = ownDomains().getAllByLabelText("Domain");
-  await waitFor(() =>
-    expect(screen.getByRole("button", { name: "Allow domain" })).toBeEnabled(),
-  );
-  type(allow!, "elsewhere.example");
-  press("Allow domain");
-  await waitFor(() => expect(allow).toHaveValue(""));
-  expect(backend.sent("PUT rules")).toEqual(
-    Array(2).fill({ allow: ["elsewhere.example"], block: [] }),
-  );
+  expect(ruleWrites(backend)).toEqual([
+    { call: "DELETE rules/a.example", body: undefined },
+  ]);
+  expect(backend.rules.allow).toEqual(["elsewhere.example"]);
 });
 
 test("a refused change of the own domains leaves them as they were", async () => {
   const backend = stubBackend([list(1)], { allow: ["a.example"], block: [] });
-  backend.failing.add("PUT rules");
+  backend.failing.add("DELETE rules/a.example");
   render(<Lists />);
   await screen.findByText("a.example");
   press("Remove a.example");
   expect(await screen.findByRole("alert")).toHaveTextContent(
-    "PUT rules failed",
+    "DELETE rules/a.example failed",
   );
   expect(screen.getByText("a.example")).toBeInTheDocument();
 });
