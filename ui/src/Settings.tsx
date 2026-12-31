@@ -1613,7 +1613,6 @@ function Model() {
         <p className="name max-w-[90ch] text-ochre">
           No model is set up, so signals are not rated. Set BACKEND_LLM_MODEL
           and the key of its provider (LLMWIRE_&lt;PROVIDER&gt;_API_KEY) in
-          .env, then run docker compose up -d. On OPNsense the file is
           /usr/local/etc/homeguard/homeguard.env, then run service homeguard
           restart.
         </p>
@@ -2058,11 +2057,7 @@ function UpdateRows({
             <div className="min-w-0 flex-[1_1_220px]">
               <p>How to update</p>
               <p className="text-[13px] text-muted">
-                With Docker run{" "}
-                <span className="mono">
-                  docker compose pull && docker compose up -d
-                </span>
-                . On OPNsense run the command from the{" "}
+                Run the command from the{" "}
                 <a href={updateGuide} target="_blank" rel="noreferrer">
                   guide
                 </a>{" "}
