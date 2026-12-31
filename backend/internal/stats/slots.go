@@ -14,7 +14,7 @@ type Slot struct {
 	Start                                     time.Time
 	Allowed, Cached, AdBlocked, ThreatBlocked int64           // queries; Cached is part of Allowed
 	FromCache, FromUpstream                   int64           // answers whose time was measured
-	UpstreamClasses                           map[int64]int64 // answers from an upstream by time class, nil: none
+	UpstreamClasses                           map[int64]int64 // answers from an upstream by time class but for a route's, nil: none
 	UpstreamClass                             int64           // the median of them, 0: none
 	Limited                                   int64           // queries the rate limit dropped
 	Spread                                    bool            // a counter holds a part of its hour's, when it was is a guess
@@ -160,7 +160,8 @@ func newSlot(start time.Time, counts slotCounts) Slot {
 		case store.SlotLimited:
 			s.Limited += n
 		case store.SlotTimeCache, store.SlotTimeUpstream:
-			class, ok := number(c.key)
+			route, key := store.SplitRoutedKey(c.key)
+			class, ok := number(key)
 			if !ok {
 				continue
 			}
@@ -169,6 +170,9 @@ func newSlot(start time.Time, counts slotCounts) Slot {
 				continue
 			}
 			s.FromUpstream += n
+			if route != 0 {
+				continue
+			}
 			if upstream == nil {
 				upstream = make(classes)
 			}

@@ -105,10 +105,11 @@ func (c *Collector) take() {
 		}
 	}
 	for _, u := range taken.Upstreams {
-		add(store.StatUpstreamQueries, u.Upstream, u.Queries)
-		add(store.StatUpstreamFailed, u.Upstream, u.Failed)
+		name := store.RoutedKey(u.Route, u.Upstream)
+		add(store.StatUpstreamQueries, name, u.Queries)
+		add(store.StatUpstreamFailed, name, u.Failed)
 		for ms, n := range u.Millis {
-			add(store.StatUpstreamTime, u.Upstream+"\t"+strconv.FormatInt(store.TimeClass(int64(ms)), 10), n)
+			add(store.StatUpstreamTime, name+"\t"+strconv.FormatInt(store.TimeClass(int64(ms)), 10), n)
 		}
 	}
 	for addr, n := range taken.Limited {

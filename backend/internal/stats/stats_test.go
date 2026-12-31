@@ -141,12 +141,16 @@ func TestWrite(t *testing.T) {
 		Upstreams: []dnsproxy.UpstreamCounters{
 			{Upstream: "udp://192.0.2.53", Queries: 6, Failed: 1, Millis: map[int]uint64{0: 1, 1: 1, 11: 2, 5001: 1}},
 			{Upstream: "udp://192.0.2.53", Queries: 1, Millis: map[int]uint64{20: 1}},
+			{Upstream: "udp://192.0.2.53", Queries: 8, Route: 3},
 		},
 		Limited: map[netip.Addr]uint64{client: 3, {}: 4},
 	})
 	c.write(t.Context())
 	want := map[string]int64{
-		"0/upstream_queries/udp://192.0.2.53":    7,
+		"0/upstream_queries/udp://192.0.2.53": 7,
+
+		"0/upstream_queries/route 3 udp://192.0.2.53": 8,
+
 		"0/upstream_failed/udp://192.0.2.53":     1,
 		"0/upstream_time/udp://192.0.2.53\t1":    2,
 		"0/upstream_time/udp://192.0.2.53\t20":   3,

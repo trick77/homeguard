@@ -21,7 +21,7 @@ type Times struct{ Median, P95 int64 }
 type Hour struct {
 	Start                   time.Time
 	FromCache, FromUpstream int64           // answers
-	UpstreamClasses         map[int64]int64 // answers from an upstream by time class, nil: none
+	UpstreamClasses         map[int64]int64 // answers from an upstream by time class but for a route's, nil: none
 	UpstreamClass           int64           // the median of them, 0: none
 	Limited                 int64           // queries the rate limit dropped
 }
@@ -41,6 +41,7 @@ type ListCount struct {
 
 // UpstreamCount is what one upstream was asked. Median is a time class, 0: it never answered.
 type UpstreamCount struct {
+	Route           int64 // the DNS route it was asked for, 0 for none
 	Address         string
 	Queries, Failed int64
 	Median          int64
@@ -56,7 +57,9 @@ type ClientCount struct {
 type Report struct {
 	Hours                   []Hour // every hour of the range, oldest first, also empty ones
 	FromCache, FromUpstream int64
-	Cache, Upstream         Times
+	FromRoutes              int64 // the part of FromUpstream a DNS route's resolvers answered
+	Cache                   Times
+	Upstream                Times           // without FromRoutes: more routed names are no slower upstream
 	Types, Codes            []Count         // all, most frequent first
 	Names                   []NameCount     // the 10 most asked
 	Lists                   []ListCount     // most blocks first
@@ -156,6 +159,7 @@ func (r *reader) readHours(ctx context.Context) error {
 				r.oldest(&r.SinceUpstreams, hour)
 				return nil
 			}
+			route, key := store.SplitRoutedKey(key)
 			class, ok := number(key)
 			if !ok {
 				return nil
@@ -169,6 +173,10 @@ func (r *reader) readHours(ctx context.Context) error {
 			}
 			h.FromUpstream += n
 			r.FromUpstream += n
+			if route != 0 {
+				r.FromRoutes += n
+				return nil
+			}
 			upstream[class] += n
 			if perHour[i] == nil {
 				perHour[i] = make(classes)
@@ -194,7 +202,8 @@ func (r *reader) readTotals(ctx context.Context) error {
 	upstream := func(address string) *UpstreamCount {
 		u := upstreams[address]
 		if u == nil {
-			u = &UpstreamCount{Address: address}
+			u = &UpstreamCount{}
+			u.Route, u.Address = store.SplitRoutedKey(address)
 			upstreams[address] = u
 		}
 		return u
