@@ -44,9 +44,6 @@ type checkBody struct {
 	Text  string `json:"text"`
 }
 
-// hourBody is an hour the marks are read for, no part of the answer.
-type hourBody struct{ Hour time.Time }
-
 type stepBody struct {
 	Start         time.Time `json:"start"`
 	Allowed       int64     `json:"allowed"`
@@ -200,7 +197,8 @@ func (a api) overview(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	first := b.Steps[0].Start
-	if b.Marks, err = a.marks(ctx, []hourBody{{first}, {first.Add((overviewHours - 1) * time.Hour)}}); err != nil {
+	// Up to the end of the running hour, not only of the running step.
+	if b.Marks, err = a.marks(ctx, first, first.Add(overviewHours*time.Hour)); err != nil {
 		return err
 	}
 	if b.TopDevices, b.TopBlocked, err = a.tops(ctx, now, first); err != nil {

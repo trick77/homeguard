@@ -130,11 +130,11 @@ func eachCount(
 	defer func() { _ = rows.Close() }()
 	for rows.Next() {
 		var at, n int64
-		var c counter
-		if err := rows.Scan(&at, &c.kind, &c.key, &n); err != nil {
+		var kind, key string
+		if err := rows.Scan(&at, &kind, &key, &n); err != nil {
 			return err
 		}
-		add(at, c, n)
+		add(at, counter{kind, key}, n)
 	}
 	return rows.Err()
 }
