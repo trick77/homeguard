@@ -24,8 +24,11 @@ import (
 )
 
 const (
-	maxListBytes    = 64 << 20
-	downloadTimeout = 2 * time.Minute
+	maxListBytes = 64 << 20
+	// stallTimeout ends a download that brings nothing any more. One that is only slow goes on up to downloadTimeout:
+	// it would start from zero each time. The other lists wait for it.
+	stallTimeout    = time.Minute
+	downloadTimeout = 15 * time.Minute
 	// retryAfter is the wait after a failed download.
 	retryAfter = 5 * time.Minute
 	// clockCheck is the longest Run waits before it looks at the clock again: a host without a battery clock starts
@@ -35,7 +38,10 @@ const (
 	bigList = 1000
 )
 
-var errCollapsed = errors.New("far fewer rules than before, kept the old ones until the next update")
+var (
+	errCollapsed = errors.New("far fewer rules than before, kept the old ones until the next update")
+	errStalled   = fmt.Errorf("nothing arrived for %v", stallTimeout)
+)
 
 // Class says what a list protects from.
 type Class string
@@ -623,7 +629,31 @@ func withoutURL(err error) error {
 	return err
 }
 
-func (f *Filter) fetch(ctx context.Context, rawURL string) ([]byte, error) {
+// progress puts off the end of a stalled download with everything that arrives.
+type progress struct {
+	io.Reader
+	stall *time.Timer
+}
+
+func (p progress) Read(b []byte) (int, error) {
+	n, err := p.Reader.Read(b)
+	if n > 0 {
+		p.stall.Reset(stallTimeout)
+	}
+	return n, err
+}
+
+func (f *Filter) fetch(ctx context.Context, rawURL string) (_ []byte, err error) {
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	stall := time.AfterFunc(stallTimeout, func() { cancel(errStalled) })
+	defer stall.Stop()
+	defer func() {
+		// The client only says that it was cancelled.
+		if err != nil && errors.Is(context.Cause(ctx), errStalled) {
+			err = errStalled
+		}
+	}()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
 		return nil, err
@@ -636,7 +666,7 @@ func (f *Filter) fetch(ctx context.Context, rawURL string) ([]byte, error) {
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("HTTP %d", resp.StatusCode)
 	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxListBytes+1))
+	body, err := io.ReadAll(io.LimitReader(progress{resp.Body, stall}, maxListBytes+1))
 	if err != nil {
 		return nil, err
 	}
