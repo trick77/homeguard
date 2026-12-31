@@ -713,6 +713,17 @@ test("lists devices and names", async () => {
   const threat = await row("update-node7.invalid (threat)");
   expect(threat.querySelector(".text-danger-ink")).toBeInTheDocument();
   expect(threat.querySelector("i")).toHaveClass("bg-danger");
+
+  expect(
+    [...document.querySelectorAll(".bar-list a")].map((link) =>
+      link.getAttribute("href"),
+    ),
+  ).toEqual([
+    "/queries?device=1",
+    "/queries?device=2",
+    "/queries?result=ad_blocked&q=%22ads.example%22",
+    "/queries?result=threat_blocked&q=%22update-node7.invalid%22",
+  ]);
 });
 
 test("the last line names the version and says whether the upstream answers", async () => {
@@ -776,7 +787,7 @@ test("every tile leads to the page behind its figure", async () => {
     ]),
   ).toEqual([
     ["Queries", "/queries"],
-    ["Ads blocked", "/queries"],
+    ["Ads blocked", "/queries?result=ad_blocked"],
     ["Threats blocked", "/incidents"],
     ["Open signals", "/signals"],
     ["Devices", "/devices"],

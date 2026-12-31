@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useState } from "react";
+import { useEffect, useEffectEvent, useId, useMemo, useState } from "react";
 
 import {
   type AddressInfo,
@@ -21,7 +21,7 @@ import {
   formatRelative,
   formatTime,
 } from "./format";
-import { Link, navigate, useQueryParam } from "./router";
+import { Link, navigate, queriesPath, useQueryParam } from "./router";
 import {
   Button,
   Empty,
@@ -57,16 +57,26 @@ const sameFilter = (a: QueryFilter, b: QueryFilter) =>
   a.q === b.q;
 
 export function Queries() {
-  // A new object asks again, an equal one included: that is the refresh.
-  const [chosen, setChosen] = useState<Pick<QueryFilter, "result" | "q">>({});
-  // Who asked is in the page's address: the devices link to it.
+  // The filter is the page's address: other views link to it.
   const device = Number(useQueryParam("device")) || undefined;
   const client = useQueryParam("client") || undefined;
+  const q = useQueryParam("q")?.trim() || undefined;
+  const wanted = useQueryParam("result");
+  const shown = results.find(({ value }) => value === wanted)?.value ?? "all";
+  const result = shown === "all" ? undefined : shown;
+  // A new object asks again, an equal one included: that is the refresh.
+  const [asked, setAsked] = useState<QueryFilter>({});
   const filter = useMemo<QueryFilter>(
-    () => ({ ...chosen, device, client }),
-    [chosen, device, client],
+    () => ({ ...asked, result, device, client, q }),
+    [asked, result, device, client, q],
   );
-  const [text, setText] = useState("");
+  const [text, setText] = useState(q ?? "");
+  const [searched, setSearched] = useState(q);
+  if (searched !== q) {
+    setSearched(q);
+    // Not while it says the same: that would take a typed space away.
+    if (text.trim() !== (q ?? "")) setText(q ?? "");
+  }
   const [loaded, setLoaded] = useState<Loaded>();
   const [loadingMore, setLoadingMore] = useState(false);
   const { data: devices, error: devicesError } = usePoll(getDevices, 60_000);
@@ -93,13 +103,19 @@ export function Queries() {
     return () => controller.abort();
   }, [filter]);
 
-  function search(typed: string) {
-    const q = typed.trim() || undefined;
-    setChosen((before) => (before.q === q ? before : { ...before, q }));
+  const choose = (change: QueryFilter) =>
+    navigate(queriesPath({ ...filter, ...change }));
+
+  function search() {
+    const typed = text.trim() || undefined;
+    // Back leads to the page before, not through what was typed.
+    if (typed !== q)
+      navigate(queriesPath({ ...filter, q: typed }), { replace: true });
   }
 
+  const onPause = useEffectEvent(search);
   useEffect(() => {
-    const timer = window.setTimeout(() => search(text), typingPause);
+    const timer = window.setTimeout(() => onPause(), typingPause);
     return () => window.clearTimeout(timer);
   }, [text]);
 
@@ -138,21 +154,19 @@ export function Queries() {
           className="field grow"
           placeholder="Search name"
           aria-label="Search name"
+          title='In quotes, as "example.com", it finds exactly that name.'
           value={text}
           onChange={(event) => setText(event.target.value)}
           onKeyDown={(event) => {
-            if (event.key === "Enter") search(text);
+            if (event.key === "Enter") search();
           }}
         />
         <Seg
           label="Result"
           options={results}
-          value={filter.result ?? "all"}
+          value={shown}
           onChange={(value) =>
-            setChosen({
-              ...chosen,
-              result: value === "all" ? undefined : value,
-            })
+            choose({ result: value === "all" ? undefined : value })
           }
         />
         <select
@@ -161,7 +175,7 @@ export function Queries() {
           value={device ?? ""}
           // Takes the place of a client: another device's would match nothing.
           onChange={({ target: { value } }) =>
-            navigate(value ? `/queries?device=${value}` : "/queries")
+            choose({ device: Number(value) || undefined, client: undefined })
           }
         >
           <option value="">All devices</option>
@@ -182,7 +196,7 @@ export function Queries() {
             className="max-w-full text-left whitespace-normal"
             aria-label={`From ${client}, remove this filter`}
             title="Remove this filter"
-            onClick={() => navigate("/queries")}
+            onClick={() => choose({ client: undefined })}
           >
             <span className="name">From {client}</span>
             <span aria-hidden="true" className="ml-2">
@@ -190,7 +204,7 @@ export function Queries() {
             </span>
           </Button>
         )}
-        <Button onClick={() => setChosen({ ...chosen })}>Refresh</Button>
+        <Button onClick={() => setAsked({})}>Refresh</Button>
       </div>
       {queries && (
         <>

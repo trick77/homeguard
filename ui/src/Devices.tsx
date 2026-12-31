@@ -44,7 +44,7 @@ import {
   formatRelative,
 } from "./format";
 import { SaveOrCancel } from "./Lists";
-import { Link, queriesFrom } from "./router";
+import { Link, queriesPath } from "./router";
 import {
   announceIncidentsChanged,
   announceSignalsChanged,
@@ -913,7 +913,7 @@ function Addresses({ name, addresses }: { name: string; addresses: string[] }) {
       {(open ? addresses : addresses.slice(0, maxAddresses)).map((address) => (
         <Link
           key={address}
-          to={queriesFrom(address)}
+          to={queriesPath({ client: address })}
           className="mono name block w-fit underline decoration-dotted underline-offset-3"
           title={`Queries from ${address}`}
         >
@@ -1049,7 +1049,7 @@ function DeviceRow(props: DetailsProps) {
         >
           {/* By device, not by address: it has several, and they change hands. */}
           <Link
-            to={`/queries?device=${device.id}`}
+            to={queriesPath({ device: device.id })}
             title={`Queries of ${name}`}
           >
             {formatInteger(device.queries)}
@@ -1166,7 +1166,7 @@ function DeviceDetails({
             {device.mac ? (
               // The log holds no MAC, but the device is its MACs.
               <Link
-                to={`/queries?device=${device.id}`}
+                to={queriesPath({ device: device.id })}
                 className="mono underline decoration-dotted underline-offset-3"
                 title={`Queries of ${name}`}
               >

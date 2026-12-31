@@ -153,12 +153,23 @@ func queryFilter(params url.Values) (where string, args []any, err error) {
 		return "", nil, badRequest("result is allowed, ad_blocked or threat_blocked")
 	}
 	if s := strings.TrimSpace(params.Get("q")); s != "" {
-		add(`q.name LIKE ? ESCAPE '\'`, "%"+likeEscaper.Replace(s)+"%")
+		pattern := "%" + likeEscaper.Replace(s) + "%"
+		if name, ok := quoted(s); ok { // exactly this name: t.co is in microsoft.com too
+			pattern = likeEscaper.Replace(name)
+		}
+		add(`q.name LIKE ? ESCAPE '\'`, pattern)
 	}
 	if len(conds) > 0 {
 		where = " WHERE " + strings.Join(conds, " AND ")
 	}
 	return where, args, nil
+}
+
+// quoted is what stands between the double quotes around s, if they are there.
+func quoted(s string) (string, bool) {
+	rest, opened := strings.CutPrefix(s, `"`)
+	inner, closed := strings.CutSuffix(rest, `"`)
+	return inner, opened && closed
 }
 
 // likeEscaper makes LIKE take a text as it is; _ is common in names.

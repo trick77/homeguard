@@ -22,7 +22,7 @@ import {
   formatTimeClass,
   timeClassMeasure,
 } from "./format";
-import { navigate, useQueryParam } from "./router";
+import { exactly, navigate, queriesPath, useQueryParam } from "./router";
 import {
   Button,
   ErrorBox,
@@ -401,6 +401,7 @@ function MostAsked({
             count,
             parts: [{ value: count, color: "other" }],
             // The root's name is empty, and everything is below it.
+            to: name && queriesPath({ q: exactly(name) }),
             action: name && (
               <Button
                 variant="plain"

@@ -165,6 +165,23 @@ func TestQueries_client(t *testing.T) {
 	}
 }
 
+func TestQueries_exactNameInQuotes(t *testing.T) {
+	f := signedIn(t)
+	f.household()
+	for _, name := range []string{"t.co", "microsoft.com", "a_b.example", "axb.example"} { // ids 1 to 4
+		f.query(time.Minute, 1, name, "allowed", "", nil)
+	}
+	for q, want := range map[string][]int64{
+		`t.co`: {2, 1}, `"t.co"`: {1}, ` "T.CO" `: {1}, `"a_b.example"`: {3}, `"t.c"`: nil,
+		// Still being typed.
+		`"`: nil, `"t.co`: nil,
+	} {
+		if got := queryIDs(get[queriesBody](f, "queries?q="+url.QueryEscape(q))); !slices.Equal(got, want) {
+			t.Errorf("q %s = %v, want %v", q, got, want)
+		}
+	}
+}
+
 func TestQueries_limitPagesThroughAWindow(t *testing.T) {
 	f := signedIn(t)
 	f.household()
