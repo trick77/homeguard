@@ -1062,8 +1062,15 @@ export const changePassword = (oldPassword: string, newPassword: string) =>
 export const getOverview = (signal?: AbortSignal) =>
   request<Overview>("overview", { signal });
 
-export const getIncidents = (state: IncidentFilter, signal?: AbortSignal) =>
-  request<IncidentPage>(`incidents${query({ state })}`, { signal });
+export const getIncidents = (
+  state: IncidentFilter,
+  signal?: AbortSignal,
+  sort?: { key: string; dir: "asc" | "desc" },
+) =>
+  request<IncidentPage>(
+    `incidents${query({ state, sort: sort?.key, dir: sort?.dir })}`,
+    { signal },
+  );
 
 export const getIncident = (id: number, signal?: AbortSignal) =>
   request<IncidentDetail>(`incidents/${id}`, { signal });
@@ -1079,8 +1086,12 @@ export const getSignals = (
   signal?: AbortSignal,
   device?: number,
   kind?: SignalKind,
+  sort?: { key: string; dir: "asc" | "desc" },
 ) =>
-  request<SignalPage>(`signals${query({ state, device, kind })}`, { signal });
+  request<SignalPage>(
+    `signals${query({ state, device, kind, sort: sort?.key, dir: sort?.dir })}`,
+    { signal },
+  );
 
 /** Closes this one only: the same behaviour raises a new one. */
 export const dismissSignal = (id: number) =>

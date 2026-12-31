@@ -6,7 +6,14 @@ import {
   waitFor,
 } from "@testing-library/react";
 
-import { Link, navigate, paths, usePath, useQueryParam } from "./router";
+import {
+  Link,
+  navigate,
+  paths,
+  replaceQuery,
+  usePath,
+  useQueryParam,
+} from "./router";
 
 function Probe() {
   return (
@@ -87,6 +94,35 @@ test("profiles is a path of its own, between devices and lists", () => {
     "/profiles",
     "/lists",
   ]);
+});
+
+test("a parameter changes in place, the rest of the address stays", () => {
+  function SortParam() {
+    return <output>{useQueryParam("sort") ?? "none"}</output>;
+  }
+  window.history.replaceState(null, "", "/devices?id=3&dir=asc");
+  render(<SortParam />);
+  const { length } = window.history;
+  act(() => replaceQuery({ sort: "queries", dir: undefined }));
+  expect(window.location.pathname).toBe("/devices");
+  expect(window.location.search).toBe("?id=3&sort=queries");
+  expect(screen.getByRole("status")).toHaveTextContent("queries");
+  act(() => replaceQuery({ sort: undefined }));
+  expect(window.location.search).toBe("?id=3");
+  expect(screen.getByRole("status")).toHaveTextContent("none");
+  expect(window.history).toHaveLength(length);
+  expect(window.scrollTo).not.toHaveBeenCalled();
+});
+
+test("a parameter that stays as it is notifies nobody", () => {
+  window.history.replaceState(null, "", "/devices?sort=queries");
+  const notified = vi.fn();
+  window.addEventListener("popstate", notified);
+  replaceQuery({ sort: "queries", dir: undefined });
+  expect(notified).not.toHaveBeenCalled();
+  replaceQuery({ sort: "name" });
+  expect(notified).toHaveBeenCalledOnce();
+  window.removeEventListener("popstate", notified);
 });
 
 test("the same path adds no history entry", () => {
