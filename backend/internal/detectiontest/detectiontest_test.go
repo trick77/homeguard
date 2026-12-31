@@ -39,6 +39,10 @@ type nothing struct{}
 
 func (nothing) Match(int64, string) filter.Verdict { return filter.Verdict{Rule: "other"} }
 
+func (nothing) Listed(class filter.Class, name string) filter.Verdict {
+	return filter.Verdict{Class: class, Rule: name}
+}
+
 func TestTester(t *testing.T) {
 	f := newFixture(t)
 	x := f.Start()
@@ -58,6 +62,9 @@ func TestTester(t *testing.T) {
 		if v := m.Match(1, name); v.Rule != "other" {
 			t.Errorf("%s: verdict %+v", name, v)
 		}
+	}
+	if v := m.Listed(filter.Engines, "a.example"); v != (filter.Verdict{Class: filter.Engines, Rule: "a.example"}) {
+		t.Errorf("listed: %+v", v)
 	}
 
 	f.rec.Record(event.Event{Name: x.Name, Result: event.Allowed})

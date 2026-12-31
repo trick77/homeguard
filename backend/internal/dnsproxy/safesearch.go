@@ -11,25 +11,29 @@ import (
 
 	"github.com/trick77/homeguard/internal/event"
 	"github.com/trick77/homeguard/internal/filter"
+	"github.com/trick77/homeguard/internal/safesearch"
 )
 
 // SafeSearch is what Safe Search does for the clients of one policy.
 type SafeSearch struct {
 	Redirect map[string]string // normalized name -> the provider's safe-search name, normalized too; exact names
 	Block    []string          // normalized domains of engines without one; each counts with all below it
+	Search   bool              // the lists of class filter.Engines block more of them
 }
 
-// SafeSearchOutcome is what LookupSafeSearch found: the provider's safe-search name, or the blocked domain of the
-// list; both "" for none.
+// SafeSearchOutcome is what LookupSafeSearch found: the provider's safe-search name, or the blocked domain; both ""
+// for none, and Search then says whether the lists of class filter.Engines count, see ListedEngine.
 type SafeSearchOutcome struct {
 	Redirect string
 	Block    string
+	Search   bool
 }
 
 // safeTable is the Safe Search of one policy. It is never changed once it is in use; nil is none.
 type safeTable struct {
 	redirect map[string]string
 	block    map[string]bool
+	search   bool
 }
 
 // safeTables are those of every policy.
@@ -57,14 +61,16 @@ func (t *safeTable) find(name string) SafeSearchOutcome {
 			return SafeSearchOutcome{Block: d}
 		}
 	}
-	return SafeSearchOutcome{}
+	return SafeSearchOutcome{Search: t.search}
 }
 
 // SetSafeSearch replaces the Safe Search of every policy at once.
 func (s *Server) SetSafeSearch(by map[int64]SafeSearch) {
 	ts := make(safeTables, len(by))
 	for policy, ss := range by {
-		t := &safeTable{redirect: maps.Clone(ss.Redirect), block: make(map[string]bool, len(ss.Block))}
+		t := &safeTable{
+			redirect: maps.Clone(ss.Redirect), block: make(map[string]bool, len(ss.Block)), search: ss.Search,
+		}
 		for _, d := range ss.Block {
 			t.block[d] = true
 		}
@@ -77,6 +83,16 @@ func (s *Server) SetSafeSearch(by map[int64]SafeSearch) {
 // block of its own, or the owner's allow domain, may still win.
 func (s *Server) LookupSafeSearch(policy int64, name string) SafeSearchOutcome {
 	return s.safeSearch.Load().of(policy).find(name)
+}
+
+// ListedEngine is the verdict of the lists of class filter.Engines that blocks a normalized name, the zero Verdict for
+// none. A rule for a domain with a redirected name in it does not count: it would block all else of that provider too,
+// its maps and its mail.
+func ListedEngine(by Matcher, name string) filter.Verdict {
+	if v := by.Listed(filter.Engines, name); v.Blocked && !safesearch.Redirected(v.Rule) {
+		return v
+	}
+	return filter.Verdict{}
 }
 
 // redirected answers req with a CNAME to target, the provider's safe-search name, and the target's own addresses: one
@@ -132,10 +148,18 @@ func safely(m *dns.Msg, v filter.Verdict, cached, asked bool) (*dns.Msg, decisio
 
 func isThreat(v filter.Verdict) bool { return v.Blocked && v.Class == filter.Threat }
 
-// engineBlock is the verdict that blocks a search engine without a safe-search name, by the domain of the list. It
-// counts as an ad: a threat would open an incident.
-func engineBlock(domain string) filter.Verdict {
-	return filter.Verdict{Blocked: true, Class: filter.Ads, Rule: domain}
+// engineBlock is the verdict that blocks name as a search engine without a safe-search name, where found is what find
+// says about it; the zero Verdict for none. It counts as an ad: a threat would open an incident.
+func engineBlock(found SafeSearchOutcome, by Matcher, name string) filter.Verdict {
+	rule, listID := found.Block, int64(0)
+	if found.Search {
+		v := ListedEngine(by, name)
+		rule, listID = v.Rule, v.ListID
+	}
+	if rule == "" {
+		return filter.Verdict{}
+	}
+	return filter.Verdict{Blocked: true, Class: filter.Ads, Rule: rule, ListID: listID}
 }
 
 // ownAllow reports whether v comes from an allow domain of the owner's, not from the exception of a list.

@@ -61,6 +61,8 @@ type data struct {
 		Moderate string   `json:"moderate"`
 	} `json:"youtube"`
 	Blocked []string `json:"blocked"`
+
+	above map[string]bool // see Redirected
 }
 
 var parsed = sync.OnceValue(func() data {
@@ -71,6 +73,16 @@ var parsed = sync.OnceValue(func() data {
 	for i := range d.Search {
 		if d.Search[i].GoogleDomains {
 			d.Search[i].Names = googleNames(googleDomains)
+		}
+	}
+	names := append([]string{d.YouTube.Strict, d.YouTube.Moderate}, d.YouTube.Names...)
+	for _, p := range d.Search {
+		names = append(append(names, p.Target), p.Names...)
+	}
+	d.above = make(map[string]bool)
+	for _, n := range names {
+		for ok := true; ok; _, n, ok = strings.Cut(n, ".") {
+			d.above[n] = true
 		}
 	}
 	return d
@@ -132,6 +144,10 @@ func Blocked(c Choice) []string {
 	}
 	return slices.Clone(parsed().Blocked)
 }
+
+// Redirected reports whether a name some Choice redirects, or the target of
+// one, is domain or below it. domain is normalized.
+func Redirected(domain string) bool { return parsed().above[domain] }
 
 // Provider names whose safe-search name target is, "" for any other name.
 func Provider(target string) string {
