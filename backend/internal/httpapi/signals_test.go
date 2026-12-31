@@ -114,6 +114,57 @@ func TestSignals_countsThoseCutOff(t *testing.T) {
 	}
 }
 
+func TestSignals_sort(t *testing.T) {
+	f := signedIn(t)
+	f.sortedDevices()
+	// The ids of the two providers would come last, their names do not: Cloudflare WARP, iCloud Private Relay.
+	f.exec(`INSERT INTO signal (id, device_id, kind, subject, state, count, first_seen, last_seen) VALUES
+		(1, 1, 'beacon', 'Beta.example', 'open', 5, 10, 50), (2, 2, 'vpn', 'warp', 'open', 2, 30, 30),
+		(3, 3, 'bypass', 'private-relay', 'open', 5, 20, 30), (4, 1, 'beacon', 'd.example', 'open', 1, 20, 20),
+		(5, 2, 'bypass', 'nobody', 'open', 2, 5, 10), (6, 2, 'beacon', 'warp', 'expired', 9, 99, 99)`)
+	want := func(params string, want ...int64) {
+		t.Helper()
+		if got := f.signalIDs(params); !slices.Equal(got, want) {
+			t.Errorf("%q = %v, want %v", params, got, want)
+		}
+	}
+	want("", 1, 3, 2, 4, 5)
+	want("?dir=desc", 1, 3, 2, 4, 5)
+	want("?dir=asc", 5, 4, 3, 2, 1)
+	want("?sort=last", 1, 3, 2, 4, 5)
+	want("?sort=first", 2, 3, 4, 1, 5)
+	want("?sort=first&dir=asc", 5, 1, 3, 4, 2)
+	want("?sort=count", 1, 3, 2, 5, 4)
+	want("?sort=count&dir=asc", 4, 2, 5, 1, 3)
+	want("?sort=device", 3, 2, 5, 1, 4)
+	want("?sort=device&dir=desc", 1, 4, 2, 5, 3)
+	want("?sort=domain", 1, 2, 4, 3, 5)
+	want("?sort=domain&dir=desc", 5, 3, 4, 2, 1)
+	want("?sort=domain&state=all", 1, 2, 4, 3, 5, 6) // "warp" of another kind is a domain
+	want("?sort=domain&device=2&kind=vpn", 2)
+	for _, params := range []string{"?sort=kind", "?sort=s.count", "?dir=up", "?sort=count&dir=DESC"} {
+		f.call("GET", "signals"+params, "", 400)
+	}
+}
+
+func TestSignals_sortsBeforeTheCut(t *testing.T) {
+	f := signedIn(t)
+	f.sortedDevices()
+	const all = maxSignals + 4
+	f.exec(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?1)
+		INSERT INTO signal (device_id, kind, subject, state, count, first_seen, last_seen)
+		SELECT 1, 'beacon', i || '.example', 'open', ?1 + 1 - i, 1, i FROM n`, all) // the older, the higher the count
+	b := get[signalsBody](f, "signals?sort=count&dir=desc")
+	if len(b.Signals) != maxSignals || b.Total != all {
+		t.Fatalf("%d of %d, want %d of %d", len(b.Signals), b.Total, maxSignals, all)
+	}
+	for n, s := range b.Signals {
+		if int(s.Count) != all-n {
+			t.Fatalf("count %d at %d, want %d", s.Count, n, all-n)
+		}
+	}
+}
+
 func TestSignalActions(t *testing.T) {
 	f := signedIn(t)
 	f.household()

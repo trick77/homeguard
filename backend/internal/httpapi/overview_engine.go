@@ -167,12 +167,13 @@ type markBody struct {
 // marks returns the latest incidents and signals last seen since <= t < until, oldest first.
 func (a api) marks(ctx context.Context, since, until time.Time) ([]markBody, error) {
 	from, to := since.UnixMilli(), until.UnixMilli()
-	is, err := a.readIncidents(ctx, overviewMarks, incidentAsked+" >= ? AND "+incidentAsked+" < ?", from, to)
+	is, err := a.readIncidents(ctx, overviewMarks, incidentsLatest, nil,
+		incidentAsked+" >= ? AND "+incidentAsked+" < ?", from, to)
 	if err != nil {
 		return nil, err
 	}
 	// The states are named, not those left out: that takes the index.
-	ss, err := a.readSignals(ctx, overviewMarks,
+	ss, err := a.readSignals(ctx, overviewMarks, signalsLatest, nil,
 		"s.state IN (?, ?, ?) AND s.last_seen >= ? AND s.last_seen < ? AND "+signalCounts,
 		store.SignalOpen, store.SignalEscalated, store.SignalExpired, from, to)
 	if err != nil {

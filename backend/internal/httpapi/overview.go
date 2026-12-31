@@ -190,7 +190,8 @@ func (a api) overview(w http.ResponseWriter, r *http.Request) error {
 	if b.Summary, err = a.latestSummary(ctx, now); err != nil {
 		return err
 	}
-	if b.OpenIncidents, err = a.readIncidents(ctx, overviewIncidents, "i.state = ?", store.IncidentOpen); err != nil {
+	b.OpenIncidents, err = a.readIncidents(ctx, overviewIncidents, incidentsLatest, nil, "i.state = ?", store.IncidentOpen)
+	if err != nil {
 		return err
 	}
 	b.StepMinutes = int(store.Slot / time.Minute)
@@ -220,7 +221,7 @@ func (a api) readBehaviour(ctx context.Context, b *overviewBody, now time.Time) 
 		return fmt.Errorf("count signals: %w", err)
 	}
 	b.OpenSignalCount, b.SignalDeviceCount, b.DampedSignalCount = signals, signalDevices, damped
-	latest, err := a.readSignals(ctx, 1, "s.state = ? AND "+signalCounts, store.SignalOpen)
+	latest, err := a.readSignals(ctx, 1, signalsLatest, nil, "s.state = ? AND "+signalCounts, store.SignalOpen)
 	if err != nil {
 		return err
 	}

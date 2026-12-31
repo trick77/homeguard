@@ -30,8 +30,46 @@ var signalKinds = []string{
 	store.SignalYoungDestination, store.SignalFrozen, store.SignalBypass, store.SignalVPN,
 }
 
-// readSignals returns at most limit signals that match cond, latest first.
-func (a api) readSignals(ctx context.Context, limit int, cond string, args ...any) ([]signalBody, error) {
+// signalsLatest is the order of the signals s where nothing else is asked for.
+const signalsLatest = `s.last_seen DESC, s.id DESC`
+
+// signalSorts is what the signals can be sorted by.
+func signalSorts() map[string]sortKey {
+	return map[string]sortKey{
+		"device": deviceSort,
+		"domain": domainSort(),
+		"count":  {expr: `s.count`, desc: true},
+		"first":  {expr: `s.first_seen`, desc: true},
+		"last":   {expr: `s.last_seen`, desc: true},
+	}
+}
+
+// domainSort goes by what the UI shows for the subject: subjectName, else the subject itself.
+func domainSort() sortKey {
+	var (
+		expr strings.Builder
+		args []any
+	)
+	expr.WriteString(`CASE WHEN s.kind = ? THEN CASE s.subject`)
+	args = append(args, store.SignalBypass)
+	for _, p := range owndns.Providers() {
+		expr.WriteString(` WHEN ? THEN ?`)
+		args = append(args, p.ID, p.Name)
+	}
+	expr.WriteString(` ELSE s.subject END WHEN s.kind = ? THEN CASE s.subject`)
+	args = append(args, store.SignalVPN)
+	for _, p := range vpnapi.Providers() {
+		expr.WriteString(` WHEN ? THEN ?`)
+		args = append(args, p.ID, p.Name)
+	}
+	expr.WriteString(` ELSE s.subject END ELSE s.subject END COLLATE NOCASE`)
+	return sortKey{expr: expr.String(), args: args}
+}
+
+// readSignals returns the first signals, at most limit, that match cond, in an order and its arguments.
+func (a api) readSignals(
+	ctx context.Context, limit int, order string, orderArgs []any, cond string, args ...any,
+) ([]signalBody, error) {
 	ss, err := selectAll(ctx, a.DB, func(rows *sql.Rows) (signalBody, error) {
 		var (
 			s           signalBody
@@ -48,7 +86,7 @@ func (a api) readSignals(ctx context.Context, limit int, cond string, args ...an
 	}, `SELECT s.id, s.device_id, d.name, `+deviceIP+`, s.kind, s.subject, s.detail, s.state, s.count, s.first_seen,
 			s.last_seen, s.incident_id, s.verdict, s.damped, (SELECT registered_at FROM domain_age WHERE domain = s.subject)
 		FROM signal s JOIN device d ON d.id = s.device_id
-		WHERE `+cond+` ORDER BY s.last_seen DESC, s.id DESC LIMIT ?`, append(args, limit)...)
+		WHERE `+cond+` ORDER BY `+order+` LIMIT ?`, slices.Concat(args, orderArgs, []any{limit})...)
 	if err != nil {
 		return nil, fmt.Errorf("read signals: %w", err)
 	}
@@ -69,17 +107,22 @@ func subjectName(kind, subject string) string {
 }
 
 type signalsBody struct {
-	Signals []signalBody `json:"signals"` // the latest maxSignals
+	Signals []signalBody `json:"signals"` // the first maxSignals in the order asked for
 	Total   int          `json:"total"`
 	Reasons []string     `json:"reasons"` // why detection is limited, as in the overview
 }
 
 func (a api) signals(w http.ResponseWriter, r *http.Request) error {
-	cond, args, err := signalFilter(r.URL.Query())
+	params := r.URL.Query()
+	cond, args, err := signalFilter(params)
 	if err != nil {
 		return err
 	}
-	ss, err := a.readSignals(r.Context(), maxSignals, cond, args...)
+	order, orderArgs, err := sortOrder(params, signalSorts(), "last", signalsLatest)
+	if err != nil {
+		return err
+	}
+	ss, err := a.readSignals(r.Context(), maxSignals, order, orderArgs, cond, args...)
 	if err != nil {
 		return err
 	}

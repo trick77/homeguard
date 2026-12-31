@@ -64,6 +64,16 @@ func Find(name string) (Provider, bool) {
 	return Provider{}, false
 }
 
+// Providers returns all of them in the order of the file; the slice is the caller's.
+func Providers() []Provider {
+	d := parsed()
+	out := make([]Provider, 0, len(d.entries))
+	for _, e := range d.entries {
+		out = append(out, d.byID[e.ID])
+	}
+	return out
+}
+
 // ByID returns the provider with this id.
 func ByID(id string) (Provider, bool) {
 	p, ok := parsed().byID[id]
