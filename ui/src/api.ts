@@ -173,6 +173,13 @@ export interface Overview {
   startedAt: string;
 }
 
+export interface Feature {
+  id: string;
+  state: "on" | "off" | "failing";
+  /** A short phrase without a full stop, "" without one. */
+  detail: string;
+}
+
 export interface UpdateState {
   /** The running one. */
   version: string;
@@ -1100,6 +1107,11 @@ export const setAddrInfoKey = (key: string) =>
 
 export const removeAddrInfoKey = () =>
   request<void>("addrinfo", { method: "DELETE" });
+
+export const getFeatures = (signal?: AbortSignal) =>
+  request<{ features: Feature[] }>("features", { signal }).then(
+    (body) => body.features,
+  );
 
 export const getUpdate = (signal?: AbortSignal) =>
   request<UpdateState>("update", { signal });
