@@ -202,6 +202,7 @@ func (a api) patterns() map[string]handler {
 		"POST /api/v1/addrinfo/lookup":        a.lookupAddresses,
 		"GET /api/v1/update":                  a.update,
 		"PUT /api/v1/update":                  a.setUpdate,
+		"POST /api/v1/update/check":           a.checkUpdate,
 		"GET /api/v1/upstreams":               a.upstreams,
 		"POST /api/v1/upstreams":              a.addUpstream,
 		"PUT /api/v1/upstreams/order":         a.orderUpstreams,
@@ -267,6 +268,8 @@ func (h handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		errors.Is(err, redirect.ErrNotFound), errors.Is(err, detectiontest.ErrNotFound),
 		errors.Is(err, silent.ErrNotFound), errors.Is(err, sql.ErrNoRows):
 		httpx.WriteError(w, http.StatusNotFound, "not found")
+	case errors.Is(err, update.ErrNoRelease):
+		httpx.WriteError(w, http.StatusConflict, update.ErrNoRelease.Error())
 	case errors.Is(err, lists.ErrExists):
 		httpx.WriteError(w, http.StatusConflict, lists.ErrExists.Error())
 	case errors.Is(err, dnsconf.ErrExists):

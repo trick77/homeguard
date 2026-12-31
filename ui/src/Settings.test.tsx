@@ -62,6 +62,9 @@ function stubBackend(channels: Channel[]) {
     refusal: undefined as { status: number; error: string } | undefined,
     /** Answers a restore. */
     restore: (): Response | Promise<Response> => Response.json(report()),
+    /** Answers a check by hand. */
+    checkForUpdate: (): Response | Promise<Response> =>
+      new Response(null, { status: 204 }),
     test: { ok: true, error: "" } as ChannelTest,
     password: "correct horse",
     behaviour: {
@@ -90,6 +93,7 @@ function stubBackend(channels: Channel[]) {
       version: "0.1.0",
       supported: true,
       enabled: true,
+      shown: true,
       latest: "0.1.0",
       notesUrl: "https://github.com/trick77/homeguard/releases/tag/0.1.0",
       available: false,
@@ -245,9 +249,12 @@ function stubBackend(channels: Channel[]) {
           backend.update = {
             ...backend.update,
             enabled: body.enabled,
+            shown: body.enabled,
             available: false,
           };
           return none();
+        case "POST update/check":
+          return backend.checkForUpdate();
         case "POST backup":
           return backend.restore();
         case "GET model":
@@ -1312,6 +1319,34 @@ test("a newer release comes with its notes and how to install it", async () => {
   expect(backend.sent("PUT update")).toEqual([{ enabled: false }]);
   expect(updates().queryByText("How to update")).not.toBeInTheDocument();
   expect(updates().queryByText("Up to date")).not.toBeInTheDocument();
+});
+
+test("asks for a newer release at once, with the daily check off too", async () => {
+  const backend = stubBackend([]);
+  backend.update = { ...backend.update, enabled: false, shown: false };
+  let answer!: (response: Response) => void;
+  backend.checkForUpdate = () =>
+    new Promise((resolve) => {
+      answer = resolve;
+    });
+  renderTab("system");
+  const button = await screen.findByRole("button", { name: "Check now" });
+  expect(updates().queryByText("Up to date")).not.toBeInTheDocument();
+  fireEvent.click(button);
+  expect(button).toHaveTextContent("Checking …");
+  expect(button).toBeDisabled();
+
+  await waitFor(() =>
+    expect(backend.sent("POST update/check")).toHaveLength(1),
+  );
+  backend.update = { ...backend.update, shown: true };
+  answer(new Response(null, { status: 204 }));
+  expect(await updates().findByText("Up to date")).toBeInTheDocument();
+  expect(button).toHaveTextContent("Check now");
+  expect(button).toBeEnabled();
+  expect(
+    updates().getByRole("switch", { name: "Check for updates" }),
+  ).not.toBeChecked();
 });
 
 test("says up to date only after a check that went well", async () => {

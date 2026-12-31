@@ -20,6 +20,7 @@ import {
   changePassword,
   type Channel,
   type ChannelTest,
+  checkForUpdate,
   clearCache,
   deleteChannel,
   deleteUpstream,
@@ -1831,7 +1832,9 @@ function UpdateRows({
     send: setUpdateCheck,
     onDone: reload,
   });
-  const { version, supported, latest, available, checkedAt, lastError } = state;
+  const checking = useAction();
+  const { version, supported, latest, shown, available, checkedAt, lastError } =
+    state;
   if (!supported)
     return (
       <p className="text-muted">
@@ -1854,25 +1857,37 @@ function UpdateRows({
                 ? `Last checked ${formatRelative(checkedAt)}.`
                 : "Not checked yet."}
             </p>
-            {state.enabled && lastError && (
+            {shown && lastError && (
               <p className="name text-[13px] text-ochre">
                 The last check failed: {lastError}.
               </p>
             )}
           </div>
-          {available ? (
-            <a href={state.notesUrl} target="_blank" rel="noreferrer">
-              Release notes
-            </a>
-          ) : (
-            state.enabled &&
-            checkedAt &&
-            !lastError && (
-              <Pill variant="ok" dot>
-                Up to date
-              </Pill>
-            )
-          )}
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+            {available ? (
+              <a href={state.notesUrl} target="_blank" rel="noreferrer">
+                Release notes
+              </a>
+            ) : (
+              shown &&
+              checkedAt &&
+              !lastError && (
+                <Pill variant="ok" dot>
+                  Up to date
+                </Pill>
+              )
+            )}
+            <Button
+              variant="plain"
+              disabled={checking.busy}
+              onClick={async () => {
+                if (await checking.run(checkForUpdate)) reload();
+              }}
+            >
+              {checking.busy ? "Checking …" : "Check now"}
+            </Button>
+          </div>
+          <Problem of={checking} />
         </li>
         {available && (
           <li>

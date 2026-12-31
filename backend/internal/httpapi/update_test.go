@@ -22,7 +22,7 @@ func (newRelease) RoundTrip(r *http.Request) (*http.Response, error) {
 
 func TestUpdate(t *testing.T) {
 	f := signedIn(t)
-	if b := get[updateBody](f, "update"); b != (updateBody{Version: "v1", Supported: true, Enabled: true}) {
+	if b := get[updateBody](f, "update"); b != (updateBody{Version: "v1", Supported: true, Enabled: true, Shown: true}) {
 		t.Errorf("before the first answer: %+v", b)
 	}
 	if v := get[overviewBody](f, "overview").NewVersion; v != "" {
@@ -54,5 +54,10 @@ func TestUpdate(t *testing.T) {
 	}
 	if v := get[overviewBody](f, "overview").NewVersion; v != "" {
 		t.Errorf("overview, switched off: %q", v)
+	}
+
+	f.call("POST", "update/check", "", http.StatusNoContent)
+	if b := get[updateBody](f, "update"); b.Enabled || !b.Shown || !b.Available {
+		t.Errorf("asked by hand, switched off: %+v", b)
 	}
 }

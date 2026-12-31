@@ -420,6 +420,7 @@ var dataRoutes = []struct {
 	{"DELETE", "silent-devices/02:00:00:00:00:0a/expected", "", 404},
 	{"GET", "update", "", 200},
 	{"PUT", "update", `{"enabled":false}`, 204},
+	{"POST", "update/check", "", 204},
 	{"GET", "upstreams", "", 200},
 	{"POST", "upstreams", `{"address":"tls://192.0.2.3"}`, 201},
 	{"PUT", "upstreams/order", `{"ids":[3,1,2]}`, 204},

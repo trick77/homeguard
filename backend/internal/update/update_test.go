@@ -2,6 +2,7 @@ package update
 
 import (
 	"context"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -22,6 +23,7 @@ type fakeGitHub struct {
 	status int
 	body   string
 	calls  atomic.Int64
+	delay  time.Duration
 }
 
 func (g *fakeGitHub) set(status int, body string) {
@@ -32,6 +34,7 @@ func (g *fakeGitHub) set(status int, body string) {
 
 func (g *fakeGitHub) RoundTrip(r *http.Request) (*http.Response, error) {
 	g.calls.Add(1)
+	time.Sleep(g.delay)
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return &http.Response{
@@ -103,6 +106,9 @@ func TestNoRelease_asksNothing(t *testing.T) {
 		g := &fakeGitHub{status: 200, body: `{"tag_name":"9.9.9"}`}
 		running(t, version, g, func(t *testing.T, c *Checker) {
 			time.Sleep(3 * checkEvery)
+			if err := c.Check(t.Context()); !errors.Is(err, ErrNoRelease) {
+				t.Errorf("%q: err = %v", version, err)
+			}
 			if s := state(t, c); s.Supported || s.Available || g.calls.Load() != 0 {
 				t.Errorf("%q: %+v after %d calls", version, s, g.calls.Load())
 			}
@@ -141,6 +147,107 @@ func TestOncePerDay_andSwitch(t *testing.T) {
 		calls("while it is off", 2)
 		set(t, c, true)
 		calls("on after days", 3)
+	})
+}
+
+func TestCheck_byHand(t *testing.T) {
+	g := &fakeGitHub{status: 200, body: `{"tag_name":"0.1.0"}`}
+	running(t, "0.1.0", g, func(t *testing.T, c *Checker) {
+		check := func(when string, calls int64) State {
+			t.Helper()
+			if err := c.Check(t.Context()); err != nil {
+				t.Fatalf("%s: %v", when, err)
+			}
+			if got := g.calls.Load(); got != calls {
+				t.Errorf("%s: %d calls, want %d", when, got, calls)
+			}
+			return state(t, c)
+		}
+		g.set(200, `{"tag_name":"0.2.0"}`)
+		check("right after the start's", 1)
+		time.Sleep(againAfter)
+		if s := check("later", 2); !s.Available || !s.CheckedAt.Equal(time.Now()) {
+			t.Errorf("later: %+v", s)
+		}
+
+		// Switched off it still answers, until the switch is set again.
+		set(t, c, false)
+		if s := state(t, c); s.Shown || s.Available {
+			t.Errorf("off: %+v", s)
+		}
+		time.Sleep(againAfter)
+		if s := check("while it is off", 3); s.Enabled || !s.Shown || !s.Available {
+			t.Errorf("by hand while it is off: %+v", s)
+		}
+		time.Sleep(againAfter)
+		g.set(403, "")
+		if s := check("a failure", 4); s.LastError == "" || !s.Available {
+			t.Errorf("a failure: %+v", s)
+		}
+		time.Sleep(5 * checkEvery)
+		synctest.Wait()
+		if got := g.calls.Load(); got != 4 {
+			t.Errorf("off, days after a check by hand: %d calls, want 4", got)
+		}
+		set(t, c, false)
+		if s := state(t, c); s.Shown || s.Available {
+			t.Errorf("off once more: %+v", s)
+		}
+	})
+}
+
+// A failure by hand is tried again as soon as any other.
+func TestCheck_failureIsRetried(t *testing.T) {
+	g := &fakeGitHub{status: 200, body: `{"tag_name":"0.2.0"}`}
+	running(t, "0.1.0", g, func(t *testing.T, c *Checker) {
+		time.Sleep(time.Hour)
+		g.set(403, "")
+		if err := c.Check(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		if s := state(t, c); s.LastError == "" || g.calls.Load() != 2 {
+			t.Fatalf("after %d calls: %+v", g.calls.Load(), s)
+		}
+		g.set(200, `{"tag_name":"0.3.0"}`)
+		time.Sleep(retryAfter)
+		synctest.Wait()
+		if s := state(t, c); s.LastError != "" || s.Latest != "0.3.0" || g.calls.Load() != 3 {
+			t.Errorf("after the retry, %d calls: %+v", g.calls.Load(), s)
+		}
+	})
+}
+
+func TestCheck_switchedOffMeanwhile(t *testing.T) {
+	g := &fakeGitHub{status: 200, body: `{"tag_name":"0.2.0"}`, delay: time.Second}
+	running(t, "0.1.0", g, func(t *testing.T, c *Checker) {
+		time.Sleep(time.Hour)
+		done := make(chan error, 1)
+		go func() { done <- c.Check(t.Context()) }()
+		synctest.Wait() // it waits for GitHub
+		set(t, c, false)
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+		if s := state(t, c); s.Shown || s.Available || g.calls.Load() != 2 {
+			t.Errorf("after %d calls: %+v", g.calls.Load(), s)
+		}
+	})
+}
+
+func TestCheck_givenUp(t *testing.T) {
+	g := &fakeGitHub{status: 200, body: `{"tag_name":"0.2.0"}`}
+	running(t, "0.1.0", g, func(t *testing.T, c *Checker) {
+		before := state(t, c)
+		time.Sleep(againAfter)
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		if err := c.Check(ctx); !errors.Is(err, context.Canceled) {
+			t.Errorf("err = %v", err)
+		}
+		if s := state(t, c); s != before {
+			t.Errorf("state = %+v, want %+v", s, before)
+		}
 	})
 }
 
