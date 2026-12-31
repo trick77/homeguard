@@ -107,6 +107,45 @@ func TestQueries_filtersAndCursor(t *testing.T) {
 	}
 }
 
+// What a rule from the log needs: the policy the device is in today, and the domain the name belongs to.
+func TestQueries_policyAndDomain(t *testing.T) {
+	f := signedIn(t)
+	f.household()
+	f.call("POST", "policies", `{"name":"Kids"}`, 201)
+	for _, q := range []struct { // ids 1 to 5
+		device any
+		name   string
+	}{
+		{1, "www.shop.co.uk"}, {2, "shop.co.uk"}, {nil, "a.b.example.com"}, {1, "printer"}, {1, "co.uk"},
+	} {
+		f.query(time.Minute, q.device, q.name, "allowed", "", nil)
+	}
+	f.call("PUT", "devices/1/policy", `{"policy":2}`, 204) // after the queries: the entry has today's
+
+	type entry struct {
+		policy int64
+		domain string
+	}
+	want := func(want ...entry) {
+		t.Helper()
+		var got []entry
+		for _, q := range get[queriesBody](f, "queries").Queries {
+			got = append(got, entry{q.Policy, q.Domain})
+		}
+		slices.Reverse(got)
+		if !slices.Equal(got, want) {
+			t.Errorf("queries = %v, want %v", got, want)
+		}
+	}
+	want(entry{2, "shop.co.uk"}, entry{1, ""}, entry{1, "example.com"}, entry{2, ""}, entry{2, ""})
+	if raw := f.call("GET", "queries?q=printer", "", 200).Body.String(); strings.Contains(raw, `"domain"`) ||
+		!strings.Contains(raw, `"policy":2`) {
+		t.Errorf("body = %s", raw)
+	}
+	f.call("DELETE", "devices/1", "", 204)
+	want(entry{1, "shop.co.uk"}, entry{1, ""}, entry{1, "example.com"}, entry{1, ""}, entry{1, ""})
+}
+
 func queryIDs(b queriesBody) []int64 {
 	var ids []int64
 	for _, q := range b.Queries {

@@ -162,16 +162,28 @@ func (a api) rules(w http.ResponseWriter, r *http.Request) error {
 	return ok(w, rulesBody{Allow: allow, Block: block})
 }
 
-func (a api) setRules(w http.ResponseWriter, r *http.Request) error {
-	b, err := decodeUpTo[rulesBody](w, r, maxRulesBody)
+// everyPolicy is the policy of a rule that counts for all of them, as package lists takes it.
+const everyPolicy = 0
+
+type setRuleBody struct {
+	Action string `json:"action"` // allow or block
+}
+
+func (a api) setRule(w http.ResponseWriter, r *http.Request) error {
+	return a.writeRule(w, r, everyPolicy)
+}
+
+func (a api) removeRule(w http.ResponseWriter, r *http.Request) error {
+	return done(w, a.Lists.RemoveRule(r.Context(), everyPolicy, r.PathValue("domain")))
+}
+
+// writeRule sets the {domain} of the path in a policy.
+func (a api) writeRule(w http.ResponseWriter, r *http.Request, policy int64) error {
+	b, err := decode[setRuleBody](w, r)
 	if err != nil {
 		return err
 	}
-	if b.Allow == nil || b.Block == nil {
-		// Both are replaced: a missing one would delete its rules.
-		return badRequest("allow and block are both needed")
-	}
-	return done(w, a.Lists.SetRules(r.Context(), b.Allow, b.Block))
+	return done(w, a.Lists.SetRule(r.Context(), policy, r.PathValue("domain"), b.Action))
 }
 
 type lookupBody struct {

@@ -8,7 +8,8 @@ import (
 func TestLookup_listedResolver(t *testing.T) {
 	f := signedIn(t)
 	f.call("POST", "policies", `{"name":"Kids"}`, 201)
-	f.call("PUT", "policies/2", `{"keepDns":true,"allow":["ok.resolver.example"],"block":[]}`, 204)
+	f.call("PUT", "policies/2", `{"keepDns":true}`, 204)
+	f.call("PUT", "policies/2/rules/ok.resolver.example", `{"action":"allow"}`, 204)
 	f.call("POST", "lists", `{"content":"||resolver.example^\n||google^","class":"resolvers","name":"More resolvers"}`, 201)
 	for _, tc := range []struct {
 		query, host, provider string
@@ -30,7 +31,8 @@ func TestLookup_listedResolver(t *testing.T) {
 func TestLookup_listedEngine(t *testing.T) {
 	f := signedIn(t)
 	f.call("POST", "policies", `{"name":"Kids"}`, 201)
-	f.call("PUT", "policies/2", `{"safeSearch":true,"allow":["ok.engine.example"],"block":[]}`, 204)
+	f.call("PUT", "policies/2", `{"safeSearch":true}`, 204)
+	f.call("PUT", "policies/2/rules/ok.engine.example", `{"action":"allow"}`, 204)
 	f.call("POST", "lists", `{"content":"||engine.example^\n||google.com^\n@@||startpage.com^","class":"engines",`+
 		`"name":"More engines"}`, 201)
 	for query, want := range map[string]*safeSearchLookup{

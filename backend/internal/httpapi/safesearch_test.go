@@ -52,7 +52,8 @@ func TestPolicies_safeSearch(t *testing.T) {
 	}
 	f.call("PUT", "policies/1", `{"safeSearch":false,"youtube":""}`, 204)
 	want(choice{"Default", false, ""}, choice{"Kids", true, "moderate"})
-	f.call("PUT", "policies/2", `{"name":"Children","youtube":"strict","allow":[],"block":["chat.example"]}`, 204)
+	f.call("PUT", "policies/2", `{"name":"Children","youtube":"strict"}`, 204)
+	f.call("PUT", "policies/2/rules/chat.example", `{"action":"block"}`, 204)
 	want(choice{"Default", false, ""}, choice{"Children", true, "strict"})
 	if p := f.policies()[1]; !slices.Equal(p.Block, []string{"chat.example"}) {
 		t.Errorf("blocks %v", p.Block)
@@ -103,7 +104,9 @@ func TestLookup_safeSearch(t *testing.T) {
 		t.Errorf("on an allow list: %+v with %+v", got, got.SafeSearch)
 	}
 	// The owner's allow domain does, but it does not lift a redirect.
-	f.call("PUT", "policies/2", `{"allow":["startpage.com","www.google.ch"],"block":["www.bing.com"]}`, 204)
+	f.call("PUT", "policies/2/rules/startpage.com", `{"action":"allow"}`, 204)
+	f.call("PUT", "policies/2/rules/www.google.ch", `{"action":"allow"}`, 204)
+	f.call("PUT", "policies/2/rules/www.bing.com", `{"action":"block"}`, 204)
 	if got := lookup("2", "www.startpage.com"); got.Source != "allow" || got.SafeSearch != nil {
 		t.Errorf("allowed by the owner: %+v with %+v", got, got.SafeSearch)
 	}

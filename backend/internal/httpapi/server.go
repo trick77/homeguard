@@ -42,8 +42,6 @@ const csp = "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-
 
 const (
 	maxBody = 16 << 10
-	// maxRulesBody is for all of the owner's domains, which are always sent together.
-	maxRulesBody = 1 << 20
 	// maxListBody is for a pasted list of 2 MiB and its escaped line breaks. Above it 413, not lists' own message.
 	maxListBody = 5 << 20
 	// maxBackupBody is 40 MiB, for a backup with some 16 full pasted lists. A restore holds it in memory.
@@ -183,7 +181,8 @@ func (a api) patterns() map[string]handler {
 		"GET /api/v1/lists/{id}/content":      a.listContent,
 		"POST /api/v1/lists/{id}/refresh":     a.refreshList,
 		"GET /api/v1/rules":                   a.rules,
-		"PUT /api/v1/rules":                   a.setRules,
+		"PUT /api/v1/rules/{domain}":          a.setRule,
+		"DELETE /api/v1/rules/{domain}":       a.removeRule,
 		"GET /api/v1/channels":                a.channels,
 		"POST /api/v1/channels":               a.addChannel,
 		"PUT /api/v1/channels/{id}":           a.switchChannel,
@@ -221,7 +220,9 @@ func (a api) patterns() map[string]handler {
 		"GET /api/v1/backup":                  a.backup,
 		"POST /api/v1/backup":                 a.restore,
 
-		"PUT /api/v1/policies/{id}/lists/{list}": a.switchPolicyList,
+		"PUT /api/v1/policies/{id}/lists/{list}":      a.switchPolicyList,
+		"PUT /api/v1/policies/{id}/rules/{domain}":    a.setPolicyRule,
+		"DELETE /api/v1/policies/{id}/rules/{domain}": a.removePolicyRule,
 
 		"PUT /api/v1/statistics/hidden/{name}":    a.hideName,
 		"DELETE /api/v1/statistics/hidden/{name}": a.showName,

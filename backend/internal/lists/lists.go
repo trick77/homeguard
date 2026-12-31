@@ -727,34 +727,75 @@ func (m *Manager) Rules(ctx context.Context) (allow, block []string, err error) 
 	return allow, block, nil
 }
 
-// SetRules replaces the user's own domains that count for every policy; one in both is allowed.
-func (m *Manager) SetRules(ctx context.Context, allow, block []string) error {
-	allow, err := normalize(allow)
+// SetRule allows or blocks one domain in a policy, 0 for every policy; one that is there takes the new action. One at a
+// time: replacing all of them would lose what was written since the caller read them.
+func (m *Manager) SetRule(ctx context.Context, policy int64, domain, action string) error {
+	domain, err := normalizeDomain(domain)
 	if err != nil {
 		return err
 	}
-	block, err = normalize(block)
-	if err != nil {
-		return err
+	if action != store.ActionAllow && action != store.ActionBlock {
+		return fmt.Errorf("%w: the action is allow or block", ErrInvalid)
 	}
-	return m.change(ctx, "set rules", func(ctx context.Context, tx *sql.Tx) error {
-		return writeRules(ctx, tx, everyPolicy, allow, block)
+	return m.change(ctx, "set rule", func(ctx context.Context, tx *sql.Tx) error {
+		if err := needRulePolicy(ctx, tx, policy); err != nil {
+			return err
+		}
+		return writeRule(ctx, tx, policy, domain, action)
 	})
+}
+
+// RemoveRule drops one own domain of a policy, 0 for those of every policy. None there is no error.
+func (m *Manager) RemoveRule(ctx context.Context, policy int64, domain string) error {
+	domain, err := normalizeDomain(domain)
+	if err != nil {
+		return err
+	}
+	return m.change(ctx, "remove rule", func(ctx context.Context, tx *sql.Tx) error {
+		if err := needRulePolicy(ctx, tx, policy); err != nil {
+			return err
+		}
+		_, err := tx.ExecContext(ctx, `DELETE FROM rule WHERE coalesce(policy_id, 0) = ? AND domain = ?`, policy, domain)
+		return err
+	})
+}
+
+// needRulePolicy is needPolicy, but everyPolicy will do.
+func needRulePolicy(ctx context.Context, tx *sql.Tx, policy int64) error {
+	if policy == everyPolicy {
+		return nil
+	}
+	return needPolicy(ctx, tx, policy)
 }
 
 func normalize(domains []string) ([]string, error) {
 	out := make([]string, 0, len(domains))
 	for _, s := range domains {
-		d := filter.Normalize(strings.TrimSpace(s))
-		if !filter.ValidName(d) {
-			return nil, fmt.Errorf("%w: %q is not a domain", ErrInvalid, s)
+		d, err := normalizeDomain(s)
+		if err != nil {
+			return nil, err
 		}
 		out = append(out, d)
 	}
 	return out, nil
 }
 
-// writeRules replaces the own domains of a policy, or those of everyPolicy. It writes allow last: it wins.
+func normalizeDomain(s string) (string, error) {
+	d := filter.Normalize(strings.TrimSpace(s))
+	if !filter.ValidName(d) {
+		return "", fmt.Errorf("%w: %q is not a domain", ErrInvalid, s)
+	}
+	return d, nil
+}
+
+func writeRule(ctx context.Context, tx *sql.Tx, policy int64, domain, action string) error {
+	_, err := tx.ExecContext(ctx, `INSERT INTO rule (policy_id, domain, action) VALUES (nullif(?, 0), ?, ?)
+		ON CONFLICT (coalesce(policy_id, 0), domain) DO UPDATE SET action = excluded.action`, policy, domain, action)
+	return err
+}
+
+// writeRules replaces the own domains of a policy, or those of everyPolicy, for a restore. Allow is written last: it
+// wins.
 func writeRules(ctx context.Context, tx *sql.Tx, policy int64, allow, block []string) error {
 	if _, err := tx.ExecContext(ctx, `DELETE FROM rule WHERE coalesce(policy_id, 0) = ?`, policy); err != nil {
 		return fmt.Errorf("write rules: %w", err)
@@ -764,9 +805,7 @@ func writeRules(ctx context.Context, tx *sql.Tx, policy int64, allow, block []st
 		domains []string
 	}{{store.ActionBlock, block}, {store.ActionAllow, allow}} {
 		for _, d := range set.domains {
-			if _, err := tx.ExecContext(ctx, `INSERT INTO rule (policy_id, domain, action) VALUES (nullif(?, 0), ?, ?)
-				ON CONFLICT (coalesce(policy_id, 0), domain) DO UPDATE SET action = excluded.action`,
-				policy, d, set.action); err != nil {
+			if err := writeRule(ctx, tx, policy, d, set.action); err != nil {
 				return fmt.Errorf("write rules: %w", err)
 			}
 		}
