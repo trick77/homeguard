@@ -939,6 +939,36 @@ body {
     font-variant-numeric: tabular-nums;
     white-space: nowrap;
   }
+  /* The head of a column to sort by: reads as a head, works as a button. */
+  .sort-head {
+    display: inline-flex;
+    align-items: baseline;
+    gap: 4px;
+    cursor: pointer;
+  }
+  .sort-head:hover {
+    color: var(--color-ink-dim);
+  }
+  /* The arrow on the left: the title stays level with its figures. */
+  .num > .sort-head {
+    flex-direction: row-reverse;
+  }
+  .sort-arrow {
+    color: var(--color-ink);
+  }
+  /* The same choice for the cards, which have no head. */
+  .sort-by {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    color: var(--color-muted);
+    font-size: 13px;
+  }
+  @media (width >= 820px) {
+    .sort-by {
+      display: none;
+    }
+  }
   /* A second line in a cell. */
   table.t small {
     display: block;

@@ -66,6 +66,26 @@ export function queriesPath(filter: Omit<QueryFilter, "before">): string {
   return text ? `/queries?${text}` : "/queries";
 }
 
+/**
+ * Sets parameters of the address, undefined removes one. No history entry and
+ * no scrolling: the view stays the same.
+ */
+export function replaceQuery(
+  changes: Record<string, string | undefined>,
+): void {
+  const url = new URL(window.location.href);
+  const changed = Object.entries(changes).filter(
+    ([name, value]) => url.searchParams.get(name) !== (value ?? null),
+  );
+  if (changed.length === 0) return;
+  for (const [name, value] of changed)
+    if (value === undefined) url.searchParams.delete(name);
+    else url.searchParams.set(name, value);
+  window.history.replaceState(window.history.state, "", url);
+  // replaceState fires no event of its own.
+  window.dispatchEvent(new PopStateEvent("popstate"));
+}
+
 export function Link({
   to,
   onClick,
