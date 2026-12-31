@@ -144,6 +144,7 @@ test("shows result, reason and answer of a query", async () => {
         list: "Botnet",
       }),
       query({ id: 4, name: "gone.example", rcode: "NXDOMAIN", answerIp: "" }),
+      query({ id: 5, name: "empty.example", answerIp: "" }),
     ],
     next: null,
   }));
@@ -165,6 +166,7 @@ test("shows result, reason and answer of a query", async () => {
   expect(
     (await row(/gone\.example/)).getByText("NXDOMAIN"),
   ).toBeInTheDocument();
+  expect((await row(/empty\.example/)).getByText("–")).toBeInTheDocument();
   expect(screen.getByRole("link", { name: "settings" })).toHaveAttribute(
     "href",
     "/settings?tab=system",
@@ -386,6 +388,28 @@ test("a device in the page's address is chosen, another replaces a client", asyn
   fireEvent.change(screen.getByLabelText("Device"), { target: { value: "5" } });
   await waitFor(() => expect(asked).toHaveLength(3));
   expect(asked).toEqual(["?device=4", "?client=192.168.1.34", "?device=5"]);
+});
+
+test("a row's address and device filter, beside what is set", async () => {
+  window.history.replaceState(null, "", "/queries?result=allowed&q=mail");
+  const asked = stubBackend(one);
+  render(<Queries />);
+  await screen.findByRole("option", { name: "laptop" });
+  fireEvent.click(await screen.findByRole("link", { name: "192.168.1.34" }));
+  await waitFor(() => expect(asked).toHaveLength(2));
+  expect(
+    screen.getByRole("button", {
+      name: "From 192.168.1.34, remove this filter",
+    }),
+  ).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("link", { name: "laptop" }));
+  await waitFor(() => expect(asked).toHaveLength(3));
+  expect(screen.getByLabelText("Device")).toHaveValue("4");
+  expect(asked).toEqual([
+    "?result=allowed&q=mail",
+    "?result=allowed&client=192.168.1.34&q=mail",
+    "?result=allowed&device=4&q=mail",
+  ]);
 });
 
 test("a device that the list leaves out shows as chosen and can be cleared", async () => {
@@ -1022,7 +1046,9 @@ test("blocks the name in the device's profile and leaves the log alone", async (
     expect(within(row).queryByRole("button")).not.toBeInTheDocument();
   }
   // Another profile.
-  expect(within(third!).queryByRole("link")).not.toBeInTheDocument();
+  expect(
+    within(third!).queryByRole("link", { name: /^now / }),
+  ).not.toBeInTheDocument();
   expect(
     within(third!).getByRole("button", { name: `Block ${name}` }),
   ).toBeInTheDocument();
