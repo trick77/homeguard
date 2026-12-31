@@ -98,10 +98,12 @@ function stubBackend(incidents: Incident[]) {
       const { incidents, deliveries, lookups, signals } = backend;
       if (init.method === "POST" && backend.failing)
         return Response.json({ error: "database is locked" }, { status: 500 });
-      switch (call) {
+      // Any order is answered as incidents stand.
+      const unsorted = call.replace(/&sort=\w+&dir=\w+$/, "");
+      switch (unsorted) {
         case "GET incidents?state=open":
         case "GET incidents?state=resolved": {
-          const state = call.split("=")[1];
+          const state = unsorted.split("=")[1];
           return page(incidents.filter((i) => i.state === state));
         }
         case "GET incidents?state=all":
@@ -198,6 +200,118 @@ test("the filter asks for its incidents", async () => {
     "GET incidents?state=resolved",
     "GET incidents?state=all",
   ]);
+});
+
+const lists = (calls: string[]) =>
+  calls.filter((call) => call.startsWith("GET incidents?"));
+
+test("a head asks for its order, a second click turns it", async () => {
+  const backend = stubBackend([incident({ state: "resolved" })]);
+  render(<Incidents />);
+  await press("Resolved");
+  expect(
+    await screen.findByRole("columnheader", { name: "Last seen" }),
+  ).toHaveAttribute("aria-sort", "descending");
+
+  await press("Count");
+  const count = await screen.findByRole("columnheader", { name: "Count" });
+  expect(count).toHaveAttribute("aria-sort", "descending");
+  expect(count).toHaveClass("num");
+  expect(
+    screen.getByRole("columnheader", { name: "Last seen" }),
+  ).not.toHaveAttribute("aria-sort");
+
+  await press("Count");
+  expect(
+    await screen.findByRole("columnheader", { name: "Count" }),
+  ).toHaveAttribute("aria-sort", "ascending");
+  expect(lists(backend.calls)).toEqual([
+    "GET incidents?state=open",
+    "GET incidents?state=resolved",
+    "GET incidents?state=resolved&sort=count&dir=desc",
+    "GET incidents?state=resolved&sort=count&dir=asc",
+  ]);
+  expect(screen.getByRole("button", { name: "Resolved" })).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+});
+
+test.each([
+  ["Device", "sort=device&dir=asc"],
+  ["Name asked", "sort=name&dir=asc"],
+  ["List", "sort=list&dir=asc"],
+  ["Count", "sort=count&dir=desc"],
+  ["First seen", "sort=first&dir=desc"],
+  ["Last seen", "sort=last&dir=asc"],
+])("the first click on %s asks for %s", async (name, order) => {
+  const backend = stubBackend([incident()]);
+  render(<Incidents />);
+  await press(name);
+  await waitFor(() =>
+    expect(lists(backend.calls)).toEqual([
+      "GET incidents?state=open",
+      `GET incidents?state=open&${order}`,
+    ]),
+  );
+});
+
+test("the rows stand as the server answered them", async () => {
+  stubBackend(
+    [12, 90, 3].map((count, index) =>
+      incident({ id: index + 1, indicator: `n${count}.invalid`, count }),
+    ),
+  );
+  render(<Incidents />);
+  await press("Count");
+  await screen.findByRole("columnheader", { name: "Count" });
+  expect(
+    screen.getAllByText(/^n\d+\.invalid$/).map((name) => name.textContent),
+  ).toEqual(["n12.invalid", "n90.invalid", "n3.invalid"]);
+});
+
+test("the select and its button order the list too", async () => {
+  const backend = stubBackend([incident()]);
+  render(<Incidents />);
+  fireEvent.change(screen.getByRole("combobox", { name: "Sort by" }), {
+    target: { value: "device" },
+  });
+  await waitFor(() =>
+    expect(backend.calls).toContain(
+      "GET incidents?state=open&sort=device&dir=asc",
+    ),
+  );
+  await press("Ascending");
+  await waitFor(() =>
+    expect(backend.calls).toContain(
+      "GET incidents?state=open&sort=device&dir=desc",
+    ),
+  );
+  expect(
+    await screen.findByRole("columnheader", { name: "Device" }),
+  ).toHaveAttribute("aria-sort", "descending");
+});
+
+test("a linked incident stays open and in the address when the order changes", async () => {
+  window.history.replaceState(null, "", "/incidents?id=5&sort=count");
+  const backend = stubBackend([incident({ id: 5 })]);
+  render(<Incidents />);
+  await screen.findByRole("columnheader", { name: "Count" });
+  expect(lists(backend.calls)).toEqual([
+    "GET incidents?state=all&sort=count&dir=desc",
+  ]);
+
+  await press("Device");
+  await waitFor(() =>
+    expect(lists(backend.calls)).toEqual([
+      "GET incidents?state=all&sort=count&dir=desc",
+      "GET incidents?state=all&sort=device&dir=asc",
+    ]),
+  );
+  expect(window.location.search).toBe("?id=5&sort=device");
+  expect(
+    await screen.findByRole("button", { name: "Details" }),
+  ).toHaveAttribute("aria-expanded", "true");
 });
 
 test("empty lists say so", async () => {
