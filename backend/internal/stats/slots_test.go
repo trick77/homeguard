@@ -104,7 +104,7 @@ func TestReadSlots_onlyHours(t *testing.T) {
 				if i < 6 {
 					want[i] = Slot{
 						Start: slotStart(i), Allowed: 3, Cached: 1, AdBlocked: 2, FromCache: 1, FromUpstream: 3,
-						UpstreamClasses: map[int64]int64{20: 2, 100: 1}, UpstreamClass: 20, Limited: 1,
+						UpstreamClasses: map[int64]int64{20: 2, 100: 1}, UpstreamClass: 20, Limited: 1, Spread: true,
 					}
 				}
 			}
@@ -143,6 +143,20 @@ func TestReadSlots_fineFromTheMiddle(t *testing.T) {
 	equal(t, "from upstream", each(slots[6:12], func(s Slot) int64 { return s.FromUpstream }), []int64{2, 1, 1 + 1, 0, 0, 0})
 	equal(t, "classes", slots[8].UpstreamClasses, map[int64]int64{20: 2})
 	equal(t, "blocked", each(slots[6:12], func(s Slot) int64 { return s.AdBlocked }), []int64{0, 0, 3, 0, 0, 0})
+	for i, s := range slots {
+		// Slot 8 has both, the later ones are counted only.
+		if s.Spread != (i <= 8) {
+			t.Errorf("slot %d: spread = %v", i, s.Spread)
+		}
+	}
+}
+
+// A slot the hour's few did not reach holds no guess.
+func TestReadSlots_spreadOnlyWhereSomethingWent(t *testing.T) {
+	db := openDB(t)
+	insertQueries(t, db, 0, store.ResultThreatBlocked, false, 1)
+	want := []Slot{{Start: t0, ThreatBlocked: 1, Spread: true}, {Start: slotStart(1)}}
+	equal(t, "slots", readSlots(t, db, t0, slotStart(6))[:2], want)
 }
 
 func TestReadSlots_fineFromTheFirstSlot(t *testing.T) {

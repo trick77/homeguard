@@ -49,7 +49,8 @@ type stepBody struct {
 	Allowed       int64     `json:"allowed"`
 	AdBlocked     int64     `json:"adBlocked"`
 	ThreatBlocked int64     `json:"threatBlocked"`
-	Cached        int64     `json:"cached"` // part of allowed
+	Cached        int64     `json:"cached"`    // part of allowed
+	Estimated     bool      `json:"estimated"` // see stats.Slot.Spread
 }
 
 type totalsBody struct {
@@ -499,6 +500,7 @@ func (a api) steps(ctx context.Context, now time.Time) ([]stepBody, totalsBody, 
 	for _, s := range slots {
 		steps = append(steps, stepBody{
 			Start: s.Start, Allowed: s.Allowed, AdBlocked: s.AdBlocked, ThreatBlocked: s.ThreatBlocked, Cached: s.Cached,
+			Estimated: s.Spread,
 		})
 		t.Queries += s.Allowed + s.AdBlocked + s.ThreatBlocked
 		t.AdBlocked += s.AdBlocked

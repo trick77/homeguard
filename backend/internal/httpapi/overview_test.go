@@ -325,8 +325,10 @@ func TestOverview_numbers(t *testing.T) {
 	// Only the hours are counted, so theirs is spread.
 	at := func(i int) time.Time { return b.Steps[0].Start.Add(time.Duration(i) * 10 * time.Minute) }
 	want := []stepBody{
-		{Start: at(138), Allowed: 4, AdBlocked: 1, Cached: 2}, {Start: at(139), Allowed: 4, AdBlocked: 1, Cached: 1},
-		{Start: at(140), Allowed: 4, AdBlocked: 1, Cached: 1}, {Start: at(141), Allowed: 3, AdBlocked: 1, Cached: 1},
+		{Start: at(138), Allowed: 4, AdBlocked: 1, Cached: 2, Estimated: true},
+		{Start: at(139), Allowed: 4, AdBlocked: 1, Cached: 1, Estimated: true},
+		{Start: at(140), Allowed: 4, AdBlocked: 1, Cached: 1, Estimated: true},
+		{Start: at(141), Allowed: 3, AdBlocked: 1, Cached: 1, Estimated: true},
 	}
 	if got := b.Steps[138:]; !slices.Equal(got, want) {
 		t.Errorf("last = %+v, want %+v", got, want)
@@ -373,7 +375,8 @@ func TestOverview_steps(t *testing.T) {
 		return b
 	}
 	b := check(23*6+4, stepBody{Start: t0, Allowed: 7, AdBlocked: 4, Cached: 3})
-	if b.Steps[0].ThreatBlocked != 2 || b.Totals != (totalsBody{Queries: 13, AdBlocked: 4, ThreatBlocked: 2, Cached: 3}) {
+	if b.Steps[0].ThreatBlocked != 2 || b.Steps[0].Estimated ||
+		b.Totals != (totalsBody{Queries: 13, AdBlocked: 4, ThreatBlocked: 2, Cached: 3}) {
 		t.Errorf("first = %+v, totals = %+v", b.Steps[0], b.Totals)
 	}
 	f.now = hour

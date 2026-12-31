@@ -48,6 +48,7 @@ const steps = (change: (index: number) => Partial<StepCounts> = () => ({})) =>
     adBlocked: 0,
     threatBlocked: 0,
     cached: 0,
+    estimated: false,
     ...change(index),
   }));
 
@@ -87,16 +88,15 @@ const marked = (container: HTMLElement, kind: "threat" | "signal" | "median") =>
 const tip = (container: HTMLElement) =>
   container.querySelector<HTMLElement>(".chart-tip");
 
-/** Moves the pointer to the middle of a chart's column. */
+/** Moves the pointer to the middle of a chart's column, below the lanes. */
 function hover(index: number, count = 144) {
   const svg = screen.getByRole("img");
   const width = Number(svg.getAttribute("viewBox")!.split(" ")[2]);
   const isDay = svg.getAttribute("aria-label")!.startsWith("Queries");
-  const [left, right] = isDay
-    ? [width < 600 ? 52 : 66, width]
-    : [56, width - 8];
+  const left = !isDay ? 56 : width < 600 ? 52 : 66;
   fireEvent.pointerMove(svg, {
-    clientX: left + ((right - left) * (index + 0.5)) / count,
+    clientX: left + ((width - 8 - left) * (index + 0.5)) / count,
+    clientY: 150,
   });
 }
 
@@ -378,6 +378,91 @@ test("the tooltip goes with the mouse, and stays for a finger", () => {
   expect(tip(container)).toBeNull();
 });
 
+test("a mark answers the pointer as wide as it is drawn", () => {
+  const { container } = render(
+    day({
+      marks: [mark(9, { kind: "threat" }, 20), mark(9, {}, 30), mark(12)],
+    }),
+  );
+  const svg = screen.getByRole("img");
+  const shown = () =>
+    container.querySelector("[data-shown]")!.getAttribute("data-shown");
+  const start = (hour: number, minute: number) =>
+    steps()[at(hour, minute)]!.start;
+  for (const width of [840, 326]) {
+    resize(width);
+    const [first, second] = [...marked(container, "signal")].map((ring) =>
+      Number(ring.getAttribute("cx")),
+    );
+    const threat =
+      Number(marked(container, "threat")[0]!.getAttribute("x")) + 5;
+    for (const move of [fireEvent.pointerMove, fireEvent.pointerDown]) {
+      for (const by of [-5.5, 0, 5.5]) {
+        move(svg, { clientX: second! + by, clientY: 42 });
+        expect(shown()).toBe(start(12, 20));
+        // Each lane has its own, also where the other's is as near.
+        move(svg, { clientX: threat + by, clientY: 16 });
+        expect(shown()).toBe(start(9, 20));
+        move(svg, { clientX: first! + by, clientY: 42 });
+        expect(shown()).toBe(start(9, 30));
+      }
+      // Beside it, and below the lanes, the step under the pointer.
+      move(svg, { clientX: second! + 7, clientY: 42 });
+      expect(shown()).not.toBe(start(12, 20));
+      move(svg, { clientX: second! + 5.5, clientY: 60 });
+      expect(shown()).not.toBe(start(12, 20));
+    }
+  }
+});
+
+test("the running step's marks are not cut off", () => {
+  const { container } = render(
+    day({ marks: [mark(23, {}, 55), mark(23, { kind: "threat" }, 55)] }),
+  );
+  for (const width of [840, 326]) {
+    resize(width);
+    const ring = marked(container, "signal")[0]!;
+    expect(Number(ring.getAttribute("cx")) + 7.1).toBeLessThanOrEqual(width);
+    const diamond = marked(container, "threat")[0]!;
+    expect(
+      Number(diamond.getAttribute("x")) + 5 + 5 * Math.SQRT2,
+    ).toBeLessThanOrEqual(width);
+    for (const line of container.querySelectorAll(
+      "line.stroke-axis, line.stroke-grid-minor",
+    ))
+      expect(Number(line.getAttribute("x2"))).toBeLessThanOrEqual(width - 8);
+  }
+});
+
+test("an estimated threat has no mark, its time is not known", () => {
+  const spread = steps((index) => ({
+    allowed: 10,
+    threatBlocked: index === at(10) ? 1 : 0,
+    estimated: index < at(11),
+  }));
+  const { container, rerender } = render(day({ steps: spread }));
+  expect(marked(container, "threat")).toHaveLength(0);
+  expect(heights(container, "fill-danger")).toHaveLength(1);
+  // Of the signals only: there was a threat.
+  expect(screen.getAllByText("None")).toHaveLength(1);
+  hover(at(10));
+  expect(tip(container)).toHaveTextContent(
+    /1 threat blockedThe hour's count, spread over its steps$/,
+  );
+  expect(screen.getByText(/spread over its steps$/)).toHaveClass("text-muted");
+  hover(at(11));
+  expect(tip(container)).toHaveTextContent(/0 threats blocked$/);
+
+  // The incident's own one stands where it happened.
+  rerender(day({ steps: spread, marks: [mark(10, { kind: "threat" }, 52)] }));
+  const threats = marked(container, "threat");
+  expect(threats).toHaveLength(1);
+  const bar = barsOf(container, "fill-other")[at(10, 50)]!;
+  expect(Number(threats[0]!.getAttribute("x")) + 5).toBeCloseTo(
+    Number(bar.getAttribute("x")) + Number(bar.getAttribute("width")) / 2,
+  );
+});
+
 test("the tooltip stays inside the chart and has room, at any width", () => {
   const { container } = render(day());
   for (const width of [326, 840]) {
@@ -438,7 +523,7 @@ test("is drawn for the width it has, down to the running step", () => {
   // No room for gaps: each bar begins where the one before ends.
   for (let i = 1; i < bars.length; i++)
     expect(bars[i]!.x).toBe(bars[i - 1]!.x + bars[i - 1]!.width);
-  expect(bars[143]!.x + bars[143]!.width).toBe(326);
+  expect(bars[143]!.x + bars[143]!.width).toBe(326 - 8);
   const label = screen.getByText("18:00");
   expect(Number(label.getAttribute("x"))).toBeLessThanOrEqual(326 - 17);
   unmount();
@@ -645,8 +730,11 @@ test("the upstreams' times spread over their classes, the median on top", () => 
   );
   hover(1);
   expect(tip(container)).toHaveTextContent(
-    /Slowest 5% over 5 s1 answer from upstreamover 5 s: 100%$/,
+    /00:20Median over 5 sSlowest 5% over 5 s1 answer from upstreamover 5 s: 100%$/,
   );
+  // At the lower edge of its class, on the grid line of 5 s.
+  const edge = y(classes[0]!) + Number(classes[0]!.getAttribute("height"));
+  expect(Math.abs(y(medians[0]!) + 1.25 - edge)).toBeLessThanOrEqual(0.5);
   hover(2);
   expect(tip(container)).toHaveTextContent(
     /^27 Dec, 00:20–00:30Median about 11 ms95% within 200 ms100 answers from upstream5–10 ms: 45%10–20 ms: 45%100–200 ms: 5%$/,

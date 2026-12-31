@@ -70,14 +70,27 @@ export function StatTile({
   );
 }
 
-/** A tile's small line, its last point marked. One point is no course. */
+/**
+ * At most 40 points, more would run into a band: each the mean of as many
+ * values. Counted from the end, so that only the first can have fewer.
+ */
+function bundled(values: number[]): number[] {
+  const size = Math.ceil(values.length / 40);
+  const points: number[] = [];
+  for (let end = values.length; end > 0; end -= size) {
+    const group = values.slice(Math.max(0, end - size), end);
+    points.unshift(group.reduce((sum, value) => sum + value) / group.length);
+  }
+  return points;
+}
+
+/**
+ * A tile's small line, a long course bundled into means, its last point marked.
+ * One point is no course.
+ */
 export function TileSpark({ values: all }: { values: number[] }) {
   if (all.length < 2) return null;
-  // More points than it has room for would run into a band. The last one stays.
-  const every = Math.ceil(all.length / 40);
-  const values = all.filter(
-    (_, index) => (all.length - 1 - index) % every === 0,
-  );
+  const values = bundled(all);
   const low = Math.min(...values);
   const high = Math.max(...values);
   const x = (index: number) => 4 + (index * 76) / (values.length - 1);
