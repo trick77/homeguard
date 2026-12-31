@@ -1,5 +1,6 @@
 // Package stats keeps the DNS proxy's counters per hour in stat_hour, and reads that table for the statistics page. What
-// the answers themselves tell (types, codes, times, names, blocks) the query log counts into the same table.
+// the answers themselves tell (types, codes, times, names, blocks) the query log counts into the same table. For the
+// charts of 24 hours both also count per 10 minutes, in stat_slot.
 package stats
 
 import (
@@ -143,7 +144,7 @@ func (c *Collector) foldLimited() {
 	}
 }
 
-// store adds everything pending to the hour of now, all or nothing.
+// store adds everything pending to the hour of now, and what the rate limit dropped to its slot too, all or nothing.
 func (c *Collector) store(ctx context.Context, now time.Time) error {
 	tx, err := c.opt.DB.BeginTx(ctx, nil)
 	if err != nil {
@@ -163,9 +164,18 @@ func (c *Collector) store(ctx context.Context, now time.Time) error {
 			return fmt.Errorf("count %s: %w", k.kind, err)
 		}
 	}
+	var limited int64
 	for addr, n := range c.limited {
 		if _, err := stmt.ExecContext(ctx, hour, store.StatLimited, addr, n); err != nil {
 			return fmt.Errorf("count %s: %w", store.StatLimited, err)
+		}
+		limited += n
+	}
+	if limited > 0 {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO stat_slot (slot, kind, key, count) VALUES (?, ?, '', ?)
+			ON CONFLICT (slot, kind, key) DO UPDATE SET count = count + excluded.count`,
+			now.Truncate(store.Slot).UnixMilli(), store.SlotLimited, limited); err != nil {
+			return fmt.Errorf("count slot: %w", err)
 		}
 	}
 	return tx.Commit()

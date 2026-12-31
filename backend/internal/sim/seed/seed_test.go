@@ -218,6 +218,7 @@ func TestWrite_deterministic(t *testing.T) {
 		`SELECT * FROM query ORDER BY id`,
 		`SELECT * FROM query_hour ORDER BY hour, result, cached`,
 		`SELECT * FROM stat_hour ORDER BY hour, kind, key`,
+		`SELECT * FROM stat_slot ORDER BY slot, kind, key`,
 	} {
 		got := dump(t, db, query)
 		if len(got) == 0 || !slices.Equal(got, dump(t, again, query)) {
@@ -466,6 +467,12 @@ func TestWrite_likeTheQueryLog(t *testing.T) {
 		if got, want := dump(t, db, query), dump(t, logged, query); !slices.Equal(got, want) {
 			t.Errorf("%s: %d rows, not the %d of the product", query, len(got), len(want))
 		}
+	}
+	// The product deletes the older ones by the real clock, so here it still has them.
+	const slots = `SELECT * FROM stat_slot WHERE slot >= ? ORDER BY slot, kind, key`
+	got, want := dump(t, db, slots, 0), dump(t, logged, slots, farAhead(t).Add(-slotRetention).UnixMilli())
+	if len(got) == 0 || !slices.Equal(got, want) {
+		t.Errorf("stat_slot: %d rows, not the %d of the product", len(got), len(want))
 	}
 }
 

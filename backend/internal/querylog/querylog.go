@@ -32,6 +32,8 @@ const (
 	defaultKeepHours = 90 * 24 * time.Hour
 	// maxKeepNames is the longest the counters per name are kept: they are by far the most rows of stat_hour.
 	maxKeepNames = 30 * 24 * time.Hour
+	// keepSlots is how long the counters per 10 minutes are kept: only the charts of 24 hours read them.
+	keepSlots = 48 * time.Hour
 )
 
 // Options configures a Log.
@@ -217,6 +219,7 @@ func (l *Log) write(ctx context.Context, batch []event.Event, devices map[netip.
 	hours := make(map[hourKey]int)
 	perDevice := make(map[int64]counts)
 	stats := make(map[statKey]int)
+	slots := make(map[slotKey]int)
 
 	tx, err := l.opt.DB.BeginTx(ctx, nil)
 	if err != nil {
@@ -247,6 +250,7 @@ func (l *Log) write(ctx context.Context, batch []event.Event, devices map[netip.
 		hour := ts - ts%time.Hour.Milliseconds()
 		hours[hourKey{hour, e.Result, e.Cached}]++
 		countStats(stats, hour, e)
+		countSlot(slots, ts-ts%store.Slot.Milliseconds(), e)
 		if known {
 			c := perDevice[id]
 			c.queries++
@@ -265,6 +269,13 @@ func (l *Log) write(ctx context.Context, batch []event.Event, devices map[netip.
 	}
 	if err := writeStats(ctx, tx, stats); err != nil {
 		return fmt.Errorf("count statistics: %w", err)
+	}
+	for k, n := range slots {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO stat_slot (slot, kind, key, count) VALUES (?, ?, ?, ?)
+			ON CONFLICT (slot, kind, key) DO UPDATE SET count = count + excluded.count`,
+			k.slot, k.kind, k.key, n); err != nil {
+			return fmt.Errorf("count slot: %w", err)
+		}
 	}
 	for id, c := range perDevice {
 		if _, err := tx.ExecContext(ctx, `UPDATE device SET queries = queries + ?, blocked = blocked + ? WHERE id = ?`,
@@ -289,13 +300,8 @@ func countStats(stats map[statKey]int, hour int64, e event.Event) {
 	if e.Name != "" {
 		add(store.StatName, e.Name)
 	}
-	class := strconv.FormatInt(store.TimeClass(e.Duration.Milliseconds()), 10)
-	switch {
-	case e.Rewritten: // answered here, its time says nothing about the cache or an upstream
-	case e.Cached:
-		add(store.StatTimeCache, class)
-	case e.Upstream:
-		add(store.StatTimeUpstream, class)
+	if kind, class := timeOf(e); kind != "" {
+		add(kind, class)
 	}
 	switch e.Result {
 	case event.AdBlocked:
@@ -303,6 +309,46 @@ func countStats(stats map[statKey]int, hour int64, e event.Event) {
 	case event.ThreatBlocked: // always a list or the owner's own
 		add(store.StatBlockedThreats, strconv.FormatInt(e.ListID, 10))
 	case event.Allowed:
+	}
+}
+
+// timeOf returns the kind e's time counts for and its time class, "" for neither the cache nor an upstream.
+func timeOf(e event.Event) (kind, class string) {
+	switch {
+	case e.Rewritten: // answered here, its time says nothing about the cache or an upstream
+		return "", ""
+	case e.Cached:
+		kind = store.StatTimeCache
+	case e.Upstream:
+		kind = store.StatTimeUpstream
+	default:
+		return "", ""
+	}
+	return kind, strconv.FormatInt(store.TimeClass(e.Duration.Milliseconds()), 10)
+}
+
+// slotKey is the primary key of stat_slot.
+type slotKey struct {
+	slot      int64
+	kind, key string
+}
+
+// countSlot adds e to the counters of its 10 minutes.
+func countSlot(slots map[slotKey]int, slot int64, e event.Event) {
+	add := func(kind, key string) { slots[slotKey{slot, kind, key}]++ }
+	switch e.Result {
+	case event.Allowed:
+		add(store.SlotAllowed, "")
+		if e.Cached {
+			add(store.SlotAllowedCached, "")
+		}
+	case event.AdBlocked:
+		add(store.SlotAdBlocked, "")
+	case event.ThreatBlocked:
+		add(store.SlotThreatBlocked, "")
+	}
+	if kind, class := timeOf(e); kind != "" {
+		add(kind, class)
 	}
 }
 
@@ -388,6 +434,13 @@ var pruned = func() []prunable {
 			query: `DELETE FROM query_hour WHERE (hour, result, cached) IN
 				(SELECT hour, result, cached FROM query_hour WHERE hour < ? LIMIT ?)`,
 			keep: keepHours,
+		},
+		{
+			// Up to the last row of the chunk, as for stat_hour below.
+			query: `DELETE FROM stat_slot WHERE (slot, kind, key) <= (SELECT slot, kind, key FROM
+				(SELECT slot, kind, key FROM stat_slot WHERE slot < ? ORDER BY slot, kind, key LIMIT ?)
+				ORDER BY slot DESC, kind DESC, key DESC LIMIT 1)`,
+			keep: func(*Log) time.Duration { return keepSlots },
 		},
 	}
 	for _, kind := range store.StatKinds {

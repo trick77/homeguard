@@ -269,6 +269,53 @@ func TestStats(t *testing.T) {
 	}
 }
 
+func TestSlots(t *testing.T) {
+	db := openDB(t)
+	l := newLog(db, nil)
+	first := ev(t0, event.Allowed, true)
+	last := ev(t0.Add(store.Slot-time.Millisecond), event.Allowed, false)
+	last.Upstream, last.Duration = true, 12*time.Millisecond
+	rewritten := ev(t0, event.Allowed, true)
+	rewritten.Rewritten, rewritten.Upstream = true, true
+	next := ev(t0.Add(store.Slot), event.Allowed, false) // neither from the cache nor an upstream
+	batch := []event.Event{
+		first, last, rewritten, next, ev(t0, event.AdBlocked, false), ev(t0.Add(store.Slot), event.ThreatBlocked, false),
+	}
+	for range 2 { // the second batch adds to the same rows
+		l.flush(t.Context(), batch)
+	}
+	one, two := t0.UnixMilli(), t0.Add(store.Slot).UnixMilli()
+	wanted := map[slotKey]int{
+		{one, store.SlotAllowed, ""}:        6,
+		{one, store.SlotAllowedCached, ""}:  4,
+		{one, store.SlotAdBlocked, ""}:      2,
+		{one, store.SlotTimeCache, "1"}:     2,
+		{one, store.SlotTimeUpstream, "20"}: 2,
+		{two, store.SlotAllowed, ""}:        2,
+		{two, store.SlotThreatBlocked, ""}:  2,
+	}
+	want(t, db, len(wanted), `SELECT count(*) FROM stat_slot`)
+	for k, n := range wanted {
+		want(t, db, n, `SELECT coalesce(sum(count), 0) FROM stat_slot WHERE slot = ? AND kind = ? AND key = ?`,
+			k.slot, k.kind, k.key)
+	}
+}
+
+func TestPrune_slots(t *testing.T) {
+	db := openDB(t)
+	l := newLog(db, nil)
+	l.chunk = 2 // more than one chunk
+	l.SetKeep(day, day)
+	const slots = 48 * time.Hour / store.Slot
+	for i := range slots + 5 { // the last ones before the 48 hours
+		l.flush(t.Context(), []event.Event{ev(t0.Add(-(i+1)*store.Slot), event.Allowed, true)})
+	}
+	want(t, db, 3*int(slots+5), `SELECT count(*) FROM stat_slot`)
+	l.prune(t.Context(), t0)
+	want(t, db, 3*int(slots), `SELECT count(*) FROM stat_slot`)
+	want(t, db, 3*int(slots), `SELECT count(*) FROM stat_slot WHERE slot >= ?`, t0.Add(-48*time.Hour).UnixMilli())
+}
+
 func TestDropped_countsTheLastHour(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		l := newLog(nil, nil)

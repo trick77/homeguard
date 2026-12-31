@@ -14,6 +14,7 @@ import (
 	"github.com/trick77/homeguard/internal/dnsproxy"
 	"github.com/trick77/homeguard/internal/filter"
 	"github.com/trick77/homeguard/internal/lists"
+	"github.com/trick77/homeguard/internal/stats"
 	"github.com/trick77/homeguard/internal/store"
 )
 
@@ -43,8 +44,11 @@ type checkBody struct {
 	Text  string `json:"text"`
 }
 
-type hourBody struct {
-	Hour          time.Time `json:"hour"`
+// hourBody is an hour the marks are read for, no part of the answer.
+type hourBody struct{ Hour time.Time }
+
+type stepBody struct {
+	Start         time.Time `json:"start"`
 	Allowed       int64     `json:"allowed"`
 	AdBlocked     int64     `json:"adBlocked"`
 	ThreatBlocked int64     `json:"threatBlocked"`
@@ -89,8 +93,9 @@ type overviewBody struct {
 	Summary           *summaryBody   `json:"summary"`           // of the last full week, null without one
 	LearningDevices   int            `json:"learningDevices"`   // of those seen within deviceAge
 	WatchedDevices    int            `json:"watchedDevices"`    // the others of them
-	Hours             []hourBody     `json:"hours"`
-	Marks             []markBody     `json:"marks"` // what stood out within hours
+	StepMinutes       int            `json:"stepMinutes"`       // the span of a step
+	Steps             []stepBody     `json:"steps"`             // from the first of the last 24 hours, the running one last
+	Marks             []markBody     `json:"marks"`             // what stood out within steps
 	Totals            totalsBody     `json:"totals"`
 	Engine            engineBody     `json:"engine"`
 	TopDevices        []topDevice    `json:"topDevices"`
@@ -190,13 +195,15 @@ func (a api) overview(w http.ResponseWriter, r *http.Request) error {
 	if b.OpenIncidents, err = a.readIncidents(ctx, overviewIncidents, "i.state = ?", store.IncidentOpen); err != nil {
 		return err
 	}
-	if b.Hours, b.Totals, err = a.hours(ctx, now); err != nil {
+	b.StepMinutes = int(store.Slot / time.Minute)
+	if b.Steps, b.Totals, err = a.steps(ctx, now); err != nil {
 		return err
 	}
-	if b.Marks, err = a.marks(ctx, b.Hours); err != nil {
+	first := b.Steps[0].Start
+	if b.Marks, err = a.marks(ctx, []hourBody{{first}, {first.Add((overviewHours - 1) * time.Hour)}}); err != nil {
 		return err
 	}
-	if b.TopDevices, b.TopBlocked, err = a.tops(ctx, now, b.Hours[0].Hour); err != nil {
+	if b.TopDevices, b.TopBlocked, err = a.tops(ctx, now, first); err != nil {
 		return err
 	}
 	if b.Engine, err = a.engine(ctx, now); err != nil {
@@ -276,7 +283,7 @@ type topLists struct {
 	blocked []topBlocked
 }
 
-// tops returns the top lists of what was asked from first on, the start of the hours shown: the UI relates them to the
+// tops returns the top lists of what was asked from first on, the start of the steps shown: the UI relates them to the
 // totals of those. They are up to topsFor old. The lock is held over the queries, so that requests at the same time run
 // them once.
 func (a api) tops(ctx context.Context, now, first time.Time) ([]topDevice, []topBlocked, error) {
@@ -481,48 +488,26 @@ func counted(n int, noun string) string {
 	return fmt.Sprintf("%d %ss", n, noun)
 }
 
-// hours returns the last 24 hours, the running one last, and their sum.
-func (a api) hours(ctx context.Context, now time.Time) ([]hourBody, totalsBody, error) {
-	const hour = int64(time.Hour / time.Millisecond)
-	ms := now.UnixMilli()
-	first := ms - ms%hour - (overviewHours-1)*hour
-	hours := make([]hourBody, overviewHours)
-	for i := range hours {
-		hours[i].Hour = fromMillis(first + int64(i)*hour)
-	}
-	type bucket struct {
-		hour, count int64
-		result      string
-		cached      bool
-	}
-	bs, err := selectAll(ctx, a.DB, func(rows *sql.Rows) (bucket, error) {
-		var b bucket
-		err := rows.Scan(&b.hour, &b.result, &b.cached, &b.count)
-		return b, err
-	}, `SELECT hour, result, cached, count FROM query_hour WHERE hour >= ? AND hour < ?`, first, first+overviewHours*hour)
+// steps returns the 10-minute steps of the last 24 hours, the running hour included, up to the running step, and their
+// sum.
+func (a api) steps(ctx context.Context, now time.Time) ([]stepBody, totalsBody, error) {
+	now = now.UTC()
+	slots, err := stats.ReadSlots(ctx, a.DB, now.Truncate(time.Hour).Add(-(overviewHours-1)*time.Hour), endOfSlot(now))
 	if err != nil {
-		return nil, totalsBody{}, fmt.Errorf("read hours: %w", err)
+		return nil, totalsBody{}, fmt.Errorf("read steps: %w", err)
 	}
+	steps := make([]stepBody, 0, len(slots))
 	var t totalsBody
-	for _, b := range bs {
-		h := &hours[(b.hour-first)/hour]
-		t.Queries += b.count
-		switch b.result {
-		case store.ResultAdBlocked:
-			h.AdBlocked += b.count
-			t.AdBlocked += b.count
-		case store.ResultThreatBlocked:
-			h.ThreatBlocked += b.count
-			t.ThreatBlocked += b.count
-		default:
-			h.Allowed += b.count
-			if b.cached {
-				h.Cached += b.count
-				t.Cached += b.count
-			}
-		}
+	for _, s := range slots {
+		steps = append(steps, stepBody{
+			Start: s.Start, Allowed: s.Allowed, AdBlocked: s.AdBlocked, ThreatBlocked: s.ThreatBlocked, Cached: s.Cached,
+		})
+		t.Queries += s.Allowed + s.AdBlocked + s.ThreatBlocked
+		t.AdBlocked += s.AdBlocked
+		t.ThreatBlocked += s.ThreatBlocked
+		t.Cached += s.Cached
 	}
-	return hours, t, nil
+	return steps, t, nil
 }
 
 // topDevicesStatement names its index: for the grouping the planner prefers query_device, and reads the whole log

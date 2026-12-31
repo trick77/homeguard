@@ -29,21 +29,31 @@ func TestStatistics_ranges(t *testing.T) {
 		f.count(ago, store.StatTimeCache, "1", 1)
 	}
 	for _, tc := range []struct {
-		params, step string
-		hours        int
-		answers      int64
+		params        string
+		step, buckets int
+		hours         int
+		answers       int64
 	}{
-		{"", "hour", 24, 2}, {"?range=24h", "hour", 24, 2}, {"?range=7d", "day", 168, 4}, {"?range=30d", "day", 720, 6},
+		// 24 hours end with the running step, at half past.
+		{"", 10, 23*6 + 4, 24, 2}, {"?range=24h", 10, 23*6 + 4, 24, 2}, {"?range=7d", 60, 168, 168, 4},
+		{"?range=30d", 60, 720, 720, 6},
 	} {
 		b := get[statisticsBody](f, "statistics"+tc.params)
-		if b.Step != tc.step || len(b.Buckets) != tc.hours || b.Cache.FromCache != tc.answers {
-			t.Errorf("%q: step %s, %d buckets, %d answers, want %+v", tc.params, b.Step, len(b.Buckets), b.Cache.FromCache, tc)
+		if b.StepMinutes != tc.step || len(b.Buckets) != tc.buckets || b.Cache.FromCache != tc.answers {
+			t.Errorf("%q: step %d, %d buckets, %d answers, want %+v", tc.params, b.StepMinutes, len(b.Buckets),
+				b.Cache.FromCache, tc)
 			continue
 		}
-		last := time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)
-		first := last.Add(-time.Duration(tc.hours-1) * time.Hour)
-		if !b.Buckets[0].Start.Equal(first) || !b.Buckets[tc.hours-1].Start.Equal(last) {
-			t.Errorf("%q: %v to %v, want %v to %v", tc.params, b.Buckets[0].Start, b.Buckets[tc.hours-1].Start, first, last)
+		first := time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC).Add(-time.Duration(tc.hours-1) * time.Hour)
+		answers := int64(0)
+		for i, bucket := range b.Buckets {
+			if want := first.Add(time.Duration(i*tc.step) * time.Minute); !bucket.Start.Equal(want) {
+				t.Errorf("%q: bucket %d starts at %v, want %v", tc.params, i, bucket.Start, want)
+			}
+			answers += bucket.FromCache
+		}
+		if answers != tc.answers {
+			t.Errorf("%q: %d answers in the buckets, want %d", tc.params, answers, tc.answers)
 		}
 		if b.Since.Answers == nil || !b.Since.Answers.Equal(first) {
 			t.Errorf("%q: since %v, want %v", tc.params, b.Since.Answers, first)
@@ -54,11 +64,36 @@ func TestStatistics_ranges(t *testing.T) {
 	}
 }
 
+func TestStatistics_steps(t *testing.T) {
+	f := signedIn(t)
+	slot := func(at time.Time, kind, key string, n int) {
+		f.exec(`INSERT INTO stat_slot (slot, kind, key, count) VALUES (?, ?, ?, ?)`, at.UnixMilli(), kind, key, n)
+	}
+	slot(t0.Add(-40*time.Hour), store.SlotAllowed, "", 1) // so no hour is spread any more
+	slot(t0, store.SlotTimeUpstream, "100", 2)
+	slot(t0, store.SlotTimeUpstream, "20", 5)
+	slot(t0, store.SlotTimeCache, "1", 3)
+	slot(t0, store.SlotLimited, "", 4)
+	f.count(0, store.StatTimeUpstream, "100", 9)
+	ms := int64(20)
+	want := bucketBody{
+		Start: t0, FromCache: 3, FromUpstream: 7, UpstreamClassMs: &ms, UpstreamClasses: []classCount{{20, 5}, {100, 2}},
+		Limited: 4,
+	}
+	b := get[statisticsBody](f, "statistics")
+	if got := b.Buckets[len(b.Buckets)-1]; !reflect.DeepEqual(got, want) {
+		t.Errorf("last bucket = %+v, want %+v", got, want)
+	}
+	if b.Cache.FromUpstream != 9 {
+		t.Errorf("%d answers from upstream in total, want the hourly 9", b.Cache.FromUpstream)
+	}
+}
+
 func TestStatistics_empty(t *testing.T) {
 	f := signedIn(t)
 	b := get[map[string]json.RawMessage](f, "statistics")
 	for key, want := range map[string]string{
-		"step": `"hour"`, "startedAt": `"2026-03-01T11:30:00Z"`,
+		"stepMinutes": `10`, "startedAt": `"2026-03-01T11:30:00Z"`,
 		"since":        `{"answers":null,"names":null,"upstreams":null}`,
 		"cache":        `{"entries":0,"size":0,"evicted":0,"servedStale":0,"refreshed":0,"fromCache":0,"fromUpstream":0}`,
 		"responseTime": `{"cache":{"medianMs":null,"p95Ms":null},"upstream":{"medianMs":null,"p95Ms":null}}`,
@@ -72,8 +107,9 @@ func TestStatistics_empty(t *testing.T) {
 		}
 	}
 	buckets := parseRaw[[]json.RawMessage](f, b["buckets"])
-	want := `{"start":"2026-02-28T13:00:00Z","fromCache":0,"fromUpstream":0,"upstreamClassMs":null,"limited":0}`
-	if len(buckets) != 24 || string(buckets[0]) != want {
+	want := `{"start":"2026-02-28T13:00:00Z","fromCache":0,"fromUpstream":0,"upstreamClassMs":null,` +
+		`"upstreamClasses":[],"limited":0}`
+	if len(buckets) != 23*6+4 || string(buckets[0]) != want {
 		t.Errorf("%d buckets, the first %s, want %s", len(buckets), buckets[0], want)
 	}
 	if len(b) != 13 {
@@ -160,8 +196,14 @@ func TestStatistics(t *testing.T) {
 	equal("cache", b.Cache, cacheStatsBody{
 		Entries: 3, Size: 10, Evicted: 4, ServedStale: 5, Refreshed: 6, FromCache: 7, FromUpstream: 8,
 	})
-	equal("bucket", b.Buckets[22], bucketBody{
-		Start: *hour(1), FromCache: 7, FromUpstream: 8, UpstreamClassMs: ms(20), Limited: 11,
+	week := get[statisticsBody](f, "statistics?range=7d")
+	equal("bucket", week.Buckets[166], bucketBody{
+		Start: *hour(1), FromCache: 7, FromUpstream: 8, UpstreamClassMs: ms(20), UpstreamClasses: []classCount{{20, 8}},
+		Limited: 11,
+	})
+	equal("first bucket of that hour", b.Buckets[22*6], bucketBody{ // only the hour was counted: a sixth, and of the rest
+		Start: *hour(1), FromCache: 2, FromUpstream: 2, UpstreamClassMs: ms(20), UpstreamClasses: []classCount{{20, 2}},
+		Limited: 2,
 	})
 	equal("response time", b.ResponseTime, responseTimeBody{
 		Cache: timesBody{MedianMs: ms(1), P95Ms: ms(1)}, Upstream: timesBody{MedianMs: ms(20), P95Ms: ms(20)},

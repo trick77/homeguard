@@ -17,6 +17,7 @@ import (
 	"github.com/trick77/homeguard/internal/filter"
 	"github.com/trick77/homeguard/internal/lists"
 	"github.com/trick77/homeguard/internal/ownaddr"
+	"github.com/trick77/homeguard/internal/store"
 )
 
 // serveList adds a list of class with one rule and runs the filter until it is loaded.
@@ -316,13 +317,22 @@ func TestOverview_numbers(t *testing.T) {
 	}
 
 	b := get[overviewBody](f, "overview")
-	if len(b.Hours) != 24 || !b.Hours[23].Hour.Equal(hour) || !b.Hours[0].Hour.Equal(hour.Add(-23*time.Hour)) {
-		t.Fatalf("hours = %+v", b.Hours)
+	// 23 hours and the four steps of the running one up to t0, half past.
+	if len(b.Steps) != 23*6+4 || b.StepMinutes != 10 || !b.Steps[0].Start.Equal(hour.Add(-23*time.Hour)) ||
+		!b.Steps[23*6+3].Start.Equal(t0) {
+		t.Fatalf("steps of %d minutes = %+v", b.StepMinutes, b.Steps)
 	}
-	last, first := b.Hours[23], b.Hours[0]
-	if last.Allowed != 15 || last.Cached != 5 || last.AdBlocked != 4 || first.ThreatBlocked != 2 ||
-		b.Hours[5].Allowed != 0 {
-		t.Errorf("last = %+v, first = %+v", last, first)
+	// Only the hours are counted, so theirs is spread.
+	at := func(i int) time.Time { return b.Steps[0].Start.Add(time.Duration(i) * 10 * time.Minute) }
+	want := []stepBody{
+		{Start: at(138), Allowed: 4, AdBlocked: 1, Cached: 2}, {Start: at(139), Allowed: 4, AdBlocked: 1, Cached: 1},
+		{Start: at(140), Allowed: 4, AdBlocked: 1, Cached: 1}, {Start: at(141), Allowed: 3, AdBlocked: 1, Cached: 1},
+	}
+	if got := b.Steps[138:]; !slices.Equal(got, want) {
+		t.Errorf("last = %+v, want %+v", got, want)
+	}
+	if b.Steps[0].ThreatBlocked != 1 || b.Steps[1].ThreatBlocked != 1 || b.Steps[2] != (stepBody{Start: at(2)}) {
+		t.Errorf("first = %+v", b.Steps[:3])
 	}
 	if b.Totals != (totalsBody{Queries: 21, AdBlocked: 4, ThreatBlocked: 2, Cached: 5}) {
 		t.Errorf("totals = %+v", b.Totals)
@@ -340,6 +350,36 @@ func TestOverview_numbers(t *testing.T) {
 	if b.Version != "v1" || !b.StartedAt.Equal(t0.Add(-time.Hour)) {
 		t.Errorf("version %q, started %v", b.Version, b.StartedAt)
 	}
+}
+
+func TestOverview_steps(t *testing.T) {
+	f := signedIn(t)
+	hour := t0.Truncate(time.Hour)
+	slot := func(at time.Time, kind string, n int) {
+		f.exec(`INSERT INTO stat_slot (slot, kind, key, count) VALUES (?, ?, '', ?)`, at.UnixMilli(), kind, n)
+	}
+	slot(hour.Add(-24*time.Hour), store.SlotAllowed, 100) // before the first step, and no hour is spread any more
+	slot(hour.Add(-23*time.Hour), store.SlotThreatBlocked, 2)
+	slot(t0, store.SlotAllowed, 7)
+	slot(t0, store.SlotAllowedCached, 3)
+	slot(t0, store.SlotAdBlocked, 4)
+	f.queryHour(0, 1000)
+	check := func(steps int, last stepBody) overviewBody {
+		t.Helper()
+		b := get[overviewBody](f, "overview")
+		if len(b.Steps) != steps || b.Steps[steps-1] != last {
+			t.Errorf("%d steps, the last %+v, want %d, %+v", len(b.Steps), b.Steps[len(b.Steps)-1], steps, last)
+		}
+		return b
+	}
+	b := check(23*6+4, stepBody{Start: t0, Allowed: 7, AdBlocked: 4, Cached: 3})
+	if b.Steps[0].ThreatBlocked != 2 || b.Totals != (totalsBody{Queries: 13, AdBlocked: 4, ThreatBlocked: 2, Cached: 3}) {
+		t.Errorf("first = %+v, totals = %+v", b.Steps[0], b.Totals)
+	}
+	f.now = hour
+	check(23*6+1, stepBody{Start: hour})
+	f.now = hour.Add(time.Hour - time.Millisecond)
+	check(24*6, stepBody{Start: hour.Add(50 * time.Minute)})
 }
 
 // An older one would pass for last week's.

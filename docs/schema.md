@@ -2,7 +2,7 @@
 
 # Database schema
 
-30 tables; the diagram is at the end. Go types are the `model.go` structs whose rows they hold.
+31 tables; the diagram is at the end. Go types are the `model.go` structs whose rows they hold.
 
 ## addr_info
 
@@ -688,6 +688,19 @@ Checks:
 
 - `CHECK (kind IN ('qtype', 'rcode', 'time_cache', 'time_upstream', 'blocked_ads', 'blocked_threats', 'name', 'upstream_queries', 'upstream_failed', 'upstream_time', 'limited'))`
 
+## stat_slot
+
+| Column | Type | Null | Default | PK |
+| --- | --- | --- | --- | --- |
+| `slot` | INTEGER | no |  | 1 |
+| `kind` | TEXT | no |  | 2 |
+| `key` | TEXT | no |  | 3 |
+| `count` | INTEGER | no |  |  |
+
+Checks:
+
+- `CHECK (kind IN ('allowed', 'allowed_cached', 'ad_blocked', 'threat_blocked', 'time_cache', 'time_upstream', 'limited'))`
+
 ## summary
 
 Go types:
@@ -1021,6 +1034,12 @@ erDiagram
     }
     stat_hour {
         INTEGER hour PK
+        TEXT kind PK
+        TEXT key PK
+        INTEGER count
+    }
+    stat_slot {
+        INTEGER slot PK
         TEXT kind PK
         TEXT key PK
         INTEGER count

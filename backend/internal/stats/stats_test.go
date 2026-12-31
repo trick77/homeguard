@@ -166,6 +166,31 @@ func TestWrite(t *testing.T) {
 	wantRows(t, db, want)
 }
 
+func TestWrite_limitedOfTheSlot(t *testing.T) {
+	db := openDB(t)
+	c, s := newCollector(db, 0)
+	client := netip.MustParseAddr("192.0.2.1")
+	for _, at := range []time.Duration{10 * time.Minute, 20*time.Minute - 1, 20 * time.Minute} {
+		s.set(t0.Add(at), dnsproxy.Counters{Limited: map[netip.Addr]uint64{client: 3, {}: 4}})
+		c.write(t.Context())
+	}
+	s.set(t0.Add(30*time.Minute), asked("udp://192.0.2.53", 1)) // no row without a dropped query
+	c.write(t.Context())
+	got, err := ReadSlots(t.Context(), db, t0, t0.Add(time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var limited []int64
+	for _, slot := range got {
+		limited = append(limited, slot.Limited)
+	}
+	equal(t, "limited per slot", limited, []int64{0, 14, 7, 0, 0, 0})
+	var n int
+	if err := db.QueryRowContext(t.Context(), `SELECT count(*) FROM stat_slot`).Scan(&n); err != nil || n != 2 {
+		t.Errorf("%d rows in stat_slot, %v, want 2", n, err)
+	}
+}
+
 func TestNothingCountedWritesNothing(t *testing.T) {
 	db := openDB(t)
 	c, _ := newCollector(db, 0)
