@@ -174,7 +174,7 @@ export function Legend({
 
 const partColors = {
   other: "bg-other",
-  ads: "bg-s1",
+  blocked: "bg-s1",
   threat: "bg-danger",
 } as const;
 

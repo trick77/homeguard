@@ -68,7 +68,7 @@ const pollEvery = 10_000;
 
 const classNames: Record<ListClass, string> = {
   threat: "Threat",
-  ads: "Ads & tracking",
+  nuisance: "Ads & tracking",
   allow: "Exceptions",
   resolvers: "Encrypted DNS",
   engines: "Search engines",
@@ -98,7 +98,7 @@ export function Lists() {
   const on = lists?.filter((list) => list.enabled) ?? [];
   // The other classes only add to a profile's switches or make exceptions.
   const blocking = on.some(
-    (list) => list.class === "ads" || list.class === "threat",
+    (list) => list.class === "nuisance" || list.class === "threat",
   );
   const onlyExceptions =
     on.length > 0 && on.every((list) => list.class === "allow");
@@ -152,7 +152,7 @@ export function Lists() {
             "rule",
             formatCompact,
           )}.`}
-          sub="Lists catch known threats and ads. Ads are blocked silently, threats open an incident."
+          sub="Lists catch known threats, ads and trackers. Ads and trackers are blocked silently, threats open an incident."
         />
       ) : (
         <>
@@ -164,13 +164,11 @@ export function Lists() {
                 onlyExceptions
                   ? "Only exceptions are on"
                   : on.length
-                    ? "No threat or ads list is on"
+                    ? "No threat or ads & tracking list is on"
                     : "No list is on"
               }
             >
-              {on.length && !onlyExceptions
-                ? "No ads are blocked and no threat can be detected"
-                : "Nothing is blocked and no threat can be detected"}
+              Nothing is blocked and no threat can be detected
             </StatusLine>
           </div>
         </>
@@ -196,11 +194,11 @@ export function Lists() {
             {rows("threat")}
           </Section>
           <Section title="Ads & tracking" lead="Blocked silently.">
-            {rows("ads")}
+            {rows("nuisance")}
           </Section>
           <Section
             title="Exceptions"
-            lead="Names on these lists are never blocked as ads. Threat lists still apply."
+            lead="Names on these lists are never blocked by an ads & tracking list. Threat lists still apply."
           >
             {rows("allow")}
           </Section>
@@ -366,7 +364,8 @@ function ListRow({
     ((list.enabled && toggle.checked) || list.routes.length > 0);
   // A profile cannot choose lists of the other classes.
   const perProfile =
-    (list.class === "ads" || list.class === "allow") && policies.length > 1;
+    (list.class === "nuisance" || list.class === "allow") &&
+    policies.length > 1;
 
   return (
     <li className="items-start">
@@ -375,7 +374,7 @@ function ListRow({
         <p className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
           <span
             className={
-              list.class === "ads" && !toggle.checked
+              list.class === "nuisance" && !toggle.checked
                 ? "name text-muted"
                 : "name"
             }
@@ -719,7 +718,7 @@ function AddList({ onDone }: { onDone: () => void }) {
             onChange={(event) => setListClass(event.target.value as ListClass)}
           >
             <option value="threat">{classNames.threat}</option>
-            <option value="ads">{classNames.ads}</option>
+            <option value="nuisance">{classNames.nuisance}</option>
             <option value="allow">{classNames.allow}</option>
             <option value="resolvers">{classNames.resolvers}</option>
             <option value="engines">{classNames.engines}</option>

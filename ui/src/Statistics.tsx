@@ -385,7 +385,7 @@ function Shares({
               name: rest ? <span className="text-muted">{name}</span> : name,
               count,
               share: formatPercent(count, all),
-              parts: [{ value: count, color: rest ? "other" : "ads" }],
+              parts: [{ value: count, color: rest ? "other" : "blocked" }],
             };
           })}
         />
@@ -574,7 +574,9 @@ function BlocksPerList({
               ),
               count: list.count,
               share: formatPercent(list.count, all),
-              parts: [{ value: list.count, color: threat ? "threat" : "ads" }],
+              parts: [
+                { value: list.count, color: threat ? "threat" : "blocked" },
+              ],
             };
           })}
         />

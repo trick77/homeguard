@@ -33,7 +33,7 @@ export function ruleActionFor({
   // A block wins over Safe Search's redirect; a rewrite answers before any rule.
   if (result === "allowed")
     return note === "" || note === "safesearch" ? "block" : undefined;
-  if (result === "ad_blocked" && (note === "rebind" || (note === "" && list)))
+  if (result === "blocked" && (note === "rebind" || (note === "" && list)))
     return "allow";
 }
 

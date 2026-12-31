@@ -116,7 +116,7 @@ test("bars are drawn to the longest one, without empty parts", () => {
           share: "25%",
           parts: [
             { value: 150, color: "other" },
-            { value: 50, color: "ads" },
+            { value: 50, color: "blocked" },
           ],
         },
         {
@@ -125,7 +125,7 @@ test("bars are drawn to the longest one, without empty parts", () => {
           count: 1_000,
           parts: [
             { value: 1_000, color: "threat" },
-            { value: 0, color: "ads" },
+            { value: 0, color: "blocked" },
           ],
         },
       ]}

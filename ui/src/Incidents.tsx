@@ -114,7 +114,7 @@ export function Incidents() {
         }
         sub={
           incidents || error
-            ? "An incident opens when a device asks for a known threat or shows several unusual signals. Ads never open an incident."
+            ? "An incident opens when a device asks for a known threat or shows several unusual signals. Ads and trackers never open an incident."
             : "Loading …"
         }
       />

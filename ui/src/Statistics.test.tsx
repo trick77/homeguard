@@ -79,8 +79,8 @@ const full: StatisticsData = {
   topNames: [{ name: "www.example.com", count: 1_842 }],
   hiddenNames: [],
   lists: [
-    { id: 3, name: "Tracking servers", class: "ads", count: 200 },
-    { id: 0, name: "", class: "ads", count: 12 },
+    { id: 3, name: "Tracking servers", class: "nuisance", count: 200 },
+    { id: 0, name: "", class: "nuisance", count: 12 },
     { id: 0, name: "", class: "threat", count: 2 },
     { id: -5, name: "", class: "threat", count: 1 },
   ],
@@ -401,10 +401,10 @@ test("a name that cannot be hidden stays in the field", async () => {
 test("blocks of Safe Search are not the owner's own rules", async () => {
   show({
     lists: [
-      { id: -1, name: "", class: "ads", count: 4 },
-      { id: -7, name: "", class: "ads", count: 3 },
-      { id: 0, name: "", class: "ads", count: 2 },
-      { id: -4, name: "", class: "ads", count: 1 },
+      { id: -1, name: "", class: "nuisance", count: 4 },
+      { id: -7, name: "", class: "nuisance", count: 3 },
+      { id: 0, name: "", class: "nuisance", count: 2 },
+      { id: -4, name: "", class: "nuisance", count: 1 },
     ],
   });
   expect(rows(await region("Blocks per list"))).toEqual([

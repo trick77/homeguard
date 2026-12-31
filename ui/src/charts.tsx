@@ -530,7 +530,7 @@ export function DayChart({
     return y < threatLane + halfLane ? (threat ?? signal) : (signal ?? threat);
   };
   const queries = steps.map(
-    (step) => step.allowed + step.adBlocked + step.threatBlocked,
+    (step) => step.allowed + step.blocked + step.threatBlocked,
   );
   const start = stepOf(startedAt);
   // With queries before it, it was only an update.
@@ -553,7 +553,7 @@ export function DayChart({
     stack(
       [
         { value: step.allowed, fill: "fill-other" },
-        { value: step.adBlocked, fill: "fill-s1" },
+        { value: step.blocked, fill: "fill-s1" },
         {
           value: step.threatBlocked,
           fill: "fill-danger",
@@ -569,14 +569,14 @@ export function DayChart({
 
   const all = {
     allowed: total(steps, ({ allowed }) => allowed),
-    ads: total(steps, ({ adBlocked }) => adBlocked),
+    blocked: total(steps, ({ blocked }) => blocked),
     threats: total(steps, ({ threatBlocked }) => threatBlocked),
   };
   const over = `Queries per ${formatStep(stepMinutes)} over the last 24 hours`;
   const label = empty
     ? `${over}: no queries yet`
     : `${over}: ${formatInteger(all.allowed)} allowed, ` +
-      `${counted(all.ads, "ad")} blocked, ${counted(all.threats, "threat")} blocked`;
+      `${formatInteger(all.blocked)} blocked, ${counted(all.threats, "threat")} blocked`;
 
   return (
     <Plot
@@ -877,7 +877,7 @@ function DayTip({ step, marks }: { step: StepCounts; marks: Mark[] }) {
   return (
     <>
       <span>{formatInteger(step.allowed)} allowed</span>
-      <span>{counted(step.adBlocked, "ad")} blocked</span>
+      <span>{formatInteger(step.blocked)} blocked</span>
       <span>{counted(step.threatBlocked, "threat")} blocked</span>
       {step.estimated && (
         <span className="text-muted">

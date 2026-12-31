@@ -32,8 +32,8 @@ test("numbers", () => {
 });
 
 test("counted", () => {
-  expect(counted(1, "ad")).toBe("1 ad");
-  expect(counted(0, "ad")).toBe("0 ads");
+  expect(counted(1, "threat")).toBe("1 threat");
+  expect(counted(0, "threat")).toBe("0 threats");
   expect(counted(1_200, "query", "queries")).toBe("1,200 queries");
 });
 

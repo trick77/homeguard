@@ -352,7 +352,7 @@ test("says when unusual behaviour is reported", async () => {
   renderTab("notifications");
   await screen.findByText(/^No channel yet\./);
   for (const text of [
-    "Threats and unusual behaviour are reported to every channel that is on. Ads are never reported.",
+    "Threats and unusual behaviour are reported to every channel that is on. Ads and trackers are never reported.",
     "Several unusual signals on one device, or one on a freshly registered domain: at once.",
     "A single unusual signal: once a day, in a summary.",
   ])
