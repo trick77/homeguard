@@ -269,6 +269,24 @@ func TestStats(t *testing.T) {
 	}
 }
 
+func TestRouted(t *testing.T) {
+	db := openDB(t)
+	l := newLog(db, nil)
+	asked, cached := ev(t0, event.Allowed, false), ev(t0, event.Allowed, true)
+	asked.Upstream, asked.Duration = true, 20*time.Millisecond
+	asked.Route, cached.Route = 3, 3
+	usual := asked
+	usual.Route = 0
+	l.flush(t.Context(), []event.Event{asked, cached, usual})
+	want(t, db, 2, `SELECT count(*) FROM query WHERE route_id = 3`)
+	want(t, db, 1, `SELECT count(*) FROM query WHERE route_id IS NULL`)
+	for _, table := range []string{"stat_hour", "stat_slot"} {
+		want(t, db, 1, `SELECT count FROM `+table+` WHERE kind = 'time_upstream' AND key = 'route 3 20'`)
+		want(t, db, 1, `SELECT count FROM `+table+` WHERE kind = 'time_upstream' AND key = '20'`)
+		want(t, db, 1, `SELECT sum(count) FROM `+table+` WHERE kind = 'time_cache'`)
+	}
+}
+
 func TestSlots(t *testing.T) {
 	db := openDB(t)
 	l := newLog(db, nil)

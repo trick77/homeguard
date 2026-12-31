@@ -81,6 +81,33 @@ func TestReadHoursAndTimes(t *testing.T) {
 	equal(t, "since names", r.SinceNames, time.Time{})
 }
 
+// What a DNS route's resolvers answered counts, but in none of the usual upstreams' times.
+func TestRead_routesApart(t *testing.T) {
+	db := openDB(t)
+	insert(t, db, 0, store.StatTimeUpstream, "20", 2)
+	insert(t, db, 0, store.StatTimeUpstream, store.RoutedKey(3, "2000"), 5)
+	insert(t, db, 0, store.StatUpstreamQueries, "tls://a", 2)
+	insert(t, db, 0, store.StatUpstreamQueries, store.RoutedKey(3, "tls://a"), 5)
+	insert(t, db, 0, store.StatUpstreamTime, store.RoutedKey(3, "tls://a")+"\t2000", 5)
+
+	r := read(t, db, t0, t0.Add(time.Hour))
+	equal(t, "hours", r.Hours, []Hour{
+		{Start: t0, FromUpstream: 7, UpstreamClasses: map[int64]int64{20: 2}, UpstreamClass: 20},
+	})
+	equal(t, "sums", []int64{r.FromUpstream, r.FromRoutes}, []int64{7, 5})
+	equal(t, "times", r.Upstream, Times{Median: 20, P95: 20})
+	equal(t, "upstreams", r.Upstreams, []UpstreamCount{
+		{Route: 3, Address: "tls://a", Queries: 5, Median: 2000}, {Address: "tls://a", Queries: 2},
+	})
+
+	insertSlot(t, db, 0, store.SlotTimeUpstream, "20", 1)
+	insertSlot(t, db, 0, store.SlotTimeUpstream, store.RoutedKey(3, "2000"), 4)
+	s := readSlots(t, db, t0, t0.Add(store.Slot))[0]
+	if s.FromUpstream != 7 || s.UpstreamClass != 20 || len(s.UpstreamClasses) != 1 {
+		t.Errorf("slot = %+v, want 7 answers and only the usual ones' times", s)
+	}
+}
+
 func TestReadUpstreamTimes(t *testing.T) {
 	db := openDB(t)
 	check := func(until time.Time, want Times, wantMedians ...int64) {

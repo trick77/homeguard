@@ -229,8 +229,8 @@ func (l *Log) write(ctx context.Context, batch []event.Event, devices map[netip.
 
 	// The device is looked up again: one deleted since it was resolved would fail the whole batch on its foreign key.
 	ins, err := tx.PrepareContext(ctx, `INSERT INTO query (ts, device_id, client_ip, name, qtype, result, cached, rcode,
-		list_id, rule, answer_ip, duration_ms, note)
-		VALUES (?, (SELECT id FROM device WHERE id = ?), ?, ?, ?, ?, ?, ?, nullif(?, 0), ?, ?, ?, ?)`)
+		list_id, rule, answer_ip, duration_ms, note, route_id)
+		VALUES (?, (SELECT id FROM device WHERE id = ?), ?, ?, ?, ?, ?, ?, nullif(?, 0), ?, ?, ?, ?, nullif(?, 0))`)
 	if err != nil {
 		return err
 	}
@@ -244,7 +244,7 @@ func (l *Log) write(ctx context.Context, batch []event.Event, devices map[netip.
 		}
 		if _, err := ins.ExecContext(ctx, ts, sql.NullInt64{Int64: id, Valid: known}, e.Client.String(), e.Name,
 			int64(e.Qtype), string(e.Result), e.Cached, e.Rcode, e.ListID, e.Rule, answer,
-			e.Duration.Milliseconds(), note(e)); err != nil {
+			e.Duration.Milliseconds(), note(e), e.Route); err != nil {
 			return fmt.Errorf("insert query: %w", err)
 		}
 		hour := ts - ts%time.Hour.Milliseconds()
@@ -324,7 +324,11 @@ func timeOf(e event.Event) (kind, class string) {
 	default:
 		return "", ""
 	}
-	return kind, strconv.FormatInt(store.TimeClass(e.Duration.Milliseconds()), 10)
+	class = strconv.FormatInt(store.TimeClass(e.Duration.Milliseconds()), 10)
+	if kind == store.StatTimeUpstream {
+		class = store.RoutedKey(e.Route, class)
+	}
+	return kind, class
 }
 
 // slotKey is the primary key of stat_slot.

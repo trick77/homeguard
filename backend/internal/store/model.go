@@ -2,6 +2,8 @@ package store
 
 import (
 	"math"
+	"strconv"
+	"strings"
 	"time"
 )
 
@@ -47,15 +49,41 @@ const (
 	StatQtype           = "qtype"            // the type's number
 	StatRcode           = "rcode"            // the code's number
 	StatTimeCache       = "time_cache"       // the time class; answers from the cache
-	StatTimeUpstream    = "time_upstream"    // the time class; answers an upstream was asked for
+	StatTimeUpstream    = "time_upstream"    // the time class; answers an upstream was asked for, see RoutedKey
 	StatBlockedAds      = "blocked_ads"      // the list's id, 0 for the owner's own rules, or one of the ids below
 	StatBlockedThreats  = "blocked_threats"  // the list's id, 0 for the owner's own rules
 	StatName            = "name"             // the name asked for
-	StatUpstreamQueries = "upstream_queries" // the upstream as it is shown
+	StatUpstreamQueries = "upstream_queries" // the upstream as it is shown, see RoutedKey for all three
 	StatUpstreamFailed  = "upstream_failed"  // the same
 	StatUpstreamTime    = "upstream_time"    // the upstream as it is shown, a tab, the time class
 	StatLimited         = "limited"          // the client's address, "" for the rest
 )
+
+const routedPrefix = "route "
+
+// RoutedKey is the key of a time_upstream or upstream_* row for what a DNS route's resolvers were asked, key being the
+// one without a route. A key and not a kind of its own: that would rebuild stat_hour for its CHECK, at the start and
+// before DNS listens. Route 0 is none and leaves key as it is.
+func RoutedKey(route int64, key string) string {
+	if route == 0 {
+		return key
+	}
+	return routedPrefix + strconv.FormatInt(route, 10) + " " + key
+}
+
+// SplitRoutedKey undoes RoutedKey.
+func SplitRoutedKey(key string) (route int64, rest string) {
+	tail, ok := strings.CutPrefix(key, routedPrefix)
+	if !ok {
+		return 0, key
+	}
+	id, rest, ok := strings.Cut(tail, " ")
+	route, err := strconv.ParseInt(id, 10, 64)
+	if !ok || err != nil {
+		return 0, key
+	}
+	return route, rest
+}
 
 // These stand for a list's id where no list and no rule blocked. Numbers no list gets: the reader skips a key that is
 // not one, or is negative.
