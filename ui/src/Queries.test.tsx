@@ -336,7 +336,7 @@ test("a client in the page's address filters until it is removed", async () => {
     "?result=ad_blocked&client=fd00%3A%3A1",
     "?result=ad_blocked",
   ]);
-  expect(window.location.search).toBe("");
+  expect(window.location.search).toBe("?result=ad_blocked");
   expect(
     screen.queryByRole("button", { name: /remove this filter/ }),
   ).not.toBeInTheDocument();
@@ -366,6 +366,46 @@ test("a device that the list leaves out shows as chosen and can be cleared", asy
   fireEvent.change(select, { target: { value: "" } });
   await waitFor(() => expect(asked).toEqual(["?device=9", ""]));
   expect(select).toHaveDisplayValue("All devices");
+});
+
+test("name and result come from the page's address and go with it", async () => {
+  window.history.replaceState(
+    null,
+    "",
+    "/queries?result=ad_blocked&q=ads.example",
+  );
+  const asked = stubBackend(one);
+  render(<Queries />);
+  await screen.findByRole("row", { name: /mail\.example/ });
+  const search = screen.getByLabelText("Search name");
+  expect(search).toHaveValue("ads.example");
+  expect(screen.getByRole("button", { name: "Ads blocked" })).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+  // The menu's link.
+  act(() => navigate("/queries"));
+  await waitFor(() => expect(asked).toHaveLength(2));
+  expect(asked).toEqual(["?result=ad_blocked&q=ads.example", ""]);
+  expect(search).toHaveValue("");
+});
+
+test("what was typed is no step back and keeps a filter chosen meanwhile", async () => {
+  vi.useFakeTimers();
+  window.history.replaceState(null, "", "/queries");
+  const asked = stubBackend(one);
+  render(<Queries />);
+  const pass = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
+  await pass(0);
+  const search = screen.getByLabelText("Search name");
+  fireEvent.change(search, { target: { value: "mail " } });
+  press("Allowed");
+  const steps = window.history.length;
+  await pass(300);
+  expect(asked).toEqual(["", "?result=allowed", "?result=allowed&q=mail"]);
+  expect(window.location.search).toBe("?result=allowed&q=mail");
+  expect(window.history).toHaveLength(steps);
+  expect(search).toHaveValue("mail ");
 });
 
 test("the search waits for a pause in typing", async () => {

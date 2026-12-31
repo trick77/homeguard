@@ -263,6 +263,10 @@ test("names, and lists no longer in use or the owner's own", async () => {
   expect(rows(await region("Most asked names"))).toEqual([
     "www.example.com 1,842 Hide",
   ]);
+  expect(screen.getByRole("link", { name: "www.example.com" })).toHaveAttribute(
+    "href",
+    "/queries?q=%22www.example.com%22",
+  );
   expect(rows(await region("Blocks per list"))).toEqual([
     "Tracking servers 200 93%",
     "Own rules 12 5.6%",

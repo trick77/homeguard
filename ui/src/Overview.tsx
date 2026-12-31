@@ -37,7 +37,7 @@ import {
   withoutStop,
 } from "./format";
 import { PublicAddress } from "./PublicAddress";
-import { Link } from "./router";
+import { exactly, Link, queriesPath } from "./router";
 import {
   ErrorBox,
   notAnswering,
@@ -232,7 +232,7 @@ function Protection({ data }: { data: OverviewData }) {
       </StatTile>
       <StatTile
         label="Ads blocked"
-        to="/queries"
+        to={queriesPath({ result: "ad_blocked" })}
         value={formatInteger(totals.adBlocked)}
         spark={course(hours, (hour) => hour.adBlocked)}
       >
@@ -592,6 +592,7 @@ function BusiestDevices({ data: { topDevices } }: { data: OverviewData }) {
           items={topDevices.map(({ id, name, ip, queries, blocked }) => ({
             key: id,
             name: deviceLabel(name, ip),
+            to: queriesPath({ device: id }),
             count: queries,
             share: formatPercent(blocked, queries),
             parts: [
@@ -626,6 +627,10 @@ function MostBlocked({ data: { topBlocked, totals } }: { data: OverviewData }) {
               ) : (
                 blocked.name
               ),
+              to: queriesPath({
+                result: threat ? "threat_blocked" : "ad_blocked",
+                q: exactly(blocked.name),
+              }),
               count: blocked.count,
               share: formatPercent(blocked.count, all),
               parts: [

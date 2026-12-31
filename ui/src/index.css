@@ -803,6 +803,11 @@ body {
     flex: 1;
     min-width: 0;
   }
+  .bar-list .name a {
+    color: inherit;
+    text-decoration: underline dotted;
+    text-underline-offset: 3px;
+  }
   .bar-list :is(.count, .share) {
     text-align: right;
     font-variant-numeric: tabular-nums;

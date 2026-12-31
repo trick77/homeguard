@@ -5,6 +5,8 @@ import {
   useSyncExternalStore,
 } from "react";
 
+import type { QueryFilter } from "./api";
+
 export const paths = [
   "/",
   "/queries",
@@ -39,18 +41,30 @@ export function useQueryParam(name: string): string | null {
   return new URLSearchParams(search).get(name);
 }
 
-/** Goes to a path of this app, a query string included. */
-export function navigate(to: string): void {
+/**
+ * Goes to a path of this app, a query string included. replace: Back skips the
+ * page left.
+ */
+export function navigate(to: string, { replace = false } = {}): void {
   if (to !== window.location.pathname + window.location.search)
-    window.history.pushState(null, "", to);
+    window.history[replace ? "replaceState" : "pushState"](null, "", to);
   // pushState fires no event of its own.
   window.dispatchEvent(new PopStateEvent("popstate"));
   window.scrollTo(0, 0);
 }
 
-/** The query log, filtered by the address that asked. */
-export const queriesFrom = (address: string) =>
-  `/queries?client=${encodeURIComponent(address)}`;
+/** For the log's q: this name alone, not every one that holds it. */
+export const exactly = (name: string) => `"${name}"`;
+
+/** The query log, filtered; its view reads the same names. */
+export function queriesPath(filter: Omit<QueryFilter, "before">): string {
+  const search = new URLSearchParams();
+  for (const name of ["result", "device", "client", "q"] as const)
+    if (filter[name]) search.set(name, String(filter[name]));
+  // Not search.size: Safari before 17 has none.
+  const text = search.toString();
+  return text ? `/queries?${text}` : "/queries";
+}
 
 export function Link({
   to,

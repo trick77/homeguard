@@ -168,6 +168,8 @@ const partColors = {
 export interface BarListItem {
   key: string | number;
   name: ReactNode;
+  /** Where the name leads. */
+  to?: string;
   count: number;
   /** "22.1%" */
   share?: string;
@@ -187,10 +189,12 @@ export function BarList({ items }: { items: BarListItem[] }) {
   );
   return (
     <ul className="bar-list">
-      {items.map(({ key, name, count, share, parts, action }) => (
+      {items.map(({ key, name, to, count, share, parts, action }) => (
         <li key={key}>
           <div className="line">
-            <span className="name">{name}</span>{" "}
+            <span className="name">
+              {to ? <Link to={to}>{name}</Link> : name}
+            </span>{" "}
             <span className="count">{formatInteger(count)}</span>{" "}
             {share !== undefined && <span className="share">{share}</span>}
             {action}
