@@ -390,7 +390,7 @@ test("a device in the page's address is chosen, another replaces a client", asyn
   expect(asked).toEqual(["?device=4", "?client=192.168.1.34", "?device=5"]);
 });
 
-test("a row's address and device filter, beside what is set", async () => {
+test("a row's address, device and name filter, beside what is set", async () => {
   window.history.replaceState(null, "", "/queries?result=allowed&q=mail");
   const asked = stubBackend(one);
   render(<Queries />);
@@ -405,10 +405,14 @@ test("a row's address and device filter, beside what is set", async () => {
   fireEvent.click(screen.getByRole("link", { name: "laptop" }));
   await waitFor(() => expect(asked).toHaveLength(3));
   expect(screen.getByLabelText("Device")).toHaveValue("4");
+  fireEvent.click(screen.getByRole("link", { name: "mail.example" }));
+  await waitFor(() => expect(asked).toHaveLength(4));
+  expect(screen.getByLabelText("Search name")).toHaveValue('"mail.example"');
   expect(asked).toEqual([
     "?result=allowed&q=mail",
     "?result=allowed&client=192.168.1.34&q=mail",
     "?result=allowed&device=4&q=mail",
+    "?result=allowed&device=4&q=%22mail.example%22",
   ]);
 });
 
