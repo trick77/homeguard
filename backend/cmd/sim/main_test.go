@@ -202,14 +202,15 @@ func TestChildEnv(t *testing.T) {
 		"BACKEND_LOCAL_UPSTREAM=" + upstream,
 		"BACKEND_LOCAL_DOMAINS=lan",
 		"BACKEND_LOG_LEVEL=info",
+		"SSL_CERT_FILE=/trust.pem",
 	}
-	if got := childEnv("/data", "key", upstream); !slices.Equal(got, append(slices.Clone(want), "TZ=Europe/Zurich")) {
+	if got := childEnv("/data", "key", upstream, "/trust.pem"); !slices.Equal(got, append(slices.Clone(want), "TZ=Europe/Zurich")) {
 		t.Errorf("with TZ: %q", got)
 	}
 	if err := os.Unsetenv("TZ"); err != nil { // t.Setenv puts it back
 		t.Fatal(err)
 	}
-	if got := childEnv("/data", "key", upstream); !slices.Equal(got, want) {
+	if got := childEnv("/data", "key", upstream, "/trust.pem"); !slices.Equal(got, want) {
 		t.Errorf("without TZ: %q", got)
 	}
 }
@@ -569,7 +570,8 @@ type fakeAPI struct {
 	dns           map[string]any   // the last body of its PUT
 	policies      []map[string]any // beside the default one
 	noKid         bool             // the kid's device is not known
-	puts          []string         // path and body, only of the policies and devices
+	routes        []map[string]any
+	puts          []string // path and body, only of the policies and devices
 	posts         map[string]int
 	polls         int
 }
@@ -642,6 +644,11 @@ func (a *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteJSON(w, http.StatusOK, map[string]any{
 			"rateLimit": 20, "rebindProtection": false, "queryRows": 3, "cacheEntries": 4,
 		})
+	case "GET /api/v1/dns-routes":
+		httpx.WriteJSON(w, http.StatusOK, map[string]any{"routes": a.routes})
+	case "POST /api/v1/dns-routes":
+		a.routes = append(a.routes, body[map[string]any](r))
+		w.WriteHeader(http.StatusCreated)
 	case "GET /api/v1/policies":
 		all := append([]map[string]any{{"id": 1, "name": "Default"}}, a.policies...)
 		httpx.WriteJSON(w, http.StatusOK, map[string]any{"policies": all})
@@ -797,6 +804,20 @@ func loggedIn(t *testing.T, s *httptest.Server) *client {
 		t.Fatal(err)
 	}
 	return c
+}
+
+func TestClient_addRoute(t *testing.T) {
+	a := &fakeAPI{}
+	c := loggedIn(t, startAPI(t, a))
+	for range 2 { // the second one finds it, as with kept data
+		if err := c.addRoute(waittest.Context(t), "tls://127.0.0.2:853", []string{"a.example"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got, want := fmt.Sprint(a.routes),
+		"[map[domains:[a.example] name:Sensitive upstreams:[map[address:tls://127.0.0.2:853]]]]"; got != want {
+		t.Errorf("routes %s, want %s", got, want)
+	}
 }
 
 func TestClient_freeze(t *testing.T) {
