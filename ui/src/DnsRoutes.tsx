@@ -289,7 +289,7 @@ function Hints({
   const usual = upstreams.filter((upstream) => upstream.usual);
   const hints = [
     failedSince &&
-      `No resolver of this route has answered since ${formatRelative(failedSince)}: its names do not resolve.`,
+      `The resolvers of this route stopped answering ${formatRelative(failedSince)}: its names do not resolve.`,
     ...lists
       .filter(({ loaded }) => !loaded)
       .map(
