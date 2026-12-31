@@ -20,9 +20,10 @@ type Times struct{ Median, P95 int64 }
 // Hour is one hour of the report.
 type Hour struct {
 	Start                   time.Time
-	FromCache, FromUpstream int64 // answers
-	UpstreamClass           int64 // median time class of the answers from an upstream, 0: none
-	Limited                 int64 // queries the rate limit dropped
+	FromCache, FromUpstream int64           // answers
+	UpstreamClasses         map[int64]int64 // answers from an upstream by time class, nil: none
+	UpstreamClass           int64           // the median of them, 0: none
+	Limited                 int64           // queries the rate limit dropped
 }
 
 // Count is how often a query type or a response code, by its number, came up.
@@ -179,7 +180,7 @@ func (r *reader) readHours(ctx context.Context) error {
 		return err
 	}
 	for i, c := range perHour {
-		r.Hours[i].UpstreamClass = c.percentile(50)
+		r.Hours[i].UpstreamClasses, r.Hours[i].UpstreamClass = c, c.percentile(50)
 	}
 	r.Cache = Times{Median: cache.percentile(50), P95: cache.percentile(95)}
 	r.Upstream = Times{Median: upstream.percentile(50), P95: upstream.percentile(95)}

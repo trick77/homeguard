@@ -33,6 +33,8 @@ const (
 	pastDays = 6
 	// retention is how long the product keeps a query.
 	retention = 7 * 24 * time.Hour
+	// slotRetention is how long it keeps the counters per 10 minutes.
+	slotRetention = 48 * time.Hour
 	// keyBackfilled is the setting the engine leaves once it has read the query log.
 	keyBackfilled = "behaviour_backfilled"
 	// keyLastList is the setting with the highest list id ever given.
@@ -162,6 +164,9 @@ func write(ctx context.Context, db *sql.DB, w *world.World, now time.Time, lists
 	}
 	if err := insertStats(ctx, tx, all, adsList); err != nil {
 		return fmt.Errorf("count statistics: %w", err)
+	}
+	if err := insertSlots(ctx, tx, all, now); err != nil {
+		return fmt.Errorf("count slots: %w", err)
 	}
 	// Around for days and seen just now: without that homeguard would take a day to say that it never asks.
 	if _, err := tx.ExecContext(ctx, `INSERT INTO neighbour (mac, ip, first_seen, last_seen) VALUES (?, ?, ?, ?)`,
@@ -316,6 +321,46 @@ func insertStats(ctx context.Context, tx *sql.Tx, queries []query, adsList int64
 	defer func() { _ = ins.Close() }()
 	for k, n := range stats {
 		if _, err := ins.ExecContext(ctx, k.hour, k.kind, k.key, n); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// insertSlots writes the counters the query log keeps in stat_slot, of the slots it would not have deleted by now.
+func insertSlots(ctx context.Context, tx *sql.Tx, queries []query, now time.Time) error {
+	type slotKey struct {
+		slot      int64
+		kind, key string
+	}
+	oldest := now.Add(-slotRetention).UnixMilli()
+	slots := make(map[slotKey]int)
+	for _, q := range queries {
+		slot := q.ts - q.ts%store.Slot.Milliseconds()
+		if slot < oldest {
+			continue
+		}
+		add := func(kind, key string) { slots[slotKey{slot, kind, key}]++ }
+		class := strconv.FormatInt(store.TimeClass(int64(q.durationMS)), 10)
+		switch {
+		case q.blocked: // its time counts for neither, as in insertStats
+			add(store.SlotAdBlocked, "")
+		case q.cached:
+			add(store.SlotAllowed, "")
+			add(store.SlotAllowedCached, "")
+			add(store.SlotTimeCache, class)
+		default:
+			add(store.SlotAllowed, "")
+			add(store.SlotTimeUpstream, class)
+		}
+	}
+	ins, err := tx.PrepareContext(ctx, `INSERT INTO stat_slot (slot, kind, key, count) VALUES (?, ?, ?, ?)`)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = ins.Close() }()
+	for k, n := range slots {
+		if _, err := ins.ExecContext(ctx, k.slot, k.kind, k.key, n); err != nil {
 			return err
 		}
 	}

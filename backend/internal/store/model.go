@@ -1,6 +1,9 @@
 package store
 
-import "math"
+import (
+	"math"
+	"time"
+)
 
 // The enumerations below are repeated in the schema's CHECK constraints, but for the columns of query: a new value
 // needs a migration too.
@@ -71,6 +74,20 @@ var StatKinds = []string{
 	StatQtype, StatRcode, StatTimeCache, StatTimeUpstream, StatBlockedAds, StatBlockedThreats, StatName,
 	StatUpstreamQueries, StatUpstreamFailed, StatUpstreamTime, StatLimited,
 }
+
+// Slot is the span a row of stat_slot counts.
+const Slot = 10 * time.Minute
+
+// Kinds of stat_slot, the counters per Slot. The key is the time class for the two of time, else "".
+const (
+	SlotAllowed       = ResultAllowed    // every allowed query
+	SlotAllowedCached = "allowed_cached" // those of them the cache answered, as cached in query_hour
+	SlotAdBlocked     = ResultAdBlocked
+	SlotThreatBlocked = ResultThreatBlocked
+	SlotTimeCache     = StatTimeCache
+	SlotTimeUpstream  = StatTimeUpstream
+	SlotLimited       = StatLimited // of all clients
+)
 
 // TimeClasses are the upper bounds in ms of the classes response times are counted in. Stored rows hold them: a changed
 // bound no longer matches the old ones.

@@ -61,8 +61,14 @@ func TestReadHoursAndTimes(t *testing.T) {
 	r := read(t, db, t0, t0.Add(3*time.Hour))
 	equal(t, "hours", r.Hours, []Hour{
 		{Start: t0, FromCache: 19},
-		{Start: t0.Add(time.Hour), FromUpstream: 3, UpstreamClass: 20, Limited: 5},
-		{Start: t0.Add(2 * time.Hour), FromCache: 1, FromUpstream: 3, UpstreamClass: 5001, Limited: 11},
+		{
+			Start: t0.Add(time.Hour), FromUpstream: 3, UpstreamClasses: map[int64]int64{20: 2, 100: 1}, UpstreamClass: 20,
+			Limited: 5,
+		},
+		{
+			Start: t0.Add(2 * time.Hour), FromCache: 1, FromUpstream: 3, UpstreamClasses: map[int64]int64{100: 1, 5001: 2},
+			UpstreamClass: 5001, Limited: 11,
+		},
 	})
 	equal(t, "from cache", r.FromCache, int64(20))
 	equal(t, "from upstream", r.FromUpstream, int64(6))

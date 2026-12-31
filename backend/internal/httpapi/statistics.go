@@ -2,7 +2,9 @@ package httpapi
 
 import (
 	"fmt"
+	"maps"
 	"net/http"
+	"slices"
 	"time"
 
 	"github.com/trick77/homeguard/internal/dnsconf"
@@ -32,11 +34,17 @@ type cacheStatsBody struct {
 }
 
 type bucketBody struct {
-	Start           time.Time `json:"start"`
-	FromCache       int64     `json:"fromCache"`
-	FromUpstream    int64     `json:"fromUpstream"`
-	UpstreamClassMs *int64    `json:"upstreamClassMs"` // a time class as all below, null: nothing measured
-	Limited         int64     `json:"limited"`
+	Start           time.Time    `json:"start"`
+	FromCache       int64        `json:"fromCache"`
+	FromUpstream    int64        `json:"fromUpstream"`
+	UpstreamClassMs *int64       `json:"upstreamClassMs"` // a time class as all below, null: nothing measured
+	UpstreamClasses []classCount `json:"upstreamClasses"` // of fromUpstream, the fastest first, without empty ones
+	Limited         int64        `json:"limited"`
+}
+
+type classCount struct {
+	Ms    int64 `json:"ms"` // the class's upper bound, store.TimeOver: above the last
+	Count int64 `json:"count"`
 }
 
 type timesBody struct {
@@ -104,11 +112,11 @@ type rateLimitBody struct {
 }
 
 type statisticsBody struct {
-	Step         string              `json:"step"` // how the UI bundles the buckets: hour or day
+	StepMinutes  int                 `json:"stepMinutes"` // the span of a bucket
 	StartedAt    time.Time           `json:"startedAt"`
 	Since        sinceBody           `json:"since"`
 	Cache        cacheStatsBody      `json:"cache"`
-	Buckets      []bucketBody        `json:"buckets"` // every hour of the range
+	Buckets      []bucketBody        `json:"buckets"` // every step of the range, the running one last
 	ResponseTime responseTimeBody    `json:"responseTime"`
 	Types        []typeCount         `json:"types"`
 	Codes        []codeCount         `json:"codes"`
@@ -119,21 +127,23 @@ type statisticsBody struct {
 	RateLimit    rateLimitBody       `json:"rateLimit"`
 }
 
-// statistics reads the hourly counters only, never the query log: a scan of 30 days would take many seconds.
+// statistics reads the counters only, those per hour and for the steps of 24 hours those per 10 minutes, never the query
+// log: a scan of 30 days would take many seconds.
 func (a api) statistics(w http.ResponseWriter, r *http.Request) error {
-	span, step := day, "hour"
+	span, step := day, store.Slot
 	if q := r.URL.Query(); q.Has("range") {
 		switch q.Get("range") {
 		case "24h":
 		case "7d":
-			span, step = 7*day, "day"
+			span, step = 7*day, time.Hour
 		case "30d":
-			span, step = 30*day, "day"
+			span, step = 30*day, time.Hour
 		default:
 			return badRequest("range is 24h, 7d or 30d")
 		}
 	}
-	until := a.Now().UTC().Truncate(time.Hour).Add(time.Hour) // the current hour included
+	asked := a.Now().UTC()
+	until := asked.Truncate(time.Hour).Add(time.Hour) // the current hour included
 	hidden, err := a.DNSConf.HiddenNames(r.Context())
 	if err != nil {
 		return err
@@ -141,6 +151,26 @@ func (a api) statistics(w http.ResponseWriter, r *http.Request) error {
 	rep, err := stats.Read(r.Context(), a.DB, until.Add(-span), until, hidden)
 	if err != nil {
 		return fmt.Errorf("read the statistics: %w", err)
+	}
+	buckets := make([]bucketBody, 0, len(rep.Hours))
+	if step == store.Slot {
+		slots, err := stats.ReadSlots(r.Context(), a.DB, until.Add(-span), endOfSlot(asked))
+		if err != nil {
+			return fmt.Errorf("read the statistics: %w", err)
+		}
+		for _, s := range slots {
+			buckets = append(buckets, bucketBody{
+				Start: s.Start.UTC(), FromCache: s.FromCache, FromUpstream: s.FromUpstream,
+				UpstreamClassMs: timeClass(s.UpstreamClass), UpstreamClasses: classCounts(s.UpstreamClasses), Limited: s.Limited,
+			})
+		}
+	} else {
+		for _, h := range rep.Hours {
+			buckets = append(buckets, bucketBody{
+				Start: h.Start.UTC(), FromCache: h.FromCache, FromUpstream: h.FromUpstream,
+				UpstreamClassMs: timeClass(h.UpstreamClass), UpstreamClasses: classCounts(h.UpstreamClasses), Limited: h.Limited,
+			})
+		}
 	}
 	ls, err := a.Lists.Lists(r.Context())
 	if err != nil {
@@ -152,7 +182,7 @@ func (a api) statistics(w http.ResponseWriter, r *http.Request) error {
 	}
 	now := a.DNS()
 	b := statisticsBody{
-		Step: step, StartedAt: a.StartedAt.UTC(),
+		StepMinutes: int(step / time.Minute), StartedAt: a.StartedAt.UTC(),
 		Since: sinceBody{
 			Answers: optional(rep.SinceAnswers), Names: optional(rep.SinceNames), Upstreams: optional(rep.SinceUpstreams),
 		},
@@ -160,7 +190,7 @@ func (a api) statistics(w http.ResponseWriter, r *http.Request) error {
 			Entries: now.CacheEntries, Size: now.CacheSize, Evicted: now.Evicted, ServedStale: now.ServedStale,
 			Refreshed: now.Refreshed, FromCache: rep.FromCache, FromUpstream: rep.FromUpstream,
 		},
-		Buckets:      make([]bucketBody, 0, len(rep.Hours)),
+		Buckets:      buckets,
 		ResponseTime: responseTimeBody{Cache: newTimesBody(rep.Cache), Upstream: newTimesBody(rep.Upstream)},
 		Types:        []typeCount{},
 		Codes:        []codeCount{},
@@ -169,12 +199,6 @@ func (a api) statistics(w http.ResponseWriter, r *http.Request) error {
 		Lists:        listCountsOf(ls, rep.Lists),
 		Upstreams:    upstreamStats(ups, rep.Upstreams),
 		RateLimit:    rateLimitBody{Dropped: rep.Limited},
-	}
-	for _, h := range rep.Hours {
-		b.Buckets = append(b.Buckets, bucketBody{
-			Start: h.Start.UTC(), FromCache: h.FromCache, FromUpstream: h.FromUpstream,
-			UpstreamClassMs: timeClass(h.UpstreamClass), Limited: h.Limited,
-		})
 	}
 	for _, c := range topCounts(rep.Types, qtypeName) {
 		b.Types = append(b.Types, typeCount{Type: c.Name, Count: c.Count})
@@ -197,6 +221,19 @@ func (a api) hideName(w http.ResponseWriter, r *http.Request) error {
 
 func (a api) showName(w http.ResponseWriter, r *http.Request) error {
 	return done(w, a.DNSConf.ShowName(r.Context(), r.PathValue("name")))
+}
+
+// endOfSlot is where the 10 minutes that now is in end.
+func endOfSlot(now time.Time) time.Time { return now.Truncate(store.Slot).Add(store.Slot) }
+
+func classCounts(classes map[int64]int64) []classCount {
+	out := make([]classCount, 0, len(classes))
+	for _, ms := range slices.Sorted(maps.Keys(classes)) {
+		if n := classes[ms]; n > 0 {
+			out = append(out, classCount{Ms: ms, Count: n})
+		}
+	}
+	return out
 }
 
 // topCounts names the first statisticsTop of cs, which are the most frequent, and sums up the rest.

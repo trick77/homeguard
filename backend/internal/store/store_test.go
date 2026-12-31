@@ -554,6 +554,8 @@ func TestEnumerations(t *testing.T) {
 		{`INSERT INTO query_hour (hour, result, cached, count) VALUES (1, ?, 0, 1)`,
 			[]string{ResultAllowed, ResultAdBlocked, ResultThreatBlocked}},
 		{`INSERT INTO stat_hour (hour, kind, key, count) VALUES (1, ?, '', 1)`, StatKinds},
+		{`INSERT INTO stat_slot (slot, kind, key, count) VALUES (1, ?, '', 1)`, []string{SlotAllowed, SlotAllowedCached,
+			SlotAdBlocked, SlotThreatBlocked, SlotTimeCache, SlotTimeUpstream, SlotLimited}},
 		{`INSERT INTO incident (device_id, indicator, kind, class, state, count, first_seen, last_seen)
 			VALUES (1, 'kind ' || ?1, ?1, 'threat', 'open', 1, 1, 1)`, []string{IncidentKindList, IncidentKindBehaviour}},
 		{`INSERT INTO incident (device_id, indicator, origin, class, state, count, first_seen, last_seen)
