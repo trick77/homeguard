@@ -218,7 +218,7 @@ func TestEntries_filter(t *testing.T) {
 		msg, k, v string
 	}{
 		{slog.LevelDebug, "query", "name", "a.example"},
-		{slog.LevelInfo, "List LOADED", "list", "Ads"},
+		{slog.LevelInfo, "List LOADED", "list", "Trackers"},
 		{slog.LevelWarn, "slow", "upstream", "192.0.2.1"},
 		{slog.LevelError, "failed", "Reason", "list gone"},
 	} {
@@ -244,7 +244,7 @@ func TestEntries_filter(t *testing.T) {
 		{"window", Filter{MinLevel: debug, Since: minute(2), Until: minute(4)}, []uint64{3, 2}, false},
 		{"message", Filter{MinLevel: debug, Text: "loaded"}, []uint64{2}, false},
 		{"key", Filter{MinLevel: debug, Text: "REASON"}, []uint64{4}, false},
-		{"value", Filter{MinLevel: debug, Text: "ads"}, []uint64{2}, false},
+		{"value", Filter{MinLevel: debug, Text: "trackers"}, []uint64{2}, false},
 		{"anywhere", Filter{MinLevel: debug, Text: "list"}, []uint64{4, 2}, false},
 		{"nowhere", Filter{MinLevel: debug, Text: "nope"}, nil, false},
 		{"before", Filter{MinLevel: debug, Before: 3}, []uint64{2, 1}, false},

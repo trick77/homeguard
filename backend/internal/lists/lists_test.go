@@ -28,7 +28,7 @@ import (
 )
 
 var (
-	ads    = catalog.Entry{ID: "a", Name: "Ads", Description: "ads", Class: filter.Nuisance, URL: "https://a.example/a.txt"}
+	ads    = catalog.Entry{ID: "a", Name: "Trackers", Description: "trackers", Class: filter.Nuisance, URL: "https://a.example/a.txt"}
 	threat = catalog.Entry{ID: "t", Name: "Bad", Class: filter.Threat, URL: "https://t.example/t.txt"}
 )
 
@@ -148,7 +148,7 @@ func TestStart_syncsCatalogue(t *testing.T) {
 	f.start()
 	f.want("|https://t.example/new.txt|nuisance|on", "a|https://a.example/a.txt|nuisance|off")
 	ls := f.lists()
-	if ls[0].Name != "Ads" || ls[1].CatalogID != "" || ls[1].Name != "t.example/new.txt" {
+	if ls[0].Name != "Trackers" || ls[1].CatalogID != "" || ls[1].Name != "t.example/new.txt" {
 		t.Errorf("lists = %+v", ls)
 	}
 }
@@ -164,7 +164,7 @@ func TestLists_recommendedFirst(t *testing.T) {
 	for _, l := range f.lists() {
 		got = append(got, l.Name)
 	}
-	if want := []string{"Second", "Third", "Ads", "Bad", "Own"}; !slices.Equal(got, want) {
+	if want := []string{"Second", "Third", "Trackers", "Bad", "Own"}; !slices.Equal(got, want) {
 		t.Errorf("lists = %q, want %q", got, want)
 	}
 }
