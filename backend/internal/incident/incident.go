@@ -40,8 +40,8 @@ const (
 	staleAfter    = 3 * 24 * time.Hour
 	staleInterval = time.Hour
 	// firstStaleCheck is the wait after the start: after days without power every list looks stale until its download,
-	// which starts now too, has run.
-	firstStaleCheck = 15 * time.Minute
+	// which starts now too, has run. They run one by one, on a slow line for minutes each.
+	firstStaleCheck = 40 * time.Minute
 	// drainTimeout bounds the work on threats still queued at shutdown.
 	drainTimeout  = 5 * time.Second
 	handleTimeout = 10 * time.Second // of one attempt at one threat
