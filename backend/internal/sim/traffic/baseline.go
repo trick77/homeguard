@@ -22,6 +22,7 @@ const (
 	rotateStream     = 1
 	safeSearchStream = 2
 	listedStream     = 3
+	twinStream       = 100  // of the first twin, the others follow
 	mixStream        = 1000 // of the first device, the others follow, then the guest
 	choiceStream     = 2000 // likewise
 )

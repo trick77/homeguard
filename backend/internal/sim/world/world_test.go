@@ -499,9 +499,32 @@ func TestKid(t *testing.T) {
 	}
 }
 
+func TestTwins(t *testing.T) {
+	eachWorld(t, func(t *testing.T, w *World, _ int) {
+		names, macs, addrs := map[string]int{}, map[string]bool{}, map[netip.Addr]bool{}
+		for _, d := range w.named() {
+			if macs[d.MAC] || addrs[d.V4] {
+				t.Errorf("%s with %s and %s: MAC or address given twice", d.Name, d.MAC, d.V4)
+			}
+			macs[d.MAC], addrs[d.V4] = true, true
+			names[d.Name]++
+		}
+		for name, n := range names {
+			if want := map[string]int{meshName: 3, watchName: 2}[name]; n != max(want, 1) {
+				t.Errorf("%d devices are called %s, want %d", n, name, max(want, 1))
+			}
+		}
+		for _, d := range w.Twins {
+			if len(d.Names) < 2 || !w.Exists(d.Names[0]) {
+				t.Errorf("%s asks for %q", d.Name, d.Names)
+			}
+		}
+	})
+}
+
 func TestPTR(t *testing.T) {
 	eachWorld(t, func(t *testing.T, w *World, _ int) {
-		for _, d := range append(w.withGuest(), &Silent) {
+		for _, d := range w.named() {
 			for _, addr := range []netip.Addr{d.V4, netip.AddrFrom16(d.V4.As16())} {
 				if got, ok := w.PTR(addr); !ok || got != d.Name+".lan" {
 					t.Errorf("PTR(%s) = %q, %v, want %s.lan", addr, got, ok, d.Name)

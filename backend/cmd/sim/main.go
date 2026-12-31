@@ -104,6 +104,8 @@ Scenarios:
   border           a laptop and the device of the profile Kids ask from an address of another router's network, whose MAC
                    nobody knows: the first is recognised within a minute or so, the second only suggested. A computer
                    that does not tell its addresses is suggested after 10 minutes, by what it looks up
+  twins            three access points report one name, and so do two watches: told apart by the end of their MAC, one
+                   watch is suggested to be the other after 10 minutes
   flood            a laptop asks 400000 questions within seconds: the rate limit drops most, the overview says so
 
 The data directory is locked with a file next to it, <directory>.lock: a second simulator on it stops with an error.
@@ -291,6 +293,9 @@ func lanHosts(w *world.World) []lan.Host {
 		for _, addr := range addrs {
 			hosts = append(hosts, lan.Host{Addr: addr, MAC: d.MAC})
 		}
+	}
+	for _, d := range w.Twins {
+		hosts = append(hosts, lan.Host{Addr: d.V4, MAC: d.MAC})
 	}
 	return append(hosts, lan.Host{Addr: world.Silent.V4, MAC: world.Silent.MAC})
 }
