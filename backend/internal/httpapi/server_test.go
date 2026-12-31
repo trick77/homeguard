@@ -233,7 +233,7 @@ func newTokenFixture(t *testing.T, apiToken string) *fixture {
 			return f.identified, f.identifyErr
 		},
 		Update: f.updates, Redirect: f.redirect, Detection: f.detection,
-		Version: "v1", StartedAt: t0.Add(-time.Hour), Now: now,
+		APIAccess: apiToken != "", Version: "v1", StartedAt: t0.Add(-time.Hour), Now: now,
 	})
 	return f
 }
@@ -353,6 +353,7 @@ var dataRoutes = []struct {
 	want               int // with a session, in this order, on household and signals
 }{
 	{"GET", "overview", "", 200},
+	{"GET", "features", "", 200},
 	{"GET", "incidents", "", 200},
 	{"GET", "incidents/1", "", 200},
 	{"POST", "incidents/1/resolve", "", 204},

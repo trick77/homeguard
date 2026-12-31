@@ -82,6 +82,8 @@ type Options struct {
 	Update    *update.Checker
 	Redirect  *redirect.Checker
 	Detection *detectiontest.Tester
+	// APIAccess says whether an API token is configured (BACKEND_API_TOKEN).
+	APIAccess bool
 	Version   string
 	StartedAt time.Time
 	Now       func() time.Time // nil for time.Now
@@ -141,6 +143,7 @@ func needSession(h handler) handler {
 func (a api) patterns() map[string]handler {
 	return map[string]handler{
 		"GET /api/v1/overview":                a.overview,
+		"GET /api/v1/features":                a.features,
 		"GET /api/v1/incidents":               a.incidents,
 		"GET /api/v1/incidents/{id}":          a.incident,
 		"POST /api/v1/incidents/{id}/resolve": a.resolveIncident,

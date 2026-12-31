@@ -304,7 +304,8 @@ func wire(
 			Dropped: queries.Dropped, Model: models.State, AddrInfo: addresses, OwnAddr: own.State,
 			Identify: identify.New().Identify,
 			Update:   updates, Redirect: redirects, Detection: tests,
-			Version: version.String(), StartedAt: time.Now(), Logs: ring, Activity: proxy.Activity,
+			APIAccess: cfg.APIToken != "",
+			Version:   version.String(), StartedAt: time.Now(), Logs: ring, Activity: proxy.Activity,
 			Backup: backup.New(backup.Options{
 				DB: st.DB, Log: log, Lists: manager, DNSConf: conf, Devices: devices, Behaviour: engine, Incidents: tracker,
 				Updates: updates,
