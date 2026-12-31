@@ -312,7 +312,8 @@ test("old data does not read as calm while nothing answers", async () => {
   vi.useFakeTimers({ toFake: ["Date"], now: new Date(2026, 11, 27, 14, 32) });
   show();
   await line("No anomalies detected");
-  expect(screen.getByText("All checks fine")).toBeInTheDocument();
+  // All are fine: nothing to look up.
+  expect(screen.queryByText("All checks")).not.toBeInTheDocument();
   const answer = vi.mocked(fetch).getMockImplementation()!;
 
   vi.setSystemTime(new Date(2026, 11, 27, 14, 40));
@@ -324,7 +325,7 @@ test("old data does not read as calm while nothing answers", async () => {
     "Last answer at 14:32. What is shown may be out of date",
   );
   noLine("No anomalies detected");
-  expect(screen.queryByText("All checks fine")).not.toBeInTheDocument();
+  expect(screen.getByText("All checks")).toBeInTheDocument();
   expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   expect(await tile("Queries")).toHaveTextContent("48,211");
 
@@ -379,8 +380,13 @@ test("calm without any threat ever, and right after one", async () => {
 });
 
 test("the checks open on a click and close outside or with Escape", async () => {
-  const { container } = show();
-  const summary = await screen.findByText("All checks fine");
+  const { container } = show({
+    checks: [
+      ...calm.checks.slice(0, 2),
+      { id: "lists", state: "warn", text: "Lists: 1 download failed" },
+    ],
+  });
+  const summary = await screen.findByText("All checks");
   const checks = container.querySelector("details")!;
   expect(
     within(checks).getAllByRole("listitem", { hidden: true }),
@@ -424,7 +430,7 @@ test("degraded names its reasons", async () => {
   );
   noLine("No anomalies detected");
   expect(within(limited).queryByRole("link")).not.toBeInTheDocument();
-  expect(screen.getByText("Other checks fine")).toBeInTheDocument();
+  expect(screen.queryByText("All checks")).not.toBeInTheDocument();
   expect(await tile("Running for")).toHaveTextContent(
     "312 log entries dropped",
   );
