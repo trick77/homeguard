@@ -351,7 +351,8 @@ test("renames a profile, the default one too", async () => {
   const field = () => screen.getByLabelText("New name");
   expect(field()).toHaveValue("Default");
   expect(field()).toHaveFocus();
-  press("Save");
+  expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
+  press("Cancel");
   expect(screen.queryByLabelText("New name")).not.toBeInTheDocument();
   expect(screen.getByRole("button", { name: "Rename Default" })).toHaveFocus();
   expect(backend.sent("PUT policies/1")).toEqual([]);
@@ -669,6 +670,14 @@ test("keeps the services open when they were not saved", async () => {
   const form = await openServices("Default");
   const save = () =>
     fireEvent.click(form.getByRole("button", { name: "Save" }));
+  // A day taken out and put back is no change.
+  fireEvent.click(form.getByRole("button", { name: "Tuesday" }));
+  expect(form.getByRole("button", { name: "Save" })).toBeEnabled();
+  fireEvent.click(form.getByRole("button", { name: "Monday" }));
+  fireEvent.click(form.getByRole("button", { name: "Monday" }));
+  fireEvent.click(form.getByRole("button", { name: "Tuesday" }));
+  expect(form.getByRole("button", { name: "Save" })).toBeDisabled();
+
   fireEvent.click(form.getByRole("button", { name: "Monday" }));
   save();
   expect(form.getByRole("alert")).toHaveTextContent("at least one day");
@@ -718,7 +727,14 @@ test("saves only what was changed, on the services as they are by then", async (
   );
 
   form = await openServices("Default");
-  fireEvent.click(form.getByRole("button", { name: "Save" }));
+  const save = form.getByRole("button", { name: "Save" });
+  expect(save).toBeDisabled();
+  fireEvent.click(form.getByRole("button", { name: /^Social media/ }));
+  fireEvent.click(form.getByRole("button", { name: "Chirp" }));
+  expect(save).toBeEnabled();
+  fireEvent.click(form.getByRole("button", { name: "Chirp" }));
+  expect(save).toBeDisabled();
+  fireEvent.click(form.getByRole("button", { name: "Cancel" }));
   expect(screen.queryByRole("form", { name: /^Services/ })).toBeNull();
   expect(backend.sent("PUT policies/1")).toHaveLength(1);
 

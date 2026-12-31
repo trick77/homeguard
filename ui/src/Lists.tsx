@@ -49,6 +49,7 @@ import {
   Pill,
   Problem,
   Remove,
+  SaveOrCancel,
   Section,
   Seg,
   stamped,
@@ -478,12 +479,12 @@ interface EditProps {
 function RenameList({ list, onDone }: EditProps) {
   const action = useAction();
   const [name, setName] = useState(list.name);
+  const next = name.trim();
+  // Also: a derived name must not become a fixed one unasked.
+  const dirty = next !== list.name;
 
   async function submit(event: FormEvent) {
     event.preventDefault();
-    const next = name.trim();
-    // A derived name must not become a fixed one unasked.
-    if (next === list.name) return onDone(false);
     if (await action.run(() => renameList(list.id, next))) onDone(true);
   }
 
@@ -499,7 +500,11 @@ function RenameList({ list, onDone }: EditProps) {
         value={name}
         onChange={setName}
       />
-      <SaveOrCancel busy={action.busy} onCancel={() => onDone(false)} />
+      <SaveOrCancel
+        busy={action.busy}
+        dirty={dirty}
+        onCancel={() => onDone(false)}
+      />
       <Problem of={action} />
     </form>
   );
@@ -507,7 +512,9 @@ function RenameList({ list, onDone }: EditProps) {
 
 function EditList({ list, onDone }: EditProps) {
   const action = useAction();
+  const [stored, setStored] = useState<string>();
   const [content, setContent] = useState<string>();
+  const dirty = content !== stored;
   const [loadError, setLoadError] = useState<string>();
 
   useEffect(() => {
@@ -515,7 +522,9 @@ function EditList({ list, onDone }: EditProps) {
     const { signal } = controller;
     getListContent(list.id, signal).then(
       (loaded) => {
-        if (!signal.aborted) setContent(loaded);
+        if (signal.aborted) return;
+        setStored(loaded);
+        setContent(loaded);
       },
       (error) => {
         if (!signal.aborted) setLoadError(errorMessage(error));
@@ -549,28 +558,13 @@ function EditList({ list, onDone }: EditProps) {
       onSubmit={(event) => void submit(event)}
     >
       <ContentField autoFocus value={content} onChange={setContent} />
-      <SaveOrCancel busy={action.busy} onCancel={() => onDone(false)} />
+      <SaveOrCancel
+        busy={action.busy}
+        dirty={dirty}
+        onCancel={() => onDone(false)}
+      />
       <Problem of={action} />
     </form>
-  );
-}
-
-export function SaveOrCancel({
-  busy,
-  onCancel,
-}: {
-  busy: boolean;
-  onCancel: () => void;
-}) {
-  return (
-    <>
-      <Button type="submit" variant="primary" disabled={busy}>
-        Save
-      </Button>
-      <Button disabled={busy} onClick={onCancel}>
-        Cancel
-      </Button>
-    </>
   );
 }
 

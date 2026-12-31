@@ -618,9 +618,10 @@ test("saves the key for address details, never shows it, removes it", async () =
     "new-password",
   );
 
-  click("Save");
-  expect(section.getByRole("alert")).toHaveTextContent("Enter a key.");
-  expect(backend.sent("PUT addrinfo")).toEqual([]);
+  const saveKey = section.getByRole("button", { name: "Save" });
+  expect(saveKey).toBeDisabled();
+  type("API key", " ");
+  expect(saveKey).toBeDisabled();
 
   type("API key", " lens-secret ");
   backend.failing.add("PUT addrinfo");
@@ -747,6 +748,39 @@ test("saves the rate limit with everything else as it is on the server", async (
   // The other tab shows what this one saved, without asking again.
   press("System");
   expect(screen.getByLabelText("Keep queries for")).toHaveValue("14");
+});
+
+test("says what is not saved, and drops it on Discard", async () => {
+  const backend = stubBackend([]);
+  renderTab("dns");
+  const cache = await formOf("Cache size");
+  const save = cache.getByRole("button", { name: "Save" });
+  const size = cache.getByLabelText("Cache size");
+  const discard = () => cache.queryByRole("button", { name: "Discard" });
+  expect(save).toBeDisabled();
+  expect(discard()).not.toBeInTheDocument();
+
+  type("Cache size", "5");
+  expect(cache.getByRole("status")).toHaveTextContent("Unsaved changes");
+  expect(save).toBeEnabled();
+  // Only this form.
+  expect(screen.getAllByText("Unsaved changes")).toHaveLength(1);
+  type("Cache size", "10000");
+  expect(cache.getByRole("status")).toBeEmptyDOMElement();
+  expect(save).toBeDisabled();
+
+  type("Cache size", "x");
+  type("Minimum TTL", "60");
+  cache.save();
+  expect(cache.getByRole("alert")).toBeInTheDocument();
+  fireEvent.click(discard()!);
+  expect(size).toHaveValue("10000");
+  expect(size).toHaveFocus();
+  expect(cache.getByLabelText("Minimum TTL")).toHaveValue("0");
+  expect(cache.queryByRole("alert")).not.toBeInTheDocument();
+  expect(discard()).not.toBeInTheDocument();
+  expect(save).toBeDisabled();
+  expect(backend.sent("PUT dns")).toEqual([]);
 });
 
 test("saves the cache settings", async () => {
