@@ -841,7 +841,7 @@ export interface DnsUpstream {
   checkedAt: string | null;
 }
 
-/** Names that are asked elsewhere than all others. */
+/** Names that are kept from the default upstreams. */
 export interface DnsRoute {
   id: number;
   name: string;
@@ -850,7 +850,7 @@ export interface DnsRoute {
   lists: {
     id: number;
     name: string;
-    /** Until it is, its names go to the usual upstreams. */
+    /** Until it is, its names go to the default upstreams. */
     loaded: boolean;
     /** Of the last download, "" for none. */
     error: string;
@@ -864,7 +864,7 @@ export interface DnsRoute {
     id: number;
     /** Shortened: two can show the same one. */
     address: string;
-    /** It is among the upstreams for all other names too. */
+    /** It is a default upstream too. */
     usual: boolean;
   }[];
   /** Since when none of its upstreams answered; null: they do, or none was asked. */
