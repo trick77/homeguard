@@ -4,9 +4,9 @@ import {
   type Check,
   errorMessage,
   getOverview,
-  type HourCounts,
   type Incident,
   type Overview as OverviewData,
+  type StepCounts,
   type Summary,
 } from "./api";
 import { DayChart } from "./charts";
@@ -31,6 +31,7 @@ import {
   formatPercent,
   formatRelative,
   formatShort,
+  formatStep,
   formatTimeClass,
   formatUntil,
   timeClassMeasure,
@@ -79,7 +80,7 @@ export function Overview() {
       <StatusLines data={data} outage={outage} />
       <Section
         title="Last 24 hours"
-        lead="Queries per hour"
+        lead={`Queries per ${formatStep(data.stepMinutes)}`}
         more={
           <Legend
             items={[
@@ -91,7 +92,8 @@ export function Overview() {
         }
       >
         <DayChart
-          hours={data.hours}
+          steps={data.steps}
+          stepMinutes={data.stepMinutes}
           marks={data.marks}
           startedAt={data.startedAt}
         />
@@ -207,17 +209,17 @@ function IncidentCard({ incident }: { incident: Incident }) {
   );
 }
 
-/** Without the running hour, which would always end in a drop. */
-function course(hours: HourCounts[], of: (hour: HourCounts) => number) {
-  const values = hours.slice(0, -1).map(of);
+/** Without the running step, which would always end in a drop. */
+function course(steps: StepCounts[], of: (step: StepCounts) => number) {
+  const values = steps.slice(0, -1).map(of);
   return values.some((value) => value > 0) ? values : [];
 }
 
-const queriesOf = (hour: HourCounts) =>
-  hour.allowed + hour.adBlocked + hour.threatBlocked;
+const queriesOf = (step: StepCounts) =>
+  step.allowed + step.adBlocked + step.threatBlocked;
 
 function Protection({ data }: { data: OverviewData }) {
-  const { totals, hours, lists } = data;
+  const { totals, steps, lists } = data;
   const lastBlocked = data.marks.filter(({ blocked }) => blocked).pop();
   const devices = data.watchedDevices + data.learningDevices;
   return (
@@ -226,7 +228,7 @@ function Protection({ data }: { data: OverviewData }) {
         label="Queries"
         to="/queries"
         value={formatInteger(totals.queries)}
-        spark={course(hours, queriesOf)}
+        spark={course(steps, queriesOf)}
       >
         last 24 hours
       </StatTile>
@@ -234,7 +236,7 @@ function Protection({ data }: { data: OverviewData }) {
         label="Ads blocked"
         to={queriesPath({ result: "ad_blocked" })}
         value={formatInteger(totals.adBlocked)}
-        spark={course(hours, (hour) => hour.adBlocked)}
+        spark={course(steps, (step) => step.adBlocked)}
       >
         {formatPercent(totals.adBlocked, totals.queries)} of all queries
       </StatTile>
@@ -300,7 +302,7 @@ function signalsNote({
 }
 
 function Engine({ data }: { data: OverviewData }) {
-  const { engine, totals, hours, dropped } = data;
+  const { engine, totals, steps, dropped } = data;
   const { perMinute, upstreamP95Ms: p95 } = engine;
   const minutes = perMinute.length;
   const cache = formatBytes(engine.cacheBytes);
@@ -329,12 +331,12 @@ function Engine({ data }: { data: OverviewData }) {
         label="From cache"
         to="/statistics"
         value={formatPercent(totals.cached, totals.queries)}
-        // The share, as the figure: an hour without queries has none.
+        // The share, as the figure: a step without queries has none.
         spark={course(
-          hours.filter(
-            (hour, index) => queriesOf(hour) > 0 || index === hours.length - 1,
+          steps.filter(
+            (step, index) => queriesOf(step) > 0 || index === steps.length - 1,
           ),
-          (hour) => hour.cached / Math.max(1, queriesOf(hour)),
+          (step) => step.cached / Math.max(1, queriesOf(step)),
         )}
         wide
       >

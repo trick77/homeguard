@@ -10,15 +10,22 @@ import {
   type StatisticsList,
   type StatisticsRange,
   type StatisticsUpstream,
+  type TimeClassCount,
   type TimeClassMs,
 } from "./api";
-import { AnswersChart, LimitedChart, UpstreamTimeChart } from "./charts";
+import {
+  AnswersChart,
+  classAt,
+  LimitedChart,
+  UpstreamTimeChart,
+} from "./charts";
 import { BarList, Legend, StatTile, Tiles } from "./figures";
 import {
   counted,
   formatDateTime,
   formatInteger,
   formatPercent,
+  formatStep,
   formatTimeClass,
   timeClassMeasure,
 } from "./format";
@@ -69,7 +76,9 @@ export function Statistics() {
           {data ? <Totals data={data} /> : !error && "Loading …"}
         </p>
       </div>
-      {data && <Sections data={data} span={span} reload={reload} />}
+      {data && (
+        <Sections data={data} range={range} span={span} reload={reload} />
+      )}
     </>
   );
 }
@@ -83,10 +92,12 @@ function Totals({ data: { types, lists } }: { data: StatisticsData }) {
 
 function Sections({
   data,
+  range,
   span,
   reload,
 }: {
   data: StatisticsData;
+  range: StatisticsRange;
   span: string;
   reload: () => void;
 }) {
@@ -96,9 +107,10 @@ function Sections({
     since && first && Date.parse(since) > Date.parse(first)
       ? `since ${formatDateTime(since)}`
       : undefined;
+  const bundled = range === "30d";
   const chart = {
-    buckets: data.step === "day" ? inDays(data.buckets) : data.buckets,
-    step: data.step,
+    buckets: bundled ? inSteps(data.buckets, 4) : data.buckets,
+    stepMinutes: bundled ? 240 : data.stepMinutes,
     span,
   };
   const answersLate = late(data.since.answers);
@@ -163,36 +175,44 @@ function Nothing({ children }: { children: string }) {
   return <p className="text-sm text-muted">{children}</p>;
 }
 
-/** Hours to days of this browser's time: the server does not know its zone. */
-function inDays(hours: StatisticsBucket[]): StatisticsBucket[] {
-  const days = new Map<string, StatisticsBucket[]>();
-  for (const hour of hours) {
-    const day = new Date(hour.start).toDateString();
-    days.set(day, [...(days.get(day) ?? []), hour]);
+/**
+ * Bundles hourly buckets from midnight of this browser's time: the server does
+ * not know its zone. By the clock, so that a day of 23 or 25 hours fits too.
+ */
+function inSteps(
+  buckets: StatisticsBucket[],
+  hours: number,
+): StatisticsBucket[] {
+  const steps = new Map<string, StatisticsBucket[]>();
+  for (const bucket of buckets) {
+    const at = new Date(bucket.start);
+    const key = `${at.toDateString()} ${Math.floor(at.getHours() / hours)}`;
+    const step = steps.get(key);
+    if (step) step.push(bucket);
+    else steps.set(key, [bucket]);
   }
-  return [...days.values()].map((ofDay) => ({
-    start: ofDay[0]!.start,
-    fromCache: ofDay.reduce((total, hour) => total + hour.fromCache, 0),
-    fromUpstream: ofDay.reduce((total, hour) => total + hour.fromUpstream, 0),
-    upstreamClassMs: medianClass(ofDay),
-    limited: ofDay.reduce((total, hour) => total + hour.limited, 0),
-  }));
+  return [...steps.values()].map((step) => {
+    const upstreamClasses = merged(step);
+    return {
+      start: step[0]!.start,
+      fromCache: step.reduce((total, hour) => total + hour.fromCache, 0),
+      fromUpstream: step.reduce((total, hour) => total + hour.fromUpstream, 0),
+      upstreamClassMs: classAt(upstreamClasses, 50)?.ms ?? null,
+      upstreamClasses,
+      limited: step.reduce((total, hour) => total + hour.limited, 0),
+    };
+  });
 }
 
-/** The median of the hours' classes, each counting as often as it was asked. */
-function medianClass(hours: StatisticsBucket[]): TimeClassMs {
-  const measured = hours
-    .flatMap(({ upstreamClassMs: ms, fromUpstream: weight }) =>
-      ms !== null && weight > 0 ? [{ ms, weight }] : [],
-    )
+/** The buckets' answers class by class, fastest first. */
+function merged(buckets: StatisticsBucket[]): TimeClassCount[] {
+  const counts = new Map<number, number>();
+  for (const { upstreamClasses } of buckets)
+    for (const { ms, count } of upstreamClasses)
+      counts.set(ms, (counts.get(ms) ?? 0) + count);
+  return [...counts]
+    .map(([ms, count]) => ({ ms, count }))
     .sort((a, b) => a.ms - b.ms);
-  const half = measured.reduce((total, { weight }) => total + weight, 0) / 2;
-  let passed = 0;
-  for (const { ms, weight } of measured) {
-    passed += weight;
-    if (passed >= half) return ms;
-  }
-  return null;
 }
 
 type Chart = Parameters<typeof AnswersChart>[0];
@@ -210,7 +230,7 @@ function Cache({
   return (
     <Section
       title="Cache"
-      lead={`Answers per ${chart.step}, blocked ones not counted`}
+      lead={`Answers per ${formatStep(chart.stepMinutes)}, blocked ones not counted`}
       more={
         <More late={late}>
           {answers > 0 && (
@@ -228,7 +248,7 @@ function Cache({
         <StatTile
           label="Hit rate"
           value={answers > 0 ? formatPercent(cache.fromCache, answers) : "–"}
-          // An hour without answers has no rate.
+          // A step without answers has no rate.
           spark={chart.buckets.flatMap(({ fromCache, fromUpstream }) =>
             fromCache + fromUpstream > 0
               ? [fromCache / (fromCache + fromUpstream)]
@@ -293,7 +313,11 @@ function ResponseTime({
         <More late={late}>
           {drawn && (
             <Legend
-              items={[["bg-s1", `Median from upstream, per ${chart.step}`]]}
+              items={[
+                // Drawn as the mark it stands for.
+                ["bg-ink h-[3px] w-3", "Median"],
+                ["bg-s1/50", "Spread of all answers from upstream"],
+              ]}
             />
           )}
         </More>
@@ -618,17 +642,22 @@ function RateLimit({
   late: string | undefined;
 }) {
   const hit = chart.buckets.filter((bucket) => bucket.limited > 0).length;
+  const steps = chart.buckets.length;
+  const step = formatStep(chart.stepMinutes);
   return (
     <Section
       title="Rate limit"
       lead={
         dropped > 0 &&
-        `${counted(dropped, "query", "queries")} dropped, in ${formatInteger(hit)} of ${counted(chart.buckets.length, chart.step)}`
+        `${counted(dropped, "query", "queries")} dropped, in ${formatInteger(hit)} of ` +
+          (chart.stepMinutes === 60
+            ? counted(steps, "hour")
+            : `${formatInteger(steps)} steps of ${step}`)
       }
       more={
         <More late={late}>
           {dropped > 0 && (
-            <Legend items={[["bg-ochre", `Dropped per ${chart.step}`]]} />
+            <Legend items={[["bg-ochre", `Dropped per ${step}`]]} />
           )}
         </More>
       }

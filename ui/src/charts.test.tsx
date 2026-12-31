@@ -1,20 +1,49 @@
 import { act, fireEvent, render, screen } from "@testing-library/react";
 
-import type { HourCounts, Mark, StatisticsBucket } from "./api";
+import type { Mark, StatisticsBucket, StepCounts } from "./api";
 import {
   AnswersChart,
+  classAt,
   DayChart,
   LimitedChart,
   UpstreamTimeChart,
 } from "./charts";
 
+let resize!: (width: number) => void;
+const disconnect = vi.fn();
+
+beforeEach(() => {
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      constructor(callback: (entries: unknown[]) => void) {
+        resize = (width) => act(() => callback([{ contentRect: { width } }]));
+      }
+      observe() {}
+      disconnect = disconnect;
+    },
+  );
+  // On the page a chart is as wide as it is drawn.
+  vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(
+    function (this: Element) {
+      const [, , width, height] = (this.getAttribute("viewBox") ?? "0 0 0 0")
+        .split(" ")
+        .map(Number);
+      return new DOMRect(0, 0, width, height);
+    },
+  );
+});
 afterEach(() => {
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
 });
 
-const hours = (change: (index: number) => Partial<HourCounts> = () => ({})) =>
-  Array.from({ length: 24 }, (_, index): HourCounts => ({
-    hour: new Date(2026, 11, 27, index).toISOString(),
+/** The number of the step a time of the day lies in. */
+const at = (hour: number, minute = 0) => hour * 6 + Math.floor(minute / 10);
+
+const steps = (change: (index: number) => Partial<StepCounts> = () => ({})) =>
+  Array.from({ length: 144 }, (_, index): StepCounts => ({
+    start: new Date(2026, 11, 27, 0, index * 10).toISOString(),
     allowed: 0,
     adBlocked: 0,
     threatBlocked: 0,
@@ -23,13 +52,14 @@ const hours = (change: (index: number) => Partial<HourCounts> = () => ({})) =>
   }));
 
 /** Of the bars, not of the marks above them. */
+const barsOf = (container: HTMLElement, fill: string) => [
+  ...container.querySelectorAll(`rect.${fill}:not([data-mark])`),
+];
 const heights = (container: HTMLElement, fill: string) =>
-  [...container.querySelectorAll(`rect.${fill}:not([data-mark])`)].map((rect) =>
-    Number(rect.getAttribute("height")),
-  );
+  barsOf(container, fill).map((rect) => Number(rect.getAttribute("height")));
 
-const mark = (hour: number, change: Partial<Mark> = {}): Mark => ({
-  at: new Date(2026, 11, 27, hour, 26).toISOString(),
+const mark = (hour: number, change: Partial<Mark> = {}, minute = 26): Mark => ({
+  at: new Date(2026, 11, 27, hour, minute).toISOString(),
   kind: "signal",
   deviceId: 1,
   deviceName: "vacuum",
@@ -43,7 +73,8 @@ const mark = (hour: number, change: Partial<Mark> = {}): Mark => ({
 function day(change: Partial<Parameters<typeof DayChart>[0]> = {}) {
   return (
     <DayChart
-      hours={hours(() => ({ allowed: 1_000, adBlocked: 250 }))}
+      steps={steps(() => ({ allowed: 1_000, adBlocked: 250 }))}
+      stepMinutes={10}
       marks={[]}
       startedAt={new Date(2026, 11, 1).toISOString()}
       {...change}
@@ -51,23 +82,33 @@ function day(change: Partial<Parameters<typeof DayChart>[0]> = {}) {
   );
 }
 
-const marked = (container: HTMLElement, kind: "threat" | "signal") =>
+const marked = (container: HTMLElement, kind: "threat" | "signal" | "median") =>
   container.querySelectorAll(`[data-mark=${kind}]`);
-const hover = (container: HTMLElement, hour: number) =>
-  fireEvent.pointerEnter(container.querySelectorAll("[data-hour]")[hour]!);
-const tip = (container: HTMLElement) => container.querySelector(".chart-tip");
+const tip = (container: HTMLElement) =>
+  container.querySelector<HTMLElement>(".chart-tip");
+
+/** Moves the pointer to the middle of a chart's column. */
+function hover(index: number, count = 144) {
+  const svg = screen.getByRole("img");
+  const width = Number(svg.getAttribute("viewBox")!.split(" ")[2]);
+  const isDay = svg.getAttribute("aria-label")!.startsWith("Queries");
+  const [left, right] = isDay
+    ? [width < 600 ? 52 : 66, width]
+    : [56, width - 8];
+  fireEvent.pointerMove(svg, {
+    clientX: left + ((right - left) * (index + 0.5)) / count,
+  });
+}
 
 const top = (container: HTMLElement, fill: string) =>
-  Number(
-    container.querySelector(`rect.${fill}:not([data-mark])`)!.getAttribute("y"),
-  );
+  Number(barsOf(container, fill)[0]!.getAttribute("y"));
 
 test("stacks blocked on allowed over one axis", () => {
   const { container } = render(day());
   const allowed = heights(container, "fill-other");
   const ads = heights(container, "fill-s1");
-  expect(allowed).toHaveLength(24);
-  expect(ads).toHaveLength(24);
+  expect(allowed).toHaveLength(144);
+  expect(ads).toHaveLength(144);
   expect(heights(container, "fill-danger")).toHaveLength(0);
   expect(allowed[0]! / ads[0]!).toBeCloseTo(4);
   const axes = container.querySelectorAll("line.stroke-axis");
@@ -80,11 +121,18 @@ test("stacks blocked on allowed over one axis", () => {
   );
   expect(
     screen.getByRole("img", {
-      name: "Queries per hour over the last 24 hours: 24,000 allowed, 6,000 ads blocked, 0 threats blocked",
+      name: "Queries per 10 minutes over the last 24 hours: 144,000 allowed, 36,000 ads blocked, 0 threats blocked",
     }),
   ).toBeInTheDocument();
-  for (const label of ["400", "1,200", "00:00", "03:00", "18:00", "21:00"])
+  for (const label of ["400", "1,200"])
     expect(screen.getByText(label)).toBeInTheDocument();
+  const clocks = () =>
+    screen.getAllByText(/^\d\d:\d\d$/).map((label) => label.textContent);
+  expect(clocks()).toEqual(
+    ["00", "03", "06", "09", "12", "15", "18", "21"].map((h) => `${h}:00`),
+  );
+  resize(326);
+  expect(clocks()).toEqual(["00:00", "06:00", "12:00", "18:00"]);
   expect(screen.getAllByText("None")).toHaveLength(2);
 });
 
@@ -97,7 +145,7 @@ test("three to five lines name amounts, however high the bars are", () => {
   const highest = (allowed: number, adBlocked = 0) =>
     rerender(
       day({
-        hours: hours((index) => (index === 22 ? { allowed, adBlocked } : {})),
+        steps: steps((index) => (index === 22 ? { allowed, adBlocked } : {})),
       }),
     );
   highest(6_070, 2_920);
@@ -114,7 +162,7 @@ test("three to five lines name amounts, however high the bars are", () => {
 test("a lone threat on the highest bar stays clear of the lanes", () => {
   const { container } = render(
     day({
-      hours: hours((index) => ({
+      steps: steps((index) => ({
         allowed: 90_000,
         threatBlocked: index === 5 ? 1 : 0,
       })),
@@ -130,7 +178,7 @@ test("a lone threat on the highest bar stays clear of the lanes", () => {
 test("one threat among many queries stays visible, and gets its mark", () => {
   const { container } = render(
     day({
-      hours: hours((index) => ({
+      steps: steps((index) => ({
         allowed: 90_000,
         threatBlocked: index === 5 ? 1 : 0,
       })),
@@ -147,7 +195,7 @@ test("one threat among many queries stays visible, and gets its mark", () => {
 test("a day of blocked queries only is no wall of grid lines", () => {
   const { container } = render(
     day({
-      hours: hours((index) => ({
+      steps: steps((index) => ({
         allowed: index === 3 ? 1 : 0,
         adBlocked: 9_000,
       })),
@@ -169,7 +217,7 @@ test("behaviour is a signal in the lanes, never a threat", () => {
   const { container } = render(
     day({
       marks: [
-        // Before the first hour.
+        // Before the first step.
         { ...mark(0), at: new Date(2026, 11, 26, 23, 59).toISOString() },
         mark(4),
         mark(9, { kind: "behaviour", text: "several unusual signals" }),
@@ -191,13 +239,27 @@ test("behaviour is a signal in the lanes, never a threat", () => {
   expect(screen.queryByText("vacuum: new destination")).toBeNull();
 });
 
+test("a mark stands above the 10 minutes it happened in", () => {
+  const { container } = render(
+    day({ marks: [mark(9, {}, 20), mark(9, {}, 29), mark(9, {}, 30)] }),
+  );
+  const rings = [...marked(container, "signal")];
+  const bars = barsOf(container, "fill-other");
+  expect(rings).toHaveLength(2);
+  for (const [n, index] of [at(9, 20), at(9, 30)].entries()) {
+    const x = Number(bars[index]!.getAttribute("x"));
+    const width = Number(bars[index]!.getAttribute("width"));
+    expect(Number(rings[n]!.getAttribute("cx"))).toBeCloseTo(x + width / 2);
+  }
+});
+
 test("the label goes where there is room, or away", () => {
   const label = () => screen.queryByText(/^vacuum/, { selector: "text" });
   const { rerender } = render(day({ marks: [mark(12)] }));
   expect(label()).toHaveAttribute("text-anchor", "start");
   rerender(day({ marks: [mark(23)] }));
   expect(label()).toHaveAttribute("text-anchor", "end");
-  // Two hours to the mark before: the name alone fits.
+  // Three hours to the mark before: the name alone fits.
   rerender(day({ marks: [mark(20), mark(23)] }));
   expect(label()).toHaveTextContent(/^vacuum$/);
   expect(label()).toHaveAttribute("text-anchor", "end");
@@ -206,8 +268,11 @@ test("the label goes where there is room, or away", () => {
   expect(label()).toBeNull();
 });
 
-test("the label stands left of the marks of adjacent hours", () => {
-  const { container, rerender } = render(day({ marks: [mark(22), mark(23)] }));
+test("the label stands left of the marks close by", () => {
+  const { container, rerender } = render(
+    // A step without a mark lies in between.
+    day({ marks: [mark(23), mark(23, {}, 46)] }),
+  );
   const x = (of: Element) => Number(of.getAttribute("x"));
   const label = () => screen.getByText(/^(vacuum|tv)/, { selector: "text" });
   const ring = (index: number) =>
@@ -216,10 +281,10 @@ test("the label stands left of the marks of adjacent hours", () => {
   expect(label()).toHaveAttribute("text-anchor", "end");
   expect(x(label())).toBeLessThan(ring(0));
 
-  // The hours after it have a threat too, nobody knows whose.
+  // The steps after it have a threat too, nobody knows whose.
   rerender(
     day({
-      hours: hours((index) => ({ threatBlocked: index > 9 ? 1 : 0 })),
+      steps: steps((index) => ({ threatBlocked: index >= at(10) ? 1 : 0 })),
       marks: [10, 11].map((hour) => mark(hour, { kind: "threat" })),
     }),
   );
@@ -231,13 +296,18 @@ test("the label stands left of the marks of adjacent hours", () => {
   const tv = { deviceId: 2, deviceName: "tv" };
   rerender(
     day({
-      marks: [mark(3), mark(20, { deviceId: 3 }), mark(21), mark(22, tv)],
+      marks: [
+        mark(3),
+        mark(22, { deviceId: 3 }, 6),
+        mark(22),
+        mark(22, tv, 46),
+      ],
     }),
   );
   expect(label()).toHaveTextContent(/^tv and 2 more$/);
   // One without a name or an address names nobody.
   const nobody = { deviceId: 4, deviceName: "", deviceIp: "" };
-  rerender(day({ marks: [mark(12, tv), mark(13, nobody)] }));
+  rerender(day({ marks: [mark(12, tv), mark(12, nobody, 46)] }));
   expect(label()).toHaveTextContent(/^tv and 1 more$/);
   expect(x(label())).toBeLessThan(ring(0));
 });
@@ -248,11 +318,11 @@ test("a long device name is cut short", () => {
   );
   const cut = `${"n".repeat(23)}…`;
   expect(screen.getByText(`${cut}: new destination`)).toBeInTheDocument();
-  hover(container, 12);
+  hover(at(12, 26));
   expect(tip(container)).toHaveTextContent(`12:26 ${cut}: new destination`);
 });
 
-test("several marks in one hour are one, the tooltip lists them", () => {
+test("several marks in one step are one, the tooltip lists them", () => {
   const { container } = render(
     day({
       marks: [
@@ -268,10 +338,10 @@ test("several marks in one hour are one, the tooltip lists them", () => {
   expect(marked(container, "signal")).toHaveLength(1);
   expect(marked(container, "threat")).toHaveLength(1);
   expect(tip(container)).toBeNull();
-  hover(container, 9);
+  hover(at(9, 26));
   const text = tip(container)!;
   expect(text).toHaveTextContent(
-    /09:001,000 allowed250 ads blocked0 threats blocked/,
+    /^27 Dec, 09:20–09:301,000 allowed250 ads blocked0 threats blocked/,
   );
   expect(screen.getAllByText("09:26 vacuum: new destination")).toHaveLength(3);
   // First, however many signals there are.
@@ -279,36 +349,62 @@ test("several marks in one hour are one, the tooltip lists them", () => {
     screen.getByText("09:26 192.0.2.7: asked for a known threat"),
   ).toHaveClass("text-danger-ink");
   expect(text).toHaveTextContent(/and 3 more$/);
-  hover(container, 10);
-  expect(tip(container)).toHaveTextContent(/10:00.*0 threats blocked$/);
+  hover(at(9, 30));
+  expect(tip(container)).toHaveTextContent(/09:30–09:40.*0 threats blocked$/);
+  // Up to midnight, which would read as the day's beginning.
+  hover(143);
+  expect(tip(container)).toHaveTextContent(/^27 Dec, 23:50–24:00/);
 });
 
 test("the tooltip goes with the mouse, and stays for a finger", () => {
   const { container } = render(day());
   const svg = screen.getByRole("img");
-  hover(container, 3);
+  const column = () => container.querySelector("[data-shown]");
+  hover(3);
+  expect(column()).toHaveAttribute("data-shown", steps()[3]!.start);
   fireEvent.pointerOut(svg, { pointerType: "touch" });
   expect(tip(container)).toBeInTheDocument();
-  fireEvent.pointerDown(svg);
+  fireEvent.pointerDown(svg, { clientX: 400 });
   expect(tip(container)).toBeInTheDocument();
   fireEvent.pointerDown(document.body);
   expect(tip(container)).toBeNull();
-  hover(container, 3);
+  expect(column()).toBeNull();
+  hover(3);
   fireEvent.pointerOut(svg, { pointerType: "mouse" });
+  expect(tip(container)).toBeNull();
+  hover(3);
+  // Over the axis' amounts.
+  fireEvent.pointerMove(svg, { clientX: 5 });
   expect(tip(container)).toBeNull();
 });
 
+test("the tooltip stays inside the chart and has room, at any width", () => {
+  const { container } = render(day());
+  for (const width of [326, 840]) {
+    resize(width);
+    for (let index = 0; index < 144; index++) {
+      hover(index);
+      const style = tip(container)!.style;
+      const beside = parseFloat(style.left || style.right);
+      const room = parseFloat(style.maxWidth);
+      expect(beside).toBeGreaterThanOrEqual(0);
+      expect(beside + room).toBeCloseTo(width);
+      expect(room).toBeGreaterThan(150);
+    }
+  }
+});
+
 test("says when Homeguard started within the day", () => {
-  const at = (hour: number, first = hour) => ({
+  const started = (hour: number, first = at(hour)) => ({
     startedAt: new Date(2026, 11, 27, hour, 2).toISOString(),
-    hours: hours((index) => ({ allowed: index >= first ? 10 : 0 })),
+    steps: steps((index) => ({ allowed: index >= first ? 10 : 0 })),
   });
-  const { rerender } = render(day(at(14)));
+  const { rerender } = render(day(started(14)));
   expect(screen.getByText("Homeguard started at 14:02")).toHaveAttribute(
     "text-anchor",
     "end",
   );
-  rerender(day(at(2)));
+  rerender(day(started(2)));
   expect(screen.getByText("Homeguard started at 02:02")).toHaveAttribute(
     "text-anchor",
     "start",
@@ -316,43 +412,33 @@ test("says when Homeguard started within the day", () => {
   rerender(day());
   expect(screen.queryByText(/started at/)).toBeNull();
   // An update: there are queries from before it.
-  rerender(day(at(14, 13)));
+  rerender(day(started(14, at(13, 50))));
   expect(screen.queryByText(/started at/)).toBeNull();
   // Nothing of the chart lies before it.
-  rerender(day(at(0)));
+  rerender(day(started(0)));
   expect(screen.queryByText(/started at/)).toBeNull();
 });
 
-test("is drawn for the width it has, down to the current hour", () => {
-  let resize!: (width: number) => void;
-  const disconnect = vi.fn();
-  vi.stubGlobal(
-    "ResizeObserver",
-    class {
-      constructor(callback: (entries: unknown[]) => void) {
-        resize = (width) => act(() => callback([{ contentRect: { width } }]));
-      }
-      observe() {}
-      disconnect = disconnect;
-    },
-  );
-  // The last hour is one with a label.
-  const late = hours(() => ({ allowed: 10 })).map((hour, index) => ({
-    ...hour,
-    hour: new Date(2026, 11, 26, 19 + index).toISOString(),
+test("is drawn for the width it has, down to the running step", () => {
+  // The last step is one with a label.
+  const late = steps(() => ({ allowed: 10 })).map((step, index) => ({
+    ...step,
+    start: new Date(2026, 11, 26, 18, 10 + index * 10).toISOString(),
   }));
-  const { container, unmount } = render(day({ hours: late }));
+  const { container, unmount } = render(day({ steps: late }));
   resize(326.4);
   resize(0); // hidden: keeps the last one
   const svg = screen.getByRole("img");
   expect(svg).toHaveAttribute("viewBox", "0 0 326 280");
-  const bars = [...container.querySelectorAll("rect.fill-other")];
-  expect(bars).toHaveLength(24);
-  const last = bars[23]!;
-  const end =
-    Number(last.getAttribute("x")) + Number(last.getAttribute("width"));
-  expect(end).toBeLessThanOrEqual(326);
-  expect(end).toBeGreaterThan(300);
+  const bars = barsOf(container, "fill-other").map((rect) => ({
+    x: Number(rect.getAttribute("x")),
+    width: Number(rect.getAttribute("width")),
+  }));
+  expect(bars).toHaveLength(144);
+  // No room for gaps: each bar begins where the one before ends.
+  for (let i = 1; i < bars.length; i++)
+    expect(bars[i]!.x).toBe(bars[i - 1]!.x + bars[i - 1]!.width);
+  expect(bars[143]!.x + bars[143]!.width).toBe(326);
   const label = screen.getByText("18:00");
   expect(Number(label.getAttribute("x"))).toBeLessThanOrEqual(326 - 17);
   unmount();
@@ -360,7 +446,7 @@ test("is drawn for the width it has, down to the current hour", () => {
 });
 
 test("without queries only the lanes and the axis stand", () => {
-  const { container } = render(day({ hours: hours() }));
+  const { container } = render(day({ steps: steps() }));
   expect(screen.getByText("No queries yet")).toHaveAttribute(
     "text-anchor",
     "middle",
@@ -383,128 +469,216 @@ const buckets = (
     fromCache: 0,
     fromUpstream: 0,
     upstreamClassMs: null,
+    upstreamClasses: [],
     limited: 0,
     ...change(index),
   }));
-const hourly = (index: number) => new Date(2026, 11, 27, index);
-const daily = (index: number) => new Date(2026, 11, 1 + index);
+const tenMinutes = (index: number) => new Date(2026, 11, 27, 0, 10 * index);
+// The last one is 27 Dec 15:00.
+const hourly = (index: number) => new Date(2026, 11, 20, 16 + index);
+// The last one is 31 Dec 00:00, at the right edge.
+const fourHours = (index: number) => new Date(2026, 11, 1, 4 * index);
 
-const titles = (container: HTMLElement) =>
-  [...container.querySelectorAll("title")].map((title) => title.textContent);
+const x = (of: Element) => Number(of.getAttribute("x"));
+const dates = () => screen.getAllByText(/^\d+ Dec$/, { selector: "text" });
 
 test("answers stack the cache under the upstream", () => {
   const { container } = render(
     <AnswersChart
-      step="hour"
+      stepMinutes={10}
       span="24 hours"
-      buckets={buckets(24, hourly, () => ({
-        fromCache: 1_000,
-        fromUpstream: 250,
-      }))}
+      buckets={buckets(144, tenMinutes, (index) =>
+        index === 0 ? {} : { fromCache: 1_000, fromUpstream: 250 },
+      )}
     />,
   );
   expect(
     screen.getByRole("img", {
-      name: "Answers per hour over the last 24 hours: 24,000 from the cache, 6,000 from an upstream",
+      name: "Answers per 10 minutes over the last 24 hours: 143,000 from the cache, 35,750 from an upstream",
     }),
   ).toHaveAttribute("viewBox", "0 0 840 230");
-  expect(titles(container)[9]).toMatch(
-    /09:00: 1,000 from the cache, 250 from an upstream$/,
+  hover(at(14));
+  expect(tip(container)).toHaveTextContent(
+    /^27 Dec, 14:00–14:101,000 from the cache250 from an upstream80% from the cache$/,
   );
-  const cache = container.querySelector("rect.fill-s1")!;
-  const upstream = container.querySelector("rect.fill-other")!;
-  const y = (rect: Element) => Number(rect.getAttribute("y"));
-  expect(y(cache) + heights(container, "fill-s1")[0]!).toBeCloseTo(196);
-  expect(y(upstream) + heights(container, "fill-other")[0]!).toBeCloseTo(
-    y(cache),
+  hover(0);
+  expect(tip(container)).toHaveTextContent(
+    /^27 Dec, 00:00–00:100 from the cache0 from an upstream$/,
   );
+  expect(top(container, "fill-s1") + heights(container, "fill-s1")[0]!).toBe(
+    196,
+  );
+  expect(
+    top(container, "fill-other") + heights(container, "fill-other")[0]!,
+  ).toBeCloseTo(top(container, "fill-s1"));
 });
 
-test("days are labelled by date, as many as fit, today always", () => {
+test("a week has a line and a date where each day begins", () => {
   const { container } = render(
     <LimitedChart
-      step="day"
-      span="30 days"
-      buckets={buckets(31, daily, (index) => ({
+      stepMinutes={60}
+      span="7 days"
+      buckets={buckets(168, hourly, (index) => ({
         limited: index === 3 ? 1 : index === 4 ? 90_000 : 0,
       }))}
     />,
   );
   expect(
     screen.getByRole("img", {
-      name: "Dropped queries per day over the last 30 days: 90,001 dropped",
+      name: "Dropped queries per hour over the last 7 days: 90,001 dropped",
     }),
   ).toBeInTheDocument();
-  expect(titles(container)[3]).toMatch(/^4 Dec( 2026)?: 1 dropped$/);
   const bars = heights(container, "fill-ochre");
   expect(bars).toHaveLength(2);
   // The lone one beside 90,000 still shows.
   expect(bars[0]).toBeGreaterThanOrEqual(3);
-  const labels = screen.getAllByText(/^\d+ Dec$/, { selector: "text" });
-  expect(labels[labels.length - 1]).toHaveTextContent("31 Dec");
-  expect(labels.length).toBeGreaterThan(5);
-  const at = labels.map((label) => Number(label.getAttribute("x")));
-  for (let i = 1; i < at.length; i++)
-    expect(at[i]! - at[i - 1]!).toBeGreaterThan(40);
+  const shown = () => dates().map((label) => parseInt(label.textContent!));
+  expect(shown()).toEqual([21, 22, 23, 24, 25, 26, 27]);
+  // Its first hour's column begins at the line.
+  const lines = container.querySelectorAll("line.stroke-grid-minor");
+  expect(lines).toHaveLength(7);
+  expect(Number(lines[0]!.getAttribute("x1"))).toBeCloseTo(
+    56 + (776 / 168) * 8,
+  );
+  hover(3, 168);
+  expect(tip(container)).toHaveTextContent(/^20 Dec, 19:00–20:001 dropped$/);
+  resize(326);
+  expect(shown()).toEqual([21, 23, 25, 27]);
 });
 
-test("on a phone today's label takes the place of the one it would touch", () => {
-  let resize!: (width: number) => void;
-  vi.stubGlobal(
-    "ResizeObserver",
-    class {
-      constructor(callback: (entries: unknown[]) => void) {
-        resize = (width) => act(() => callback([{ contentRect: { width } }]));
-      }
-      observe() {}
-      disconnect() {}
-    },
-  );
+test("a month has as many dates as fit, the last day's always", () => {
   render(
     <LimitedChart
-      step="day"
+      stepMinutes={240}
       span="30 days"
-      buckets={buckets(31, daily, () => ({ limited: 1 }))}
+      buckets={buckets(181, fourHours, () => ({ limited: 1 }))}
     />,
   );
-  for (const width of [280, 326, 358, 400, 480]) {
+  for (const width of [280, 326, 358, 400, 480, 840]) {
     resize(width);
-    const labels = screen.getAllByText(/^\d+ Dec$/, { selector: "text" });
+    const labels = dates();
     expect(labels.length).toBeGreaterThan(2);
-    expect(labels[labels.length - 1]).toHaveTextContent("31 Dec");
-    const at = labels.map((label) => Number(label.getAttribute("x")));
-    for (let i = 1; i < at.length; i++)
-      expect(at[i]! - at[i - 1]!).toBeGreaterThanOrEqual(50);
+    const last = labels[labels.length - 1]!;
+    expect(last).toHaveTextContent("31 Dec");
+    expect(x(last)).toBeLessThanOrEqual(width - 20);
+    for (let i = 1; i < labels.length; i++)
+      expect(x(labels[i]!) - x(labels[i - 1]!)).toBeGreaterThanOrEqual(50);
   }
 });
 
-test("the upstreams' time is drawn by class, a gap where none was asked", () => {
+test("a step ends where the next begins, the last one by its length", () => {
+  const { container } = render(
+    <LimitedChart
+      stepMinutes={240}
+      span="30 days"
+      // The first one is cut: it has two hours.
+      buckets={buckets(
+        3,
+        (index) => new Date(2026, 11, 27, index === 0 ? 10 : 8 + 4 * index),
+        () => ({ limited: 1 }),
+      )}
+    />,
+  );
+  const spans = [0, 1, 2].map((index) => {
+    hover(index, 3);
+    return tip(container)!.querySelector("b")!.textContent;
+  });
+  expect(spans).toEqual([
+    "27 Dec, 10:00–12:00",
+    "27 Dec, 12:00–16:00",
+    "27 Dec, 16:00–20:00",
+  ]);
+});
+
+test("the upstreams' times spread over their classes, the median on top", () => {
+  const spread = [
+    { ms: 10, count: 45 },
+    { ms: 20, count: 45 },
+    { ms: 200, count: 5 },
+    { ms: 5_001, count: 5 },
+  ];
   const { container, rerender } = render(
     <UpstreamTimeChart
-      step="hour"
+      stepMinutes={10}
       span="24 hours"
-      buckets={buckets(24, hourly, (index) => ({
-        upstreamClassMs: index === 0 ? null : index === 1 ? 5_001 : 20,
-      }))}
+      buckets={buckets(144, tenMinutes, (index) =>
+        index === 0
+          ? {}
+          : index === 1
+            ? {
+                upstreamClassMs: 5_001,
+                upstreamClasses: [{ ms: 5_001, count: 1 }],
+              }
+            : { upstreamClassMs: 20, upstreamClasses: spread },
+      )}
     />,
   );
   expect(
     screen.getByRole("img", {
-      name: "Median response time of the upstreams per hour over the last 24 hours: at best ≤ 20 ms, at worst > 5 s",
+      name: "Median response time of the upstreams per 10 minutes over the last 24 hours: at best ≤ 20 ms, at worst > 5 s",
     }),
   ).toBeInTheDocument();
-  expect(heights(container, "fill-s1")).toHaveLength(23);
-  expect(titles(container)[0]).toMatch(/00:00: –$/);
-  expect(titles(container)[1]).toMatch(/01:00: > 5 s$/);
-  expect(screen.getByText("2 s")).toBeInTheDocument();
+  for (const line of ["1 ms", "10 ms", "100 ms", "1 s", "5 s"])
+    expect(screen.getByText(line)).toBeInTheDocument();
+  // Nothing where no upstream answered.
+  const medians = marked(container, "median");
+  expect(medians).toHaveLength(143);
+  const classes = barsOf(container, "fill-s1");
+  expect(classes).toHaveLength(1 + 142 * 4);
+  expect(x(classes[0]!)).toBeCloseTo(x(medians[0]!));
+  expect(x(medians[0]!)).toBeGreaterThan(56 + 776 / 144);
+
+  const [first, second, third] = classes.slice(1);
+  const y = (of: Element) => Number(of.getAttribute("y"));
+  const opacity = (of: Element) => Number(of.getAttribute("opacity"));
+  // Slower is higher, more answers are denser.
+  expect(y(second!)).toBeLessThan(y(first!));
+  expect(opacity(second!)).toBe(opacity(first!));
+  expect(opacity(third!)).toBeLessThan(opacity(first!));
+  // Just inside the class of 10 to 20 ms.
+  expect(y(medians[1]!)).toBeGreaterThan(y(second!));
+  expect(y(medians[1]!)).toBeLessThan(y(first!));
+
+  hover(0);
+  expect(tip(container)).toHaveTextContent(
+    /^27 Dec, 00:00–00:10No answer from upstream$/,
+  );
+  hover(1);
+  expect(tip(container)).toHaveTextContent(
+    /Slowest 5% over 5 s1 answer from upstreamover 5 s: 100%$/,
+  );
+  hover(2);
+  expect(tip(container)).toHaveTextContent(
+    /^27 Dec, 00:20–00:30Median about 11 ms95% within 200 ms100 answers from upstream5–10 ms: 45%10–20 ms: 45%100–200 ms: 5%$/,
+  );
+
   rerender(
     <UpstreamTimeChart
-      step="hour"
+      stepMinutes={10}
       span="24 hours"
-      buckets={buckets(24, hourly, () => ({ upstreamClassMs: 20 }))}
+      buckets={buckets(144, tenMinutes, () => ({
+        upstreamClassMs: 1,
+        upstreamClasses: [
+          { ms: 1, count: 3 },
+          { ms: 1_000, count: 1 },
+        ],
+      }))}
     />,
   );
   expect(
-    screen.getByRole("img", { name: /24 hours: ≤ 20 ms$/ }),
+    screen.getByRole("img", { name: /24 hours: ≤ 1 ms$/ }),
   ).toBeInTheDocument();
+  expect(tip(container)).toHaveTextContent(
+    /Median about 0.8 ms95% within 1 s4 answers from upstreamup to 1 ms: 75%500 ms–1 s: 25%$/,
+  );
+});
+
+test("a share of the answers lies within a class", () => {
+  const classes = [
+    { ms: 10, count: 2 },
+    { ms: 50, count: 2 },
+  ];
+  expect(classAt(classes, 50)).toEqual({ ms: 10, part: 1 });
+  expect(classAt(classes, 75)).toEqual({ ms: 50, part: 0.5 });
+  expect(classAt([], 50)).toBeUndefined();
 });
