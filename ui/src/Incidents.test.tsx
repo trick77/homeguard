@@ -504,6 +504,57 @@ test("counts those that are cut off and says so", async () => {
   expect(screen.getByText("Showing the latest 1.")).toBeInTheDocument();
 });
 
+test("those left out are the latest in the standard order only", async () => {
+  stubBackend([incident()]).cutOff = 1_300;
+  render(<Incidents />);
+  await screen.findByText("Showing the latest 1.");
+  await press("Count");
+  expect(await screen.findByText("Showing the first 1.")).toBeInTheDocument();
+  await press("Last seen");
+  expect(await screen.findByText("Showing the latest 1.")).toBeInTheDocument();
+  await press("Last seen");
+  expect(await screen.findByText("Showing the first 1.")).toBeInTheDocument();
+});
+
+test("a new order leaves the rows, the focus and the detail until it is there", async () => {
+  const backend = stubBackend([incident()]);
+  backend.keySet = true;
+  backend.lookups = [lookup("198.51.100.7")];
+  render(<Incidents />);
+  await press("Details");
+  await waitFor(() => expect(backend.lookedUp).toHaveLength(1));
+
+  const answer = vi.mocked(fetch).getMockImplementation()!;
+  let release = () => {};
+  const gate = new Promise<void>((resolve) => (release = resolve));
+  vi.mocked(fetch).mockImplementation(async (path, init) => {
+    if (String(path).includes("sort=")) {
+      backend.calls.push("held");
+      await gate;
+      backend.incidents = [incident({ count: 38 })];
+    }
+    return answer(path, init);
+  });
+  // The same element: a detail mounted anew would load again. Its requests are
+  // no measure, it polls.
+  const detail = screen.getByRole("button", { name: "Mark as resolved" });
+  const head = screen.getByRole("button", { name: "Count" });
+  head.focus();
+  fireEvent.click(head);
+  await waitFor(() => expect(backend.calls).toContain("held"));
+  expect(screen.getByRole("cell", { name: "37" })).toBeInTheDocument();
+  expect(head).toHaveFocus();
+
+  release();
+  expect(await screen.findByRole("cell", { name: "38" })).toBeInTheDocument();
+  expect(head).toHaveFocus();
+  expect(detail).toBeInTheDocument();
+  expect(backend.calls.filter((call) => call === "GET addrinfo")).toHaveLength(
+    1,
+  );
+  expect(backend.lookedUp).toHaveLength(1);
+});
+
 test("the actions come first in the detail, the lookups last", async () => {
   stubBackend([incident()]);
   render(<Incidents />);

@@ -291,7 +291,7 @@ const mixed = () => [
     name: "cam 10",
     lastSeen: seenAt(2),
     queries: 30,
-    blocked: 2,
+    blocked: 4,
     openSignals: 1,
   }),
   device({
@@ -425,6 +425,33 @@ test("equal ones stay by last lookup in both directions", async () => {
   expect(listed()).toEqual(["busy", ...equal]);
   sortByHead("Queries");
   expect(listed()).toEqual([...equal, "busy"]);
+});
+
+test("blocked goes by the share shown, none without a query", async () => {
+  stubBackend([
+    device({ id: 1, name: "many", queries: 10_000, blocked: 100 }),
+    device({ id: 2, name: "half", queries: 10, blocked: 5 }),
+    device({
+      id: 3,
+      name: "silent",
+      lastSeen: seenAt(2),
+      queries: 0,
+      blocked: 0,
+    }),
+    device({
+      id: 4,
+      name: "clean",
+      lastSeen: seenAt(1),
+      queries: 50,
+      blocked: 0,
+    }),
+  ]);
+  render(<Devices />);
+  await screen.findByText("4 devices");
+  sortByHead("Blocked");
+  expect(listed()).toEqual(["half", "many", "silent", "clean"]);
+  sortByHead("Blocked");
+  expect(listed()).toEqual(["silent", "clean", "many", "half"]);
 });
 
 test("a click on a head unfolds no device", async () => {

@@ -239,23 +239,35 @@ export interface Poll<T> {
 /** An answer that never comes must not end the polling. */
 const roundTimeout = 30_000;
 
+/** Whether what a poll last had may show under key and keep. */
+const holds = (
+  last: { key: string; keep?: string },
+  key: string,
+  keep: string | undefined,
+) => last.key === key || (keep !== undefined && last.keep === keep);
+
 /**
  * Calls fn now and again everyMs after the last round ended, failed or not.
  * fn may be a new function on every render. When what it asks for changes (a
  * filter), pass that as key: a new key drops the old data and asks at once.
+ * With keep the last answer stays until the new key's is there, as long as keep
+ * is the same: for a key that changes only the order of what shows. A failure
+ * stays with it, or old data would read as current.
  */
 export function usePoll<T>(
   fn: (signal: AbortSignal) => Promise<T>,
   everyMs: number,
   key: string = "",
+  keep?: string,
 ): Poll<T> {
   const [round, setRound] = useState(0);
   const [last, setLast] = useState<{
     key: string;
+    keep?: string;
     data?: T;
     at?: Date;
     error?: Error;
-  }>({ key });
+  }>({ key, keep });
   const load = useEffectEvent(fn);
 
   useEffect(() => {
@@ -268,12 +280,14 @@ export function usePoll<T>(
           AbortSignal.any([signal, AbortSignal.timeout(roundTimeout)]),
         );
         if (signal.aborted) return;
-        setLast({ key, data, at: new Date() });
+        setLast({ key, keep, data, at: new Date() });
       } catch (cause) {
         if (signal.aborted) return;
         const error = cause instanceof Error ? cause : new Error(String(cause));
         setLast((before) => ({
-          ...(before.key === key ? before : { key }),
+          ...(holds(before, key, keep) ? before : undefined),
+          key,
+          keep,
           error,
         }));
       }
@@ -284,10 +298,10 @@ export function usePoll<T>(
       controller.abort();
       window.clearTimeout(timer);
     };
-  }, [everyMs, key, round]);
+  }, [everyMs, key, keep, round]);
 
   const reload = useCallback(() => setRound((n) => n + 1), []);
-  const current = last.key === key ? last : undefined;
+  const current = holds(last, key, keep) ? last : undefined;
   return {
     data: current?.data,
     at: current?.at,

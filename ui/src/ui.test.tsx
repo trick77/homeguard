@@ -196,11 +196,12 @@ describe("usePoll", () => {
       rounds.push({ signal, answer, fail });
     });
 
-  function Probe({ filter = "" }: { filter?: string }) {
+  function Probe({ filter = "", keep }: { filter?: string; keep?: string }) {
     const { data, at, error, reload } = usePoll(
       (signal) => fetcher(signal),
       5_000,
       filter,
+      keep,
     );
     return (
       <>
@@ -273,6 +274,49 @@ describe("usePoll", () => {
     rerender(<Probe filter="b" />);
     shows("none, fine");
     expect(rounds).toHaveLength(2);
+    await act(async () => rounds[1].fail(new Error("down")));
+    shows("none, down");
+  });
+
+  test("the same keep holds the data over a new key until its answer", async () => {
+    const { rerender } = render(<Probe filter="open last" keep="open" />);
+    const at = Date.now();
+    await act(async () => rounds[0].answer("by last"));
+    await wait(5_000);
+    expect(rounds).toHaveLength(2);
+
+    rerender(<Probe filter="open count" keep="open" />);
+    expect(rounds).toHaveLength(3);
+    expect(rounds[1].signal.aborted).toBe(true);
+    shows("by last, fine");
+    expect(screen.getByRole("time")).toHaveTextContent(String(at));
+    // Late, of the old key.
+    await act(async () => rounds[1].answer("late"));
+    shows("by last, fine");
+
+    await act(async () => rounds[2].answer("by count"));
+    shows("by count, fine");
+    expect(screen.getByRole("time")).toHaveTextContent(String(at + 5_000));
+  });
+
+  test("an error under the new key shows with the kept data", async () => {
+    const { rerender } = render(<Probe filter="open last" keep="open" />);
+    await act(async () => rounds[0].answer("by last"));
+    rerender(<Probe filter="open count" keep="open" />);
+    await act(async () => rounds[1].fail(new Error("down")));
+    shows("by last, down");
+    // Nothing answered since, so it is still out of date.
+    rerender(<Probe filter="open name" keep="open" />);
+    shows("by last, down");
+    await act(async () => rounds[2].answer("by name"));
+    shows("by name, fine");
+  });
+
+  test("another keep drops the data", async () => {
+    const { rerender } = render(<Probe filter="open last" keep="open" />);
+    await act(async () => rounds[0].answer("open"));
+    rerender(<Probe filter="all last" keep="all" />);
+    shows("none, fine");
     await act(async () => rounds[1].fail(new Error("down")));
     shows("none, down");
   });

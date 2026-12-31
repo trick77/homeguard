@@ -949,12 +949,18 @@ body {
   .sort-head:hover {
     color: var(--color-ink-dim);
   }
-  /* The arrow on the left: the title stays level with its figures. */
-  .num > .sort-head {
-    flex-direction: row-reverse;
-  }
   .sort-arrow {
     color: var(--color-ink);
+  }
+  /* The arrow on the left: the title stays level with its figures. In the
+     cell's padding, a narrow column must not grow with it. */
+  .num > .sort-head {
+    position: relative;
+  }
+  .num > .sort-head > .sort-arrow {
+    position: absolute;
+    right: 100%;
+    margin-right: 4px;
   }
   /* The same choice for the cards, which have no head. */
   .sort-by {
