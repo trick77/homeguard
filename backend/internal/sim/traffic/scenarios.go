@@ -38,6 +38,7 @@ const (
 	Service        = "service"
 	VPN            = "vpn"
 	Rebind         = "rebind"
+	Border         = "border"
 	Flood          = "flood"
 )
 
@@ -74,6 +75,9 @@ const (
 	serviceStart = 35 * time.Second
 	rebindStart  = 37 * time.Second
 
+	borderStart = 45 * time.Second
+	borderAgain = 3 * time.Minute // homeguard looks around a minute after the first question at the latest
+
 	// Long after the first question of the beacon: its domain has to be in what the TV is frozen to, or it is refused.
 	freezeStart   = 70 * time.Second
 	freezeAfter   = 3 * time.Second // for homeguard to note who asked; before the ban too
@@ -93,7 +97,7 @@ const (
 func DefaultScenarios() []string {
 	return []string{
 		Ads, Threat, NewDestination, NXBurst, LookupData, Beacon, Rotate, Guest, SafeSearch, Decoy, Lookback, Freeze,
-		Ban, Bypass, Listed, Service, VPN, Rebind,
+		Ban, Bypass, Listed, Service, VPN, Rebind, Border,
 	}
 }
 
@@ -155,6 +159,8 @@ type Options struct {
 	Ban func(d *world.Device) error
 	// ListThreat puts a domain on the threat list and has homeguard load that anew; nil: nothing to do.
 	ListThreat func(domain string) error
+	// Border gives a device its address world.Device.Border and has it tell that by multicast DNS; nil: nothing to do.
+	Border func(d *world.Device) error
 
 	// Logf gets the scenario stages and the counted errors, from several goroutines at once; nil: silent.
 	Logf func(format string, args ...any)
@@ -177,6 +183,7 @@ type runner struct {
 	freezeIt   func(d *world.Device) error
 	banIt      func(d *world.Device) error
 	listThreat func(domain string) error
+	borderIt   func(d *world.Device) error
 	earlier    string // the domain of World.Earlier
 	logf       func(format string, args ...any)
 	failures   atomic.Int64
@@ -197,7 +204,8 @@ func Run(ctx context.Context, o Options) error {
 	r := &runner{
 		world: o.World, asker: o.Asker, on: map[string]bool{}, rate: o.Rate, seed: o.Seed,
 		join: o.Join, heard: o.Heard, tempStart: o.TempStart, otherTemp: o.OtherTemp, guestKnown: o.GuestKnown,
-		rotation: o.Rotate, freezeIt: o.Freeze, banIt: o.Ban, listThreat: o.ListThreat, logf: o.Logf,
+		rotation: o.Rotate, freezeIt: o.Freeze, banIt: o.Ban, listThreat: o.ListThreat, borderIt: o.Border,
+		logf: o.Logf,
 	}
 	_, r.earlier = r.world.Earlier()
 	r.phoneTemp.Store(int64(o.TempStart))
@@ -219,6 +227,9 @@ func Run(ctx context.Context, o Options) error {
 	if r.listThreat == nil {
 		r.listThreat = func(string) error { return nil }
 	}
+	if r.borderIt == nil {
+		r.borderIt = func(*world.Device) error { return nil }
+	}
 	if r.rotation <= 0 {
 		r.rotation = defaultRotate
 	}
@@ -237,7 +248,8 @@ func Run(ctx context.Context, o Options) error {
 		Ads: r.ads, Threat: r.threat, NewDestination: r.newDestination, NXBurst: r.nxBurst,
 		LookupData: r.lookupData, Beacon: r.beacon, Rotate: r.rotate, Guest: r.guest,
 		SafeSearch: r.safeSearch, Decoy: r.decoy, Lookback: r.lookback, Freeze: r.freeze, Ban: r.ban, Bypass: r.bypass,
-		Listed: r.listed, Service: r.service, VPN: r.vpn, Rebind: r.rebind, Flood: r.flood,
+		Listed: r.listed, Service: r.service, VPN: r.vpn, Rebind: r.rebind, Border: r.border,
+		Flood: r.flood,
 	} {
 		if r.on[name] {
 			wg.Go(func() { script(ctx) })
@@ -540,6 +552,37 @@ func (r *runner) rebind(ctx context.Context) {
 		scenario: Rebind, from: stable(r.world.Laptop()), start: rebindStart,
 		expect: "it refused, \"points into the home\" in the query log, no signal",
 	}, world.Rebind)
+}
+
+// border has two devices ask from an address whose MAC the router never learns, but which they tell themselves.
+func (r *runner) border(ctx context.Context) {
+	if !pause(ctx, borderStart) {
+		return
+	}
+	steps := []struct {
+		d      *world.Device
+		expect string
+	}{
+		{r.world.Laptop(), "a device without a name for a moment, then none: it is this one"},
+		{r.world.Kid(), "a device without a name that looks like this one: it has a profile of its own"},
+	}
+	for _, s := range steps {
+		from := source{s.d.Name, s.d.Border()}
+		if err := r.borderIt(s.d); err != nil {
+			r.stopped(ctx, Border, from, err)
+			return
+		}
+		r.started(ctx, stage{
+			scenario: Border, from: from, what: "from an address of another router's network", expect: s.expect,
+		})
+		r.ask(ctx, from, s.d.Names[0], dns.TypeA, false)
+	}
+	if !pause(ctx, borderAgain) {
+		return
+	}
+	for _, s := range steps {
+		r.ask(ctx, source{s.d.Name, s.d.Border()}, s.d.Names[1], dns.TypeA, false)
+	}
 }
 
 func (r *runner) flood(ctx context.Context) {

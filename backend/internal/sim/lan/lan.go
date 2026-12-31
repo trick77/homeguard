@@ -18,6 +18,9 @@ import (
 // insideEnv marks the process Reexec started.
 const insideEnv = "SIM_LAN_INSIDE"
 
+// Interface is the name of the network's interface.
+const Interface = "lan0"
+
 // Host is one address of a device and the MAC address the neighbour table has for it.
 type Host struct {
 	Addr netip.Addr

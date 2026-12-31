@@ -28,5 +28,8 @@ func Setup(context.Context, []netip.Prefix, []Host) (*LAN, error) { return nil, 
 // AddAddr fails: Linux only.
 func (l *LAN) AddAddr(context.Context, netip.Addr) error { return errLinuxOnly }
 
+// AddOutside fails: Linux only.
+func (l *LAN) AddOutside(context.Context, netip.Addr, int) error { return errLinuxOnly }
+
 // AddNeighbour fails: Linux only.
 func (l *LAN) AddNeighbour(context.Context, netip.Addr, string) error { return errLinuxOnly }

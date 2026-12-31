@@ -27,6 +27,10 @@ var (
 	// Router4 and Router6 are the router's, where homeguard answers.
 	Router4 = netip.MustParseAddr("192.168.1.1")
 	Router6 = netip.MustParseAddr("fd7a:6c61:6e00:1::1")
+	// PrefixBorder is what a Thread border router, a HomePod say, announces in the home network next to Prefix6. The
+	// router has no address in it and never learns whose one is.
+	PrefixBorder = netip.MustParsePrefix("fd42:6f72:6465:1::/64")
+	PrefixLink   = netip.MustParsePrefix("fe80::/64")
 )
 
 // Silent is a printer that is online and never asks, in every world the same and in no World.Devices. Its address is
@@ -117,6 +121,12 @@ func (d *Device) Temp(n int) netip.Addr {
 	return d.addr6("temporary " + strconv.Itoa(n))
 }
 
+// Border returns the address the device makes up in PrefixBorder.
+func (d *Device) Border() netip.Addr { return d.in(PrefixBorder, "border") }
+
+// Link returns the device's link-local address.
+func (d *Device) Link() netip.Addr { return d.in(PrefixLink, "link") }
+
 // Addrs returns the addresses that stay: V4, then V6 when the device has one.
 func (d *Device) Addrs() []netip.Addr {
 	addrs := []netip.Addr{d.V4}
@@ -128,9 +138,11 @@ func (d *Device) Addrs() []netip.Addr {
 
 // addr6 returns the address in Prefix6 for a use of the device. 64 bits of a hash over the unique MAC do not collide
 // among the few addresses of a world.
-func (d *Device) addr6(use string) netip.Addr {
+func (d *Device) addr6(use string) netip.Addr { return d.in(Prefix6, use) }
+
+func (d *Device) in(prefix netip.Prefix, use string) netip.Addr {
 	sum := sha256.Sum256([]byte(d.MAC + " " + use))
-	addr := Prefix6.Addr().As16()
+	addr := prefix.Addr().As16()
 	copy(addr[8:], sum[:8])
 	return netip.AddrFrom16(addr)
 }
