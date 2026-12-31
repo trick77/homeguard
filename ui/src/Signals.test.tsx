@@ -467,6 +467,47 @@ test("those that are cut off may be damped, the count says so", async () => {
   expect(screen.getByText("Showing the latest 1.")).toBeInTheDocument();
 });
 
+test("those left out are the latest in the standard order only", async () => {
+  stubBackend([signal()]).cutOff = 1_300;
+  render(<Signals />);
+  await screen.findByText("Showing the latest 1.");
+  await press("Count");
+  expect(await screen.findByText("Showing the first 1.")).toBeInTheDocument();
+  await press("Last seen");
+  expect(await screen.findByText("Showing the latest 1.")).toBeInTheDocument();
+  await press("Last seen");
+  expect(await screen.findByText("Showing the first 1.")).toBeInTheDocument();
+});
+
+test("a new order leaves the rows and the focus until it is there", async () => {
+  const backend = stubBackend([signal({ count: 37 })]);
+  render(<Signals />);
+  await screen.findByRole("cell", { name: "37" });
+
+  const answer = vi.mocked(fetch).getMockImplementation()!;
+  let release = () => {};
+  const gate = new Promise<void>((resolve) => (release = resolve));
+  vi.mocked(fetch).mockImplementation(async (path, init) => {
+    if (String(path).includes("sort=")) {
+      backend.calls.push("held");
+      await gate;
+      backend.signals = [signal({ count: 38 })];
+    }
+    return answer(path, init);
+  });
+  const button = screen.getByRole("button", { name: "Count" });
+  button.focus();
+  fireEvent.click(button);
+  await waitFor(() => expect(backend.calls).toContain("held"));
+  expect(screen.getByRole("cell", { name: "37" })).toBeInTheDocument();
+  expect(screen.getByText("1 thing looks unusual")).toBeInTheDocument();
+  expect(button).toHaveFocus();
+
+  release();
+  expect(await screen.findByRole("cell", { name: "38" })).toBeInTheDocument();
+  expect(button).toHaveFocus();
+});
+
 test("nothing is said of those that are cut off when the rest is damped", async () => {
   stubBackend([damped()]).cutOff = 1_300;
   const { container } = render(<Signals />);

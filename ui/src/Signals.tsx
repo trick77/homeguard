@@ -235,6 +235,7 @@ export function Signals() {
     (signal) => getSignals(filter, signal, device, kind, order),
     pollEvery,
     `${filter} ${device} ${kind} ${sort.key} ${sort.dir}`,
+    `${filter} ${device} ${kind}`,
   );
   const normals = usePoll(getNormals, pollEvery);
   useSignalsChanged(reload);
@@ -345,7 +346,8 @@ export function Signals() {
       )}
       {data && data.signals.length < data.total && (
         <p className="note">
-          Showing the latest {formatInteger(data.signals.length)}.
+          Showing the {order ? "first" : "latest"}{" "}
+          {formatInteger(data.signals.length)}.
         </p>
       )}
       <Section title="Marked as normal">

@@ -87,6 +87,9 @@ const labelOf = ({ name, addresses }: Device) =>
   deviceLabel(name, addresses[0]);
 const byLastSeen = (a: Device, b: Device) =>
   Date.parse(a.lastSeen) - Date.parse(b.lastSeen);
+/** What the column shows, see formatPercent. */
+const blockedShare = ({ blocked, queries }: Device) =>
+  queries > 0 ? blocked / queries : 0;
 const isLearning = ({ learning }: Device) =>
   Number(learning.state === "learning");
 
@@ -95,7 +98,7 @@ const comparators: Record<SortKey, (a: Device, b: Device) => number> = {
   device: (a, b) => collator.compare(labelOf(a), labelOf(b)),
   last: byLastSeen,
   queries: (a, b) => a.queries - b.queries,
-  blocked: (a, b) => a.blocked - b.blocked,
+  blocked: (a, b) => blockedShare(a) - blockedShare(b),
   // What needs attention ranks highest.
   behaviour: (a, b) =>
     a.openIncidents - b.openIncidents ||

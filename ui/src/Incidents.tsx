@@ -100,6 +100,7 @@ export function Incidents() {
       ),
     pollEvery,
     `${filter} ${sort.key} ${sort.dir}`,
+    filter,
   );
   const incidents = data?.incidents;
 
@@ -169,7 +170,8 @@ export function Incidents() {
       )}
       {data && data.incidents.length < data.total && (
         <p className="note">
-          Showing the latest {formatInteger(data.incidents.length)}.
+          Showing the {standard ? "latest" : "first"}{" "}
+          {formatInteger(data.incidents.length)}.
         </p>
       )}
     </>
