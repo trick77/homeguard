@@ -198,21 +198,15 @@ function lead(
 
 /** What the open signals come to, if that can be told. */
 function verdict(
-  { signals, total, reasons }: SignalPage,
+  { unusual, reasons }: SignalPage,
   ofDevice: boolean,
 ): { state: State; title: string } | undefined {
-  // The total counts damped ones too, so of those left out nothing is known.
-  const cutOff = signals.length < total;
-  const unusual = signals.filter((signal) => !signal.damped).length;
   if (unusual > 0) {
     const things = counted(unusual, "thing looks", "things look");
-    return {
-      state: "warn",
-      title: `${cutOff ? "At least " : ""}${things} unusual`,
-    };
+    return { state: "warn", title: `${things} unusual` };
   }
   // Blind in part, nobody knows whether nothing is unusual.
-  if (cutOff || reasons.length > 0) return undefined;
+  if (reasons.length > 0) return undefined;
   return {
     state: "ok",
     title: ofDevice
@@ -241,9 +235,7 @@ export function Signals() {
   useSignalsChanged(reload);
   useSignalsChanged(normals.reload);
   const signals = data?.signals;
-  const damped =
-    signals?.filter((signal) => signal.damped && signal.state === "open")
-      .length ?? 0;
+  const damped = data?.damped ?? 0;
   const outage = notAnswering({ error, at });
   // The status line says it already, for the normals too.
   const problem = outage ? undefined : (error ?? normals.error);

@@ -240,8 +240,8 @@ func TestIncidents_sort(t *testing.T) {
 	want("?sort=count&dir=asc", 4, 2, 5, 1, 3)
 	want("?sort=device", 3, 2, 5, 1, 4)
 	want("?sort=device&dir=desc", 1, 4, 2, 5, 3)
-	want("?sort=name", 2, 1, 3, 4, 5)
-	want("?sort=name&dir=desc", 5, 4, 3, 1, 2)
+	want("?sort=name", 2, 1, 4, 5, 3) // behaviour is last both ways
+	want("?sort=name&dir=desc", 5, 4, 1, 2, 3)
 	want("?sort=list", 2, 1, 3, 4, 5) // those without a list's name are last both ways
 	want("?sort=list&dir=desc", 1, 2, 3, 4, 5)
 	want("?sort=list&state=resolved", 6)

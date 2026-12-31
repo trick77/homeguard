@@ -396,6 +396,10 @@ export interface SignalPage {
   signals: Signal[];
   /** Of the filter, damped ones included. */
   total: number;
+  /** Of the filter, open and not damped; exact, signals may be cut off. */
+  unusual: number;
+  /** Of the filter, open and damped; as exact. */
+  damped: number;
   /** Why detection is limited; empty when it is not. */
   reasons: string[];
 }

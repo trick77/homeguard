@@ -165,6 +165,46 @@ func TestSignals_sortsBeforeTheCut(t *testing.T) {
 	}
 }
 
+func TestSignals_figuresGoBeyondTheCut(t *testing.T) {
+	f := signedIn(t)
+	f.sortedDevices()
+	const damped = maxSignals + 4
+	f.exec(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?)
+		INSERT INTO signal (device_id, kind, subject, state, count, first_seen, last_seen, counted_at, damped)
+		SELECT 1, 'beacon', i || '.example', 'open', 9, 1, 1, 1, 1 FROM n`, damped)
+	// The latest, with the lowest counts. The second waits for its verdict.
+	f.exec(`INSERT INTO signal (device_id, kind, subject, state, count, first_seen, last_seen, counted_at, damped) VALUES
+		(1, 'beacon', 'a.example', 'open', 1, 1, 9, 1, 0), (1, 'beacon', 'b.example', 'open', 1, 1, 9, NULL, 0),
+		(2, 'vpn', 'nordvpn', 'open', 1, 1, 9, 1, 0), (2, 'beacon', 'c.example', 'open', 1, 1, 9, 1, 1),
+		(2, 'beacon', 'd.example', 'dismissed', 1, 1, 9, 1, 0), (2, 'beacon', 'e.example', 'expired', 1, 1, 9, 1, 1)`)
+
+	for _, s := range get[signalsBody](f, "signals?sort=count").Signals {
+		if !s.Damped {
+			t.Fatalf("signal %d is not damped, all before the cut should be", s.ID)
+		}
+	}
+	type figures struct{ total, unusual, damped int }
+	for params, want := range map[string]figures{
+		"state=open":            {damped + 4, 3, damped + 1},
+		"state=closed":          {2, 0, 0},
+		"state=all":             {damped + 6, 3, damped + 1},
+		"device=1":              {damped + 2, 2, damped},
+		"device=2":              {2, 1, 1},
+		"kind=beacon":           {damped + 3, 2, damped + 1},
+		"kind=vpn":              {1, 1, 0},
+		"device=2&kind=beacon":  {1, 0, 1},
+		"device=99&state=all":   {},
+		"device=2&state=closed": {2, 0, 0},
+	} {
+		for _, order := range []string{"", "&sort=count", "&sort=count&dir=asc", "&sort=domain"} {
+			b := get[signalsBody](f, "signals?"+params+order)
+			if got := (figures{b.Total, b.Unusual, b.Damped}); got != want {
+				t.Errorf("%q = %+v, want %+v", params+order, got, want)
+			}
+		}
+	}
+}
+
 func TestSignalActions(t *testing.T) {
 	f := signedIn(t)
 	f.household()
