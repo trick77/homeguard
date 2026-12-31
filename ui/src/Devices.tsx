@@ -757,26 +757,37 @@ function RenameDevice({
 interface Held {
   frozen: boolean;
   banned: boolean;
+  /** Not known of a merge target. */
+  muted?: boolean;
+  /** The router does not know its MAC address: a ban and a freeze go by that. */
+  noMAC?: boolean;
 }
 
 const heldOf = (device: Device | undefined): Held => ({
   frozen: device?.frozenAt !== undefined,
   banned: device?.bannedAt !== undefined,
+  muted: device && isMuted(device),
+  noMAC: device?.mac === "",
 });
 
-/** What a merge makes of banned and frozen devices: the state of the one that stays counts, "" for nothing. */
-const heldOutcome = (
+/** What a merge makes of banned, frozen and muted devices, "" for nothing. The ban and freeze of the one that stays count. */
+function heldOutcome(
   name: string,
   held: Held,
   otherName: string,
   other: Held,
-): string =>
-  [
-    banOutcome(name, held.banned, otherName, other.banned),
-    frozenOutcome(name, held.frozen, otherName, other.frozen),
+): string {
+  const reach = held.noMAC
+    ? `but that does not reach ${name}: the router does not know its MAC address.`
+    : `which then counts for ${name} too.`;
+  return [
+    banOutcome(name, held.banned, otherName, other.banned, reach),
+    frozenOutcome(name, held.frozen, otherName, other.frozen, reach),
+    (held.muted || other.muted) && "Both are muted then.",
   ]
     .filter(Boolean)
     .join(" ");
+}
 
 /** "" when neither is banned. */
 function banOutcome(
@@ -784,13 +795,11 @@ function banOutcome(
   banned: boolean,
   otherName: string,
   otherBanned: boolean,
+  reach: string,
 ): string {
-  if (banned && otherBanned) return `${otherName} stays banned.`;
-  if (banned)
+  if (banned && !otherBanned)
     return `${otherName} is not banned and stays so; the ban of ${name} ends.`;
-  if (otherBanned)
-    return `${otherName} stays banned, which then counts for ${name} too.`;
-  return "";
+  return otherBanned ? `${otherName} stays banned, ${reach}` : "";
 }
 
 /** "" when neither is frozen. */
@@ -799,14 +808,15 @@ function frozenOutcome(
   frozen: boolean,
   otherName: string,
   otherFrozen: boolean,
+  reach: string,
 ): string {
   if (frozen && otherFrozen)
     return `${otherName} keeps its own frozen profile; ${name}'s is dropped.`;
   if (frozen)
     return `${otherName} is not frozen and stays so; ${name}'s frozen profile is dropped.`;
-  if (otherFrozen)
-    return `${otherName} keeps its own frozen profile, which then counts for ${name} too.`;
-  return "";
+  return otherFrozen
+    ? `${otherName} keeps its own frozen profile, ${reach}`
+    : "";
 }
 
 /** Picks the device this one is, then asks before merging. */

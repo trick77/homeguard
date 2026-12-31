@@ -960,18 +960,19 @@ test("a device that looks like another one is merged into it", async () => {
     await screen.findByText("192.168.1.60, looks like old phone"),
   ).toBeVisible();
   await unfold("phone");
+  expect(screen.getByText("This is probably old phone")).toBeVisible();
   const text =
-    "Looks like old phone, last seen 3 days ago: both report the same name. Same device?";
+    "Both report the same name. Merge them unless you own two of these. old phone's profile then counts for both. This cannot be undone.";
   expect(screen.getByText(text)).toBeVisible();
 
   backend.refusal = "no such device";
-  press("Merge phone into old phone");
+  press("Yes, merge phone into old phone");
   expect(await screen.findByRole("alert")).toHaveTextContent("no such device");
   expect(screen.getByText(text)).toBeVisible();
   expect(incidents).not.toHaveBeenCalled();
 
   backend.refusal = "";
-  press("Merge phone into old phone");
+  press("Yes, merge phone into old phone");
   expect(await screen.findByText("1 device")).toBeInTheDocument();
   expect(screen.queryByText(text)).not.toBeInTheDocument();
   expect(screen.queryByRole("alert")).not.toBeInTheDocument();
@@ -987,9 +988,9 @@ test("a suggested device is declined", async () => {
   const backend = stubBackend([suggestion()]);
   render(<Devices />);
   await unfold("phone");
-  press("Different device: phone is not old phone");
+  press("No, different device: phone is not old phone");
   await waitFor(() =>
-    expect(screen.queryByText(/^Looks like/)).not.toBeInTheDocument(),
+    expect(screen.queryByText(/^This is probably/)).not.toBeInTheDocument(),
   );
   expect(screen.getByRole("button", { name: "Rename phone" })).toHaveFocus();
   expect(backend.calls).toEqual(["DELETE devices/2/same-as"]);
@@ -1000,14 +1001,14 @@ test("a suggested device without a name goes by its address, if it is listed", a
   const { unmount } = render(<Devices />);
   await unfold("phone");
   expect(
-    await screen.findByText(/^Looks like Unnamed device,/),
+    await screen.findByText("This is probably Unnamed device"),
   ).toBeInTheDocument();
   unmount();
   backend.devices.push(device({ id: 3, name: "" }));
   render(<Devices />);
   await unfold("phone");
   expect(
-    await screen.findByText(/^Looks like 192\.168\.1\.52,/),
+    await screen.findByText("This is probably 192.168.1.52"),
   ).toBeInTheDocument();
 });
 
@@ -1373,15 +1374,15 @@ test("a merge says which frozen profile stays", async () => {
   render(<Devices />);
   await unfold("tv");
   await unfold("nas");
-  expect(await screen.findByText(/^Looks like tv/)).toHaveTextContent(
-    "Same device? If merged: tv is not frozen and stays so; nas's frozen profile is dropped.",
+  expect(await screen.findByText(/^Merge them if/)).toHaveTextContent(
+    "Merge them if they are the same device. tv's profile then counts for both. tv is not frozen and stays so; nas's frozen profile is dropped. This cannot be undone.",
   );
   const asked = async (name: string, into: string) => {
     press(`Same device as…: ${name}`);
     fireEvent.change(await screen.findByLabelText(/is the same device as$/), {
       target: { value: into },
     });
-    const text = screen.getByText(/cannot be undone/).textContent;
+    const text = screen.getByText(/^Merge .+\? .+ undone/).textContent;
     press("Cancel");
     return text;
   };
@@ -1495,11 +1496,38 @@ test("a merge says whose ban stays", async () => {
   render(<Devices />);
   await unfold("new");
   await unfold("gone");
-  expect(await screen.findByText(/^Looks like old/)).toHaveTextContent(
-    "If merged: old stays banned, which then counts for new too.",
+  expect(await screen.findByText(/old stays banned/)).toHaveTextContent(
+    "old stays banned, which then counts for new too.",
   );
-  expect(screen.getByText(/^Looks like free/)).toHaveTextContent(
-    "If merged: free is not banned and stays so; the ban of gone ends.",
+  expect(screen.getByText(/free is not banned/)).toHaveTextContent(
+    "free is not banned and stays so; the ban of gone ends.",
+  );
+});
+
+test("a merge does not promise a ban or freeze where no MAC address is known", async () => {
+  const now = new Date().toISOString();
+  stubBackend([
+    device({
+      id: 1,
+      name: "tv",
+      bannedAt: now,
+      frozenAt: now,
+      mutedUntil: new Date(Date.now() + 3_600_000).toISOString(),
+    }),
+    device({
+      id: 2,
+      name: "",
+      mac: "",
+      addresses: ["fd00:1::3"],
+      sameAs: { id: 1, name: "tv", lastSeen: daysAgo(0), why: "address" },
+    }),
+  ]);
+  render(<Devices />);
+  await unfold("fd00:1::3");
+  expect(
+    await screen.findByText(/^tv says it also uses an address/),
+  ).toHaveTextContent(
+    "tv says it also uses an address of this device. Merge them unless you know this to be another device. tv's profile then counts for both. tv stays banned, but that does not reach fd00:1::3: the router does not know its MAC address. tv keeps its own frozen profile, but that does not reach fd00:1::3: the router does not know its MAC address. Both are muted then. This cannot be undone.",
   );
 });
 

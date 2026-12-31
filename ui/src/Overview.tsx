@@ -622,7 +622,12 @@ function SameDevices({
           other={deviceLabel(sameAs.name, sameAddress)}
           sameAs={sameAs}
           instead={
-            held ? <Link to="/devices">Decide under Devices</Link> : undefined
+            held && (
+              <>
+                A merge would change their settings.{" "}
+                <Link to="/devices">Review under Devices</Link>
+              </>
+            )
           }
           busy={action.busy}
           onMerge={() =>
