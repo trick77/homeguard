@@ -734,8 +734,8 @@ func (m *Manager) SetRule(ctx context.Context, policy int64, domain, action stri
 	if err != nil {
 		return err
 	}
-	if action != store.ActionAllow && action != store.ActionBlock {
-		return fmt.Errorf("%w: the action is allow or block", ErrInvalid)
+	if err := checkAction(action); err != nil {
+		return err
 	}
 	return m.change(ctx, "set rule", func(ctx context.Context, tx *sql.Tx) error {
 		if err := needRulePolicy(ctx, tx, policy); err != nil {
@@ -745,19 +745,31 @@ func (m *Manager) SetRule(ctx context.Context, policy int64, domain, action stri
 	})
 }
 
-// RemoveRule drops one own domain of a policy, 0 for those of every policy. None there is no error.
-func (m *Manager) RemoveRule(ctx context.Context, policy int64, domain string) error {
+// RemoveRule drops one own domain of a policy, 0 for those of every policy, if it still has the action: the caller may
+// not know yet that the other one took its place. None there is no error.
+func (m *Manager) RemoveRule(ctx context.Context, policy int64, domain, action string) error {
 	domain, err := normalizeDomain(domain)
 	if err != nil {
+		return err
+	}
+	if err := checkAction(action); err != nil {
 		return err
 	}
 	return m.change(ctx, "remove rule", func(ctx context.Context, tx *sql.Tx) error {
 		if err := needRulePolicy(ctx, tx, policy); err != nil {
 			return err
 		}
-		_, err := tx.ExecContext(ctx, `DELETE FROM rule WHERE coalesce(policy_id, 0) = ? AND domain = ?`, policy, domain)
+		_, err := tx.ExecContext(ctx, `DELETE FROM rule WHERE coalesce(policy_id, 0) = ? AND domain = ? AND action = ?`,
+			policy, domain, action)
 		return err
 	})
+}
+
+func checkAction(action string) error {
+	if action != store.ActionAllow && action != store.ActionBlock {
+		return fmt.Errorf("%w: the action is allow or block", ErrInvalid)
+	}
+	return nil
 }
 
 // needRulePolicy is needPolicy, but everyPolicy will do.

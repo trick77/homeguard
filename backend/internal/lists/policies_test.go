@@ -91,8 +91,8 @@ func TestPolicies(t *testing.T) {
 	f.wantUsed(bad.ID, true)
 
 	// From here on they go their own ways.
-	f.ok(f.RemoveRule(t.Context(), 2, "both.example"))
-	f.ok(f.RemoveRule(t.Context(), 2, "good.example"))
+	f.ok(f.RemoveRule(t.Context(), 2, "both.example", store.ActionAllow))
+	f.ok(f.RemoveRule(t.Context(), 2, "good.example", store.ActionAllow))
 	f.setRules(2, store.ActionBlock, "games.example")
 	f.ok(f.SetPolicyList(t.Context(), 1, list.ID, false))
 	f.wantUsed(list.ID, true, 2)
@@ -143,16 +143,16 @@ func TestSetRule_policiesAreIndependent(t *testing.T) {
 		t.Errorf("kids = %q, %q", p.Allow, p.Block)
 	}
 
-	f.ok(f.RemoveRule(t.Context(), 1, "x.example")) // the default policy has none of its own
+	f.ok(f.RemoveRule(t.Context(), 1, "x.example", store.ActionBlock)) // the default policy has none of its own
 	f.wantRules(nil, []string{"x.example"})
 	f.wantBlocked(kids, "x.example", false)
-	f.ok(f.RemoveRule(t.Context(), everyPolicy, "x.example"))
+	f.ok(f.RemoveRule(t.Context(), everyPolicy, "x.example", store.ActionBlock))
 	f.wantBlocked(1, "x.example", false)
 	if got := f.policy(kids).Allow; !slices.Equal(got, []string{"x.example"}) {
 		t.Errorf("kids allow %q", got)
 	}
 	f.setRules(everyPolicy, store.ActionBlock, "x.example")
-	f.ok(f.RemoveRule(t.Context(), kids, "x.example"))
+	f.ok(f.RemoveRule(t.Context(), kids, "x.example", store.ActionAllow))
 	f.wantBlocked(kids, "x.example", true)
 }
 
@@ -175,7 +175,7 @@ func TestPolicies_refuse(t *testing.T) {
 		"rename to a taken":     {f.RenamePolicy(t.Context(), kids, "Default"), ErrPolicyExists},
 		"rename unknown":        {f.RenamePolicy(t.Context(), 99, "x"), ErrPolicyNotFound},
 		"rule of unknown":       {f.SetRule(t.Context(), 99, "x.example", store.ActionBlock), ErrPolicyNotFound},
-		"no rule of unknown":    {f.RemoveRule(t.Context(), 99, "x.example"), ErrPolicyNotFound},
+		"no rule of unknown":    {f.RemoveRule(t.Context(), 99, "x.example", store.ActionBlock), ErrPolicyNotFound},
 		"no domain":             {f.SetRule(t.Context(), kids, "no domain", store.ActionBlock), ErrInvalid},
 		"remove the default":    {f.RemovePolicy(t.Context(), 1), ErrDefaultPolicy},
 		"remove unknown":        {f.RemovePolicy(t.Context(), 99), ErrPolicyNotFound},

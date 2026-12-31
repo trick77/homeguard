@@ -573,8 +573,13 @@ func TestRules(t *testing.T) {
 	if !f.filter.Match(filter.DefaultPolicy, "bad.example").Blocked {
 		t.Error("the filter does not know the rule")
 	}
+	// Seen as allowed it stays, and nothing goes unless it is said which one.
+	f.call("DELETE", "rules/bad.example?action=allow", "", 204)
+	f.call("DELETE", "rules/bad.example", "", 400)
+	f.call("DELETE", "rules/bad.example?action=drop", "", 400)
+	want([]string{"both.example", "good.example"}, []string{"bad.example"})
 	for range 2 { // gone already the second time
-		f.call("DELETE", "rules/bad.example", "", 204)
+		f.call("DELETE", "rules/bad.example?action=block", "", 204)
 		want([]string{"both.example", "good.example"}, nil)
 	}
 	if f.filter.Match(filter.DefaultPolicy, "bad.example").Blocked {
