@@ -92,13 +92,13 @@ export function PublicAddress({ state }: { state: PublicAddressState }) {
     ));
   if (!found) {
     const clean = addresses.filter(({ threat }) => threat === "clean");
-    // No evidence is not safe. The rule for IPv6: hardly any list has it. The look into the network says more.
+    // No evidence is not safe. Only for IPv4: hardly any list has a single IPv6 address, there only the look into the
+    // network says something, or that there was none.
     const unknown = addresses.filter(
-      (own) => own.threat !== "clean" && !(network && isV6(own)),
+      (own) => own.threat !== "clean" && !isV6(own),
     );
     const nothing =
-      unknown.length > 0 &&
-      `Nothing is known about ${unknown.map(whose).join(" and ")}`;
+      unknown.length > 0 && "Nothing is known about your public IPv4 address";
     const none = network ? (
       <>
         No listed address found in your IPv6 network{" "}
@@ -108,6 +108,7 @@ export function PublicAddress({ state }: { state: PublicAddressState }) {
       networkFailing && "Your IPv6 network could not be checked lately"
     );
     const [first, second] = clean;
+    if (!first && !nothing && !none) return null;
     if (!first)
       return (
         <p className="own-address-off">

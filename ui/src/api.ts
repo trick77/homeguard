@@ -39,9 +39,9 @@ export interface PublicAddressState {
   failing: boolean;
   /** IPv4 before IPv6; a home without one has only the other. IPv6 is Homeguard's own. */
   addresses: OwnAddress[];
-  /** The home's IPv6 network, null without one or while nobody looks into it. */
+  /** The home's IPv6 network, null without one or while it is not checked. */
   network: OwnNetwork | null;
-  /** A check ended without an answer about the network. No part of failing. */
+  /** A check ended and the network is not checked, also when the gateway did not look into it. No part of failing. */
   networkFailing: boolean;
   /** Of the oldest of addresses and network. */
   checkedAt: string | null;

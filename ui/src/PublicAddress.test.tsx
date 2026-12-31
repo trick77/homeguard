@@ -35,7 +35,7 @@ test.each<[string, OwnAddress[], string, string]>([
     "IPv4 fine, IPv6 unknown",
     [v4, v6],
     "ok",
-    "Your public IPv4 address is on no threat list 203.0.113.24checked 3 hours ago. Nothing is known about Homeguard's IPv6 address",
+    "Your public IPv4 address is on no threat list 203.0.113.24checked 3 hours ago",
   ],
   [
     "both fine",
@@ -67,7 +67,10 @@ test.each<[string, OwnAddress[], string, string]>([
 ])("%s", (_, addresses, state, text) => {
   const { container } = show({ addresses });
   expect(container.querySelector(".dot")).toHaveClass(state);
-  expect(container.querySelector(".status-line p")).toHaveTextContent(text);
+  const line = container.querySelector(".status-line p");
+  expect(line).toHaveTextContent(text);
+  // Nothing after it: a text alone may be a part of the line.
+  expect(line).toHaveTextContent(/checked 3 hours ago$/);
 });
 
 const prefix = "2001:db8:4a1::/56";
@@ -85,6 +88,12 @@ test.each<[string, Partial<PublicAddressState>, string, string]>([
     { addresses: [v4, v6], network: { prefix, count: 0, listed: [] } },
     "ok",
     "Your public IPv4 address is on no threat list 203.0.113.24checked 3 hours ago. No listed address found in your IPv6 network 2001:db8:4a1::/56",
+  ],
+  [
+    "not checked: no word on Homeguard's own",
+    { addresses: [v4, v6], networkFailing: true },
+    "ok",
+    "Your public IPv4 address is on no threat list 203.0.113.24checked 3 hours ago. Your IPv6 network could not be checked lately",
   ],
   [
     "not checked: the addresses still show",
@@ -176,9 +185,30 @@ test("a listed IPv6 address is about Homeguard's machine", () => {
 test("unknown is not safe", () => {
   const { container } = show({ addresses: [{ ...v4, threat: "unknown" }, v6] });
   expect(container).toHaveTextContent(
-    "Nothing is known about your public IPv4 address and Homeguard's IPv6 address",
+    "Nothing is known about your public IPv4 address 203.0.113.24",
   );
+  expect(container).not.toHaveTextContent("Homeguard's");
   expect(container.querySelector(".dot")).toBeNull();
+});
+
+test("never says that nothing is known about Homeguard's IPv6 address", () => {
+  for (const addresses of [[v4, v6], [{ ...v4, threat: "unknown" }, v6], [v6]])
+    for (const network of [null, { prefix, count: 0, listed: [] }])
+      for (const networkFailing of [false, true]) {
+        const { container, unmount } = show({
+          addresses: addresses as OwnAddress[],
+          network,
+          networkFailing,
+        });
+        expect(container).not.toHaveTextContent(
+          /Nothing is known about.*Homeguard's IPv6 address/,
+        );
+        unmount();
+      }
+});
+
+test("nothing to say about an unknown IPv6 address alone", () => {
+  expect(show({ addresses: [v6] }).container).toBeEmptyDOMElement();
 });
 
 test("one address must not look like all of them", () => {
