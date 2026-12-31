@@ -31,18 +31,22 @@ import {
 
 const pollEvery = 10_000;
 
-/** What the template picks: the catalogue's list of adult sites. */
-const sensitiveList = "oisd-nsfw";
-
-/** What the form starts with, for one that is not stored yet. */
-interface Template {
-  name: string;
-  /** Of the list that is picked, by its catalogue id. */
-  catalogId?: string;
-}
+/**
+ * Free for all and without an account. Only those whose certificate names the
+ * IP address: the backend refuses the others.
+ */
+const publicResolvers = [
+  {
+    name: "Quad9",
+    address: "tls://9.9.9.9",
+    about: "Switzerland, blocks malware",
+  },
+  { name: "Cloudflare", address: "tls://1.1.1.1", about: "USA" },
+  { name: "Google", address: "tls://8.8.8.8", about: "USA" },
+];
 
 /**
- * Names that are asked elsewhere. The order counts: the first route that fits a
+ * Names that are kept from the default upstreams. The order counts: the first route that fits a
  * name is the one it takes.
  */
 export function DnsRoutes({
@@ -61,7 +65,7 @@ export function DnsRoutes({
   const action = useAction();
   // Shown until an answer asked for after it was saved arrives.
   const [sent, setSent] = useState<{ ids: number[]; at: number }>();
-  const [open, setOpen] = useState<Template | number>();
+  const [open, setOpen] = useState<"new" | number>();
 
   const routes =
     data && sent && data.at < sent.at
@@ -93,7 +97,7 @@ export function DnsRoutes({
       {routes && (
         <Panel
           title="DNS routes"
-          note="Names on these lists are asked elsewhere, so no single resolver sees everything."
+          note="Keeps chosen names from the default upstreams: a route asks resolvers of its own for them instead."
         >
           {routes.length > 0 ? (
             <ol className="rows">
@@ -121,36 +125,22 @@ export function DnsRoutes({
               ))}
             </ol>
           ) : (
-            typeof open !== "object" && (
+            open !== "new" && (
               <Empty>
-                No route yet: every name goes to the upstreams above.
+                No route yet: every name goes to the default upstreams.
               </Empty>
             )
           )}
           <div className="pad border-t border-border-soft">
-            {typeof open === "object" ? (
-              <RouteForm template={open} onClose={close} />
+            {open === "new" ? (
+              <RouteForm onClose={close} />
             ) : (
-              <div className="flex flex-wrap gap-2">
-                <Button onClick={() => setOpen({ name: "" })}>Add route</Button>
-                {routes.length === 0 && (
-                  <Button
-                    onClick={() =>
-                      setOpen({
-                        name: "Sensitive sites",
-                        catalogId: sensitiveList,
-                      })
-                    }
-                  >
-                    Start with sensitive sites
-                  </Button>
-                )}
-              </div>
+              <Button onClick={() => setOpen("new")}>Add route</Button>
             )}
             <p className="note">
               A route counts for every profile, but a name a profile blocks is
               asked nowhere. When none of a route&apos;s resolvers answers, its
-              names do not resolve: they never go to the upstreams above. A
+              names do not resolve: they never go to the default upstreams. A
               routed name still shows in the query log, and when it raises a
               signal, the registry lookup and the model see it too.
             </p>
@@ -291,21 +281,21 @@ function Hints({
     failedSince &&
       `The resolvers of this route stopped answering ${formatRelative(failedSince)}: its names do not resolve.`,
     domains.length + lists.length === 0 &&
-      "Its lists are gone, so it is for no name: all go to the usual upstreams.",
+      "Its lists are gone, so it is for no name: all go to the default upstreams.",
     ...lists
       .filter(({ unfit }) => unfit)
       .map(
         ({ name }) =>
-          `${name} is no longer an ads & tracking list: its names go to the usual upstreams.`,
+          `${name} is no longer an ads & tracking list: its names go to the default upstreams.`,
       ),
     ...lists
       .filter(({ loaded, unfit }) => !loaded && !unfit)
       .map(
         ({ name, error }) =>
-          `${name} is not loaded yet${error && ` (${error})`}: its names go to the usual upstreams until it is.`,
+          `${name} is not loaded yet${error && ` (${error})`}: its names go to the default upstreams until it is.`,
       ),
     usual.length > 0 &&
-      `${usual.map(({ address }) => address).join(", ")} is an upstream for all other names too, so it sees both.`,
+      `${usual.map(({ address }) => address).join(", ")} is a default upstream too, so this route keeps nothing from it.`,
   ].filter(Boolean);
   return (
     <>
@@ -330,12 +320,10 @@ type FormUpstream = NewDnsRoute["upstreams"][number] & { shown: string };
 
 function RouteForm({
   route,
-  template,
   onClose,
 }: {
   /** The one to change; without it a new one is added. */
   route?: DnsRoute;
-  template?: Template;
   onClose: (changed: boolean) => void;
 }) {
   const action = useAction();
@@ -346,24 +334,16 @@ function RouteForm({
       list.class === "nuisance" ||
       route?.lists.some(({ id }) => id === list.id),
   );
-  const [name, setName] = useState(route?.name ?? template?.name ?? "");
+  const [name, setName] = useState(route?.name ?? "");
   const [domains, setDomains] = useState(route?.domains.join("\n") ?? "");
-  // undefined: not touched, so the template's list still counts.
-  const [picked, setPicked] = useState<number[] | undefined>(
-    route?.lists.map(({ id }) => id),
+  const [chosen, setChosen] = useState<number[]>(
+    route?.lists.map(({ id }) => id) ?? [],
   );
   const [upstreams, setUpstreams] = useState<FormUpstream[]>(
     route?.upstreams.map(({ id, address }) => ({ id, shown: address })) ?? [],
   );
   const [address, setAddress] = useState("");
   const [touched, setTouched] = useState(false);
-
-  const chosen =
-    picked ??
-    lists
-      ?.filter((list) => list.catalogId === template?.catalogId)
-      .map(({ id }) => id) ??
-    [];
 
   const edit = <T,>(set: (value: T) => void) => {
     return (value: T) => {
@@ -427,7 +407,7 @@ function RouteForm({
                 label={`Route ${listName}`}
                 checked={chosen.includes(id)}
                 onChange={edit((on: boolean) =>
-                  setPicked(
+                  setChosen(
                     on ? [...chosen, id] : chosen.filter((c) => c !== id),
                   ),
                 )}
@@ -452,7 +432,7 @@ function RouteForm({
       </label>
       <fieldset className="min-w-0">
         <legend className="text-[13px] text-muted">
-          Resolvers, asked in this order
+          Resolvers asked instead of the default upstreams, in this order
         </legend>
         {upstreams.length > 0 && (
           <ol className="mt-1.5 grid gap-1.5">
@@ -492,9 +472,31 @@ function RouteForm({
             ))}
           </ol>
         )}
+        <div className="mt-2 flex flex-wrap items-center gap-2">
+          <span className="text-[13px] text-muted">Free to use:</span>
+          {publicResolvers.map(({ name: resolver, address: free, about }) => (
+            <Button
+              key={free}
+              title={free}
+              aria-label={`Add ${resolver}`}
+              disabled={upstreams.some(
+                // A stored one is shown with its port.
+                ({ shown }) => shown === free || shown === `${free}:853`,
+              )}
+              onClick={() =>
+                edit(setUpstreams)([
+                  ...upstreams,
+                  { address: free, shown: free },
+                ])
+              }
+            >
+              {resolver} <span className="text-muted">({about})</span>
+            </Button>
+          ))}
+        </div>
         <div className="form mt-2">
           <TextField
-            label="Resolver address"
+            label="Or another resolver's address"
             placeholder="tls://192.0.2.1"
             value={address}
             onChange={edit(setAddress)}

@@ -68,6 +68,7 @@ Filtering DNS proxy for a home network. Go backend (`backend/`), React UI (`ui/`
 - Upstreams by IP only: resolving their names would need the DNS they provide. Blocklist downloads resolve through homeguard itself, unfiltered: the host's resolver is often homeguard, and a list blocking its own host would never get its fix.
 - Upstreams live in the database, the env seeds the first start only (owner's decision). DNSSEC state is shown, not enforced.
 - DNS routes split trust between resolvers, no more: not sold as protection from the provider, who sees the address and the TLS name anyway, and encrypted upstreams already hide the lookup from it (owner's decision).
+- Resolvers a route offers: only those whose certificate names the IP, an upstream is checked against that. Digitale Gesellschaft, DNS4EU, Applied Privacy and Wikimedia do not (tried 2026-12-31).
 - A route is global, never per policy: another policy would ask the usual upstream for the same name, and the cache knows names only. A block always wins, per policy, else a route would undo a child's profile (owner's decisions).
 - A route fails closed: none of its resolvers answers → SERVFAIL, never the usual upstream, that would tell it the name. Not "Detection is limited": all other names go on. Exception, shown in the UI: until a route's list has loaded once, nobody knows its names, they go the usual way.
 - Routed times stay out of the response time, only the counts have them: more routed names would read as a slower upstream (owner's decision).

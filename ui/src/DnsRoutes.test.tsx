@@ -76,25 +76,24 @@ const type = (label: string | RegExp, value: string) =>
 const names = () =>
   screen.getAllByText(/^Route \d$/).map((name) => name.textContent);
 
-test("starts with the list of adult sites, the resolver is the owner's choice", async () => {
+test("adds a route, with nothing chosen beforehand", async () => {
   const backend = stubBackend([]);
   render(<DnsRoutes restored={0} />);
-  fireEvent.click(
-    await screen.findByRole("button", { name: "Start with sensitive sites" }),
-  );
-  expect(screen.getByLabelText("Route name")).toHaveValue("Sensitive sites");
-  expect(
-    await screen.findByRole("switch", { name: "Route oisd nsfw" }),
-  ).toBeChecked();
+  fireEvent.click(await screen.findByRole("button", { name: "Add route" }));
+  expect(screen.getByLabelText("Route name")).toHaveValue("");
+  type("Route name", "Sensitive sites");
+  const adult = await screen.findByRole("switch", { name: "Route oisd nsfw" });
+  expect(adult).not.toBeChecked();
+  fireEvent.click(adult);
   expect(screen.getByRole("switch", { name: "Route Other" })).not.toBeChecked();
   // A threat is blocked, never routed.
   expect(
     screen.queryByRole("switch", { name: "Route Bad hosts" }),
   ).not.toBeInTheDocument();
 
-  type("Resolver address", "tls://192.0.2.7");
+  type("Or another resolver's address", "tls://192.0.2.7");
   press("Add another");
-  type("Resolver address", " https://192.0.2.8/dns-query ");
+  type("Or another resolver's address", " https://192.0.2.8/dns-query ");
   press("Save");
   await waitFor(() =>
     expect(backend.sent("POST dns-routes")).toEqual([
@@ -112,6 +111,27 @@ test("starts with the list of adult sites, the resolver is the owner's choice", 
   );
   expect(await screen.findByText("Sensitive sites")).toBeInTheDocument();
   expect(screen.queryByLabelText("Route name")).not.toBeInTheDocument();
+});
+
+test("offers public resolvers, each once", async () => {
+  const backend = stubBackend([
+    route(1, {
+      upstreams: [{ id: 10, address: "tls://9.9.9.9:853", usual: false }],
+    }),
+  ]);
+  render(<DnsRoutes restored={0} />);
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Edit route Route 1" }),
+  );
+  expect(screen.getByRole("button", { name: "Add Quad9" })).toBeDisabled();
+  press("Add Cloudflare");
+  expect(screen.getByRole("button", { name: "Add Cloudflare" })).toBeDisabled();
+  press("Save");
+  await waitFor(() =>
+    expect(backend.sent("PUT dns-routes/1")).toMatchObject([
+      { upstreams: [{ id: 10 }, { address: "tls://1.1.1.1" }] },
+    ]),
+  );
 });
 
 test("says what is missing, and why the server refused", async () => {
@@ -132,7 +152,7 @@ test("says what is missing, and why the server refused", async () => {
   expect(backend.sent("POST dns-routes")).toEqual([]);
 
   backend.refusal = "The upstream did not answer.";
-  type("Resolver address", "tls://192.0.2.7");
+  type("Or another resolver's address", "tls://192.0.2.7");
   press("Save");
   await waitFor(() =>
     expect(screen.getByRole("alert")).toHaveTextContent(backend.refusal),
@@ -269,7 +289,7 @@ test("says what keeps a route from doing its work", async () => {
   expect(
     first.getByText(/^Adult is not loaded yet \(not found\)/),
   ).toBeInTheDocument();
-  expect(first.getByText(/so it sees both/)).toBeInTheDocument();
+  expect(first.getByText(/keeps nothing from it/)).toBeInTheDocument();
   expect(
     row("Route 2").getByText("Adult is blocked in: Kids, Guests"),
   ).toBeInTheDocument();
