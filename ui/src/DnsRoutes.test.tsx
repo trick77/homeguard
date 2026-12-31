@@ -44,6 +44,10 @@ function stubBackend(routes: DnsRoute[]) {
       const body = init.body && JSON.parse(init.body as string);
       backend.calls.push({ call, body });
       if (call === "GET lists") return Response.json({ lists });
+      if (call === "GET upstreams")
+        return Response.json({
+          upstreams: [{ id: 1, address: "https://8.8.8.8/dns-query" }],
+        });
       if (call === "GET dns-routes")
         return Response.json({ routes: backend.routes });
       if (backend.refusal)
@@ -124,12 +128,39 @@ test("offers public resolvers, each once", async () => {
     await screen.findByRole("button", { name: "Edit route Route 1" }),
   );
   expect(screen.getByRole("button", { name: "Add Quad9" })).toBeDisabled();
+  // It would see the routed names all the same.
+  await waitFor(() =>
+    expect(screen.getByRole("button", { name: "Add Google" })).toBeDisabled(),
+  );
+  type("Or another resolver's address", "tls://192.0.2.7");
   press("Add Cloudflare");
   expect(screen.getByRole("button", { name: "Add Cloudflare" })).toBeDisabled();
   press("Save");
   await waitFor(() =>
     expect(backend.sent("PUT dns-routes/1")).toMatchObject([
-      { upstreams: [{ id: 10 }, { address: "tls://1.1.1.1" }] },
+      {
+        upstreams: [
+          { id: 10 },
+          { address: "tls://192.0.2.7" },
+          { address: "tls://1.1.1.1" },
+        ],
+      },
+    ]),
+  );
+});
+
+test("a public resolver that is typed and clicked counts once", async () => {
+  const backend = stubBackend([]);
+  render(<DnsRoutes restored={0} />);
+  fireEvent.click(await screen.findByRole("button", { name: "Add route" }));
+  type("Route name", "Clinic");
+  type(/^Domains/, "a.example");
+  type("Or another resolver's address", "tls://9.9.9.9");
+  press("Add Quad9");
+  press("Save");
+  await waitFor(() =>
+    expect(backend.sent("POST dns-routes")).toMatchObject([
+      { upstreams: [{ address: "tls://9.9.9.9" }] },
     ]),
   );
 });
