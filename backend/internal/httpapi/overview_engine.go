@@ -164,18 +164,17 @@ type markBody struct {
 	Blocked    bool      `json:"blocked"` // a threat of which nothing got through
 }
 
-// marks returns the latest incidents and signals last seen within hours, oldest first.
-func (a api) marks(ctx context.Context, hours []hourBody) ([]markBody, error) {
-	since := hours[0].Hour.UnixMilli()
-	until := hours[len(hours)-1].Hour.Add(time.Hour).UnixMilli()
-	is, err := a.readIncidents(ctx, overviewMarks, incidentAsked+" >= ? AND "+incidentAsked+" < ?", since, until)
+// marks returns the latest incidents and signals last seen since <= t < until, oldest first.
+func (a api) marks(ctx context.Context, since, until time.Time) ([]markBody, error) {
+	from, to := since.UnixMilli(), until.UnixMilli()
+	is, err := a.readIncidents(ctx, overviewMarks, incidentAsked+" >= ? AND "+incidentAsked+" < ?", from, to)
 	if err != nil {
 		return nil, err
 	}
 	// The states are named, not those left out: that takes the index.
 	ss, err := a.readSignals(ctx, overviewMarks,
 		"s.state IN (?, ?, ?) AND s.last_seen >= ? AND s.last_seen < ? AND "+signalCounts,
-		store.SignalOpen, store.SignalEscalated, store.SignalExpired, since, until)
+		store.SignalOpen, store.SignalEscalated, store.SignalExpired, from, to)
 	if err != nil {
 		return nil, err
 	}
