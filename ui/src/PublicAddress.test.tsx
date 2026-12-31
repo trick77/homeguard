@@ -35,25 +35,25 @@ test.each<[string, OwnAddress[], string, string]>([
     "IPv4 fine, IPv6 unknown",
     [v4, v6],
     "ok",
-    "Your public IPv4 address is on no threat list 203.0.113.24checked 3 hours ago",
+    "Your public IPv4 is on no threat list checked 3 hours ago",
   ],
   [
     "both fine",
     [v4, { ...v6, threat: "clean" }],
     "ok",
-    "Your public addresses are on no threat list 203.0.113.242001:db8:4a1:1::53checked 3 hours ago",
+    "Your public IPv4 and IPv6 are on no threat list checked 3 hours ago",
   ],
   [
     "one listed: the other does not show",
     [{ ...v4, threat: "malicious", feedCount: 4 }, v6],
     "warn",
-    "Your public IPv4 address is on 4 threat lists 203.0.113.24checked 3 hours ago",
+    "Your public IPv4 address is on 4 threat lists checked 3 hours ago",
   ],
   [
     "rated, on no list",
     [v4, { ...v6, threat: "suspicious" }],
     "warn",
-    "Homeguard's IPv6 address is rated suspicious 2001:db8:4a1:1::53checked 3 hours ago",
+    "Homeguard's IPv6 address is rated suspicious checked 3 hours ago",
   ],
   [
     "both listed",
@@ -62,7 +62,7 @@ test.each<[string, OwnAddress[], string, string]>([
       { ...v6, feedCount: 2 },
     ],
     "warn",
-    "Your public addresses have a bad reputation 203.0.113.242001:db8:4a1:1::53checked 3 hours ago",
+    "Your public addresses have a bad reputation checked 3 hours ago",
   ],
 ])("%s", (_, addresses, state, text) => {
   const { container } = show({ addresses });
@@ -87,31 +87,31 @@ test.each<[string, Partial<PublicAddressState>, string, string]>([
     "nothing listed: no word on Homeguard's own",
     { addresses: [v4, v6], network: { prefix, count: 0, listed: [] } },
     "ok",
-    "Your public IPv4 address is on no threat list 203.0.113.24checked 3 hours ago. No listed address found in your IPv6 network 2001:db8:4a1::/56",
+    "Your public IPv4 and IPv6 are on no threat list checked 3 hours ago",
   ],
   [
     "not checked: no word on Homeguard's own",
     { addresses: [v4, v6], networkFailing: true },
     "ok",
-    "Your public IPv4 address is on no threat list 203.0.113.24checked 3 hours ago. No result for your IPv6 network yet",
+    "Your public IPv4 is on no threat list checked 3 hours ago. IPv6 not checked",
   ],
   [
-    "not checked: the addresses still show",
+    "not checked: Homeguard's own does not stand for the network",
     { addresses: [v4, { ...v6, threat: "clean" }], networkFailing: true },
     "ok",
-    "Your public addresses are on no threat list 203.0.113.242001:db8:4a1:1::53checked 3 hours ago. No result for your IPv6 network yet",
+    "Your public IPv4 is on no threat list checked 3 hours ago. IPv6 not checked",
   ],
   [
     "one device",
     { addresses: [v4, v6], network: { prefix, count: 1, listed: [camera] } },
     "warn",
-    "A device in your IPv6 network is on 1 threat list camera 2001:db8:4a1:3::4f2achecked 3 hours ago",
+    "A device in your IPv6 network is on 1 threat list camerachecked 3 hours ago",
   ],
   [
     "one device while something else could not be checked",
     { failing: true, network: { prefix, count: 1, listed: [nameless] } },
     "warn",
-    "A device in your IPv6 network is on 1 threat list 2001:db8:4a1:4::1checked 3 hours ago",
+    "A device in your IPv6 network is on 1 threat list checked 3 hours ago",
   ],
   [
     "many",
@@ -120,7 +120,7 @@ test.each<[string, Partial<PublicAddressState>, string, string]>([
       network: { prefix, count: 60, listed: [camera, nameless] },
     },
     "warn",
-    "60 addresses in your IPv6 network are on threat lists camera 2001:db8:4a1:3::4f2a2001:db8:4a1:4::1and 58 morechecked 3 hours ago",
+    "60 addresses in your IPv6 network are on threat lists camerachecked 3 hours ago",
   ],
   [
     "IPv4 as well",
@@ -129,7 +129,7 @@ test.each<[string, Partial<PublicAddressState>, string, string]>([
       network: { prefix, count: 1, listed: [camera] },
     },
     "warn",
-    "Your public addresses have a bad reputation 203.0.113.24camera 2001:db8:4a1:3::4f2achecked 3 hours ago",
+    "Your public addresses have a bad reputation camerachecked 3 hours ago",
   ],
 ])("IPv6 network: %s", (_, change, state, text) => {
   const { container } = show(change);
@@ -148,13 +148,25 @@ test("a listed device in the IPv6 network is not Homeguard's machine", () => {
   );
 });
 
+test("names the listed addresses only on demand", () => {
+  const { container } = show({
+    addresses: [{ ...v4, feedCount: 2 }, v6],
+    network: { prefix, count: 60, listed: [camera, nameless] },
+  });
+  expect(container).not.toHaveTextContent(/203\.0\.113\.24|2001:db8/);
+  fireEvent.click(screen.getByRole("button", { name: "What this means" }));
+  expect(container).toHaveTextContent(
+    "203.0.113.24, camera 2001:db8:4a1:3::4f2a, 2001:db8:4a1:4::1, and 58 more",
+  );
+});
+
 test("a look into the network does not make an unknown IPv4 address safe", () => {
   const { container } = show({
     addresses: [{ ...v4, threat: "unknown" }, v6],
     network: { prefix, count: 0, listed: [] },
   });
   expect(container).toHaveTextContent(
-    "Nothing is known about your public IPv4 address 203.0.113.24checked 3 hours ago. No listed address found in your IPv6 network",
+    "Nothing is known about your public IPv4 checked 3 hours ago. Your IPv6 is on no threat list",
   );
   expect(container.querySelector(".dot")).toBeNull();
 });
@@ -185,7 +197,7 @@ test("a listed IPv6 address is about Homeguard's machine", () => {
 test("unknown is not safe", () => {
   const { container } = show({ addresses: [{ ...v4, threat: "unknown" }, v6] });
   expect(container).toHaveTextContent(
-    "Nothing is known about your public IPv4 address 203.0.113.24",
+    "Nothing is known about your public IPv4",
   );
   expect(container).not.toHaveTextContent("Homeguard's");
   expect(container.querySelector(".dot")).toBeNull();

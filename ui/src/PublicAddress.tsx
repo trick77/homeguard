@@ -1,10 +1,15 @@
 import { useId, useState } from "react";
 
-import type { OwnAddress, OwnNetwork, PublicAddressState } from "./api";
+import {
+  getOverview,
+  type OwnAddress,
+  type OwnNetwork,
+  type PublicAddressState,
+} from "./api";
 import { StatusLine } from "./figures";
 import { counted, formatDateTime, formatRelative } from "./format";
 import { Link } from "./router";
-import { Button } from "./ui";
+import { Button, usePoll } from "./ui";
 
 /** So many listed addresses of the network are named, the others counted. */
 const maxNamed = 3;
@@ -57,6 +62,28 @@ function unchecked({ keySet, addresses }: PublicAddressState): string {
     : "Your public address could not be checked against threat lists lately.";
 }
 
+/** Which addresses that is about, for the settings: the overview does not name them. */
+export function CheckedAddresses() {
+  const { data } = usePoll(getOverview, 60_000);
+  if (!data) return null;
+  const { addresses, network } = data.publicAddress;
+  const checked = [
+    ...addresses
+      .filter((own) => !network || !isV6(own))
+      .map(({ address }) => address),
+    ...(network ? [network.prefix] : []),
+  ];
+  if (checked.length === 0) return null;
+  return (
+    <li>
+      <div className="min-w-0">
+        <p>Your public addresses</p>
+        <p className="mono name text-[13px]">{checked.join(", ")}</p>
+      </div>
+    </li>
+  );
+}
+
 /** What the internet's threat lists say about the home itself. */
 export function PublicAddress({ state }: { state: PublicAddressState }) {
   const { keySet, failing, addresses, network, networkFailing, checkedAt } =
@@ -84,12 +111,6 @@ export function PublicAddress({ state }: { state: PublicAddressState }) {
       checked {formatRelative(checkedAt)}
     </span>
   );
-  const named = (shown: OwnAddress[]) =>
-    shown.map(({ address }) => (
-      <span key={address} className="own-address">
-        {address}
-      </span>
-    ));
   if (!found) {
     const clean = addresses.filter(({ threat }) => threat === "clean");
     // No evidence is not safe. Only for IPv4: hardly any list has a single IPv6 address, there only the look into the
@@ -98,47 +119,40 @@ export function PublicAddress({ state }: { state: PublicAddressState }) {
       (own) => own.threat !== "clean" && !isV6(own),
     );
     const nothing =
-      unknown.length > 0 && "Nothing is known about your public IPv4 address";
-    const none = network ? (
-      <>
-        No listed address found in your IPv6 network{" "}
-        <span className="break-words">{network.prefix}</span>
-      </>
-    ) : (
-      networkFailing && "No result for your IPv6 network yet"
-    );
+      unknown.length > 0 && "Nothing is known about your public IPv4";
+    const none = network
+      ? "Your IPv6 is on no threat list"
+      : networkFailing && "IPv6 not checked";
     const [first, second] = clean;
     if (!first && !nothing && !none) return null;
     if (!first)
       return (
         <p className="own-address-off">
-          {nothing && (
-            <>
-              {nothing} {named(unknown)}
-            </>
-          )}
-          {!nothing && none && <>{none} </>}
-          {checked}
+          {nothing || none} {checked}
           {nothing && none && <>. {none}</>}
         </p>
       );
+    // The network stands for every IPv6 address of the home.
+    const both = !nothing && (network || (second && !networkFailing));
     return (
       <StatusLine
         state="ok"
         title={
-          second
-            ? "Your public addresses are on no threat list"
-            : `${capital(whose(first))} is on no threat list`
+          both
+            ? "Your public IPv4 and IPv6 are on no threat list"
+            : `${isV6(first) ? "Homeguard's IPv6" : "Your public IPv4"} is on no threat list`
         }
       >
-        {named(clean)}
         {checked}
         {nothing && <>. {nothing}</>}
-        {none && <>. {none}</>}
+        {!both && none && <>. {none}</>}
       </StatusLine>
     );
   }
   const shown = network?.listed.slice(0, maxNamed) ?? [];
+  const devices = [
+    ...new Set(shown.map(({ device }) => device).filter(Boolean)),
+  ];
   return (
     <div>
       <StatusLine
@@ -155,20 +169,24 @@ export function PublicAddress({ state }: { state: PublicAddressState }) {
           </Button>
         }
       >
-        {named(listed)}
-        {shown.map(({ address, device }) => (
-          <span key={address} className="own-address">
-            {device && `${device} `}
-            {address}
-          </span>
-        ))}
-        {inside > shown.length && (
-          <span className="own-address">and {inside - shown.length} more</span>
+        {devices.length > 0 && (
+          <span className="own-address">{devices.join(", ")}</span>
         )}
         {checked}
       </StatusLine>
       {open && (
         <div id={id} className="own-address-help">
+          <p>
+            {[
+              ...listed.map(({ address }) => address),
+              ...shown.map(({ address, device }) =>
+                [device, address].filter(Boolean).join(" "),
+              ),
+              inside > shown.length && `and ${inside - shown.length} more`,
+            ]
+              .filter(Boolean)
+              .join(", ")}
+          </p>
           <p>
             Somebody reported{" "}
             {listed.length + inside > 1 ? "these addresses" : "this address"},

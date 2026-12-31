@@ -247,6 +247,16 @@ function stubBackend(channels: Channel[]) {
           return none();
         case "GET addrinfo":
           return Response.json(backend.addrInfo);
+        case "GET overview":
+          return Response.json({
+            publicAddress: {
+              addresses: [
+                { address: "203.0.113.24" },
+                { address: "2001:db8:4a1:1::53" },
+              ],
+              network: { prefix: "2001:db8:4a1::/56" },
+            },
+          });
         case "PUT addrinfo":
           backend.addrInfo = {
             ...backend.addrInfo,
@@ -696,6 +706,17 @@ test.each<[Partial<AddrInfoState>, string, string, string]>([
   const section = await addressSection();
   expect(section.getByText(label)).toHaveClass("pill", variant);
   expect(section.getByText(text)).toBeInTheDocument();
+});
+
+test("names the public addresses that are checked", async () => {
+  const backend = stubBackend([]);
+  backend.addrInfo = { ...backend.addrInfo, keySet: true, status: "ready" };
+  renderTab("detection");
+  const section = await addressSection();
+  // The network stands for Homeguard's own IPv6 address.
+  expect(
+    await section.findByText("203.0.113.24, 2001:db8:4a1::/56"),
+  ).toBeInTheDocument();
 });
 
 test("says why the behaviour settings did not load", async () => {

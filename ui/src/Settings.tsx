@@ -61,6 +61,7 @@ import {
   formatInteger,
   formatRelative,
 } from "./format";
+import { CheckedAddresses } from "./PublicAddress";
 import { RedirectCheck } from "./RedirectCheck";
 import { Link, navigate, useQueryParam } from "./router";
 import {
@@ -1831,6 +1832,7 @@ function AddressDetails() {
               {label}
             </Pill>
           </li>
+          {data.keySet && <CheckedAddresses />}
           <li>
             <form
               noValidate
