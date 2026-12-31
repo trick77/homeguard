@@ -215,8 +215,14 @@ export function Settings() {
             <DnsLoaded of={dns}>
               {(stored) => (
                 <>
-                  {/* The key: a restore drops what was edited before it. */}
-                  <DnsForm key={restored} stored={stored} dns={dns} />
+                  {/* The keys: a restore drops what was edited before it. */}
+                  <RateLimit
+                    key={`limit ${restored}`}
+                    stored={stored}
+                    dns={dns}
+                  />
+                  <Cache key={`cache ${restored}`} stored={stored} dns={dns} />
+                  <Answers stored={stored} dns={dns} />
                   <CachedAnswers
                     count={stored.cacheEntries}
                     onChanged={dns.reload}
@@ -486,8 +492,10 @@ function AddUpstream({ onDone }: { onDone: () => void }) {
 interface DnsState {
   /** The last good answer or, if that is newer, what was saved. */
   stored: Dns | undefined;
+  /** Of stored, see useSwitch. */
+  at: number;
   error: Error | undefined;
-  /** One of the two forms is being saved. */
+  /** One of the forms or switches is being saved: each sends all settings. */
   busy: boolean;
   /** Sends all settings: the others as they are on the server now. */
   save: (part: Partial<DnsSettings>) => Promise<void>;
@@ -495,7 +503,7 @@ interface DnsState {
   reload: () => void;
 }
 
-/** One for both forms, DNS and retention: they are stored together. */
+/** One for the DNS settings and the retention: they are stored together. */
 function useDns(restored: number): DnsState {
   const { data, error, reload } = useSettingsPoll(
     (signal) => stamped(getDns(signal)),
@@ -503,8 +511,10 @@ function useDns(restored: number): DnsState {
   );
   const [saved, setSaved] = useState<{ value: Dns; at: number }>();
   const [busy, setBusy] = useState(false);
+  const last = saved && !(data && data.at > saved.at) ? saved : data;
   return {
-    stored: saved && !(data && data.at > saved.at) ? saved.value : data?.value,
+    stored: last?.value,
+    at: last?.at ?? 0,
     error,
     busy,
     reload,
@@ -606,42 +616,25 @@ function readNumbers<K extends NumberSetting>(
   ) as Record<K, number>;
 }
 
-function DnsForm({ stored, dns }: { stored: Dns; dns: DnsState }) {
+function RateLimit({ stored, dns }: { stored: Dns; dns: DnsState }) {
   const { action, saved, form, edit, submit } = useDnsForm(
     dns,
     {
       rateLimit: String(stored.rateLimit),
       rateLimitExempt: stored.rateLimitExempt.join("\n"),
-      cacheSize: String(stored.cacheSize),
-      cacheMinTtl: String(stored.cacheMinTtl),
-      cacheMaxTtl: String(stored.cacheMaxTtl),
-      cacheOptimistic: stored.cacheOptimistic,
-      rebindProtection: stored.rebindProtection,
     },
-    ({ rateLimitExempt, cacheOptimistic, rebindProtection, ...texts }) => {
-      const numbers = readNumbers(texts, [
-        "rateLimit",
-        "cacheSize",
-        "cacheMinTtl",
-        "cacheMaxTtl",
-      ]);
+    ({ rateLimitExempt, ...texts }) => {
+      const numbers = readNumbers(texts, ["rateLimit"]);
       if (typeof numbers === "string") return numbers;
-      if (numbers.cacheMinTtl > numbers.cacheMaxTtl)
-        return "The minimum TTL must not be above the maximum TTL.";
       const exempt = rateLimitExempt.split(/[\s,]+/).filter(Boolean);
       if (exempt.length > maxExempt)
         return `At most ${maxExempt} addresses or networks can be exempt.`;
-      return {
-        ...numbers,
-        rateLimitExempt: exempt,
-        cacheOptimistic,
-        rebindProtection,
-      };
+      return { ...numbers, rateLimitExempt: exempt };
     },
   );
 
   return (
-    <Panel>
+    <Panel title="Rate limit">
       <form noValidate onSubmit={(event) => void submit(event)}>
         <ul className="rows">
           <NumberRow
@@ -667,6 +660,38 @@ function DnsForm({ stored, dns }: { stored: Dns; dns: DnsState }) {
               onChange={(rateLimitExempt) => edit({ rateLimitExempt })}
             />
           </li>
+          <SaveRow busy={dns.busy} saved={saved} action={action} />
+        </ul>
+      </form>
+    </Panel>
+  );
+}
+
+function Cache({ stored, dns }: { stored: Dns; dns: DnsState }) {
+  const { action, saved, form, edit, submit } = useDnsForm(
+    dns,
+    {
+      cacheSize: String(stored.cacheSize),
+      cacheMinTtl: String(stored.cacheMinTtl),
+      cacheMaxTtl: String(stored.cacheMaxTtl),
+    },
+    (texts) => {
+      const numbers = readNumbers(texts, [
+        "cacheSize",
+        "cacheMinTtl",
+        "cacheMaxTtl",
+      ]);
+      if (typeof numbers === "string") return numbers;
+      if (numbers.cacheMinTtl > numbers.cacheMaxTtl)
+        return "The minimum TTL must not be above the maximum TTL.";
+      return numbers;
+    },
+  );
+
+  return (
+    <Panel title="Cache">
+      <form noValidate onSubmit={(event) => void submit(event)}>
+        <ul className="rows">
           <NumberRow
             label="Cache size"
             hint="0 switches the cache off."
@@ -688,51 +713,63 @@ function DnsForm({ stored, dns }: { stored: Dns; dns: DnsState }) {
             value={form.cacheMaxTtl}
             onChange={(cacheMaxTtl) => edit({ cacheMaxTtl })}
           />
-          <li>
-            <div className="min-w-0 flex-[1_1_220px]">
-              <label htmlFor="cache-optimistic">
-                Serve expired answers while refreshing them
-              </label>
-              <p className="text-[13px] text-muted">
-                Names stay fast, and resolve during a short outage of the
-                upstream.
-              </p>
-            </div>
-            <input
-              id="cache-optimistic"
-              type="checkbox"
-              className="size-[18px] accent-accent"
-              checked={form.cacheOptimistic}
-              onChange={(event) =>
-                edit({ cacheOptimistic: event.target.checked })
-              }
-            />
-          </li>
-          <li>
-            <div className="min-w-0 flex-[1_1_220px]">
-              <label htmlFor="rebind-protection">
-                Refuse public names that point into the home
-              </label>
-              <p className="text-[13px] text-muted">
-                Keeps a web page from reaching the router or a NAS through a
-                browser. A public domain of your own for a device at home then
-                has to be allowed under Lists.
-              </p>
-            </div>
-            <input
-              id="rebind-protection"
-              type="checkbox"
-              className="size-[18px] accent-accent"
-              checked={form.rebindProtection}
-              onChange={(event) =>
-                edit({ rebindProtection: event.target.checked })
-              }
-            />
-          </li>
           <SaveRow busy={dns.busy} saved={saved} action={action} />
         </ul>
       </form>
     </Panel>
+  );
+}
+
+function Answers({ stored, dns }: { stored: Dns; dns: DnsState }) {
+  return (
+    <Panel title="Answers">
+      <ul className="rows">
+        <DnsSwitchRow
+          name="cacheOptimistic"
+          label="Serve expired answers while refreshing them"
+          hint="Names stay fast, and resolve during a short outage of the upstream."
+          stored={stored}
+          dns={dns}
+        />
+        <DnsSwitchRow
+          name="rebindProtection"
+          label="Refuse public names that point into the home"
+          hint="Keeps a web page from reaching the router or a NAS through a browser. A public domain of your own for a device at home then has to be allowed under Lists."
+          stored={stored}
+          dns={dns}
+        />
+      </ul>
+    </Panel>
+  );
+}
+
+function DnsSwitchRow({
+  name,
+  label,
+  hint,
+  stored,
+  dns,
+}: {
+  name: "cacheOptimistic" | "rebindProtection";
+  label: string;
+  hint: string;
+  stored: Dns;
+  dns: DnsState;
+}) {
+  const action = useAction();
+  const toggle = useSwitch(stored[name], dns.at, action, {
+    send: (on) => dns.save({ [name]: on }),
+    onDone: dns.reload,
+  });
+  return (
+    <li>
+      <div className="min-w-0 flex-[1_1_220px]">
+        <p>{label}</p>
+        <p className="text-[13px] text-muted">{hint}</p>
+      </div>
+      <Switch label={label} {...toggle} disabled={dns.busy} />
+      <Problem of={action} />
+    </li>
   );
 }
 

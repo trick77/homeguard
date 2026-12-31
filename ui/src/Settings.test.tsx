@@ -703,62 +703,104 @@ test("says why the behaviour settings did not load", async () => {
   expect(screen.queryByLabelText("Daily summary")).not.toBeInTheDocument();
 });
 
-/** The section, once its form is there. */
-const formOf = async (name: "DNS" | "Retention", label: string) => {
-  await screen.findByLabelText(label);
-  const section = within(screen.getByRole("region", { name }));
+/** The form with this field, once it is there. */
+const formOf = async (label: string) => {
+  const form = within((await screen.findByLabelText(label)).closest("form")!);
   return {
-    ...section,
-    save: () => fireEvent.click(section.getByRole("button", { name: "Save" })),
+    ...form,
+    save: () => fireEvent.click(form.getByRole("button", { name: "Save" })),
   };
 };
 
-test("saves the DNS settings with the retention as it is on the server", async () => {
+const optimistic = "Serve expired answers while refreshing them";
+const rebinding = "Refuse public names that point into the home";
+
+test("saves the rate limit with everything else as it is on the server", async () => {
   const backend = stubBackend([]);
   renderTab("dns");
-  const dns = await formOf("DNS", "Rate limit per client");
-  expect(dns.getByLabelText("Rate limit per client")).toHaveValue("20");
-  expect(dns.getByLabelText("Never limited")).toHaveValue("192.168.1.7");
-  expect(dns.getByLabelText("Cache size")).toHaveValue("10000");
+  const limit = await formOf("Rate limit per client");
+  expect(limit.getByLabelText("Rate limit per client")).toHaveValue("20");
+  expect(limit.getByLabelText("Never limited")).toHaveValue("192.168.1.7");
   type("Rate limit per client", " 50 ");
   type("Never limited", "192.168.1.7\n\n fd00::/8 \n");
-  type("Cache size", "0");
-  type("Minimum TTL", "60");
-  type("Maximum TTL", "3600");
-  fireEvent.click(
-    dns.getByLabelText("Serve expired answers while refreshing them"),
-  );
-  const rebind = dns.getByLabelText(
-    "Refuse public names that point into the home",
-  );
-  expect(rebind).not.toBeChecked();
-  fireEvent.click(rebind);
+  // Of another form: neither sent nor lost.
+  type("Cache size", "77");
   // Changed elsewhere since this page asked.
   backend.dns = { ...backend.dns, keepQueriesDays: 14 };
-  dns.save();
-  expect(await dns.findByText("Saved.")).toBeInTheDocument();
+  const before = backend.dns;
+  limit.save();
+  expect(await limit.findByText("Saved.")).toBeInTheDocument();
   expect(backend.sent("PUT dns")).toEqual([
     {
+      ...before,
       rateLimit: 50,
       rateLimitExempt: ["192.168.1.7", "fd00::/8"],
-      cacheSize: 0,
-      cacheMinTtl: 60,
-      cacheMaxTtl: 3_600,
-      cacheOptimistic: false,
-      keepQueriesDays: 14,
-      keepHistoryDays: 90,
-      rebindProtection: true,
     },
   ]);
-  expect(dns.getByLabelText("Rate limit per client")).toHaveValue("50");
-  expect(dns.getByLabelText("Never limited")).toHaveValue(
+  expect(limit.getByLabelText("Rate limit per client")).toHaveValue("50");
+  expect(limit.getByLabelText("Never limited")).toHaveValue(
     "192.168.1.7\nfd00::/8",
   );
-  type("Cache size", "5");
-  expect(dns.queryByText("Saved.")).not.toBeInTheDocument();
+  expect(screen.getByLabelText("Cache size")).toHaveValue("77");
+  type("Rate limit per client", "5");
+  expect(limit.queryByText("Saved.")).not.toBeInTheDocument();
   // The other tab shows what this one saved, without asking again.
   press("System");
   expect(screen.getByLabelText("Keep queries for")).toHaveValue("14");
+});
+
+test("saves the cache settings", async () => {
+  const backend = stubBackend([]);
+  renderTab("dns");
+  const cache = await formOf("Cache size");
+  expect(cache.getByLabelText("Cache size")).toHaveValue("10000");
+  type("Cache size", "0");
+  type("Minimum TTL", "60");
+  type("Maximum TTL", "3600");
+  const before = backend.dns;
+  cache.save();
+  expect(await cache.findByText("Saved.")).toBeInTheDocument();
+  expect(backend.sent("PUT dns")).toEqual([
+    { ...before, cacheSize: 0, cacheMinTtl: 60, cacheMaxTtl: 3_600 },
+  ]);
+});
+
+test("a DNS switch is saved at once, without what is typed beside it", async () => {
+  const backend = stubBackend([]);
+  renderTab("dns");
+  await formOf("Cache size");
+  type("Cache size", "nonsense");
+  const before = backend.dns;
+  const rebind = screen.getByRole("switch", { name: rebinding });
+  expect(rebind).not.toBeChecked();
+  fireEvent.click(rebind);
+  expect(rebind).toBeChecked();
+  // Each sends all settings: one at a time.
+  expect(screen.getByRole("switch", { name: optimistic })).toBeDisabled();
+  await waitFor(() => expect(rebind).toBeEnabled());
+  fireEvent.click(screen.getByRole("switch", { name: optimistic }));
+  await waitFor(() => expect(backend.sent("PUT dns")).toHaveLength(2));
+  expect(backend.sent("PUT dns")).toEqual([
+    { ...before, rebindProtection: true },
+    { ...before, rebindProtection: true, cacheOptimistic: false },
+  ]);
+  await waitFor(() => expect(rebind).toBeEnabled());
+  expect(rebind).toBeChecked();
+  expect(screen.getByRole("switch", { name: optimistic })).not.toBeChecked();
+  expect(screen.getByLabelText("Cache size")).toHaveValue("nonsense");
+});
+
+test("a DNS switch that was not saved goes back", async () => {
+  const backend = stubBackend([]);
+  renderTab("dns");
+  const rebind = await screen.findByRole("switch", { name: rebinding });
+  backend.failing.add("PUT dns");
+  fireEvent.click(rebind);
+  expect(rebind).toBeChecked();
+  expect(await screen.findByRole("alert")).toHaveTextContent("PUT dns failed");
+  expect(rebind.closest("li")).toContainElement(screen.getByRole("alert"));
+  expect(rebind).not.toBeChecked();
+  expect(rebind).toBeEnabled();
 });
 
 test.each([
@@ -772,7 +814,7 @@ test.each([
 ])("refuses %s %j", async (label, value, problem) => {
   const backend = stubBackend([]);
   renderTab("dns");
-  const dns = await formOf("DNS", "Rate limit per client");
+  const dns = await formOf(label);
   type(label, value);
   dns.save();
   expect(dns.getByRole("alert")).toHaveTextContent(problem);
@@ -782,7 +824,7 @@ test.each([
 test("refuses a minimum TTL above the maximum, and shows the server's no", async () => {
   const backend = stubBackend([]);
   renderTab("dns");
-  const dns = await formOf("DNS", "Rate limit per client");
+  const dns = await formOf("Minimum TTL");
   type("Minimum TTL", "120");
   type("Maximum TTL", "60");
   dns.save();
@@ -803,9 +845,9 @@ test("refuses a minimum TTL above the maximum, and shows the server's no", async
 test("changes how long queries and counters are kept", async () => {
   const backend = stubBackend([]);
   renderTab("system");
-  const retention = await formOf("Retention", "Keep queries for");
+  const retention = await formOf("Keep queries for");
   expect(
-    retention.getByText(
+    screen.getByText(
       "The query log holds about 1,234,567 rows. Incidents are kept.",
     ),
   ).toBeInTheDocument();
@@ -842,11 +884,11 @@ test("changes how long queries and counters are kept", async () => {
 test("an edit in one tab outlives a save in another", async () => {
   const backend = stubBackend([]);
   renderTab("dns");
-  await formOf("DNS", "Rate limit per client");
+  await formOf("Cache size");
   type("Cache size", "77");
   press("System");
   expect(screen.getByLabelText("Cache size")).not.toBeVisible();
-  const retention = await formOf("Retention", "Keep queries for");
+  const retention = await formOf("Keep queries for");
   type("Keep queries for", "7");
   retention.save();
   expect(await retention.findByText("Saved.")).toBeInTheDocument();
@@ -1113,7 +1155,8 @@ test("clearing the cache empties the list and the count", async () => {
 test("clears the cache and says so", async () => {
   const backend = stubBackend([]);
   renderTab("dns");
-  const dns = await formOf("DNS", "Rate limit per client");
+  const dns = within(await screen.findByRole("region", { name: "DNS" }));
+  await dns.findByRole("button", { name: "Clear cache" });
   backend.failing.add("POST dns/cache/clear");
   press("Clear cache");
   expect(await dns.findByRole("alert")).toHaveTextContent("clear failed");
