@@ -7,7 +7,6 @@ package mdnsname
 
 import (
 	"context"
-	"net"
 	"net/netip"
 	"strconv"
 	"strings"
@@ -57,29 +56,8 @@ func lookup(ctx context.Context, ip netip.Addr, port uint16) (name string, ok bo
 	if err != nil {
 		return "", false, err
 	}
-	q := new(dns.Msg).SetQuestion(reverse, dns.TypePTR)
-	q.RecursionDesired = false
-	q.Question[0].Qclass |= unicastResponse
-
-	ctx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-	client := &dns.Client{Net: "udp", Timeout: timeout, UDPSize: maxPacket}
-	// Connected socket: the kernel drops whatever does not come from exactly
-	// this address and port, so no other device can answer for this one.
-	conn, err := client.DialContext(ctx, net.JoinHostPort(ip.String(), strconv.Itoa(int(port))))
+	m, err := Ask(ctx, netip.AddrPortFrom(ip, port), reverse, dns.TypePTR)
 	if err != nil {
-		return "", false, err
-	}
-	defer func() { _ = conn.Close() }()
-	// The library obeys the context's deadline, not its cancellation.
-	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
-	defer stop()
-
-	m, _, err := client.ExchangeWithConnContext(ctx, q, conn)
-	if err != nil {
-		if ctx.Err() != nil {
-			err = ctx.Err()
-		}
 		return "", false, err
 	}
 	if m.Rcode != dns.RcodeSuccess {
@@ -97,6 +75,38 @@ func lookup(ctx context.Context, ip netip.Addr, port uint16) (name string, ok bo
 	return "", false, nil
 }
 
+// Ask sends one multicast DNS question by unicast to a device, port 5353 on a
+// real one, and returns its answer. Whether that address may be asked is the
+// caller's business.
+func Ask(ctx context.Context, device netip.AddrPort, name string, qtype uint16) (*dns.Msg, error) {
+	q := new(dns.Msg).SetQuestion(name, qtype)
+	q.RecursionDesired = false
+	q.Question[0].Qclass |= unicastResponse
+
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	client := &dns.Client{Net: "udp", Timeout: timeout, UDPSize: maxPacket}
+	// Connected socket: the kernel drops whatever does not come from exactly
+	// this address and port, so no other device can answer for this one.
+	conn, err := client.DialContext(ctx, device.String())
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = conn.Close() }()
+	// The library obeys the context's deadline, not its cancellation.
+	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	defer stop()
+
+	m, _, err := client.ExchangeWithConnContext(ctx, q, conn)
+	if err != nil {
+		if ctx.Err() != nil {
+			err = ctx.Err()
+		}
+		return nil, err
+	}
+	return m, nil
+}
+
 // hostName returns the readable first label of a name under .local, empty when
 // target is not one.
 func hostName(target string) string {
@@ -104,19 +114,26 @@ func hostName(target string) string {
 	if len(labels) < 2 || !strings.EqualFold(labels[len(labels)-1], "local") {
 		return ""
 	}
-	// The label is any bytes the device likes, and it ends up in the UI.
-	name := strings.ToValidUTF8(unescape(labels[0]), "")
-	name = strings.Map(func(r rune) rune {
+	return Text(labels[0])
+}
+
+// Text is a label or a TXT string, both in presentation format, as Clean leaves
+// it.
+func Text(presentation string) string { return Clean(unescape(presentation)) }
+
+// Clean makes what a device sent, any bytes it likes, fit for the UI.
+func Clean(text string) string {
+	text = strings.Map(func(r rune) rune {
 		if unicode.IsControl(r) {
 			return -1
 		}
 		return r
-	}, name)
-	name = strings.TrimSpace(name)
-	if r := []rune(name); len(r) > maxNameRunes {
-		name = strings.TrimSpace(string(r[:maxNameRunes]))
+	}, strings.ToValidUTF8(text, ""))
+	text = strings.TrimSpace(text)
+	if r := []rune(text); len(r) > maxNameRunes {
+		text = strings.TrimSpace(string(r[:maxNameRunes]))
 	}
-	return name
+	return text
 }
 
 // unescape undoes the presentation format of a label: \DDD is a byte, a
