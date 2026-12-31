@@ -617,7 +617,8 @@ func (a *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		a.lists = append(a.lists, b)
 		b["id"] = len(a.lists)
 		w.WriteHeader(http.StatusCreated)
-	case "POST /api/v1/lists/1/refresh", "POST /api/v1/lists/2/refresh":
+	case "POST /api/v1/lists/1/refresh", "POST /api/v1/lists/2/refresh", "POST /api/v1/lists/3/refresh",
+		"POST /api/v1/lists/4/refresh": // the lists are added in any order
 		w.WriteHeader(http.StatusNoContent)
 	case "GET /api/v1/decoys":
 		httpx.WriteJSON(w, http.StatusOK, map[string]any{"decoys": a.decoys})
