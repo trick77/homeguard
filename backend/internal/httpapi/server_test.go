@@ -573,6 +573,52 @@ func TestDevices_macsAndSameAs(t *testing.T) {
 	}
 }
 
+func TestOverview_suggestions(t *testing.T) {
+	f := signedIn(t)
+	f.household()
+	f.macs()
+	f.exec(`UPDATE device SET same_as_why = 'lookups' WHERE id = 2`)
+	read := func() ([]suggestion, int) {
+		b := get[overviewBody](f, "overview")
+		return b.Suggestions, b.SuggestionCount
+	}
+	before := get[overviewBody](f, "overview").State
+	got, n := read()
+	want := suggestion{ID: 2, Address: "192.168.1.20", SameAs: sameAsBody{
+		ID: 3, Name: "phone", LastSeen: t0.Add(-8 * 24 * time.Hour), Why: "lookups",
+	}}
+	if n != 1 || len(got) != 1 || got[0] != want {
+		t.Fatalf("suggestions = %+v (%d), want %+v", got, n, want)
+	}
+	for _, change := range []string{
+		`UPDATE device SET frozen_at = 1 WHERE id = 3`, `UPDATE device SET frozen_at = NULL, banned_at = 1 WHERE id = 3`,
+		`UPDATE device SET banned_at = NULL, policy_id = 2 WHERE id = 3`,
+		`UPDATE device SET policy_id = NULL, muted_until = 9e15 WHERE id = 2`,
+		`UPDATE device SET policy_id = NULL, muted_until = NULL`,
+	} {
+		if strings.Contains(change, "muted_until = NULL") {
+			f.exec(`INSERT INTO normal (device_id, kind, source, created_at, last_seen) VALUES (3, 'beacon', 'owner', 1, 1)`)
+		}
+		f.exec(`INSERT OR IGNORE INTO policy (id, name) VALUES (2, 'Kids')`)
+		f.exec(change)
+		if got, _ := read(); len(got) != 1 || !got[0].Held {
+			t.Errorf("%s: %+v, want it held", change, got)
+		}
+	}
+	f.exec(`WITH RECURSIVE n(i) AS (SELECT 10 UNION ALL SELECT i + 1 FROM n WHERE i < 14)
+		INSERT INTO device (id, first_seen, last_seen, same_as) SELECT i, ?1, ?1, 1 FROM n`, at(time.Hour))
+	if got, n := read(); len(got) != overviewSuggestions || n != 6 {
+		t.Errorf("%d of %d, want %d of 6", len(got), n, overviewSuggestions)
+	}
+	f.exec(`UPDATE device SET last_seen = ? WHERE same_as IS NOT NULL`, at(deviceAge+time.Hour))
+	if got, n := read(); got == nil || len(got) != 0 || n != 0 {
+		t.Errorf("not seen for long: %+v (%d)", got, n)
+	}
+	if after := get[overviewBody](f, "overview").State; after != before {
+		t.Errorf("state %q, was %q", after, before)
+	}
+}
+
 // Restored MACs were never seen: the one the device is shown with still comes first.
 func TestDevices_macsNeverSeen(t *testing.T) {
 	f := signedIn(t)

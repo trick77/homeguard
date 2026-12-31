@@ -22,6 +22,8 @@ const (
 	overviewHours     = 24
 	overviewIncidents = 20
 	overviewTop       = 8
+
+	overviewSuggestions = 3
 	// topsFor is how long the top lists are kept: they take a scan of a day's queries (0.5 s at 700k rows), and the UI
 	// polls every 5 s.
 	topsFor = time.Minute
@@ -94,6 +96,8 @@ type overviewBody struct {
 	StepMinutes       int            `json:"stepMinutes"`       // the span of a step
 	Steps             []stepBody     `json:"steps"`             // from the first of the last 24 hours, the running one last
 	Marks             []markBody     `json:"marks"`             // what stood out within steps
+	Suggestions       []suggestion   `json:"suggestions"`       // the latest overviewSuggestions; no part of state
+	SuggestionCount   int            `json:"suggestionCount"`   // all of them
 	Totals            totalsBody     `json:"totals"`
 	Engine            engineBody     `json:"engine"`
 	TopDevices        []topDevice    `json:"topDevices"`
@@ -194,6 +198,9 @@ func (a api) overview(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
+	if b.Suggestions, b.SuggestionCount, err = a.suggestions(ctx, now); err != nil {
+		return err
+	}
 	b.StepMinutes = int(store.Slot / time.Minute)
 	if b.Steps, b.Totals, err = a.steps(ctx, now); err != nil {
 		return err
@@ -210,6 +217,37 @@ func (a api) overview(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	return ok(w, b)
+}
+
+// suggestions returns which devices may well be another one, and how many there are. One not seen for long is left out:
+// the device list does not show it either.
+func (a api) suggestions(ctx context.Context, now time.Time) ([]suggestion, int, error) {
+	count := 0
+	out, err := selectAll(ctx, a.DB, func(rows *sql.Rows) (suggestion, error) {
+		var (
+			s    suggestion
+			last int64
+		)
+		err := rows.Scan(&s.ID, &s.Name, &s.Address, &s.SameAs.ID, &s.SameAs.Name, &s.SameAddress, &last, &s.SameAs.Why,
+			&s.Held, &count)
+		s.SameAs.LastSeen = fromMillis(last)
+		return s, err
+	}, `SELECT d.id, d.name, `+deviceIP+`, o.id, o.name,
+			coalesce((SELECT ip FROM device_addr WHERE device_id = o.id ORDER BY last_seen DESC, ip LIMIT 1), ''),
+			o.last_seen, d.same_as_why,
+			coalesce(d.frozen_at, d.banned_at, o.frozen_at, o.banned_at) IS NOT NULL
+				OR coalesce(d.policy_id, ?1) <> ?1 OR coalesce(o.policy_id, ?1) <> ?1
+				OR max(coalesce(d.muted_until, 0), coalesce(o.muted_until, 0)) > ?4
+				OR EXISTS (SELECT 1 FROM normal n WHERE n.device_id IN (d.id, o.id) AND n.source = 'owner'),
+			count(*) OVER ()
+		FROM device d JOIN device o ON o.id = d.same_as WHERE d.last_seen >= ?2
+		-- Not by when they asked: they would change places under the owner's hand, and a merge is for good.
+		ORDER BY d.first_seen DESC, d.id DESC LIMIT ?3`,
+		filter.DefaultPolicy, now.Add(-deviceAge).UnixMilli(), overviewSuggestions, now.UnixMilli())
+	if err != nil {
+		return nil, 0, fmt.Errorf("read suggested devices: %w", err)
+	}
+	return out, count, nil
 }
 
 // readBehaviour fills in the open signals and how many devices are watched.

@@ -59,6 +59,21 @@ type sameAsBody struct {
 	ID       int64     `json:"id"`
 	Name     string    `json:"name"` // "" for none
 	LastSeen time.Time `json:"lastSeen"`
+	Why      string    `json:"why"` // name, address or lookups; "" for a suggestion from before it was kept
+}
+
+// suggestion is a device that may well be another one, for the overview.
+// Table: device
+type suggestion struct {
+	ID      int64      `json:"id"`
+	Name    string     `json:"name"` // "" for none
+	Address string     `json:"address"`
+	SameAs  sameAsBody `json:"sameAs"`
+	// SameAddress is one of the other device's, for want of a name.
+	SameAddress string `json:"sameAddress"`
+	// Held is whether a merge changes more than the list: one of the two is frozen, banned, muted, in a profile of its own
+	// or has something the owner declared normal.
+	Held bool `json:"held"`
 }
 
 // mergeTarget is a device another one can be merged into.
