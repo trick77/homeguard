@@ -13,18 +13,6 @@ import (
 	"github.com/trick77/homeguard/internal/filter"
 )
 
-// shared are domains many sites use: only single names below them may be in the list.
-var shared = []string{
-	"akadns.net", "akamai.net", "akamaihd.net", "akamaized.net", "amazonaws.com", "azureedge.net", "b-cdn.net",
-	"cloudflare.com", "cloudfront.net", "edgekey.net", "edgesuite.net", "fastly-edge.com", "fastly.net",
-	"ggpht.com", "google.com", "googleapis.com", "googleusercontent.com", "gstatic.com", "icloud.com", "llnwi.net",
-	"microsoft.com", "office.net", "windows.net", "zendesk.com",
-	// Of one company, but not of one service of it.
-	"amazon.com", "amazon.de", "apple.com", "byteoversea.com", "disco-api.com", "fbcdn.net", "ibyteimg.com",
-	"ibytedtos.com", "itunes.apple.com", "live-video.net", "media-amazon.com", "mycdn.me", "qq.com", "sinaimg.cn",
-	"url.cn",
-}
-
 func TestList(t *testing.T) {
 	stable := regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)
 	groups := []string{"social", "messenger", "dating", "streaming", "gaming", "shopping", "gambling", "ai", "other"}
@@ -44,7 +32,7 @@ func TestList(t *testing.T) {
 			}
 		}
 		for _, h := range e.Hosts {
-			if slices.Contains(shared, h) {
+			if Shared(h) {
 				t.Errorf("%s: %s belongs to many sites", e.ID, h)
 			}
 			for _, other := range slices.Concat(e.Hosts, e.Exact) {

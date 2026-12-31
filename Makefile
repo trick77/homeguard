@@ -1,4 +1,4 @@
-.PHONY: build fe-build run sim test tidy
+.PHONY: build fe-build run services-drift sim test tidy
 
 tidy:
 	cd backend && go mod tidy
@@ -24,6 +24,10 @@ run:
 # 2 hours). Linux with unprivileged user namespaces and iproute2; SIM_ARGS="-h" lists the flags. UI on 127.0.0.1:3080.
 sim: build
 	cd backend && go run ./cmd/sim $(SIM_ARGS)
+
+# How the list of services differs from public ones, a report only; DRIFT_ARGS="-h" lists the flags.
+services-drift:
+	cd backend && go run ./internal/services/drift $(DRIFT_ARGS)
 
 # ship:begin (owned by ship init)
 # The gate: everything CI checks, configured in ship.yaml. ship's branch stable (the newest master its CI passed), as
