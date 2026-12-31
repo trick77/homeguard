@@ -48,6 +48,14 @@
     "recommended": true
   },
   {
+    "id": "hagezi-tif",
+    "name": "HaGeZi Threat Intelligence Feeds (full)",
+    "description": "Blocks three times as many domains as the medium version, which it replaces; takes about 50 MB of memory.",
+    "class": "threat",
+    "url": "https://gitlab.com/hagezi/mirror/-/raw/main/dns-blocklists/adblock/tif.txt",
+    "recommended": false
+  },
+  {
     "id": "phishing-army-extended",
     "name": "Phishing Army Extended",
     "description": "Blocks phishing domains gathered from several public reporting services.",
