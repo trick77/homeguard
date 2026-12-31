@@ -11,7 +11,8 @@ type updateBody struct {
 	Enabled   bool       `json:"enabled"`
 	Latest    string     `json:"latest"` // "" before the first answer
 	NotesURL  string     `json:"notesUrl"`
-	Available bool       `json:"available"` // latest is newer, and the check is on
+	Shown     bool       `json:"shown"`     // the last check counts: enabled, or asked by hand since the switch was set
+	Available bool       `json:"available"` // latest is newer, and shown
 	CheckedAt *time.Time `json:"checkedAt"` // null before the first answer
 	LastError string     `json:"lastError"` // "" when the last check went well
 }
@@ -23,8 +24,13 @@ func (a api) update(w http.ResponseWriter, r *http.Request) error {
 	}
 	return ok(w, updateBody{
 		Version: a.Version, Supported: s.Supported, Enabled: s.Enabled, Latest: s.Latest, NotesURL: s.NotesURL,
-		Available: s.Available, CheckedAt: optional(s.CheckedAt), LastError: s.LastError,
+		Shown: s.Shown, Available: s.Available, CheckedAt: optional(s.CheckedAt), LastError: s.LastError,
 	})
+}
+
+// checkUpdate waits for GitHub's answer. GET /update has it, a failure included.
+func (a api) checkUpdate(w http.ResponseWriter, r *http.Request) error {
+	return done(w, a.Update.Check(r.Context()))
 }
 
 func (a api) setUpdate(w http.ResponseWriter, r *http.Request) error {

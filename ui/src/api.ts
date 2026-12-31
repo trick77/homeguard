@@ -178,7 +178,9 @@ export interface UpdateState {
   /** "" before the first answer. */
   latest: string;
   notesUrl: string;
-  /** latest is newer, and the check is on. */
+  /** The last check counts: enabled, or asked by hand since the switch was set. */
+  shown: boolean;
+  /** latest is newer, and shown. */
   available: boolean;
   checkedAt: string | null;
   lastError: string;
@@ -1068,6 +1070,10 @@ export const getUpdate = (signal?: AbortSignal) =>
 
 export const setUpdateCheck = (enabled: boolean) =>
   request<void>("update", { method: "PUT", body: { enabled } });
+
+/** Waits for GitHub's answer; getUpdate has it, a failure included. */
+export const checkForUpdate = () =>
+  request<void>("update/check", { method: "POST" });
 
 /**
  * What became of a query for a foreign resolver. unanswered: it came here again,
