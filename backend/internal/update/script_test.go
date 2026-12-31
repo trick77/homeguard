@@ -16,6 +16,7 @@ query) cat "$FAKE/version" ;;
 add)
 	new=$(cat "$3")
 	echo "add $new" >>"$FAKE/calls"
+	[ "$new" != 1 ] || [ ! -e "$FAKE/up" ] || echo "over a running one" >>"$FAKE/calls"
 	[ "$new" != "$REFUSED" ] || exit 1
 	rm -f "$FAKE/up"
 	echo "$new" >"$FAKE/version"
@@ -31,9 +32,12 @@ esac`,
 case "$1 $2" in
 "homeguard onestatus") [ -e "$FAKE/up" ] ;;
 "homeguard onestart") touch "$FAKE/up" ;;
-"homeguard onestop") rm -f "$FAKE/up" ;;
+"homeguard onestop") [ -n "$HANGS" ] || rm -f "$FAKE/up" ;;
 esac`,
-	"logger": `cat >"$FAKE/log"`,
+	"logger":  `cat >"$FAKE/log"`,
+	"timeout": `shift; exec "$@"`,
+	// Never the real one: it would kill a homeguard on the machine that runs the tests.
+	"pkill": `[ "$*" != "-KILL -x homeguard" ] || rm -f "$FAKE/up"`,
 }
 
 const fakeControl = `[ "$1" = check ] && [ -e "$FAKE/up" ] || exit 1
@@ -47,6 +51,7 @@ func TestScript(t *testing.T) {
 	for _, tc := range []struct {
 		name             string
 		env              []string
+		noCopy           bool
 		result, version  string
 		restored, tidied bool
 	}{
@@ -55,7 +60,10 @@ func TestScript(t *testing.T) {
 		{name: "refused", env: []string{"REFUSED=2"}, result: "failed 2", version: "1", tidied: true},
 		{name: "half installed", env: []string{"HALF=2"}, result: "rolled_back 2", version: "1", restored: true, tidied: true},
 		{name: "does not answer", env: []string{"DEAD=2"}, result: "rolled_back 2", version: "1", restored: true, tidied: true},
+		{name: "hangs", env: []string{"DEAD=2", "HANGS=1"}, result: "rolled_back 2", version: "1", restored: true, tidied: true},
 		{name: "neither answers", env: []string{"DEAD=1 2"}, result: "broken 2", version: "1", restored: true},
+		{name: "old package refused", env: []string{"DEAD=2", "REFUSED=1"}, result: "broken 2", version: "2", restored: true},
+		{name: "no copy of the database", env: []string{"DEAD=2"}, noCopy: true, result: "broken 2", version: "1"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fake := t.TempDir()
@@ -83,11 +91,13 @@ func TestScript(t *testing.T) {
 			write("app.db", "current")
 			write("update/new.pkg", "2")
 			write("update/old.pkg", "1")
-			write("update/app.db", "snapshot")
+			if !tc.noCopy {
+				write("update/app.db", "snapshot")
+			}
 
 			cmd := exec.CommandContext(t.Context(), "/bin/sh", filepath.Join(fake, "update.sh"), //nolint:gosec // the test's own directory
 				filepath.Join(fake, "update"), filepath.Join(fake, "app.db"), "2")
-			cmd.Env = append([]string{"PATH=" + filepath.Join(fake, "bin") + ":/usr/bin:/bin", "FAKE=" + fake}, tc.env...)
+			cmd.Env = append([]string{"PATH=" + filepath.Join(fake, "bin") + ":/usr/bin:/bin", "FAKE=" + fake, "UPDATE_PATIENCE=0"}, tc.env...)
 			if out, err := cmd.CombinedOutput(); err != nil {
 				t.Fatalf("%v: %s", err, out)
 			}
@@ -112,7 +122,7 @@ func TestScript(t *testing.T) {
 				if _, err := os.Stat(filepath.Join(fake, "app.db-wal")); err == nil {
 					t.Error("the journal of the new release's database is still there")
 				}
-				if calls := read("calls"); !strings.Contains(calls, "homeguard onestop\nadd 1") {
+				if calls := read("calls"); strings.Contains(calls, "over a running one") {
 					t.Errorf("the old package went over a running homeguard:\n%s", calls)
 				}
 			}

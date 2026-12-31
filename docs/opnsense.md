@@ -139,8 +139,8 @@ Back: Services > Homeguard, untick Enable, Apply, then enable the old service.
 
 Homeguard says on its overview when there is a newer release. Settings > System > Updates installs it: "Update now".
 DNS is down for a moment. If the new release does not answer within about 2 minutes, the old one comes back, with the
-database as it was before the update. What happened is in syslog, tag `homeguard`. If neither of them starts, both
-packages and the copy of the database are in `/var/db/homeguard/update`.
+database as it was before the update. What happened is in syslog, tag `homeguard`. If going back fails too, both
+packages are in `/var/db/homeguard/update`, and `app.db` with them if the database was not put back.
 
 By hand:
 

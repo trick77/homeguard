@@ -2041,6 +2041,18 @@ function UpdateRows({
         {available && state.installable && (
           <Install key={latest} state={state} reload={reload} />
         )}
+        {/* The restart of an update forgets what the last check found. */}
+        {!available && (state.installing || state.installProblem) && (
+          <li>
+            {state.installing ? (
+              <p>Updating …</p>
+            ) : (
+              <p className="name text-[13px] text-ochre">
+                The last update failed: {state.installProblem}.
+              </p>
+            )}
+          </li>
+        )}
         {available && !state.installable && (
           <li>
             <div className="min-w-0 flex-[1_1_220px]">

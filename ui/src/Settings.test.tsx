@@ -1523,6 +1523,24 @@ test("installs a newer release where it can, after a confirmation", async () => 
   ).toBeInTheDocument();
 });
 
+test("says that an update failed when no newer release is known", async () => {
+  const backend = stubBackend([]);
+  backend.update = {
+    ...backend.update,
+    enabled: false,
+    shown: false,
+    latest: "",
+    checkedAt: null,
+    installable: true,
+    installProblem: "0.2.0 did not start, the version before is back",
+  };
+  renderTab("system");
+  expect(
+    await screen.findByText(/^The last update failed: 0\.2\.0 did not start/),
+  ).toBeInTheDocument();
+  expect(updates().queryByRole("button", { name: "Update now" })).toBeNull();
+});
+
 test("asks for a newer release at once, with the daily check off too", async () => {
   const backend = stubBackend([]);
   backend.update = { ...backend.update, enabled: false, shown: false };

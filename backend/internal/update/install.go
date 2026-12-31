@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -105,8 +106,9 @@ func (i *Installer) State() InstallState {
 		return s
 	}
 	outcome, version, at := i.result()
-	if version == i.opt.Checker.opt.Version {
-		return s // the new release runs, whatever the script has yet to write
+	// That release runs, whatever the script has yet to write, or a later one installed by hand since.
+	if target, ok := parse(version); !ok || slices.Compare(target, i.opt.Checker.running) <= 0 {
+		return s
 	}
 	switch outcome {
 	case installing:
@@ -120,7 +122,7 @@ func (i *Installer) State() InstallState {
 	case "rolled_back":
 		s.Problem = fmt.Sprintf("%s did not start, the version before is back", version)
 	case "broken":
-		s.Problem = fmt.Sprintf("neither %s nor the version before started by itself", version)
+		s.Problem = fmt.Sprintf("%s did not start, and going back failed too, the system log says why", version)
 	}
 	return s
 }
@@ -181,7 +183,12 @@ func (i *Installer) Install(ctx context.Context, version string) error {
 }
 
 // install does all that can fail while homeguard still answers, and then hands over to the script.
-func (i *Installer) install(ctx context.Context, version string) error {
+func (i *Installer) install(ctx context.Context, version string) (err error) {
+	defer func() {
+		if err != nil {
+			_ = os.RemoveAll(i.dir) // a full disk would stop the running homeguard's writes too
+		}
+	}()
 	running := i.opt.Checker.opt.Version
 	i.log.Info("updating", "from", running, "to", version)
 	if err := os.RemoveAll(i.dir); err != nil {
@@ -205,7 +212,6 @@ func (i *Installer) install(ctx context.Context, version string) error {
 		return err
 	}
 	if err := i.opt.Launch(ctx, i.opt.Script, i.dir, i.opt.Database, version); err != nil {
-		_ = os.Remove(result)
 		return fmt.Errorf("start the installation: %w", err)
 	}
 	return nil
