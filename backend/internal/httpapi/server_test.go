@@ -371,7 +371,7 @@ var dataRoutes = []struct {
 	{"GET", "lists", "", 200},
 	{"POST", "lists", `{"url":"https://own.example/x.txt","class":"ads"}`, 201},
 	{"PUT", "lists/1", `{"enabled":true}`, 204},
-	{"DELETE", "lists/10", "", 204},     // the first one after the catalogue's
+	{"DELETE", "lists/12", "", 204},     // the first one after the catalogue's
 	{"GET", "lists/1/content", "", 400}, // of the catalogue, not pasted
 	{"POST", "lists/1/refresh", "", 204},
 	{"GET", "rules", "", 200},

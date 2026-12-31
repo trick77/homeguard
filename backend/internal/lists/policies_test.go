@@ -316,6 +316,50 @@ func TestSetEnabled_isTheDefaultPolicys(t *testing.T) {
 	}
 }
 
+// A list of resolvers or search engines has a switch of its own, whatever the policies say, and blocks nothing itself.
+func TestOwnSwitchClasses(t *testing.T) {
+	for class, name := range map[filter.Class]string{
+		filter.Resolvers: "DNS stays here", filter.Engines: "Safe Search",
+	} {
+		t.Run(string(class), func(t *testing.T) {
+			f := newFixture(t, ads)
+			f.start()
+			kids := f.addPolicy("kids").ID
+			l := f.addPasted("listed.example", class)
+			byURL, err := f.Add(t.Context(), NewList{URL: "https://own.example/x.txt", Class: class})
+			f.ok(err)
+			f.wantUsed(byURL.ID, true)
+			check := func(on bool) {
+				t.Helper()
+				f.wantUsed(l.ID, on)
+				if v := f.opt.Filter.Listed(class, "listed.example"); v.Blocked != on || on && v.ListID != l.ID {
+					t.Errorf("listed = %+v, want %v", v, on)
+				}
+				f.wantBlocked(filter.DefaultPolicy, "listed.example", false)
+				f.wantBlocked(kids, "listed.example", false)
+			}
+			check(true)
+			f.ok(f.SetEnabled(t.Context(), l.ID, false))
+			check(false)
+			for _, on := range []bool{true, false} {
+				err := f.SetPolicyList(t.Context(), kids, l.ID, on)
+				if !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), name) {
+					t.Errorf("switched in a policy: %v", err)
+				}
+			}
+			f.ok(f.SetEnabled(t.Context(), l.ID, true))
+			// What brings the other lists in step with the policies, and a restart, leave it on.
+			f.ok(f.SetPolicyList(t.Context(), kids, f.lists()[0].ID, true))
+			f.ok(f.RemovePolicy(t.Context(), kids))
+			f.start()
+			check(true)
+			if got := f.policy(filter.DefaultPolicy).Lists; len(got) != 0 {
+				t.Errorf("the default policy uses %v", got)
+			}
+		})
+	}
+}
+
 // What a list blocked for whom stays so when the catalogue moves it to another class or merges it with an own one.
 func TestSyncCatalogue_keepsWhoUsesAList(t *testing.T) {
 	f := newFixture(t, ads, threat)

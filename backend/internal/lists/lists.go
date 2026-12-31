@@ -88,8 +88,8 @@ type List struct {
 	URL         string // shortened, see display; "" for a pasted one
 	Pasted      bool   // its content is in the database, it is never downloaded
 	Class       filter.Class
-	Enabled     bool    // a threat list for every policy, another one in at least one
-	Policies    []int64 // those that use it, never nil; none for a threat list
+	Enabled     bool    // an ads or allow list: in at least one policy; another one for all of them
+	Policies    []int64 // those that use it, never nil; none but for an ads or allow list
 	Recommended bool
 	Rules       int
 	UpdatedAt   time.Time // zero: never loaded; of the last change for a pasted one
@@ -133,6 +133,25 @@ func (m *Manager) Start(ctx context.Context) error {
 		return err
 	}
 	return m.Reload(ctx)
+}
+
+// classesForAll are the classes of the lists that count for every policy: list.enabled is their own switch, and they
+// are never in policy_list. inClassesForAll is the same in SQL, with classesForAll as its arguments.
+var classesForAll = []any{filter.Threat, filter.Resolvers, filter.Engines}
+
+const inClassesForAll = `(class IN (?, ?, ?))`
+
+func forAll(class filter.Class) bool { return slices.Contains(classesForAll, any(class)) }
+
+// refuseInPolicy is why a list for which forAll holds cannot be switched in one policy.
+func refuseInPolicy(class filter.Class) error {
+	switch class {
+	case filter.Resolvers:
+		return fmt.Errorf(`%w: a list of resolvers counts for every profile with "DNS stays here" on`, ErrInvalid)
+	case filter.Engines:
+		return fmt.Errorf("%w: a list of search engines counts for every profile with Safe Search on", ErrInvalid)
+	}
+	return fmt.Errorf("%w: a threat list counts for every profile", ErrInvalid)
 }
 
 type querier interface {
@@ -187,10 +206,11 @@ func readContents(ctx context.Context, db querier) (map[int64]string, error) {
 // syncCatalogue makes the catalogue's rows match entries. None is switched on by it, and none in use disappears: one
 // that left the catalogue becomes the user's own.
 func syncCatalogue(ctx context.Context, tx *sql.Tx, entries []catalog.Entry) error {
-	// A threat list in use counts for every policy. Spelled out in policy_list until all is in step, it still does when it
-	// becomes an ads list or gives way to one.
+	// A threat list in use counts for every policy, and so do the others of classesForAll. Spelled out in policy_list
+	// until all is in step, it still does when it becomes an ads list or gives way to one.
 	if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO policy_list (policy_id, list_id)
-		SELECT policy.id, list.id FROM policy, list WHERE list.enabled = 1 AND list.class = ?`, filter.Threat); err != nil {
+		SELECT policy.id, list.id FROM policy, list WHERE list.enabled = 1 AND `+inClassesForAll,
+		classesForAll...); err != nil {
 		return fmt.Errorf("sync catalogue: %w", err)
 	}
 	rows, err := readRows(ctx, tx)
@@ -230,8 +250,8 @@ func syncCatalogue(ctx context.Context, tx *sql.Tx, entries []catalog.Entry) err
 			return fmt.Errorf("sync catalogue entry %s: %w", e.ID, err)
 		}
 	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM policy_list WHERE list_id IN (SELECT id FROM list WHERE class = ?)`,
-		filter.Threat); err != nil {
+	if _, err := tx.ExecContext(ctx, `DELETE FROM policy_list WHERE list_id IN (SELECT id FROM list WHERE `+
+		inClassesForAll+`)`, classesForAll...); err != nil {
 		return fmt.Errorf("sync catalogue: %w", err)
 	}
 	return nil
@@ -266,8 +286,8 @@ func syncEntry(ctx context.Context, tx *sql.Tx, e catalog.Entry, known, own map[
 	return err
 }
 
-// insert adds r under an id no list had before, whatever r.id says. One that is on is so in the default policy, a
-// threat list in all. content counts for a pasted one only.
+// insert adds r under an id no list had before, whatever r.id says. One that is on is so in the default policy, one of
+// classesForAll in all. content counts for a pasted one only.
 func insert(ctx context.Context, tx *sql.Tx, r row, content string) (int64, error) {
 	var id int64
 	if err := tx.QueryRowContext(ctx, `SELECT 1 + max(
@@ -282,7 +302,7 @@ func insert(ctx context.Context, tx *sql.Tx, r row, content string) (int64, erro
 		sql.NullString{String: content, Valid: r.pasted}, r.class, r.enabled, r.rules, r.updated); err != nil {
 		return 0, err
 	}
-	if r.enabled && r.class != filter.Threat {
+	if r.enabled && !forAll(r.class) {
 		if err := useList(ctx, tx, filter.DefaultPolicy, id, true); err != nil {
 			return 0, err
 		}
@@ -297,13 +317,13 @@ func setSetting(ctx context.Context, tx *sql.Tx, key string, value any) error {
 	return err
 }
 
-// switchList switches a threat list for every policy, another one in the default policy.
+// switchList switches an ads or allow list in the default policy, another one for every policy.
 func switchList(ctx context.Context, tx *sql.Tx, id int64, on bool) error {
 	class, err := listClass(ctx, tx, id)
 	if err != nil {
 		return err
 	}
-	if class != filter.Threat {
+	if !forAll(class) {
 		return useList(ctx, tx, filter.DefaultPolicy, id, on)
 	}
 	_, err = tx.ExecContext(ctx, `UPDATE list SET enabled = ? WHERE id = ?`, on, id)
@@ -431,8 +451,8 @@ func shortName(rawURL string) string {
 	return u.Host
 }
 
-// SetEnabled switches a threat list for every policy, another one in the default policy: switched off there it is
-// still Enabled while another policy uses it.
+// SetEnabled switches an ads or allow list in the default policy: switched off there it is still Enabled while another
+// policy uses it. Any other list it switches for every policy.
 func (m *Manager) SetEnabled(ctx context.Context, id int64, on bool) error {
 	return m.change(ctx, "switch list", func(ctx context.Context, tx *sql.Tx) error {
 		return switchList(ctx, tx, id, on)
@@ -472,8 +492,8 @@ func checkNew(n NewList) (r row, content string, err error) {
 	if r.pasted == (r.url != "") {
 		return row{}, "", fmt.Errorf("%w: a list has either a URL or content", ErrInvalid)
 	}
-	if n.Class != filter.Ads && n.Class != filter.Threat && n.Class != filter.Allow {
-		return row{}, "", fmt.Errorf("%w: the class is ads, threat or allow", ErrInvalid)
+	if n.Class != filter.Ads && n.Class != filter.Allow && !forAll(n.Class) {
+		return row{}, "", fmt.Errorf("%w: the class is ads, threat, allow, resolvers or engines", ErrInvalid)
 	}
 	if r.name, err = checkName(n.Name); err != nil {
 		return row{}, "", err

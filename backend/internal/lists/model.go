@@ -16,7 +16,7 @@ type row struct {
 	url       string // "" for a pasted one
 	pasted    bool   // it has content instead of a URL
 	class     filter.Class
-	enabled   bool
+	enabled   bool // as List.Enabled
 	rules     int
 	updated   *int64 // unix ms, nil: never loaded
 	err       string
@@ -28,7 +28,7 @@ type Policy struct {
 	ID           int64
 	Name         string
 	Allow, Block []string  // its own domains, sorted, never nil
-	Lists        []int64   // the ads and allow lists it uses, never nil
+	Lists        []int64   // the ads and allow lists it uses, never nil; those of classesForAll are never in it
 	PausedUntil  time.Time // zero: not paused, also when it has passed
 	SafeSearch   bool
 	YouTube      string // a level of package safesearch, "" for off

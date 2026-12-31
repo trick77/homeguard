@@ -738,6 +738,67 @@ plain.example
 	}
 }
 
+// Lists of these classes answer in Listed alone, each class for itself, and never in Match.
+func TestListed(t *testing.T) {
+	s := newServer(t, "||doh.example^\n||fixed.example^\n||strict.example^$important\n@@||strict.example^")
+	f := New(options(t))
+	f.SetPolicies(nil, nil, []PolicySpec{{ID: DefaultPolicy, Lists: []int64{1, 2, 3, 4, 5}}, {ID: 2}})
+	f.SetLists([]ListSpec{
+		{ID: 1, URL: s.URL, Class: Resolvers},
+		pasted(2, Resolvers, "@@||fixed.example^"),
+		pasted(3, Engines, "||search.example^\n@@||doh.example^\n@@||ads.example^\n@@||bad.example^"),
+		pasted(4, Ads, "||ads.example^\n@@||search.example^"),
+		pasted(5, Threat, "||bad.example^"),
+	})
+	f.update(t.Context(), f.lists[0]) // the only one that is not pasted
+	for _, tc := range []struct {
+		class Class
+		name  string
+		want  Verdict
+	}{
+		{Resolvers, "x.doh.example", Verdict{
+			Blocked: true, Rule: "doh.example", Source: s.URL, Class: Resolvers, ListID: 1,
+		}},
+		{Resolvers, "fixed.example", Verdict{Allowed: true, Rule: "fixed.example", Class: Resolvers, ListID: 2}},
+		{Resolvers, "strict.example", Verdict{
+			Blocked: true, Rule: "strict.example", Source: s.URL, Class: Resolvers, ListID: 1,
+		}},
+		{Resolvers, "search.example", Verdict{}},
+		{Resolvers, "bad.example", Verdict{}},
+		{Engines, "search.example", Verdict{Blocked: true, Rule: "search.example", Class: Engines, ListID: 3}},
+		{Engines, "strict.example", Verdict{}},
+		{Threat, "strict.example", Verdict{}},
+	} {
+		if got := f.Listed(tc.class, tc.name); got != tc.want {
+			t.Errorf("%s as %s = %+v, want %+v", tc.name, tc.class, got, tc.want)
+		}
+	}
+	for _, policy := range []int64{DefaultPolicy, 2} {
+		for _, name := range []string{"doh.example", "fixed.example", "strict.example"} {
+			if got := f.Match(policy, name); got != (Verdict{}) {
+				t.Errorf("%s in policy %d = %+v, want none", name, policy, got)
+			}
+		}
+		if got := f.Match(policy, "search.example"); got.Blocked {
+			t.Errorf("search.example in policy %d = %+v", policy, got)
+		}
+		if got := f.Match(policy, "bad.example"); !got.Blocked || got.Class != Threat {
+			t.Errorf("bad.example in policy %d = %+v", policy, got)
+		}
+	}
+	if got := f.Match(DefaultPolicy, "ads.example"); !got.Blocked { // no exception from a list Match does not see
+		t.Errorf("ads.example = %+v", got)
+	}
+
+	f.SetLists([]ListSpec{{ID: 1, URL: s.URL, Class: Engines}}) // the class of a list in use can change
+	if got := f.Listed(Resolvers, "doh.example"); got != (Verdict{}) {
+		t.Errorf("a list that changed its class still answers for the old one: %+v", got)
+	}
+	if got := f.Listed(Engines, "doh.example"); !got.Blocked || got.Class != Engines {
+		t.Errorf("a list that changed its class = %+v", got)
+	}
+}
+
 func TestSetLists_theClassOfAListInUseChanges(t *testing.T) {
 	s := newServer(t, "||ads.example^")
 	f := newFilter(options(t), s.URL)
