@@ -16,6 +16,7 @@ import type {
   Dns,
   DnsSettings,
   DnsUpstream,
+  Feature,
   ModelState,
   RestoreReport,
   UpdateState,
@@ -89,6 +90,17 @@ function stubBackend(channels: Channel[]) {
       lastError: "",
       quotaResetAt: null,
     } as AddrInfoState,
+    features: [
+      { id: "model", state: "on", detail: "small-model" },
+      { id: "addrinfo", state: "failing", detail: "monthly quota used up" },
+      { id: "rdap", state: "on", detail: "" },
+      { id: "weekly_summary", state: "on", detail: "" },
+      { id: "rebind", state: "off", detail: "" },
+      { id: "channels", state: "on", detail: "2 of 3 on" },
+      { id: "decoys", state: "off", detail: "none set up" },
+      { id: "update_check", state: "on", detail: "" },
+      { id: "api", state: "on", detail: "read only" },
+    ] as Feature[],
     update: {
       version: "0.1.0",
       supported: true,
@@ -243,6 +255,8 @@ function stubBackend(channels: Channel[]) {
             status: "off",
           };
           return none();
+        case "GET features":
+          return Response.json({ features: backend.features });
         case "GET update":
           return Response.json(backend.update);
         case "PUT update":
@@ -866,7 +880,7 @@ test("the open tab is in the address, back and forward switch it", async () => {
   expect(window.location.pathname + window.location.search).toBe(
     "/settings?tab=system",
   );
-  const system = ["Updates", "Password", "Retention", "Backup"];
+  const system = ["Features", "Updates", "Password", "Retention", "Backup"];
   expect(sections()).toEqual(system);
   press("Detection");
   expect(sections()).toEqual(["Behaviour", "Model", "Address details"]);
@@ -1297,6 +1311,92 @@ test("changes the password", async () => {
   });
   for (const label of ["Current password", /^New/, "Repeat new password"])
     expect(screen.getByLabelText(label)).toHaveValue("");
+});
+
+const featureRows = async () => {
+  const section = within(screen.getByRole("region", { name: "Features" }));
+  return section.findAllByRole("listitem");
+};
+
+test("the system tab says which features are on, off or not working", async () => {
+  stubBackend([]);
+  renderTab("system");
+  const rows = await featureRows();
+  expect(
+    rows.map((li) =>
+      [...li.querySelectorAll("p")].map((line) => line.textContent),
+    ),
+  ).toEqual([
+    ["Model", "On, small-model"],
+    ["Address details", "Not working, monthly quota used up"],
+    ["Registry lookup", "On"],
+    ["Weekly summary", "On"],
+    ["Rebinding protection", "Off"],
+    ["Notifications", "On, 2 of 3 on"],
+    ["Decoys", "Off, none set up"],
+    ["Update check", "On"],
+    ["API access", "On, read only"],
+  ]);
+  expect(within(rows[1]).getByText(/^Not working/)).toHaveClass("text-ochre");
+  expect(within(rows[4]).getByText("Off")).not.toHaveClass("text-ochre");
+});
+
+test("a feature links to where it is switched", async () => {
+  stubBackend([]);
+  renderTab("system");
+  const links = (await featureRows()).map((li) => {
+    const link = within(li).queryByRole("link");
+    return link && [link.getAttribute("aria-label"), link.getAttribute("href")];
+  });
+  expect(links).toEqual([
+    ["Change Model", "/settings?tab=detection"],
+    ["Change Address details", "/settings?tab=detection"],
+    ["Change Registry lookup", "/settings?tab=detection"],
+    ["Change Weekly summary", "/settings?tab=detection"],
+    ["Change Rebinding protection", "/settings?tab=dns"],
+    ["Change Notifications", "/settings?tab=notifications"],
+    ["Change Decoys", "/lists"],
+    null,
+    null,
+  ]);
+  const model = screen.getByRole("link", { name: "Change Model" });
+  expect(model).not.toHaveAttribute("aria-current");
+  fireEvent.click(model);
+  expect(
+    await screen.findByRole("heading", { name: "Behaviour" }),
+  ).toBeVisible();
+});
+
+test("a feature set up through the environment says so while it is off", async () => {
+  const backend = stubBackend([]);
+  backend.features = [
+    { id: "model", state: "off", detail: "" },
+    { id: "api", state: "off", detail: "" },
+  ];
+  renderTab("system");
+  const [model, api] = await featureRows();
+  expect(model).toHaveTextContent("Set up through the environment");
+  expect(api).toHaveTextContent("Set BACKEND_API_TOKEN to switch it on");
+  expect(within(api).getByText("BACKEND_API_TOKEN")).toHaveClass("mono");
+});
+
+test("a feature the UI does not know is shown by its id", async () => {
+  const backend = stubBackend([]);
+  backend.features = [{ id: "brand_new", state: "on", detail: "3 names" }];
+  renderTab("system");
+  const [row] = await featureRows();
+  expect(within(row).getByText("brand_new")).toBeInTheDocument();
+  expect(row).toHaveTextContent("On, 3 names");
+  expect(within(row).queryByRole("link")).not.toBeInTheDocument();
+});
+
+test("says why the features are not there", async () => {
+  const backend = stubBackend([]);
+  backend.failing.add("GET features");
+  renderTab("system");
+  const section = within(screen.getByRole("region", { name: "Features" }));
+  expect(section.getByText("Loading …")).toBeInTheDocument();
+  expect(await section.findByText(/GET features failed/)).toBeInTheDocument();
 });
 
 const updates = () => within(screen.getByRole("region", { name: "Updates" }));

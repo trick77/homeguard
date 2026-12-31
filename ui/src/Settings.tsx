@@ -28,10 +28,12 @@ import {
   type DnsSettings,
   type DnsUpstream,
   errorMessage,
+  type Feature,
   getAddrInfo,
   getBehaviour,
   getChannels,
   getDns,
+  getFeatures,
   getModel,
   getUpdate,
   getUpstreams,
@@ -59,7 +61,7 @@ import {
   formatRelative,
 } from "./format";
 import { RedirectCheck } from "./RedirectCheck";
-import { navigate } from "./router";
+import { Link, navigate } from "./router";
 import {
   type Action,
   Button,
@@ -229,6 +231,12 @@ export function Settings() {
         </Section>
       </TabPanel>
       <TabPanel open={tab === "system"}>
+        <Section
+          title="Features"
+          lead="What is switched on, and where to change it."
+        >
+          <Features />
+        </Section>
         <Section
           title="Updates"
           lead="Once a day Homeguard asks GitHub for its latest release. It only tells you, it never installs one."
@@ -1804,6 +1812,92 @@ function AddressDetails() {
 
 const updateGuide =
   "https://github.com/trick77/homeguard/blob/master/docs/opnsense.md#update";
+
+const features: Record<
+  string,
+  {
+    name: string;
+    /** Where it is switched. */
+    to?: string;
+    /** What to do when it is off. */
+    hint?: ReactNode;
+  }
+> = {
+  model: {
+    name: "Model",
+    to: "/settings?tab=detection",
+    hint: "Set up through the environment",
+  },
+  addrinfo: { name: "Address details", to: "/settings?tab=detection" },
+  rdap: { name: "Registry lookup", to: "/settings?tab=detection" },
+  weekly_summary: { name: "Weekly summary", to: "/settings?tab=detection" },
+  rebind: { name: "Rebinding protection", to: "/settings?tab=dns" },
+  channels: { name: "Notifications", to: "/settings?tab=notifications" },
+  decoys: { name: "Decoys", to: "/lists" },
+  update_check: { name: "Update check" },
+  api: {
+    name: "API access",
+    hint: (
+      <>
+        Set <span className="mono name">BACKEND_API_TOKEN</span> to switch it on
+      </>
+    ),
+  },
+};
+
+const featureState: Record<Feature["state"], { label: string; dot: string }> = {
+  on: { label: "On", dot: "" },
+  off: { label: "Off", dot: "bg-faint" },
+  failing: { label: "Not working", dot: "warn" },
+};
+
+function Features() {
+  const { data, error } = usePoll(getFeatures, pollEvery);
+  const problem = error && <ErrorBox>{errorMessage(error)}</ErrorBox>;
+  if (!data) return problem || <p className="text-muted">Loading …</p>;
+  return (
+    <div className="grid gap-4">
+      {problem}
+      <Panel>
+        <ul className="rows">
+          {data.map((feature) => (
+            <FeatureRow key={feature.id} feature={feature} />
+          ))}
+        </ul>
+      </Panel>
+    </div>
+  );
+}
+
+function FeatureRow({ feature: { id, state, detail } }: { feature: Feature }) {
+  // A newer server may know more of them.
+  const { name, to, hint } = features[id] ?? { name: id };
+  const { label, dot } = featureState[state];
+  return (
+    <li>
+      <div className="flex min-w-0 flex-[1_1_180px] items-start gap-3">
+        <span className={`dot mt-[7px] ${dot}`} aria-hidden />
+        <div className="min-w-0">
+          <p className="name">{name}</p>
+          <p
+            className={`name text-[13px] ${state === "failing" ? "text-ochre" : "text-muted"}`}
+          >
+            {detail ? `${label}, ${detail}` : label}
+          </p>
+          {state === "off" && hint && (
+            <p className="text-[13px] text-muted">{hint}</p>
+          )}
+        </div>
+      </div>
+      {to && (
+        // Not the current page: it leads to another tab of it.
+        <Link to={to} aria-label={`Change ${name}`} aria-current={undefined}>
+          Change
+        </Link>
+      )}
+    </li>
+  );
+}
 
 function Updates() {
   const { data, error, reload } = usePoll(
