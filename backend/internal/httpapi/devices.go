@@ -51,6 +51,7 @@ func (a api) devices(w http.ResponseWriter, r *http.Request) error {
 		var (
 			d               deviceBody
 			addresses, macs string
+			why             string
 			first, last     int64
 			muted           sql.NullInt64
 			learned         sql.NullInt64
@@ -61,7 +62,7 @@ func (a api) devices(w http.ResponseWriter, r *http.Request) error {
 		if err := rows.Scan(&d.ID, &d.Name, &d.MAC, &d.Kind, &first, &last, &d.Queries, &d.Blocked, &muted,
 			&learned, &d.Learning.ActiveDays, &d.OpenIncidents, &d.OpenSignals, &addresses, &d.Policy,
 			&d.NameOwner, &d.AutoName, &macs, &sameID, &sameName, &sameAt, &frozen,
-			&d.FrozenDomains, &banned); err != nil {
+			&d.FrozenDomains, &banned, &why); err != nil {
 			return d, err
 		}
 		d.FirstSeen, d.LastSeen = fromMillis(first), fromMillis(last)
@@ -82,7 +83,7 @@ func (a api) devices(w http.ResponseWriter, r *http.Request) error {
 			d.MutedUntil = nullTime(muted)
 		}
 		if sameID.Valid {
-			d.SameAs = &sameAsBody{ID: sameID.Int64, Name: sameName.String, LastSeen: fromMillis(sameAt.Int64)}
+			d.SameAs = &sameAsBody{ID: sameID.Int64, Name: sameName.String, LastSeen: fromMillis(sameAt.Int64), Why: why}
 		}
 		err := json.Unmarshal([]byte(addresses), &d.Addresses)
 		if err != nil {
@@ -104,7 +105,7 @@ func (a api) devices(w http.ResponseWriter, r *http.Request) error {
 				(SELECT * FROM device_mac WHERE device_id = d.id ORDER BY last_seen DESC, mac = d.mac DESC, mac)),
 			o.id, o.name, o.last_seen,
 			d.frozen_at, (SELECT count(*) FROM frozen_domain f WHERE f.device_id = d.id),
-			d.banned_at
+			d.banned_at, d.same_as_why
 		FROM device d LEFT JOIN device o ON o.id = d.same_as
 		WHERE d.last_seen >= ?3 OR d.policy_id IS NOT NULL OR d.name_owner = 1 OR d.muted_until > ?7
 			OR d.frozen_at IS NOT NULL OR d.banned_at IS NOT NULL OR open_incidents > 0 OR open_signals > 0
