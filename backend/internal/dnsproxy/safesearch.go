@@ -87,9 +87,9 @@ func (s *Server) LookupSafeSearch(policy int64, name string) SafeSearchOutcome {
 
 // ListedEngine is the verdict of the lists of class filter.Engines that blocks a normalized name, the zero Verdict for
 // none. A rule for a domain with a redirected name in it does not count: it would block all else of that provider too,
-// its maps and its mail.
+// its maps and its mail. It hides no narrower rule either.
 func ListedEngine(by Matcher, name string) filter.Verdict {
-	if v := by.Listed(filter.Engines, name); v.Blocked && !safesearch.Redirected(v.Rule) {
+	if v := by.ListedExcept(filter.Engines, name, safesearch.Redirected); v.Blocked {
 		return v
 	}
 	return filter.Verdict{}

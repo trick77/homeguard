@@ -891,7 +891,10 @@ export interface DomainLookup {
     DomainLookup,
     "blocked" | "rule" | "source" | "class"
   > | null;
-  /** Counts after a rewrite and a block; provider and target are "" for block. */
+  /**
+   * Counts after a rewrite and a block. For block target is "", and provider the
+   * name of the list that knows the engine, "" for a built-in one.
+   */
   safeSearch: {
     action: "redirect" | "block";
     provider: string;
@@ -904,8 +907,10 @@ export interface DomainLookup {
    * counts after a rewrite and a block, before Safe Search.
    */
   keepDns?: string;
-  /** Whose resolver that is. */
+  /** Whose resolver that is, or the list's name with keepDnsList. */
   keepDnsName?: string;
+  /** The name is refused for a list; keepDns is then its rule's domain. */
+  keepDnsList?: boolean;
   /**
    * The service the profile blocks that the name belongs to; counts after a
    * rewrite and a block, before Safe Search. freeUntil null: blocked now.

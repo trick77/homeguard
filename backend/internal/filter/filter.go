@@ -374,7 +374,7 @@ func (f *Filter) Match(policy int64, name string) Verdict {
 		}
 		blocked = f.block.match(name)
 	}
-	threat := decide(f.byClass[Threat], name)
+	threat := decide(f.byClass[Threat], name, nil)
 	if threat.Blocked {
 		threat.OwnBlock = blocked
 		return threat
@@ -382,7 +382,7 @@ func (f *Filter) Match(policy int64, name string) Verdict {
 	if blocked != "" {
 		return Verdict{Blocked: true, Rule: blocked, Source: "block"}
 	}
-	v := decide(p.lists, name)
+	v := decide(p.lists, name, nil)
 	if v.Allowed && threat.Allowed {
 		return threat // it vouches for more than an ads list's exception, whichever of the two comes first
 	}
@@ -391,10 +391,14 @@ func (f *Filter) Match(policy int64, name string) Verdict {
 
 // Listed is the verdict about a normalized name of the lists of this class among themselves, the zero Verdict for none.
 // No policy and no configured domain counts: whether the verdict applies is up to the caller.
-func (f *Filter) Listed(class Class, name string) Verdict {
+func (f *Filter) Listed(class Class, name string) Verdict { return f.ListedExcept(class, name, nil) }
+
+// ListedExcept is Listed as if no list had a blocking rule for a domain that skip is true for; exceptions all count.
+// nil skips nothing. skip is called under the Filter's lock and must not call it.
+func (f *Filter) ListedExcept(class Class, name string, skip func(domain string) bool) Verdict {
 	f.mu.RLock()
 	defer f.mu.RUnlock()
-	return decide(f.byClass[class], name)
+	return decide(f.byClass[class], name, skip)
 }
 
 func (l *list) verdict(blocked bool, rule string) Verdict {
@@ -405,8 +409,9 @@ func (l *list) verdict(blocked bool, rule string) Verdict {
 }
 
 // match returns the domain of l's rule that blocks name, or excepts it, "" for none. In a list of class Allow every
-// rule excepts. Asked per name, not folded into the set: the class of a list in use can change.
-func (l *list) match(name string, important, blocks bool) string {
+// rule excepts. Asked per name, not folded into the set: the class of a list in use can change. skip is as in
+// ListedExcept.
+func (l *list) match(name string, important, blocks bool, skip func(domain string) bool) string {
 	block, allow := l.set.block, l.set.allow
 	if important {
 		block, allow = l.set.importantBlock, l.set.importantAllow
@@ -419,19 +424,34 @@ func (l *list) match(name string, important, blocks bool) string {
 			return r
 		}
 		return block.match(name)
+	case blocks && skip != nil:
+		return block.matchExcept(name, skip)
 	case blocks:
 		return block.match(name)
 	}
 	return allow.match(name)
 }
 
-// decide is the verdict of these lists among themselves, the zero Verdict for none. The caller holds Filter.mu.
-func decide(lists []*list, name string) Verdict {
+// matchExcept is match without the domains that skip is true for: the search goes on above them.
+func (r rules) matchExcept(name string, skip func(domain string) bool) string {
+	want := self
+	for d, ok := name, true; ok; _, d, ok = strings.Cut(d, ".") {
+		if r[d]&want != 0 && !skip(d) {
+			return d
+		}
+		want = under
+	}
+	return ""
+}
+
+// decide is the verdict of these lists among themselves, the zero Verdict for none; skip is as in ListedExcept. The
+// caller holds Filter.mu.
+func decide(lists []*list, name string, skip func(domain string) bool) Verdict {
 	for _, step := range []struct{ important, blocks bool }{
 		{true, false}, {true, true}, {false, false}, {false, true},
 	} {
 		for _, l := range lists {
-			if r := l.match(name, step.important, step.blocks); r != "" {
+			if r := l.match(name, step.important, step.blocks, skip); r != "" {
 				return l.verdict(step.blocks, r)
 			}
 		}

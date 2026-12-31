@@ -234,6 +234,54 @@ func TestRestore_ownSwitchClasses(t *testing.T) {
 	}
 }
 
+// The file's own blocking list goes before a catalogue list of its URL that blocks nothing. Without it the catalogue's
+// comes back at once.
+func TestRestore_ownListOfAnotherKind(t *testing.T) {
+	doh, before := dohEntry(t)
+	old := newFixture(t, before...)
+	old.start()
+	old.addPolicy("Kids")
+	_, err := old.Add(t.Context(), NewList{URL: doh.URL, Name: "Mine", Class: filter.Ads})
+	old.ok(err)
+	file := old.backup()
+
+	f := newFixture(t, catalog.Entries()...)
+	f.start()
+	plain := f.backup()
+	f.storeCopy(doh.URL, "||doh.example^")
+	f.ok(f.SetEnabled(t.Context(), f.idOf(doh.URL), true))
+	on := f.backup()
+	for range 2 {
+		r := f.restore(file)
+		f.wantBackup(file)
+		if len(r.Skipped) != 0 {
+			t.Errorf("skipped %q", r.Skipped)
+		}
+		f.wantUsed(f.idOf(doh.URL), true, filter.DefaultPolicy)
+		f.wantBlocked(filter.DefaultPolicy, "doh.example", true)
+		f.wantBlocked(r.Policies["Kids"], "doh.example", false)
+		f.start()
+		f.wantBackup(file)
+	}
+
+	for _, b := range []Backup{on, plain} {
+		f.restore(file)
+		if r := f.restore(b); len(r.Skipped) != 0 {
+			t.Errorf("skipped %q", r.Skipped)
+		}
+		f.wantBackup(b)
+	}
+
+	// Both in one file, from a version that had the entry elsewhere: the own one stays, the other is reported.
+	both := file
+	both.Catalogue = on.Catalogue
+	r := f.restore(both)
+	f.wantBackup(file)
+	if !reflect.DeepEqual(r.Skipped, []string{doh.ID}) {
+		t.Errorf("skipped %q, want %s", r.Skipped, doh.ID)
+	}
+}
+
 func TestRestore_ownLists(t *testing.T) {
 	f := newFixture(t)
 	f.start()

@@ -39,7 +39,7 @@ type nothing struct{}
 
 func (nothing) Match(int64, string) filter.Verdict { return filter.Verdict{Rule: "other"} }
 
-func (nothing) Listed(class filter.Class, name string) filter.Verdict {
+func (nothing) ListedExcept(class filter.Class, name string, _ func(string) bool) filter.Verdict {
 	return filter.Verdict{Class: class, Rule: name}
 }
 
@@ -63,7 +63,8 @@ func TestTester(t *testing.T) {
 			t.Errorf("%s: verdict %+v", name, v)
 		}
 	}
-	if v := m.Listed(filter.Engines, "a.example"); v != (filter.Verdict{Class: filter.Engines, Rule: "a.example"}) {
+	listed := filter.Verdict{Class: filter.Engines, Rule: "a.example"}
+	if v := m.ListedExcept(filter.Engines, "a.example", nil); v != listed {
 		t.Errorf("listed: %+v", v)
 	}
 

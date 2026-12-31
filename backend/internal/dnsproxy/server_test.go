@@ -27,14 +27,18 @@ type matcher map[string]filter.Verdict
 
 func (m matcher) Match(_ int64, name string) filter.Verdict { return m[name] }
 
-func (matcher) Listed(filter.Class, string) filter.Verdict { return filter.Verdict{} }
+func (matcher) ListedExcept(filter.Class, string, func(string) bool) filter.Verdict {
+	return filter.Verdict{}
+}
 
 // policies is a matcher per policy.
 type policies map[int64]matcher
 
 func (p policies) Match(policy int64, name string) filter.Verdict { return p[policy][name] }
 
-func (policies) Listed(filter.Class, string) filter.Verdict { return filter.Verdict{} }
+func (policies) ListedExcept(filter.Class, string, func(string) bool) filter.Verdict {
+	return filter.Verdict{}
+}
 
 // recorder is a ResponseWriter for a client at addr.
 type recorder struct {

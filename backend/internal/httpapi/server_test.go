@@ -152,7 +152,9 @@ func newTokenFixture(t *testing.T, apiToken string) *fixture {
 		OnSafeSearch: func(by map[int64]safesearch.Choice) { // as in cmd/homeguard
 			out := map[int64]dnsproxy.SafeSearch{}
 			for policy, c := range by {
-				out[policy] = dnsproxy.SafeSearch{Redirect: safesearch.Redirects(c), Block: safesearch.Blocked(c)}
+				out[policy] = dnsproxy.SafeSearch{
+					Redirect: safesearch.Redirects(c), Block: safesearch.Blocked(c), Search: c.Search,
+				}
 			}
 			f.proxy.SetSafeSearch(out)
 		},

@@ -193,6 +193,7 @@ type lookupBody struct {
 	// before SafeSearch; "" for none.
 	KeepDNS     string `json:"keepDns,omitempty"`
 	KeepDNSName string `json:"keepDnsName,omitempty"`
+	KeepDNSList bool   `json:"keepDnsList,omitempty"` // the two are a list's
 	// Service is the one of the policy's blocked services the name belongs to. It counts only without a rewrite and
 	// unless Blocked, but before SafeSearch; missing for none.
 	Service *serviceLookup `json:"service,omitempty"`
@@ -222,7 +223,7 @@ func (a api) lookup(w http.ResponseWriter, r *http.Request) error {
 		Domain: d, Blocked: v.Blocked, Rule: v.Rule, Source: v.Source, Class: v.Class, Rewrite: []string{},
 		Decoy: a.Proxy.LookupDecoy(policy, d), Service: a.lookupService(policy, d),
 	}
-	if b.KeepDNS, b.KeepDNSName, err = a.lookupKeepDNS(r.Context(), policy, d); err != nil {
+	if b.KeepDNS, b.KeepDNSName, b.KeepDNSList, err = a.lookupKeepDNS(r.Context(), policy, d); err != nil {
 		return err
 	}
 	if b.SafeSearch, err = a.lookupSafeSearch(r.Context(), policy, d); err != nil {
@@ -243,29 +244,31 @@ func (a api) lookup(w http.ResponseWriter, r *http.Request) error {
 }
 
 // lookupKeepDNS returns the resolver's host a normalized name is refused for by the policy's "DNS stays here", and whose
-// it is, or the domain of a list's rule and the list's name; both "" when it is not refused, or when the owner allows
-// the name.
-func (a api) lookupKeepDNS(ctx context.Context, policy int64, name string) (host, provider string, err error) {
+// it is, or with byList the domain of a list's rule and the list's name; both "" when it is not refused, or when the
+// owner allows the name.
+func (a api) lookupKeepDNS(
+	ctx context.Context, policy int64, name string,
+) (host, provider string, byList bool, err error) {
 	p, host, known := owndns.Find(name)
 	var listed filter.Verdict
 	if !known {
 		listed = a.Filter.Listed(filter.Resolvers, name)
 	}
 	if !known && !listed.Blocked || a.ownAllows(policy, name) {
-		return "", "", nil
+		return "", "", false, nil
 	}
 	ps, err := a.Lists.Policies(ctx)
 	if err != nil {
-		return "", "", err
+		return "", "", false, err
 	}
 	if !slices.ContainsFunc(ps, func(p lists.Policy) bool { return p.ID == policy && p.KeepDNS }) {
-		return "", "", nil
+		return "", "", false, nil
 	}
 	if known {
-		return host, p.Name, nil
+		return host, p.Name, false, nil
 	}
 	provider, err = a.sourceOf(ctx, listed)
-	return listed.Rule, provider, err
+	return listed.Rule, provider, true, err
 }
 
 // ownAllows reports whether an allow domain of the owner's covers a normalized name. The filter's own source: in an

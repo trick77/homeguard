@@ -203,8 +203,44 @@ func readContents(ctx context.Context, db querier) (map[int64]string, error) {
 	return out, nil
 }
 
+// blocksOrAllows reports whether the filter's Match goes by the lists of this class, not Listed alone.
+func blocksOrAllows(class filter.Class) bool {
+	return class == filter.Ads || class == filter.Threat || class == filter.Allow
+}
+
+// sameKind reports whether an own list of class own may become a catalogue list of class entry. Between any others it
+// would no longer block what the owner has it for.
+func sameKind(own, entry filter.Class) bool {
+	return own == entry || blocksOrAllows(own) && blocksOrAllows(entry)
+}
+
+// available is entries by id without those whose URL an own list of another kind holds. The row of such an entry is
+// treated as if it had left the catalogue, so in use it becomes an own list too and may hold the URL of a further one.
+func available(entries []catalog.Entry, rows []row) map[string]catalog.Entry {
+	out := make(map[string]catalog.Entry, len(entries))
+	for _, e := range entries {
+		out[e.ID] = e
+	}
+	for again := true; again; {
+		again = false
+		own := make(map[string]filter.Class) // by URL
+		for _, r := range rows {
+			if _, ok := out[r.catalogID]; !ok && !r.pasted && (r.catalogID == "" || r.enabled) {
+				own[r.url] = r.class
+			}
+		}
+		for id, e := range out {
+			if class, held := own[e.URL]; held && !sameKind(class, e.Class) {
+				delete(out, id)
+				again = true
+			}
+		}
+	}
+	return out
+}
+
 // syncCatalogue makes the catalogue's rows match entries. None is switched on by it, and none in use disappears: one
-// that left the catalogue becomes the user's own.
+// that left the catalogue becomes the user's own. An own list of another kind keeps its URL, see available.
 func syncCatalogue(ctx context.Context, tx *sql.Tx, entries []catalog.Entry) error {
 	// A threat list in use counts for every policy, and so do the others of classesForAll. Spelled out in policy_list
 	// until all is in step, it still does when it becomes an ads list or gives way to one.
@@ -217,10 +253,7 @@ func syncCatalogue(ctx context.Context, tx *sql.Tx, entries []catalog.Entry) err
 	if err != nil {
 		return err
 	}
-	listed := make(map[string]catalog.Entry, len(entries))
-	for _, e := range entries {
-		listed[e.ID] = e
-	}
+	listed := available(entries, rows)
 	known := make(map[string]row) // by catalogue id
 	own := make(map[string]row)   // by URL
 	for _, r := range rows {
@@ -246,6 +279,9 @@ func syncCatalogue(ctx context.Context, tx *sql.Tx, entries []catalog.Entry) err
 		}
 	}
 	for _, e := range entries {
+		if _, ok := listed[e.ID]; !ok {
+			continue
+		}
 		if err := syncEntry(ctx, tx, e, known, own); err != nil {
 			return fmt.Errorf("sync catalogue entry %s: %w", e.ID, err)
 		}
