@@ -42,7 +42,7 @@ func TestSignals(t *testing.T) {
 		t.Errorf("total = %d, want 3", b.Total)
 	}
 	s := b.Signals[0]
-	if s.DeviceID != 1 || s.DeviceName != "laptop" || s.DeviceIP != "2001:db8::10" || s.Kind != "new_destination" ||
+	if s.DeviceID != 1 || s.DeviceName != "laptop" || s.DeviceIP != "192.168.1.10" || s.Kind != "new_destination" ||
 		s.Subject != "fresh.example" || s.State != "open" || s.Count != 2 || !s.FirstSeen.Equal(t0.Add(-time.Hour)) ||
 		!s.LastSeen.Equal(t0.Add(-2*time.Minute)) || s.IncidentID != nil ||
 		s.Reason != behaviour.Reason("new_destination", "fresh.example", "{}") {
@@ -228,7 +228,7 @@ func TestSignalActions(t *testing.T) {
 		t.Fatalf("normals = %+v", ns)
 	}
 	want := normalBody{
-		ID: ns[0].ID, DeviceID: 1, DeviceName: "laptop", DeviceIP: "2001:db8::10", Kind: "nx_burst", CreatedAt: t0,
+		ID: ns[0].ID, DeviceID: 1, DeviceName: "laptop", DeviceIP: "192.168.1.10", Kind: "nx_burst", CreatedAt: t0,
 	}
 	if ns[0] != want {
 		t.Errorf("normal = %+v, want %+v", ns[0], want)

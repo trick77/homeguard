@@ -1,6 +1,7 @@
 package incident
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"fmt"
@@ -21,15 +22,15 @@ func (t *Tracker) handleTest(ctx context.Context, e event.Event, deviceID int64,
 	var queued int64
 	err := t.tx(ctx, "track detection test", func(tx *sql.Tx) error {
 		var (
-			name  string
-			muted sql.NullInt64
+			name, addr string
+			muted      sql.NullInt64
 		)
-		err := tx.QueryRowContext(ctx, `SELECT `+store.DeviceLabel+`, muted_until FROM device d WHERE id = ?`, deviceID).
-			Scan(&name, &muted)
+		err := tx.QueryRowContext(ctx, `SELECT `+store.DeviceLabel+`, muted_until, `+store.DeviceAddr+` FROM device d WHERE id = ?`, deviceID).
+			Scan(&name, &muted, &addr)
 		if err != nil {
 			return err
 		}
-		r.Device, r.Muted = deviceText(name, e.Client.String()), muted.Int64 > now.UnixMilli()
+		r.Device, r.Muted = deviceText(name, cmp.Or(addr, e.Client.String())), muted.Int64 > now.UnixMilli()
 		if _, err := tx.ExecContext(ctx, `DELETE FROM delivery WHERE kind = ? AND created_at < ?`,
 			store.DeliveryTest, now.Add(-keepTests).UnixMilli()); err != nil {
 			return err

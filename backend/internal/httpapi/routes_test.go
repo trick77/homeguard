@@ -44,7 +44,7 @@ func TestIncidents(t *testing.T) {
 	d := get[incidentDetail](f, "incidents/1")
 	ls := get[listsBody](f, "lists").Lists
 	name := ls[slices.IndexFunc(ls, func(l listBody) bool { return l.ID == 5 })].Name
-	if d.DeviceName != "laptop" || d.DeviceIP != "2001:db8::10" || d.Indicator != "bad.example" || d.ListName != name ||
+	if d.DeviceName != "laptop" || d.DeviceIP != "192.168.1.10" || d.Indicator != "bad.example" || d.ListName != name ||
 		d.Class != "threat" || d.State != "open" || d.Count != 3 || !d.Muted || !d.LastSeen.Equal(t0.Add(-time.Minute)) {
 		t.Errorf("incident = %+v", d.incidentBody)
 	}
@@ -373,7 +373,7 @@ func TestDevices(t *testing.T) {
 		t.Fatalf("devices = %+v", ds)
 	}
 	d := ds[0]
-	if d.MAC != "02:00:00:00:00:01" || !slices.Equal(d.Addresses, []string{"2001:db8::10", "192.168.1.10"}) ||
+	if d.MAC != "02:00:00:00:00:01" || !slices.Equal(d.Addresses, []string{"192.168.1.10", "2001:db8::10"}) ||
 		d.Queries != 20 || d.Blocked != 3 || d.OpenIncidents != 1 || !d.LastSeen.Equal(t0.Add(-time.Minute)) ||
 		d.MutedUntil == nil || !d.MutedUntil.Equal(t0.Add(time.Hour)) {
 		t.Errorf("laptop = %+v", d)

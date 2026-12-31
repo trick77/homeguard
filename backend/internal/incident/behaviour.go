@@ -39,7 +39,7 @@ func (t *Tracker) OpenBehaviourTx(ctx context.Context, tx *sql.Tx, deviceID int6
 	}
 	id, deliveries, err := trackHit(ctx, tx, hit{
 		deviceID: deviceID, kind: store.IncidentKindBehaviour, indicator: store.BehaviourIndicator, at: at,
-	}, now, func(string) (string, string) { return title, body })
+	}, now, func(string, string) (string, string) { return title, body })
 	if err != nil {
 		return 0, false, err
 	}

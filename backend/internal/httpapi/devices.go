@@ -34,8 +34,8 @@ const (
 	maxMuteHours = 720
 )
 
-// deviceIP is the address device d was last seen under.
-const deviceIP = `coalesce((SELECT ip FROM device_addr WHERE device_id = d.id ORDER BY last_seen DESC, ip LIMIT 1), '')`
+// deviceIP is the address device d is shown with.
+const deviceIP = store.DeviceAddr
 
 // sameAsLabel is the label of the device o that device d may well be.
 const sameAsLabel = `(SELECT ` + store.DeviceLabel + ` FROM device d WHERE d.id = o.id)`
@@ -54,6 +54,7 @@ func (a api) devices(w http.ResponseWriter, r *http.Request) error {
 		var (
 			d               deviceBody
 			addresses, macs string
+			latest          string
 			why             string
 			first, last     int64
 			muted           sql.NullInt64
@@ -65,7 +66,7 @@ func (a api) devices(w http.ResponseWriter, r *http.Request) error {
 		if err := rows.Scan(&d.ID, &d.Name, &d.MAC, &d.Kind, &first, &last, &d.Queries, &d.Blocked, &muted,
 			&learned, &d.Learning.ActiveDays, &d.OpenIncidents, &d.OpenSignals, &addresses, &d.Policy,
 			&d.NameOwner, &d.AutoName, &macs, &sameID, &sameName, &sameAt, &frozen,
-			&d.FrozenDomains, &banned, &why, &d.Label); err != nil {
+			&d.FrozenDomains, &banned, &why, &d.Label, &latest); err != nil {
 			return d, err
 		}
 		d.FirstSeen, d.LastSeen = fromMillis(first), fromMillis(last)
@@ -93,7 +94,12 @@ func (a api) devices(w http.ResponseWriter, r *http.Request) error {
 			return d, err
 		}
 		if visible[d.ID] {
-			d.Unenforced = a.Devices.OnlyTold(d.Addresses, now)
+			// The latest ones: in the order they are shown in, old IPv4 addresses would push out the IPv6 ones it is about.
+			var ips []string
+			if err := json.Unmarshal([]byte(latest), &ips); err != nil {
+				return d, err
+			}
+			d.Unenforced = a.Devices.OnlyTold(ips, now)
 		}
 		d.MACs, err = parseMACs(macs)
 		return d, err
@@ -102,13 +108,15 @@ func (a api) devices(w http.ResponseWriter, r *http.Request) error {
 			(SELECT count(*) FROM incident i WHERE i.device_id = d.id AND i.state = ?1) AS open_incidents,
 			(SELECT count(*) FROM signal s WHERE s.device_id = d.id AND s.state = ?5 AND `+signalCounts+`) AS open_signals,
 			(SELECT json_group_array(ip) FROM
-				(SELECT ip FROM device_addr WHERE device_id = d.id ORDER BY last_seen DESC, ip LIMIT ?2)),
+				(SELECT ip FROM device_addr WHERE device_id = d.id ORDER BY `+store.AddrOrder+` LIMIT ?2)),
 			coalesce(d.policy_id, ?6), d.name_owner, d.auto_name,
 			(SELECT json_group_array(json_object('mac', mac, 'first', first_seen, 'last', last_seen, 'joined', joined)) FROM
 				(SELECT * FROM device_mac WHERE device_id = d.id ORDER BY last_seen DESC, mac = d.mac DESC, mac)),
 			o.id, `+sameAsLabel+`, o.last_seen,
 			d.frozen_at, (SELECT count(*) FROM frozen_domain f WHERE f.device_id = d.id),
-			d.banned_at, d.same_as_why, `+store.DeviceLabel+`
+			d.banned_at, d.same_as_why, `+store.DeviceLabel+`,
+			(SELECT json_group_array(ip) FROM
+				(SELECT ip FROM device_addr WHERE device_id = d.id ORDER BY last_seen DESC, ip LIMIT ?2))
 		FROM device d LEFT JOIN device o ON o.id = d.same_as
 		WHERE d.last_seen >= ?3 OR d.policy_id IS NOT NULL OR d.name_owner = 1 OR d.muted_until > ?7
 			OR d.frozen_at IS NOT NULL OR d.banned_at IS NOT NULL OR open_incidents > 0 OR open_signals > 0

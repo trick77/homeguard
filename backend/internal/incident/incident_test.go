@@ -705,6 +705,20 @@ func TestBundleNames(t *testing.T) {
 	}
 }
 
+// The first message and the bundled one name a device alike, whatever address it asked from: else they read like two.
+func TestThreatNamesTheIPv4Address(t *testing.T) {
+	f := newFixture(t)
+	f.channel("a", urlA)
+	f.exec(`INSERT INTO device_addr (ip, device_id, last_seen) VALUES ('192.0.2.77', 2, 1), ('2001:db8::2', 2, 2)`)
+	f.hit(tv, "bad.example")
+	f.wantLast(1, "Threat blocked on 192.0.2.77", "192.0.2.77 asked for "+plain("www.bad.example")+" at "+
+		clock(0)+". The name is on a threat list and was blocked.")
+	f.hit(tv, "worse.example")
+	f.flushAt(bundleWindow)
+	f.wantLast(2, "Threat blocked on 192.0.2.77", "192.0.2.77 asked for "+plain("worse.example")+" at "+
+		clock(0)+". The name is on a threat list and was blocked.")
+}
+
 func TestOneHeldThreat(t *testing.T) {
 	f := newFixture(t)
 	f.channel("a", urlA)

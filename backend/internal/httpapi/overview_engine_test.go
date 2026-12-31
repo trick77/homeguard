@@ -137,14 +137,14 @@ func TestOverview_marks(t *testing.T) {
 	first := t0.Truncate(time.Hour).Add(-23 * time.Hour)
 	reason := func(kind, subject, detail string) string { return behaviour.Reason(kind, subject, detail) }
 	want := []markBody{
-		{t0.Add(-2 * time.Hour), "threat", 1, "laptop", "2001:db8::10", "old.example", true}, // resolved
+		{t0.Add(-2 * time.Hour), "threat", 1, "laptop", "192.168.1.10", "old.example", true}, // resolved
 		{t0.Add(-10 * time.Minute), "behaviour", 2, "", "192.168.1.20", "Shows several unusual signals", false},
 		{t0.Add(-10 * time.Minute), "signal", 2, "", "192.168.1.20",
 			reason("lookup_data", "tunnel.example", `{"count":30}`), false},
-		{t0.Add(-10 * time.Minute), "signal", 1, "laptop", "2001:db8::10", reason("nx_burst", "", `{"count":47}`), false},
-		{t0.Add(-2 * time.Minute), "signal", 1, "laptop", "2001:db8::10",
+		{t0.Add(-10 * time.Minute), "signal", 1, "laptop", "192.168.1.10", reason("nx_burst", "", `{"count":47}`), false},
+		{t0.Add(-2 * time.Minute), "signal", 1, "laptop", "192.168.1.10",
 			reason("new_destination", "fresh.example", `{}`), false},
-		{t0.Add(-time.Minute), "threat", 1, "laptop", "2001:db8::10", "bad.example", true},
+		{t0.Add(-time.Minute), "threat", 1, "laptop", "192.168.1.10", "bad.example", true},
 	}
 	if got := marks(); !slices.Equal(got, want) {
 		t.Errorf("marks = %+v, want %+v", got, want)

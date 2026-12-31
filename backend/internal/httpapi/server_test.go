@@ -594,7 +594,8 @@ func TestDeviceLabel(t *testing.T) {
 	}
 	f.exec(`UPDATE device SET name = 'Laptop', same_as = 1 WHERE id = 2`)
 	f.exec(`INSERT INTO device (id, name, first_seen, last_seen) VALUES (3, 'laptop', ?1, ?1), (4, 'laptop', ?1, ?1)`, at(time.Hour))
-	f.exec(`INSERT INTO device_addr (ip, device_id, last_seen) VALUES ('fd00::a:1239', 3, 1)`)
+	// IPv4 first, though the IPv6 one was seen last.
+	f.exec(`INSERT INTO device_addr (ip, device_id, last_seen) VALUES ('fd00::a:1239', 3, 1), ('fd00::20', 2, ?)`, at(0))
 	const first = "laptop\u2002·\u200200:01"
 	if got, want := labels(), []string{
 		first, "Laptop\u2002·\u2002192.168.1.20", "laptop\u2002·\u2002fd00::a:1239", "laptop",
@@ -715,7 +716,7 @@ func TestDevices_mergeTargets(t *testing.T) {
 	f.exec(`UPDATE device SET banned_at = 1 WHERE id = 2`)
 	got := get[mergeTargetsBody](f, "devices/merge-targets").Devices
 	want := []mergeTarget{
-		{1, "laptop", "2001:db8::10", fromMillis(at(time.Minute)), false, false},
+		{1, "laptop", "192.168.1.10", fromMillis(at(time.Minute)), false, false},
 		{2, "", "192.168.1.20", fromMillis(at(time.Hour)), false, true},
 		{3, "phone", "", fromMillis(at(8 * 24 * time.Hour)), true, false},
 		{4, "restored", "", fromMillis(0), false, false},
@@ -831,6 +832,11 @@ func TestDevices_unenforced(t *testing.T) {
 	}
 	want() // nothing is enforced for it here
 	f.visible = map[netip.Addr]string{netip.MustParseAddr("192.168.1.10"): "02:00:00:00:00:01"}
+	want("fd00:1::3")
+	// Nor do old IPv4 addresses push it out, though they are listed first.
+	f.exec(`UPDATE device_addr SET last_seen = 2 WHERE ip = 'fd00:1::3'`)
+	f.exec(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?)
+		INSERT INTO device_addr (ip, device_id, last_seen) SELECT '10.0.0.' || i, 1, 1 FROM n`, maxAddresses)
 	want("fd00:1::3")
 	f.visible[told] = "02:00:00:00:00:01"
 	want()
