@@ -5,9 +5,9 @@ go 1.27.4
 require (
 	github.com/miekg/dns v1.1.74
 	github.com/ncruces/go-sqlite3 v0.39.0
-	github.com/trick77/ship/kit v0.28.4
+	github.com/trick77/ship/kit v0.28.5
 	github.com/trick77/ship/kit/auth v0.4.10
-	github.com/trick77/toolkit v0.22.2
+	github.com/trick77/toolkit v0.22.4
 	golang.org/x/net v0.65.0
 )
 
