@@ -36,6 +36,7 @@ import {
 } from "./Queries";
 import { Link } from "./router";
 import { KindPill, SignalActions, SignalHelp } from "./Signals";
+import { SortBy, type SortColumn, SortTh, useSort } from "./sort";
 import {
   announceIncidentsChanged,
   Button,
@@ -64,6 +65,17 @@ const nouns: Record<IncidentFilter, string> = {
   all: "incident",
 };
 
+type SortKey = "device" | "name" | "list" | "count" | "first" | "last";
+
+const sortColumns: readonly SortColumn<SortKey>[] = [
+  { key: "device", label: "Device", first: "asc" },
+  { key: "name", label: "Name asked", first: "asc" },
+  { key: "list", label: "List", first: "asc" },
+  { key: "count", label: "Count", first: "desc" },
+  { key: "first", label: "First seen", first: "desc" },
+  { key: "last", label: "Last seen", first: "desc" },
+];
+
 /** The incident a link from the overview or a notification is about. */
 function linkedId(): number | undefined {
   const id = Number(new URLSearchParams(window.location.search).get("id"));
@@ -76,10 +88,18 @@ export function Incidents() {
   const [filter, setFilter] = useState<IncidentFilter>(() =>
     linkedId() === undefined ? "open" : "all",
   );
+  const sort = useSort(sortColumns, "last");
+  // The server sorts, it cuts the list off. Its own order needs no asking for.
+  const standard = sort.key === "last" && sort.dir === "desc";
   const { data, error, reload } = usePoll(
-    (signal) => getIncidents(filter, signal),
+    (signal) =>
+      getIncidents(
+        filter,
+        signal,
+        standard ? undefined : { key: sort.key, dir: sort.dir },
+      ),
     pollEvery,
-    filter,
+    `${filter} ${sort.key} ${sort.dir}`,
   );
   const incidents = data?.incidents;
 
@@ -104,6 +124,7 @@ export function Incidents() {
           value={filter}
           onChange={setFilter}
         />
+        <SortBy sort={sort} />
       </div>
       {incidents && (
         <Panel>
@@ -116,12 +137,12 @@ export function Incidents() {
               <table className="t cards">
                 <thead>
                   <tr>
-                    <th>Device</th>
-                    <th>Name asked</th>
-                    <th>List</th>
-                    <th className="num">Count</th>
-                    <th>First seen</th>
-                    <th>Last seen</th>
+                    <SortTh sort={sort} column="device" />
+                    <SortTh sort={sort} column="name" />
+                    <SortTh sort={sort} column="list" />
+                    <SortTh sort={sort} column="count" className="num" />
+                    <SortTh sort={sort} column="first" />
+                    <SortTh sort={sort} column="last" />
                     <th>State</th>
                     <th aria-label="Details" />
                   </tr>
