@@ -306,7 +306,7 @@ func TestNames_wellFormed(t *testing.T) {
 	valid := regexp.MustCompile(`^([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+example$`)
 	eachWorld(t, func(t *testing.T, w *World, _ int) {
 		s := w.Scenarios
-		names := slices.Concat(w.AdNames, w.ThreatNames, s.NXDomains, s.LookupNames,
+		names := slices.Concat(w.AdNames, w.ThreatNames, s.NXDomains, s.LookupNames, s.Burst,
 			[]string{s.Threat, s.NewDestination, s.LookupDomain, s.Beacon, s.FloodDomain, s.Frozen})
 		for _, d := range w.withGuest() {
 			names = append(names, d.Names...)
@@ -361,6 +361,7 @@ func TestScenarios_disjoint(t *testing.T) {
 		claim("Beacon", s.Beacon)
 		claim("FloodDomain", s.FloodDomain)
 		claim("Frozen", s.Frozen)
+		claim("Burst", s.Burst...)
 	})
 }
 
@@ -429,7 +430,7 @@ func TestScenarios_lookupNames(t *testing.T) {
 func TestExists(t *testing.T) {
 	eachWorld(t, func(t *testing.T, w *World, _ int) {
 		s := w.Scenarios
-		yes := slices.Concat(w.AdNames, w.ThreatNames, s.LookupNames,
+		yes := slices.Concat(w.AdNames, w.ThreatNames, s.LookupNames, s.Burst,
 			[]string{s.Threat, s.NewDestination, s.Beacon, s.LookupDomain, s.FloodDomain, "17." + s.FloodDomain, s.Frozen})
 		for _, d := range w.withGuest() {
 			yes = append(yes, d.Names...)

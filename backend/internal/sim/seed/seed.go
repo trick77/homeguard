@@ -149,6 +149,9 @@ func write(ctx context.Context, db *sql.DB, w *world.World, now time.Time, lists
 		if err := insertDevice(ctx, tx, i, d, own); err != nil {
 			return fmt.Errorf("insert device %s: %w", d.Name, err)
 		}
+		if err := insertPeaks(ctx, tx, i, own); err != nil {
+			return fmt.Errorf("insert what is usual for %s: %w", d.Name, err)
+		}
 		all = append(all, own...)
 	}
 	// Stable: queries of the same millisecond stay in the order of the devices.
@@ -270,6 +273,27 @@ func insertDevice(ctx context.Context, tx *sql.Tx, index int, d *world.Device, q
 		}
 		if _, err := tx.ExecContext(ctx, `INSERT INTO device_addr (ip, device_id, last_seen) VALUES (?, ?, ?)`,
 			addr.String(), deviceID(index), at); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// insertPeaks writes what the product notes of every hour as it goes, and never from the log: the most domains the
+// device asked for within the window of a burst. Its queries are in the order of time.
+func insertPeaks(ctx context.Context, tx *sql.Tx, index int, queries []query) error {
+	window, peaks := behaviour.NewWindow(behaviour.DomainBurstWindow), map[int64]int{}
+	for _, q := range queries {
+		domain, ok := behaviour.Registrable(q.name)
+		if !ok || q.blocked || behaviour.Under(q.name, []string{world.LocalDomain}) {
+			continue
+		}
+		hour := q.ts - q.ts%time.Hour.Milliseconds()
+		peaks[hour] = max(peaks[hour], window.Add(domain, time.UnixMilli(q.ts)))
+	}
+	for hour, domains := range peaks {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO device_peak (device_id, hour, domains) VALUES (?, ?, ?)`,
+			deviceID(index), hour, domains); err != nil {
 			return err
 		}
 	}

@@ -87,6 +87,7 @@ Scenarios:
   threat           a name of the threat list: an incident and a notification
   new_destination  a sensor asks for an unknown domain, once: a signal
   nx_burst         a laptop asks for many names that do not exist: a signal
+  domain_burst     the phone asks for 200 domains within seconds, far more than it usually does: a signal
   lookup_data      a laptop sends data in names: a signal, with nx_burst an incident
   beacon           a TV asks for one name in a rhythm: a signal after a good 2 hours, with freeze an incident
   rotate           the phone takes a new temporary IPv6 address again and again: the same device

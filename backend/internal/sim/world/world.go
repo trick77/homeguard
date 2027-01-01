@@ -53,6 +53,7 @@ const (
 	threatNames    = 10
 	nxDomains      = 40
 	lookupNames    = 50
+	burstNames     = 200 // fewer than a burst is for a device of which nothing is known
 	lookupLabelLen = 32
 
 	// The last byte of the devices' IPv4 addresses.
@@ -177,6 +178,7 @@ type Scenarios struct {
 	Beacon         string   // a host under a domain no device has in Names; asked by the TV
 	FloodDomain    string   // a registrable domain in no device's Names; the flood asks "<n>." + FloodDomain
 	Frozen         string   // a host under a domain no device has in Names; asked by the TV once it is frozen
+	Burst          []string // host names, each under a domain of its own that is in no device's Names; asked by the phone
 }
 
 // Real names of encrypted DNS elsewhere, in no device's Names.
@@ -276,6 +278,7 @@ func New(seed int64, devices int) (*World, error) {
 	w.know(w.ThreatNames...)
 	s := &w.Scenarios
 	w.know(s.NewDestination, s.Beacon, s.LookupDomain, s.FloodDomain, s.Frozen)
+	w.know(s.Burst...)
 	w.know(PrivateRelay, OtherResolver, BlockedService, VPN, Rebind, ListedResolver, ListedEngine)
 	w.know(searchProviders()...)
 	return w, nil
@@ -582,6 +585,9 @@ func (g *generator) scenarios(threat string) Scenarios {
 		s.LookupNames = append(s.LookupNames, name)
 	}
 	s.Frozen = g.host(quietHosts) // drawn last: a kept database knows the names above
+	for i := range burstNames {   // not drawn at all, for the same reason
+		s.Burst = append(s.Burst, fmt.Sprintf("www.crawled-%d.example", i+1))
+	}
 	return s
 }
 

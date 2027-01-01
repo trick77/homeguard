@@ -40,6 +40,7 @@ const (
 	Rebind         = "rebind"
 	Border         = "border"
 	Twins          = "twins"
+	DomainBurst    = "domain_burst"
 	Flood          = "flood"
 )
 
@@ -52,6 +53,9 @@ const (
 
 	nxStart = 90 * time.Second
 	nxGap   = 4500 * time.Millisecond
+
+	burstStart = 50 * time.Second
+	burstGap   = 100 * time.Millisecond // below the rate limit, with the phone's everyday questions
 
 	lookupStart = 2 * time.Minute
 	lookupGap   = 3600 * time.Millisecond
@@ -97,7 +101,7 @@ const (
 func DefaultScenarios() []string {
 	return []string{
 		Ads, Threat, NewDestination, NXBurst, LookupData, Beacon, Rotate, Guest, SafeSearch, Lookback, Freeze, Ban,
-		Bypass, Listed, Service, VPN, Rebind, Border, Twins,
+		Bypass, Listed, Service, VPN, Rebind, Border, Twins, DomainBurst,
 	}
 }
 
@@ -250,7 +254,7 @@ func Run(ctx context.Context, o Options) error {
 		LookupData: r.lookupData, Beacon: r.beacon, Rotate: r.rotate, Guest: r.guest,
 		SafeSearch: r.safeSearch, Lookback: r.lookback, Freeze: r.freeze, Ban: r.ban, Bypass: r.bypass,
 		Listed: r.listed, Service: r.service, VPN: r.vpn, Rebind: r.rebind, Border: r.border, Twins: r.twins,
-		Flood: r.flood,
+		DomainBurst: r.domainBurst, Flood: r.flood,
 	} {
 		if r.on[name] {
 			wg.Go(func() { script(ctx) })
@@ -298,6 +302,15 @@ func (r *runner) nxBurst(ctx context.Context) {
 		what:   fmt.Sprintf("%d names that do not exist, one every %s", len(names), nxGap),
 		expect: "an nx_burst signal",
 	}, names, nxGap)
+}
+
+func (r *runner) domainBurst(ctx context.Context) {
+	names := r.world.Scenarios.Burst
+	r.once(ctx, stage{
+		scenario: DomainBurst, from: stable(r.world.Phone()), start: burstStart,
+		what:   fmt.Sprintf("%d names, each of another domain, one every %s", len(names), burstGap),
+		expect: "a domain_burst signal that says what is usual for it, no incident for it",
+	}, names, burstGap)
 }
 
 func (r *runner) lookupData(ctx context.Context) {
