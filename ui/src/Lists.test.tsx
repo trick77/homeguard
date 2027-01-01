@@ -399,13 +399,13 @@ test("lists stand in the section of their class, enabled ones count", async () =
   const [botnets, phishing] = section("Threats");
   expect(botnets).toHaveTextContent("Control servers.");
   expect(botnets).toHaveTextContent("feeds.example");
-  expect(botnets).toHaveTextContent("recommended");
+  expect(botnets).toHaveTextContent("Recommended");
   expect(botnets).toHaveTextContent("1,800,000 rules");
   expect(botnets).toHaveTextContent("Source updated 9 hours ago");
   expect(botnets).toHaveTextContent("Downloaded just now");
   expect(phishing).not.toHaveTextContent("Source updated");
   expect(phishing).toHaveTextContent("Not loaded yet");
-  expect(phishing).not.toHaveTextContent("recommended");
+  expect(phishing).not.toHaveTextContent("Recommended");
   expect(section("Ads & tracking")).toHaveLength(2);
   expect(screen.getByRole("switch", { name: "Enable Banners" })).toBeChecked();
   expect(screen.getByText("Banners")).not.toHaveClass("text-muted");

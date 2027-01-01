@@ -267,15 +267,15 @@ test("the filter asks for its signals, closed ones say how they ended", async ()
   await press("Closed");
   await screen.findByText("4 closed signals.");
   for (const [device, state] of [
-    ["tv", "dismissed"],
-    ["nas", "marked normal"],
-    ["plug", "escalated"],
-    ["lamp", "expired"],
+    ["tv", "Dismissed"],
+    ["nas", "Marked normal"],
+    ["plug", "Escalated"],
+    ["lamp", "Expired"],
   ] as const) {
     const row = within(screen.getByRole("row", { name: RegExp(`^${device}`) }));
     expect(row.getByText(state)).toHaveClass("muted");
     expect(row.queryAllByRole("button").map((b) => b.textContent)).toEqual(
-      state === "escalated"
+      state === "Escalated"
         ? ["What to do", "This is normal for this device"]
         : [],
     );
@@ -668,7 +668,7 @@ test("a closed signal needs nothing done", async () => {
   stubBackend([signal({ state: "dismissed" })]);
   render(<Signals />);
   await press("Closed");
-  expect(await screen.findByText("dismissed")).toBeInTheDocument();
+  expect(await screen.findByText("Dismissed")).toBeInTheDocument();
   expect(
     screen.queryByRole("button", { name: /^What to do/ }),
   ).not.toBeInTheDocument();
@@ -691,7 +691,7 @@ test("a false alarm that became an incident can be marked as normal", async () =
   render(<Signals />);
   await press("Closed");
   await press(`This is normal for this device: ${beacon}`);
-  expect(await screen.findByText("marked normal")).toBeInTheDocument();
+  expect(await screen.findByText("Marked normal")).toBeInTheDocument();
   expect(backend.calls).toContain("POST signals/1/normal");
   expect(
     screen.queryByRole("button", { name: /^This is normal/ }),

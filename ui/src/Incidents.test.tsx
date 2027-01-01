@@ -184,13 +184,13 @@ test("the filter asks for its incidents", async () => {
   render(<Incidents />);
   expect(screen.getByText("Loading …")).toBeInTheDocument();
   expect(await screen.findByText("1 open incident.")).toBeInTheDocument();
-  expect(screen.getByText("blocked")).toHaveClass("bad");
+  expect(screen.getByText("Blocked")).toHaveClass("bad");
   expect(screen.queryByText("old.invalid")).not.toBeInTheDocument();
 
   await press("Resolved");
   const old = await screen.findByRole("row", { name: /old\.invalid/ });
-  expect(within(old).getByText("resolved")).toHaveClass("muted");
-  expect(within(old).getByText("muted")).toBeInTheDocument();
+  expect(within(old).getByText("Resolved")).toHaveClass("muted");
+  expect(within(old).getByText("Muted")).toBeInTheDocument();
   expect(screen.queryByText("update-node7.invalid")).not.toBeInTheDocument();
 
   await press("All");
@@ -369,14 +369,14 @@ test("?id= opens the detail, of a resolved incident too", async () => {
   render(<Incidents />);
   const lookup = within(await screen.findByRole("row", { name: /^21:52:07/ }));
   expect(lookup.getByText("AAAA")).toBeInTheDocument();
-  expect(lookup.getByText("threat blocked")).toHaveClass("bad");
+  expect(lookup.getByText("Threat blocked")).toHaveClass("bad");
   expect(lookup.getByText("::")).toBeInTheDocument();
   expect(screen.getByRole("row", { name: /^21:40:01/ })).toHaveTextContent(
-    "allowed, paused",
+    "Allowed, paused",
   );
-  expect(screen.getByText("sent")).toHaveClass("ok");
-  expect(screen.getByText("pending, 2 attempts")).toHaveClass("muted");
-  expect(screen.getByText("failed")).toHaveClass("warn");
+  expect(screen.getByText("Sent")).toHaveClass("ok");
+  expect(screen.getByText("Pending, 2 attempts")).toHaveClass("muted");
+  expect(screen.getByText("Failed")).toHaveClass("warn");
   expect(screen.getByText("HTTP 403")).toBeInTheDocument();
   expect(
     screen.queryByRole("button", { name: "Mark as resolved" }),
@@ -569,9 +569,9 @@ test("the actions come first in the detail, the lookups last", async () => {
 });
 
 test.each([
-  [false, 1, "before listed", ""],
-  [false, 2, "before listed", " Asked for again since, 1 time."],
-  [true, 3, "not blocked", " Asked for again since, 2 times."],
+  [false, 1, "Before listed", ""],
+  [false, 2, "Before listed", " Asked for again since, 1 time."],
+  [true, 3, "Not blocked", " Asked for again since, 2 times."],
 ])(
   "a name asked for before it was listed, passed: %s, count: %s",
   async (passed, count, label, again) => {
@@ -600,8 +600,8 @@ test.each([
 test("an incident that got through a pause does not pass for blocked", async () => {
   stubBackend([incident({ passed: true })]);
   render(<Incidents />);
-  expect(await screen.findByText("not blocked")).toHaveClass("bad");
-  expect(screen.queryByText("blocked")).not.toBeInTheDocument();
+  expect(await screen.findByText("Not blocked")).toHaveClass("bad");
+  expect(screen.queryByText("Blocked")).not.toBeInTheDocument();
 });
 
 /** An incident with two signals. */
@@ -682,7 +682,7 @@ test("a signal of an incident can be marked as normal", async () => {
   await press(
     "This is normal for this device: Regular contact, telemetry.invalid on garden-camera",
   );
-  expect(await screen.findByText("marked normal")).toBeInTheDocument();
+  expect(await screen.findByText("Marked normal")).toBeInTheDocument();
   expect(announced).toHaveBeenCalledTimes(1);
   expect(backend.calls).toContain("POST signals/1/normal");
   const [beacon, burst] = screen.getAllByRole("listitem");
@@ -701,7 +701,7 @@ test("a behaviour incident shows its signals, no name and no lookups", async () 
   expect(row.getByText("Unusual behaviour")).toBeInTheDocument();
   expect(row.queryByText("behaviour")).not.toBeInTheDocument();
   // Nothing was blocked.
-  expect(row.getByText("open")).toHaveClass("bad");
+  expect(row.getByText("Open")).toHaveClass("bad");
 
   await press("Details");
   expect(
@@ -810,7 +810,7 @@ test("a bundled incident shows the deliveries of the message about all", async (
     ),
   ).toBeInTheDocument();
   expect(screen.getByText("Phone")).toBeInTheDocument();
-  expect(screen.getByText("sent")).toHaveClass("ok");
+  expect(screen.getByText("Sent")).toHaveClass("ok");
 });
 
 test("without a delivery the detail points to the settings", async () => {
@@ -844,11 +844,11 @@ test("mutes the device and unmutes it", async () => {
   await press("Details");
   await press("Mute device (24 h)");
   // Both the detail and the list were asked again. The list first: unmuting takes its pill away.
-  expect(await screen.findByText("muted")).toBeInTheDocument();
+  expect(await screen.findByText("Muted")).toBeInTheDocument();
   await press("Unmute device");
   await screen.findByRole("button", { name: "Mute device (24 h)" });
   await waitFor(() =>
-    expect(screen.queryByText("muted")).not.toBeInTheDocument(),
+    expect(screen.queryByText("Muted")).not.toBeInTheDocument(),
   );
   expect(backend.calls.filter((call) => call.startsWith("POST"))).toEqual([
     'POST devices/4/mute {"hours":24}',
@@ -865,7 +865,7 @@ test("a failed action says why and changes nothing", async () => {
   expect(await screen.findByRole("alert")).toHaveTextContent(
     "database is locked",
   );
-  expect(screen.getByText("blocked")).toBeInTheDocument();
+  expect(screen.getByText("Blocked")).toBeInTheDocument();
 });
 
 test("a list that cannot be loaded says why", async () => {

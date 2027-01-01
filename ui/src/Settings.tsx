@@ -1026,8 +1026,8 @@ function CacheRow({
         <p className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
           <span className="name font-mono text-[13px]">{name}</span>
           <Pill>{type}</Pill>
-          {negative && <Pill variant="muted">negative</Pill>}
-          {state === "stale" && <Pill variant="muted">stale</Pill>}
+          {negative && <Pill variant="muted">Negative</Pill>}
+          {state === "stale" && <Pill variant="muted">Stale</Pill>}
         </p>
         <p className="text-[13px] text-muted">
           {state === "no_name" && "no such name"}
@@ -1469,20 +1469,20 @@ function ChannelState({
   channel: Channel;
   enabled: boolean;
 }) {
-  if (!enabled) return <Pill variant="muted">switched off</Pill>;
+  if (!enabled) return <Pill variant="muted">Switched off</Pill>;
   if (lastResult === "ok")
     return (
       <Pill variant="ok" dot>
-        works
+        Works
       </Pill>
     );
   if (lastResult === "failed")
     return (
       <Pill variant="warn" dot>
-        failed
+        Failed
       </Pill>
     );
-  return <Pill variant="muted">not tested</Pill>;
+  return <Pill variant="muted">Not tested</Pill>;
 }
 
 function AddChannel({ onDone }: { onDone: () => void }) {

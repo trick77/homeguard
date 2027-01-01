@@ -158,10 +158,10 @@ test("shows result, reason and answer of a query", async () => {
   expect(mail.getByText("cached")).toBeInTheDocument();
   expect(mail.getByText("18 ms")).toBeInTheDocument();
   const ad = await row(/ads\.example/);
-  expect(ad.getByText("blocked")).toHaveClass("muted");
+  expect(ad.getByText("Blocked")).toHaveClass("muted");
   expect(ad.getByText("Ad networks: ||ads.example^")).toBeInTheDocument();
   const threat = await row(/node7\.invalid/);
-  expect(threat.getByText("threat blocked")).toHaveClass("bad");
+  expect(threat.getByText("Threat blocked")).toHaveClass("bad");
   expect(threat.getAllByText("192.168.1.34")).toHaveLength(1);
   expect(
     (await row(/gone\.example/)).getByText("NXDOMAIN"),
@@ -206,12 +206,12 @@ test("says which queries were let through or rewritten", async () => {
   expect(
     within(
       passed.getByTitle("A list would have blocked this; blocking was paused."),
-    ).getByText("allowed, paused"),
+    ).getByText("Allowed, paused"),
   ).toBeInTheDocument();
   expect(passed.getByText("Ad networks: ads.example")).toBeInTheDocument();
   const rewritten = await row(/nas\.home\.example/);
-  expect(rewritten.getByText("rewritten")).toBeInTheDocument();
-  expect(rewritten.queryByText("allowed")).not.toBeInTheDocument();
+  expect(rewritten.getByText("Rewritten")).toBeInTheDocument();
+  expect(rewritten.queryByText("Allowed")).not.toBeInTheDocument();
 });
 
 test("says what Safe Search answered and what it blocked", async () => {
@@ -232,17 +232,17 @@ test("says what Safe Search answered and what it blocked", async () => {
   const row = async (name: RegExp) =>
     within(await screen.findByRole("row", { name }));
   const answered = await row(/ search\.example/);
-  expect(answered.getByText("safe search")).toBeInTheDocument();
-  expect(answered.queryByText("allowed")).not.toBeInTheDocument();
+  expect(answered.getByText("Safe search")).toBeInTheDocument();
+  expect(answered.queryByText("Allowed")).not.toBeInTheDocument();
   const blocked = await row(/unsafe\.example/);
   expect(
     within(blocked.getByTitle("Blocked by Safe Search")).getByText(
-      "safe search blocked",
+      "Safe search blocked",
     ),
   ).toBeInTheDocument();
-  expect(blocked.queryByText("blocked")).not.toBeInTheDocument();
+  expect(blocked.queryByText("Blocked")).not.toBeInTheDocument();
   const ad = await row(/ads\.example/);
-  expect(ad.getByText("blocked")).toBeInTheDocument();
+  expect(ad.getByText("Blocked")).toBeInTheDocument();
   expect(ad.queryByTitle("Blocked by Safe Search")).not.toBeInTheDocument();
 });
 
@@ -285,14 +285,14 @@ test("says what refused a name that no list blocked", async () => {
   expect(await screen.findByText("Clips: clips.example")).toBeInTheDocument();
   expect(screen.getByText("192.168.1.1")).toBeInTheDocument();
   for (const [name, label] of [
-    [/new\.example/, "outside frozen profile"],
+    [/new\.example/, "Outside frozen profile"],
     [/resolver\.example/, "DNS stays here"],
-    [/clips\.example/, "service blocked"],
-    [/evil\.example/, "points into the home"],
+    [/clips\.example/, "Service blocked"],
+    [/evil\.example/, "Points into the home"],
   ] as const) {
     const row = within(await screen.findByRole("row", { name }));
     expect(row.getByText(label)).toHaveClass("muted");
-    expect(row.queryByText(/^(threat )?blocked$/)).not.toBeInTheDocument();
+    expect(row.queryByText(/^(threat )?blocked$/i)).not.toBeInTheDocument();
   }
 });
 
@@ -326,7 +326,7 @@ test("names the list that made a profile's switch refuse a name", async () => {
     resolver.getByText("More resolvers: resolver.example"),
   ).toBeInTheDocument();
   const engine = await row(/www\.engine\.example/);
-  expect(engine.getByText("safe search blocked")).toBeInTheDocument();
+  expect(engine.getByText("Safe search blocked")).toBeInTheDocument();
   expect(engine.getByText("More engines: engine.example")).toBeInTheDocument();
 });
 
@@ -738,14 +738,14 @@ test("a lookup that fails says why", async () => {
 });
 
 test.each<[Partial<AddressInfo>, string, "warn" | "bad"]>([
-  [{ threat: "suspicious" }, "suspicious", "warn"],
-  [{ reputation: "shady" }, "shady network", "warn"],
-  [{ reputation: "poor" }, "poor network", "warn"],
-  [{ threat: "malicious" }, "malicious", "bad"],
-  [{ reputation: "dirty" }, "dirty network", "bad"],
-  [{ reputation: "evil" }, "evil network", "bad"],
-  [{ threat: "suspicious", reputation: "evil" }, "evil network", "bad"],
-  [{ threat: "malicious", reputation: "shady" }, "malicious", "bad"],
+  [{ threat: "suspicious" }, "Suspicious", "warn"],
+  [{ reputation: "shady" }, "Shady network", "warn"],
+  [{ reputation: "poor" }, "Poor network", "warn"],
+  [{ threat: "malicious" }, "Malicious", "bad"],
+  [{ reputation: "dirty" }, "Dirty network", "bad"],
+  [{ reputation: "evil" }, "Evil network", "bad"],
+  [{ threat: "suspicious", reputation: "evil" }, "Evil network", "bad"],
+  [{ threat: "malicious", reputation: "shady" }, "Malicious", "bad"],
 ])("%o has the pill %s", async (change, text, variant) => {
   stubBackend(() => answered({ answerInfo: info(change) }), { keySet: true });
   render(<Queries />);
@@ -816,7 +816,7 @@ test("without a key an address stays text, known or not", async () => {
     fireEvent.click(text);
   }
   expect(screen.queryByText(/AS15169/)).not.toBeInTheDocument();
-  expect(screen.queryByText("malicious")).not.toBeInTheDocument();
+  expect(screen.queryByText("Malicious")).not.toBeInTheDocument();
   expect(lookup).not.toHaveBeenCalled();
 });
 
@@ -1046,7 +1046,7 @@ test("blocks the name in the device's profile and leaves the log alone", async (
 
   const [, first, second, third] = screen.getAllByRole("row");
   for (const row of [first!, second!]) {
-    expect(within(row).getByText("allowed")).toBeInTheDocument();
+    expect(within(row).getByText("Allowed")).toBeInTheDocument();
     expect(within(row).queryByRole("button")).not.toBeInTheDocument();
   }
   // Another profile.

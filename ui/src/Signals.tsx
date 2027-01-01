@@ -116,10 +116,10 @@ const help: Record<SignalKind, { harmless: string; next: string }> = {
 };
 
 const closedLabels: Record<Exclude<SignalState, "open">, string> = {
-  dismissed: "dismissed",
-  normal: "marked normal",
-  escalated: "escalated",
-  expired: "expired",
+  dismissed: "Dismissed",
+  normal: "Marked normal",
+  escalated: "Escalated",
+  expired: "Expired",
 };
 
 // With the year and without the time: a domain is years old, or its day counts.

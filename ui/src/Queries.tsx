@@ -482,8 +482,8 @@ export function LogTime({ ts }: { ts: string }) {
 }
 
 const allowedLabels: Partial<Record<QueryNote, string>> = {
-  rewritten: "rewritten",
-  safesearch: "safe search",
+  rewritten: "Rewritten",
+  safesearch: "Safe search",
 };
 
 /** What an allowed query would have been without a pause. */
@@ -491,7 +491,7 @@ const passedNotes: Partial<
   Record<QueryNote, { label: string; title: string }>
 > = {
   paused: {
-    label: "allowed, paused",
+    label: "Allowed, paused",
     title: "A list would have blocked this; blocking was paused.",
   },
 };
@@ -500,9 +500,9 @@ const passedNotes: Partial<
 const refusedLabels: Partial<
   Record<QueryNote, { label: string; title: string }>
 > = {
-  safesearch: { label: "safe search blocked", title: "Blocked by Safe Search" },
+  safesearch: { label: "Safe search blocked", title: "Blocked by Safe Search" },
   frozen: {
-    label: "outside frozen profile",
+    label: "Outside frozen profile",
     title: "The device is frozen and this domain is not among its own.",
   },
   bypass: {
@@ -510,15 +510,15 @@ const refusedLabels: Partial<
     title: "The name of another encrypted resolver or relay, refused.",
   },
   service: {
-    label: "service blocked",
+    label: "Service blocked",
     title: "Of a service the device's profile blocks.",
   },
   banned: {
-    label: "device banned",
+    label: "Device banned",
     title: "The device is banned: every name it asks for is refused.",
   },
   rebind: {
-    label: "points into the home",
+    label: "Points into the home",
     title:
       "A public name with an address in the home network. If that is yours, allow the domain under Lists.",
   },
@@ -543,7 +543,7 @@ export function ResultPill({
               <Pill>{passed.label}</Pill>
             </span>
           ) : (
-            <Pill>{allowedLabels[note] ?? "allowed"}</Pill>
+            <Pill>{allowedLabels[note] ?? "Allowed"}</Pill>
           )}
           {cached && <span className="ml-2 text-xs text-muted">cached</span>}
         </>
@@ -556,13 +556,13 @@ export function ResultPill({
           <Pill variant="muted">{refused.label}</Pill>
         </span>
       ) : (
-        <Pill variant="muted">blocked</Pill>
+        <Pill variant="muted">Blocked</Pill>
       );
     }
     case "threat_blocked":
       return (
         <Pill variant="bad" dot>
-          threat blocked
+          Threat blocked
         </Pill>
       );
   }
@@ -725,14 +725,21 @@ function networkOf({ routed, asn, organization, asCountry }: AddressInfo) {
   return [network, asCountry].filter(Boolean).join(", ");
 }
 
+const networkLabels = {
+  dirty: "Dirty network",
+  evil: "Evil network",
+  shady: "Shady network",
+  poor: "Poor network",
+};
+
 /** Red before yellow, the address before its network; nothing for the rest. */
 function AddressPill({ info: { threat, reputation } }: { info: AddressInfo }) {
-  if (threat === "malicious") return <Pill variant="bad">malicious</Pill>;
+  if (threat === "malicious") return <Pill variant="bad">Malicious</Pill>;
   if (reputation === "dirty" || reputation === "evil")
-    return <Pill variant="bad">{reputation} network</Pill>;
-  if (threat === "suspicious") return <Pill variant="warn">suspicious</Pill>;
+    return <Pill variant="bad">{networkLabels[reputation]}</Pill>;
+  if (threat === "suspicious") return <Pill variant="warn">Suspicious</Pill>;
   if (reputation === "shady" || reputation === "poor")
-    return <Pill variant="warn">{reputation} network</Pill>;
+    return <Pill variant="warn">{networkLabels[reputation]}</Pill>;
   return null;
 }
 

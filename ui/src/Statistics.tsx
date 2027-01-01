@@ -609,7 +609,7 @@ function Upstreams({
                     </span>
                   )}
                   <Pill variant={upstream.encrypted ? "plain" : "muted"}>
-                    {upstream.encrypted ? "encrypted" : "unencrypted"}
+                    {upstream.encrypted ? "Encrypted" : "Unencrypted"}
                   </Pill>
                 </span>
                 <span className="flex flex-wrap gap-x-[18px] gap-y-0.5 text-[13px] text-muted tabular-nums">
