@@ -208,6 +208,8 @@ func TestMergeKeepsTheBehaviour(t *testing.T) {
 	f.exec(`INSERT INTO device_domain (device_id, domain, first_seen, last_seen, queries) VALUES
 		(?1, 'both.example', 20, 30, 5), (?2, 'both.example', 10, 40, 3),
 		(?1, 'old.example', 1, 2, 1), (?2, 'new.example', 3, 4, 2)`, known, ghost)
+	f.exec(`INSERT INTO device_peak (device_id, hour, domains) VALUES
+		(?1, 1, 5), (?1, 2, 5), (?2, 2, 7), (?2, 3, 1)`, known, ghost)
 	f.exec(`INSERT INTO incident (id, device_id, indicator, class, kind, state, count, first_seen, last_seen) VALUES
 		(1, ?1, 'behaviour', 'threat', 'behaviour', 'open', 2, 20, 30),
 		(2, ?2, 'behaviour', 'threat', 'behaviour', 'open', 3, 10, 40),
@@ -236,6 +238,7 @@ func TestMergeKeepsTheBehaviour(t *testing.T) {
 		`SELECT concat_ws(' ', learned_at, active_days, last_active_day) FROM device`: "800 5 20270110",
 		`SELECT group_concat(concat_ws(' ', domain, first_seen, last_seen, queries), ', ' ORDER BY domain)
 			FROM device_domain`: "both.example 10 40 8, new.example 3 4 2, old.example 1 2 1",
+		`SELECT group_concat(concat_ws(' ', hour, domains), ', ' ORDER BY hour) FROM device_peak`: "1 5, 2 7, 3 1",
 		`SELECT group_concat(concat_ws(' ', id, state, count, first_seen, last_seen), ', ' ORDER BY id)
 			FROM incident`: "1 open 5 10 40, 3 resolved 1 1 1",
 		`SELECT group_concat(concat_ws(' ', id, state, count, first_seen, last_seen, incident_id), ', ' ORDER BY id)

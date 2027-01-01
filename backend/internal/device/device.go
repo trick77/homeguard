@@ -491,6 +491,8 @@ func merge(ctx context.Context, tx *sql.Tx, from, to int64, joined string) error
 			FROM device_domain f WHERE device_domain.device_id = ?2 AND f.device_id = ?1
 			AND f.domain = device_domain.domain`,
 		`UPDATE OR IGNORE device_domain SET device_id = ?2 WHERE device_id = ?1`,
+		`INSERT INTO device_peak (device_id, hour, domains) SELECT ?2, hour, domains FROM device_peak WHERE device_id = ?1
+			ON CONFLICT (device_id, hour) DO UPDATE SET domains = max(domains, excluded.domains)`,
 		// digested_at too, or the next digest tells of the signal again. One that counts on either side still counts;
 		// one that waits for its verdict does not yet, and leaves the other damped.
 		`UPDATE signal SET count = signal.count + f.count, first_seen = min(signal.first_seen, f.first_seen),
