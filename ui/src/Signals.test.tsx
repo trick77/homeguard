@@ -252,6 +252,22 @@ test("names the VPN a device may use", async () => {
   expect(row.getByText("NordVPN")).not.toHaveClass("mono");
 });
 
+test("names a burst of domains and says what to do", async () => {
+  stubBackend([
+    signal({
+      deviceName: "tv",
+      kind: "domain_burst",
+      subject: "",
+      reason: "Asked for 120 different domains within 10 minutes.",
+    }),
+  ]);
+  render(<Signals />);
+  const row = within(await screen.findByRole("row", { name: /^tv/ }));
+  expect(row.getByText("Sudden activity")).toHaveClass("warn");
+  fireEvent.click(row.getByRole("button", { name: /^What to do/ }));
+  expect(row.getByText(/remove the app installed last/)).toBeInTheDocument();
+});
+
 test("the filter asks for its signals, closed ones say how they ended", async () => {
   const backend = stubBackend([
     signal(),
@@ -716,10 +732,16 @@ test("lists what is normal and removes it", async () => {
     [
       normal(),
       normal({ id: 6, deviceName: "nas", kind: "nx_burst", subject: "" }),
+      normal({ id: 7, deviceName: "mac", kind: "domain_burst", subject: "" }),
     ],
   );
   render(<Signals />);
   const row = within(await screen.findByRole("row", { name: /^192/ }));
+  expect(
+    within(screen.getByRole("row", { name: /^mac/ })).getByText(
+      "bursts of many domains",
+    ),
+  ).toBeInTheDocument();
   expect(row.getByText("New destination")).toBeInTheDocument();
   expect(row.getByText("updates.invalid")).toHaveClass("mono");
   expect(row.getByText(/^20 Dec.* 08:30$/)).toBeInTheDocument();
