@@ -8,9 +8,13 @@ its own.
 
 - **Lists** against nuisances and threats, chosen in the UI, plus domains you always allow or block.
 - **Profiles** per device: which lists, Safe Search, blocked services with free times.
+- **Devices**: freeze one to the domains it has used so far, or ban it.
 - **Detection**: learns what is normal for each device and signals what is not. A language model rates the signals and
   explains incidents; without its key blocking works the same, but signals stay unrated.
-- **Upstreams** plain or encrypted (DNS over TLS, DNS over HTTPS).
+- **Query log**: what each device asked for, why a name was blocked and whose network an answer is in. Block or allow a
+  name right there.
+- **Upstreams** plain or encrypted (DNS over TLS, DNS over HTTPS). DNS routes ask another resolver for the names of a
+  list.
 
 ## Install
 
