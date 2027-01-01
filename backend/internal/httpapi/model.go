@@ -255,8 +255,9 @@ type queryBody struct {
 	Domain     string    `json:"domain,omitempty"`  // the registrable one name is below, missing when there is none
 	Route      string    `json:"route,omitempty"`   // the name of the DNS route the answer came by, while there is one
 
-	AnswerInfo   *addrinfo.Info `json:"answerInfo"`   // of answerIp, stale or not, null when nothing is stored
-	AnswerPublic bool           `json:"answerPublic"` // answerIp can be looked up
+	ListRemoved  bool           `json:"listRemoved,omitempty"` // a list decided that is gone since: no own rule did
+	AnswerInfo   *addrinfo.Info `json:"answerInfo"`            // of answerIp, stale or not, null when nothing is stored
+	AnswerPublic bool           `json:"answerPublic"`          // answerIp can be looked up
 }
 
 // topDevice is one of the devices that ask most, added up from device_hour.

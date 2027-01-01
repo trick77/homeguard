@@ -149,6 +149,28 @@ func TestQueries_policyAndDomain(t *testing.T) {
 	want(entry{1, "shop.co.uk"}, entry{1, ""}, entry{1, "example.com"}, entry{1, ""}, entry{1, ""})
 }
 
+// A removed list leaves no name; without the mark its block would read as an own rule's.
+func TestQueries_listRemoved(t *testing.T) {
+	f := signedIn(t)
+	f.household()
+	f.query(time.Minute, 1, "own.example", "blocked", "own.example", nil)
+	f.query(time.Minute, 1, "listed.example", "blocked", "listed.example", 1)
+	want := func(want ...bool) {
+		t.Helper()
+		var got []bool
+		for _, q := range get[queriesBody](f, "queries").Queries {
+			got = append(got, q.ListRemoved)
+		}
+		slices.Reverse(got)
+		if !slices.Equal(got, want) {
+			t.Errorf("listRemoved = %v, want %v", got, want)
+		}
+	}
+	want(false, false)
+	f.exec(`DELETE FROM list`)
+	want(false, true)
+}
+
 func queryIDs(b queriesBody) []int64 {
 	var ids []int64
 	for _, q := range b.Queries {

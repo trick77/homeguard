@@ -33,7 +33,7 @@ import {
   formatRelative,
   formatTime,
 } from "./format";
-import { ownRule, type RuleAction, validName } from "./ownRules";
+import { covers, ownRule, type RuleAction, validName } from "./ownRules";
 import { profileOf, RuleDialog, ruleActionFor, RuleNow } from "./QueryRule";
 import { exactly, Link, navigate, queriesPath, useQueryParam } from "./router";
 import {
@@ -363,6 +363,38 @@ function QueryTable({
   );
 }
 
+/** Refused, or it would have been without a pause. */
+const wasRefused = ({ result, note }: Query) =>
+  result !== "allowed" || passedNotes[note] !== undefined;
+
+/**
+ * What refused the name. The rule only where RuledName cannot show it: it was
+ * for an alias the name led to, or it is an address at home.
+ */
+function reasonOf({ name, note, rule, service, list, listRemoved }: Query) {
+  const source =
+    service ||
+    list ||
+    (listRemoved ? "List since removed" : note === "" && rule && "Own rule");
+  if (!rule || covers(rule, name)) return source;
+  return source ? `${source}: alias ${rule}` : rule;
+}
+
+/** The name, with the domain of the rule that refused it marked in it. */
+function RuledName({ query }: { query: Query }) {
+  const { name, rule } = query;
+  if (!wasRefused(query) || !rule || rule === name || !covers(rule, name))
+    return name;
+  return (
+    <>
+      <span className="text-muted">{name.slice(0, -rule.length)}</span>
+      <b className="font-semibold" title={`The rule is for ${rule}`}>
+        {rule}
+      </b>
+    </>
+  );
+}
+
 function QueryRow({
   query,
   filter,
@@ -376,6 +408,7 @@ function QueryRow({
   const action = validName(query.name) ? ruleActionFor(query) : undefined;
   // A rewrite and a ban go before any rule: it changes nothing here.
   const ruled = query.note !== "rewritten" && query.note !== "banned";
+  const reason = wasRefused(query) && reasonOf(query);
   return (
     <tr>
       <td>
@@ -422,7 +455,7 @@ function QueryRow({
           title={`Only queries for ${query.name}`}
           aria-current={undefined}
         >
-          {query.name}
+          <RuledName query={query} />
         </Link>
       </td>
       <td>{query.qtype}</td>
@@ -432,14 +465,7 @@ function QueryRow({
           cached={query.cached}
           note={query.note}
         />
-        {(query.result !== "allowed" || passedNotes[query.note]) &&
-          (query.list || query.rule) && (
-            <small className="name">
-              {[query.service, query.list, query.rule]
-                .filter(Boolean)
-                .join(": ")}
-            </small>
-          )}
+        {reason && <small className="name">{reason}</small>}
         {query.route && <small className="name">via {query.route}</small>}
         {ruled && rule && profile && <RuleNow rule={rule} profile={profile} />}
       </td>
