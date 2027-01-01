@@ -36,6 +36,7 @@ import {
   formatTime,
 } from "./format";
 import { covers, ownRule, type RuleAction, validName } from "./ownRules";
+import { type Asked, pairUp, typesOf } from "./pairs";
 import { profileOf, RuleDialog, ruleActionFor, RuleNow } from "./QueryRule";
 import { exactly, Link, navigate, queriesPath, useQueryParam } from "./router";
 import {
@@ -348,10 +349,10 @@ function QueryTable({
           </tr>
         </thead>
         <tbody>
-          {queries.map((query) => (
+          {pairUp(queries, alike).map((asked) => (
             <QueryRow
-              key={query.id}
-              query={query}
+              key={asked.first.id}
+              asked={asked}
               filter={filter}
               details={details}
               own={own}
@@ -364,6 +365,24 @@ function QueryTable({
     </div>
   );
 }
+
+/** All a row says of a query but when, its type, the answer and how long. */
+const sameIn = [
+  "deviceId",
+  "clientIp",
+  "name",
+  "result",
+  "note",
+  "rcode",
+  "list",
+  "listRemoved",
+  "rule",
+  "service",
+  "route",
+] as const satisfies (keyof Query)[];
+
+const alike = (a: Query, b: Query) =>
+  sameIn.every((field) => a[field] === b[field]);
 
 /** Refused, or it would have been without a pause. */
 const wasRefused = ({ result, note }: Query) =>
@@ -400,13 +419,15 @@ function RuledName({ query }: { query: Query }) {
 }
 
 function QueryRow({
-  query,
+  asked: { first: query, all },
   filter,
   details,
   own,
   devices,
   onAsk,
-}: Omit<ComponentProps<typeof QueryTable>, "queries"> & { query: Query }) {
+}: Omit<ComponentProps<typeof QueryTable>, "queries"> & {
+  asked: Asked<Query>;
+}) {
   const profile = profileOf(query, own?.policies, devices);
   const rule = own && ownRule(query.name, profile, own.rules);
   const action = validName(query.name) ? ruleActionFor(query) : undefined;
@@ -432,7 +453,10 @@ function QueryRow({
     reason && !decided && <span>{reason}</span>,
     query.route && <span>Via {query.route}</span>,
   ].filter(Boolean);
-  const answer = useAnswer(query, details);
+  const answer = useAnswer(
+    all.map((each) => ({ ...each, key: String(each.id) })),
+    details,
+  );
   const row = (
     <tr>
       <td>
@@ -500,13 +524,26 @@ function QueryRow({
           </div>
         </div>
       </td>
-      <td>{query.qtype}</td>
+      <td className="whitespace-nowrap">{typesOf(all)}</td>
       <td>
         <Answer answer={answer} rcode={query.rcode} />
       </td>
-      <td className="num">
-        {formatDuration(query.durationMs)}
-        {query.cached && <small>Cached</small>}
+      {/* Asked at once: the device waited for the slower one. */}
+      <td
+        className="num"
+        title={
+          all.length > 1
+            ? all
+                .map(
+                  ({ qtype, durationMs, cached }) =>
+                    `${qtype}: ${formatDuration(durationMs)}${cached ? ", cached" : ""}`,
+                )
+                .join("\n")
+            : undefined
+        }
+      >
+        {formatDuration(Math.max(...all.map(({ durationMs }) => durationMs)))}
+        {all.every(({ cached }) => cached) && <small>Cached</small>}
       </td>
       <td className="num">
         {profile && action && rule?.action !== action && (
