@@ -131,7 +131,7 @@ test("shows result, reason and answer of a query", async () => {
         name: "ads.example",
         result: "blocked",
         list: "Ad networks",
-        rule: "||ads.example^",
+        rule: "ads.example",
         answerIp: "0.0.0.0",
         durationMs: 0.2,
       }),
@@ -159,7 +159,7 @@ test("shows result, reason and answer of a query", async () => {
   expect(mail.getByText("18 ms")).toBeInTheDocument();
   const ad = await row(/ads\.example/);
   expect(ad.getByText("Blocked")).toHaveClass("muted");
-  expect(ad.getByText("Ad networks: ||ads.example^")).toBeInTheDocument();
+  expect(ad.getByText("Ad networks")).toBeInTheDocument();
   const threat = await row(/node7\.invalid/);
   expect(threat.getByText("Threat blocked")).toHaveClass("bad");
   expect(threat.getAllByText("192.168.1.34")).toHaveLength(1);
@@ -208,7 +208,7 @@ test("says which queries were let through or rewritten", async () => {
       passed.getByTitle("A list would have blocked this; blocking was paused."),
     ).getByText("Allowed, paused"),
   ).toBeInTheDocument();
-  expect(passed.getByText("Ad networks: ads.example")).toBeInTheDocument();
+  expect(passed.getByText("Ad networks")).toBeInTheDocument();
   const rewritten = await row(/nas\.home\.example/);
   expect(rewritten.getByText("Rewritten")).toBeInTheDocument();
   expect(rewritten.queryByText("Allowed")).not.toBeInTheDocument();
@@ -282,7 +282,7 @@ test("says what refused a name that no list blocked", async () => {
     next: null,
   }));
   render(<Queries />);
-  expect(await screen.findByText("Clips: clips.example")).toBeInTheDocument();
+  expect(await screen.findByText("Clips")).toBeInTheDocument();
   expect(screen.getByText("192.168.1.1")).toBeInTheDocument();
   for (const [name, label] of [
     [/new\.example/, "Outside frozen profile"],
@@ -322,12 +322,53 @@ test("names the list that made a profile's switch refuse a name", async () => {
     within(await screen.findByRole("row", { name }));
   const resolver = await row(/dns\.resolver\.example/);
   expect(resolver.getByText("DNS stays here")).toBeInTheDocument();
-  expect(
-    resolver.getByText("More resolvers: resolver.example"),
-  ).toBeInTheDocument();
+  expect(resolver.getByText("More resolvers")).toBeInTheDocument();
   const engine = await row(/www\.engine\.example/);
   expect(engine.getByText("Safe search blocked")).toBeInTheDocument();
-  expect(engine.getByText("More engines: engine.example")).toBeInTheDocument();
+  expect(engine.getByText("More engines")).toBeInTheDocument();
+});
+
+test("marks the rule in the name, spelled out only for what it led to", async () => {
+  const blocked = (id: number, name: string, change: Partial<Query>) =>
+    query({ id, name, result: "blocked", ...change });
+  stubBackend(() => ({
+    queries: [
+      blocked(1, "cdn.one.example", { list: "Trackers", rule: "one.example" }),
+      blocked(2, "two.example", { list: "Trackers", rule: "two.example" }),
+      blocked(3, "three.example", { list: "Trackers", rule: "alias.test" }),
+      blocked(4, "cdn.four.example", { rule: "four.example" }),
+      blocked(5, "five.example", { rule: "five.example", listRemoved: true }),
+      query({ id: 6, name: "cdn.six.example", rule: "six.example" }),
+      query({
+        id: 7,
+        name: "cdn.seven.example",
+        rule: "seven.example",
+        note: "paused",
+      }),
+    ],
+    next: null,
+  }));
+  render(<Queries />);
+  await screen.findByText("Own rule");
+  const shown = screen
+    .getAllByRole("row")
+    .slice(1)
+    .map((row) => [
+      row.querySelector("b")?.textContent,
+      row.querySelector("td:nth-child(5) small")?.textContent,
+    ]);
+  expect(shown).toEqual([
+    ["one.example", "Trackers"],
+    [undefined, "Trackers"],
+    [undefined, "Trackers: alias alias.test"],
+    ["four.example", "Own rule"],
+    [undefined, "List since removed"],
+    [undefined, undefined],
+    ["seven.example", undefined],
+  ]);
+  expect(
+    screen.getByRole("link", { name: "cdn.one.example" }),
+  ).toBeInTheDocument();
 });
 
 test("result, device and Enter in the search add to the request", async () => {

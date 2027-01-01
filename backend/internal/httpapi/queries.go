@@ -65,6 +65,7 @@ func (a api) queries(w http.ResponseWriter, r *http.Request) error {
 			q.Domain = d
 		}
 		q.TS, q.Qtype, q.Rcode, q.List = fromMillis(ts), qtypeName(qtype), rcodeName(rcode), names[list]
+		q.ListRemoved = list != 0 && q.List == ""
 		q.Service, q.Route = blockedService(q.Note, q.Rule), routes[route]
 		q.AnswerInfo, q.AnswerPublic = info.Info(), publicAnswer(q.AnswerIP)
 		return q, err

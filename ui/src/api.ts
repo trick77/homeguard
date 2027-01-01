@@ -458,6 +458,8 @@ export interface Query extends AnswerDetails {
   cached: boolean;
   rcode: string;
   list: string;
+  /** A list decided that is gone since, so list is empty. */
+  listRemoved?: boolean;
   rule: string;
   answerIp: string;
   durationMs: number;
