@@ -8,6 +8,13 @@ import {
 } from "react";
 
 import {
+  type AddressDetails,
+  Answer,
+  AnswerDetail,
+  useAddressDetails,
+  useAnswer,
+} from "./Address";
+import {
   allowIncident,
   type Delivery,
   errorMessage,
@@ -27,13 +34,7 @@ import {
   formatInteger,
   formatRelative,
 } from "./format";
-import {
-  type AddressDetails,
-  Answer,
-  LogTime,
-  ResultPill,
-  useAddressDetails,
-} from "./Queries";
+import { LogTime, ResultPill } from "./Queries";
 import { Link } from "./router";
 import { KindPill, SignalActions, SignalHelp } from "./Signals";
 import { SortBy, type SortColumn, SortTh, useSort } from "./sort";
@@ -46,6 +47,7 @@ import {
   Panel,
   Pill,
   Seg,
+  ShortAddress,
   usePoll,
   useSignalsChanged,
   VerdictPill,
@@ -205,7 +207,9 @@ function IncidentRows({
         <td className="name [grid-area:device]">
           {deviceLabel(incident.deviceName, incident.deviceIp)}
           {incident.deviceName && (
-            <small className="mono">{incident.deviceIp}</small>
+            <small className="mono">
+              <ShortAddress ip={incident.deviceIp} />
+            </small>
           )}
         </td>
         <td className="[grid-area:name]">
@@ -482,30 +486,41 @@ function Lookups({
       </thead>
       <tbody>
         {lookups.map((lookup, index) => (
-          <tr key={keys[index]}>
-            <td>
-              <LogTime ts={lookup.ts} />
-            </td>
-            <td>{lookup.qtype}</td>
-            <td>
-              <ResultPill
-                result={lookup.result}
-                cached={lookup.cached}
-                note={lookup.note}
-              />
-            </td>
-            <td>
-              <Answer
-                ip={lookup.answerIp}
-                isPublic={lookup.answerPublic}
-                stored={lookup.answerInfo}
-                details={details}
-              />
-            </td>
-          </tr>
+          <LookupRow key={keys[index]} lookup={lookup} details={details} />
         ))}
       </tbody>
     </table>
+  );
+}
+
+function LookupRow({
+  lookup,
+  details,
+}: {
+  lookup: IncidentDetail["lookups"][number];
+  details: AddressDetails;
+}) {
+  const answer = useAnswer(lookup, details);
+  return (
+    <>
+      <tr>
+        <td>
+          <LogTime ts={lookup.ts} />
+        </td>
+        <td>{lookup.qtype}</td>
+        <td>
+          <ResultPill
+            result={lookup.result}
+            cached={lookup.cached}
+            note={lookup.note}
+          />
+        </td>
+        <td>
+          <Answer answer={answer} />
+        </td>
+      </tr>
+      <AnswerDetail answer={answer} columns={4} />
+    </>
   );
 }
 

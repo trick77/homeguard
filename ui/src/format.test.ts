@@ -1,4 +1,5 @@
 import {
+  addressParts,
   counted,
   deviceLabel,
   formatAge,
@@ -6,6 +7,7 @@ import {
   formatCompact,
   formatDateTime,
   formatDay,
+  formatMonth,
   formatDuration,
   formatInteger,
   formatPercent,
@@ -60,6 +62,28 @@ test("day", () => {
   expect(formatDay(now.toISOString(), now)).toBe("27 Dec");
   const older = new Date(2025, 0, 2, 0, 4);
   expect(formatDay(older.toISOString(), now)).toBe("2 Jan 2025");
+});
+
+test.each([
+  [
+    "2a02:26f0:3400:198:aaaa:bbbb:2e6f:b33a",
+    ["2a02:26f0:3400:", "198:aaaa:bbbb", ":2e6f:b33a"],
+  ],
+  ["2001:db8:ac3c:bfbf::6c4d:87", ["2001:db8:ac3c:", "bfbf:", ":6c4d:87"]],
+  ["2606:4700::6810:85e5", undefined],
+  ["192.168.178.123", undefined],
+  ["", undefined],
+])("parts of %s", (ip, want) => {
+  const parts = addressParts(ip);
+  expect(parts).toEqual(want);
+  // Nothing is lost: what is copied is the address.
+  expect(parts?.join("") ?? ip).toBe(ip);
+});
+
+test("month", () => {
+  expect(formatMonth("2000-03-01")).toBe("Mar 2000");
+  expect(formatMonth("")).toBe("");
+  expect(formatMonth("soon")).toBe("");
 });
 
 test("a step's span and name", () => {

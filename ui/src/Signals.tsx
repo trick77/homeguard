@@ -37,6 +37,7 @@ import {
   Remove,
   Section,
   Seg,
+  ShortAddress,
   type State,
   useAction,
   usePoll,
@@ -564,7 +565,11 @@ function DeviceCell({ of }: { of: Signal | Normal }) {
     // Wide enough for an IPv4 address on one line.
     <td className="name [grid-area:device] min-[820px]:min-w-38">
       {deviceLabel(of.deviceName, of.deviceIp)}
-      {of.deviceName && <small className="mono">{of.deviceIp}</small>}
+      {of.deviceName && (
+        <small className="mono">
+          <ShortAddress ip={of.deviceIp} />
+        </small>
+      )}
     </td>
   );
 }

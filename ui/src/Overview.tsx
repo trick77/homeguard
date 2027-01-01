@@ -51,6 +51,7 @@ import {
   Panel,
   Problem,
   Section,
+  ShortAddress,
   type State,
   useAction,
   usePauseChanged,
@@ -184,7 +185,11 @@ function IncidentCard({ incident }: { incident: Incident }) {
     <article className={behaviour ? "incident unusual" : "incident"}>
       <div className="device">
         <h2 className="name">{device}</h2>
-        {incident.deviceName && <small>{incident.deviceIp}</small>}
+        {incident.deviceName && (
+          <small>
+            <ShortAddress ip={incident.deviceIp} />
+          </small>
+        )}
       </div>
       <div className="what">
         <p>
