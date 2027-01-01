@@ -400,10 +400,11 @@ function QueryRow({
         {query.clientIp ? (
           <Link
             to={queriesPath({ ...filter, client: query.clientIp })}
+            // Not .name: a long name beside it would squeeze the address.
             className={
               query.deviceName
-                ? "mono name mt-px block w-fit"
-                : "name block w-fit text-inherit"
+                ? "mono mt-px block w-fit"
+                : "block w-fit text-inherit"
             }
             title={`Only queries from ${query.clientIp}`}
             aria-current={undefined}
