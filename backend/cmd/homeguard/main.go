@@ -23,6 +23,7 @@ import (
 	"github.com/trick77/toolkit/llmwire"
 
 	"github.com/trick77/homeguard/internal/addrinfo"
+	"github.com/trick77/homeguard/internal/asnet"
 	"github.com/trick77/homeguard/internal/authn"
 	"github.com/trick77/homeguard/internal/backup"
 	"github.com/trick77/homeguard/internal/behaviour"
@@ -291,6 +292,7 @@ func wire(
 		return nil, err
 	}
 	own = ownaddr.New(ownaddr.Options{HTTP: client, Gateway: addresses, Networks: cfg.Clients, Log: log})
+	networks := asnet.New(asnet.Options{Dir: cfg.DataDir, HTTP: client, Log: log})
 	quiet := silent.New(silent.Options{
 		DB: st.DB, Neighbours: neigh.List, Own: neigh.Own, PTR: proxy.LookupPTR, Log: log,
 	})
@@ -306,12 +308,14 @@ func wire(
 		background: []func(context.Context){
 			f.Run, devices.Run, queries.Run, tracker.Run, engine.Run, models.Run, addresses.Run, prober.Run,
 			earlier.Run, updates.Run, own.Run, quiet.Run, around.Run, devices.RunPrune, devices.RunAlike,
+			networks.Run,
 		},
 		statistics: stats.New(stats.Options{DB: st.DB, Take: proxy.TakeCounters, Log: log}).Run,
 		handler: httpapi.New(httpapi.Options{
 			Log: log, Dist: web.Dist(), DB: st.DB, Auth: login, Filter: f, Lists: manager, Devices: devices,
 			Silent: quiet, Incidents: tracker, Behaviour: engine, DNSConf: conf, Proxy: proxy, DNSSEC: prober.State, DNS: proxy.Stats,
 			Dropped: queries.Dropped, Model: models.State, AddrInfo: addresses, OwnAddr: own.State,
+			Networks: networks,
 			Identify: identify.New().Identify,
 			Update:   updates,
 			Installer: update.NewInstaller(update.InstallOptions{

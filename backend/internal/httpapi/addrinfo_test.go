@@ -76,7 +76,8 @@ func TestAddrInfo_key(t *testing.T) {
 	f.gateway.body = `{"error":"quota_exceeded","detail":{"reset_at":"2026-04-01T00:00:00Z"}}`
 	f.call("POST", "addrinfo/lookup", `{"addresses":["203.0.113.7"]}`, http.StatusOK)
 	if got := f.call("GET", "addrinfo", "", http.StatusOK).Body.String(); strings.TrimSpace(got) !=
-		`{"keySet":true,"status":"quota","lastError":"","quotaResetAt":"2026-04-01T00:00:00Z"}` {
+		`{"keySet":true,"status":"quota","lastError":"","quotaResetAt":"2026-04-01T00:00:00Z",`+
+			`"networksAt":null,"networksError":""}` {
 		t.Errorf("state = %s", got)
 	}
 
@@ -108,8 +109,14 @@ func TestAddrInfo_lookup(t *testing.T) {
 	} {
 		f.call("POST", "addrinfo/lookup", body, http.StatusBadRequest)
 	}
+	f.call("POST", "addrinfo/lookup", `{"addresses":["203.0.113.7"]}`, http.StatusOK) // known
 	if len(f.gateway.calls) != 1 || !slices.Equal(f.gateway.calls[0], []string{"203.0.113.7"}) {
 		t.Errorf("the gateway was asked %v", f.gateway.calls)
+	}
+	f.now = f.now.Add(time.Second)
+	f.call("POST", "addrinfo/lookup", `{"addresses":["203.0.113.7"],"fresh":true}`, http.StatusOK)
+	if len(f.gateway.calls) != 2 {
+		t.Errorf("asked to look again, the gateway was asked %v", f.gateway.calls)
 	}
 }
 

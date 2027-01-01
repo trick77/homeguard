@@ -16,6 +16,7 @@ import (
 	"github.com/trick77/ship/kit/httpx"
 
 	"github.com/trick77/homeguard/internal/addrinfo"
+	"github.com/trick77/homeguard/internal/asnet"
 	"github.com/trick77/homeguard/internal/authn"
 	"github.com/trick77/homeguard/internal/backup"
 	"github.com/trick77/homeguard/internal/behaviour"
@@ -73,6 +74,7 @@ type Options struct {
 	// Model is llm.Service's State; nil: no model is set up.
 	Model    func(ctx context.Context) (llm.State, error)
 	AddrInfo *addrinfo.Service
+	Networks *asnet.Service
 	// Identify is identify.Prober's.
 	Identify func(ctx context.Context, device int64, ips []netip.Addr) (identify.Result, error)
 	// OwnAddr is ownaddr.Checker's State.
@@ -205,6 +207,7 @@ func (a api) patterns() map[string]handler {
 		"PUT /api/v1/addrinfo":                a.setAddrInfoKey,
 		"DELETE /api/v1/addrinfo":             a.removeAddrInfoKey,
 		"POST /api/v1/addrinfo/lookup":        a.lookupAddresses,
+		"GET /api/v1/networks/{ip}":           a.network,
 		"GET /api/v1/update":                  a.update,
 		"PUT /api/v1/update":                  a.setUpdate,
 		"POST /api/v1/update/check":           a.checkUpdate,
@@ -306,6 +309,8 @@ func (h handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, http.StatusConflict, incident.ErrNoIndicator.Error())
 	case errors.Is(err, identify.ErrRunning):
 		httpx.WriteError(w, http.StatusConflict, identify.ErrRunning.Error())
+	case errors.Is(err, asnet.ErrNone):
+		httpx.WriteError(w, http.StatusConflict, asnet.ErrNone.Error())
 	case errors.Is(err, device.ErrLearning):
 		httpx.WriteError(w, http.StatusConflict, device.ErrLearning.Error())
 	case errors.Is(err, device.ErrNoMAC):
