@@ -30,10 +30,10 @@ const (
 	defaultBuffer    = 8192
 	defaultKeep      = 30 * 24 * time.Hour
 	defaultKeepHours = 90 * 24 * time.Hour
-	// maxKeepNames is the longest the counters per name are kept: they are by far the most rows of stat_hour.
+	// maxKeepNames is the longest the counters per name and those of the top lists are kept: they are by far the most
+	// rows, and nothing shows more than 30 days of them.
 	maxKeepNames = 30 * 24 * time.Hour
-	// keepSlots is how long the counters per 10 minutes and those of the top lists are kept: only what shows 24 hours
-	// reads them.
+	// keepSlots is how long the counters per 10 minutes are kept: only what shows 24 hours reads them.
 	keepSlots = 48 * time.Hour
 )
 
@@ -454,6 +454,7 @@ type prunable struct {
 // pruned is a table each, and stat_hour one kind after the other: its key begins with the kind.
 var pruned = func() []prunable {
 	keepHours := func(l *Log) time.Duration { return l.keepHours }
+	keepNames := func(l *Log) time.Duration { return min(l.keepHours, maxKeepNames) }
 	all := []prunable{
 		{
 			query: `DELETE FROM query WHERE id IN (SELECT id FROM query WHERE ts < ? ORDER BY ts LIMIT ?)`,
@@ -475,13 +476,13 @@ var pruned = func() []prunable {
 			query: `DELETE FROM device_hour WHERE (hour, device_id) <= (SELECT hour, device_id FROM
 				(SELECT hour, device_id FROM device_hour WHERE hour < ? ORDER BY hour, device_id LIMIT ?)
 				ORDER BY hour DESC, device_id DESC LIMIT 1)`,
-			keep: func(*Log) time.Duration { return keepSlots },
+			keep: keepNames,
 		},
 		{
 			query: `DELETE FROM blocked_hour WHERE (hour, name, result) <= (SELECT hour, name, result FROM
 				(SELECT hour, name, result FROM blocked_hour WHERE hour < ? ORDER BY hour, name, result LIMIT ?)
 				ORDER BY hour DESC, name DESC, result DESC LIMIT 1)`,
-			keep: func(*Log) time.Duration { return keepSlots },
+			keep: keepNames,
 		},
 	}
 	for _, kind := range store.StatKinds {
@@ -494,7 +495,7 @@ var pruned = func() []prunable {
 			keep: keepHours,
 		}
 		if kind == store.StatName {
-			p.keep = func(l *Log) time.Duration { return min(l.keepHours, maxKeepNames) }
+			p.keep = keepNames
 		}
 		all = append(all, p)
 	}
