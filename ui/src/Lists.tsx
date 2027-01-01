@@ -383,7 +383,7 @@ function ListRow({
           >
             {name}
           </span>
-          {list.recommended && <Pill variant="muted">recommended</Pill>}
+          {list.recommended && <Pill variant="muted">Recommended</Pill>}
         </p>
         {list.description && (
           <p className="text-[13px] text-muted">{list.description}</p>

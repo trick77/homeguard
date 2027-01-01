@@ -419,10 +419,10 @@ test("upstreams and the rate limit", async () => {
   show();
   const rows = (await region("Upstreams")).getAllByRole("listitem");
   expect(rows[0]).toHaveTextContent(
-    /^https:\/\/192\.0\.2\.53\s?encrypted\s?7,412 queries\s?0 failed\s?≤ 20 ms median$/,
+    /^https:\/\/192\.0\.2\.53\s?Encrypted\s?7,412 queries\s?0 failed\s?≤ 20 ms median$/,
   );
   expect(rows[1]).toHaveTextContent(
-    /^198\.51\.100\.53\s?unencrypted\s?342 queries\s?14 failed\s?– median$/,
+    /^198\.51\.100\.53\s?Unencrypted\s?342 queries\s?14 failed\s?– median$/,
   );
   expect(rows[0]!.querySelector(".text-ochre")).toBeNull();
   expect(rows[1]!.querySelector(".text-ochre")).toHaveTextContent("14 failed");

@@ -180,9 +180,9 @@ export function Incidents() {
 
 function openLabel({ kind, origin, passed }: Incident): string {
   // Behaviour is only watched, its names were answered.
-  if (kind === "behaviour") return "open";
-  if (origin === "lookback" && !passed) return "before listed";
-  return passed ? "not blocked" : "blocked";
+  if (kind === "behaviour") return "Open";
+  if (origin === "lookback" && !passed) return "Before listed";
+  return passed ? "Not blocked" : "Blocked";
 }
 
 function IncidentRows({
@@ -241,9 +241,9 @@ function IncidentRows({
                 {openLabel(incident)}
               </Pill>
             ) : (
-              <Pill variant="muted">resolved</Pill>
+              <Pill variant="muted">Resolved</Pill>
             )}
-            {incident.muted && <Pill variant="muted">muted</Pill>}
+            {incident.muted && <Pill variant="muted">Muted</Pill>}
           </span>
         </td>
         <td className="self-end justify-self-end [grid-area:details]">
@@ -427,7 +427,7 @@ function IncidentSignals({ signals }: { signals: IncidentDetail["signals"] }) {
               last seen {formatRelative(signal.lastSeen)}
             </span>
             {signal.state === "normal" && (
-              <Pill variant="muted">marked normal</Pill>
+              <Pill variant="muted">Marked normal</Pill>
             )}
           </p>
           <p className="name">{signal.reason}</p>
@@ -562,19 +562,19 @@ function DeliveryPill({ delivery }: { delivery: Delivery }) {
     case "sent":
       return (
         <Pill variant="ok" dot>
-          sent
+          Sent
         </Pill>
       );
     case "pending":
       return (
         <Pill variant="muted">
-          pending, {counted(delivery.attempts, "attempt")}
+          Pending, {counted(delivery.attempts, "attempt")}
         </Pill>
       );
     case "failed":
       return (
         <Pill variant="warn" dot>
-          failed
+          Failed
         </Pill>
       );
   }

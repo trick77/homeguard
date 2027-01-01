@@ -347,13 +347,13 @@ test("a channel shows how its last message went", async () => {
     channel(4, { enabled: false, lastResult: "failed", lastError: "old" }),
   ]);
   renderTab("notifications");
-  expect(await row("Channel 1")).toHaveTextContent("works");
+  expect(await row("Channel 1")).toHaveTextContent("Works");
   expect(await row("Channel 1")).toHaveTextContent("Last message 2 hours ago");
   expect(await row("Channel 1")).toHaveTextContent("ntfy");
-  expect(await row("Channel 2")).toHaveTextContent("failed");
+  expect(await row("Channel 2")).toHaveTextContent("Failed");
   expect(await row("Channel 2")).toHaveTextContent("no route");
-  expect(await row("Channel 3")).toHaveTextContent("not tested");
-  expect(await row("Channel 4")).toHaveTextContent("switched off");
+  expect(await row("Channel 3")).toHaveTextContent("Not tested");
+  expect(await row("Channel 4")).toHaveTextContent("Switched off");
   expect(await row("Channel 4")).not.toHaveTextContent("old");
 });
 
@@ -402,12 +402,12 @@ test("a test message says whether it went out", async () => {
   fireEvent.click(send);
   expect(send).toBeDisabled();
   expect(await inRow.findByText("Sent.")).toBeInTheDocument();
-  expect(await inRow.findByText("works")).toBeInTheDocument();
+  expect(await inRow.findByText("Works")).toBeInTheDocument();
 
   backend.test = { ok: false, error: "no route" };
   fireEvent.click(send);
   expect(await inRow.findByRole("alert")).toHaveTextContent("no route");
-  expect(await inRow.findByText("failed")).toBeInTheDocument();
+  expect(await inRow.findByText("Failed")).toBeInTheDocument();
   // Once, although the channel's own state now says it too.
   expect(inRow.getAllByText("no route")).toHaveLength(1);
   expect(inRow.queryByText("Sent.")).not.toBeInTheDocument();
@@ -427,7 +427,7 @@ test("switches a channel off, and back when that fails", async () => {
   const toggle = inRow.getByRole("switch");
   fireEvent.click(toggle);
   expect(toggle).not.toBeChecked();
-  expect(inRow.getByText("switched off")).toBeInTheDocument();
+  expect(inRow.getByText("Switched off")).toBeInTheDocument();
   await waitFor(() => expect(toggle).toBeEnabled());
   expect(backend.sent("PUT channels/1")).toEqual([{ enabled: false }]);
 
@@ -1109,16 +1109,16 @@ test("lists cached answers only once a name is searched", async () => {
     "github.comA192.0.2.1 +3, 4 min leftRemove",
   );
   expect(await text("github.com AAAA")).toBe(
-    "github.comAAAAnegativeno record of this type, 52 s leftRemove",
+    "github.comAAAANegativeno record of this type, 52 s leftRemove",
   );
   expect(await text("github.invalid A")).toBe(
-    "github.invalidAnegativeno such name, 2 h leftRemove",
+    "github.invalidANegativeno such name, 2 h leftRemove",
   );
   expect(await text("old.github.com A")).toBe(
-    "old.github.comAstale192.0.2.1, expired 3 min agoRemove",
+    "old.github.comAStale192.0.2.1, expired 3 min agoRemove",
   );
   expect(await text("older.github.com AAAA")).toBe(
-    "older.github.comAAAAnegativestaleno record of this type, expired 2 d agoRemove",
+    "older.github.comAAAANegativeStaleno record of this type, expired 2 d agoRemove",
   );
   expect(removeButton("all 5 matches")).toHaveTextContent(
     /^Remove all 5 matches$/,
