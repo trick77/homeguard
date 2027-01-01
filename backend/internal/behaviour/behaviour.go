@@ -345,6 +345,8 @@ func (e *Engine) prune(ctx context.Context) {
 	}{
 		{`DELETE FROM device_domain WHERE rowid IN (SELECT rowid FROM device_domain WHERE last_seen < ? LIMIT ?)`,
 			[]any{now.Add(-keepFor).UnixMilli()}},
+		{`DELETE FROM device_peak WHERE (device_id, hour) IN (SELECT device_id, hour FROM device_peak WHERE hour < ? LIMIT ?)`,
+			[]any{hourOf(now.Add(-keepFor))}},
 		{`UPDATE signal SET state = ?, closed_at = ? WHERE id IN
 			(SELECT id FROM signal WHERE state = ? AND last_seen < ? LIMIT ?)`,
 			[]any{store.SignalExpired, now.UnixMilli(), store.SignalOpen, now.Add(-expireAfter).UnixMilli()}},

@@ -14,13 +14,14 @@ import (
 
 // How far back the detectors look.
 const (
-	NXBurstWindow    = 10 * time.Minute
-	LookupDataWindow = time.Hour
-	EscalationWindow = 24 * time.Hour
+	NXBurstWindow     = 10 * time.Minute
+	DomainBurstWindow = 10 * time.Minute
+	LookupDataWindow  = time.Hour
+	EscalationWindow  = 24 * time.Hour
 )
 
 const (
-	// windowCap bounds the keys a Window holds, far above every threshold.
+	// windowCap bounds the keys a Window holds, far above every fixed threshold.
 	windowCap = 4096
 	// beaconGap is how many median intervals of silence end a run of regular calls.
 	beaconGap = 3
@@ -59,6 +60,12 @@ type Thresholds struct {
 	NXDomains   int // distinct domains within NXBurstWindow
 	LookupNames int // distinct names within LookupDataWindow
 
+	// How many distinct domains within DomainBurstWindow are a burst: that many times what is usual for the device, but
+	// never fewer than BurstLeast. BurstUnknown goes for a device of which nobody can say yet what is usual.
+	BurstFactor  int
+	BurstLeast   int
+	BurstUnknown int
+
 	// YoungAge is the age from which a domain is no longer young.
 	YoungAge time.Duration
 
@@ -79,6 +86,9 @@ func For(l Level) Thresholds {
 		BeaconMerge:       2 * time.Second,
 		NXDomains:         30,
 		LookupNames:       40,
+		BurstFactor:       4,
+		BurstLeast:        50,
+		BurstUnknown:      500,
 		YoungAge:          30 * day,
 		EscalateSignals:   2,
 		EscalateDistinct:  true,
@@ -88,12 +98,14 @@ func For(l Level) Thresholds {
 		t.QuietPerDay = 1
 		t.BeaconQueries, t.BeaconVariation = 24, 0.05
 		t.NXDomains, t.LookupNames = 60, 100
+		t.BurstFactor, t.BurstLeast, t.BurstUnknown = 8, 100, 1000
 		t.YoungAge = 14 * day
 		t.EscalateSignals = 3
 	case High:
 		t.QuietPerDay = 8
 		t.BeaconQueries, t.BeaconVariation = 8, 0.20
 		t.NXDomains, t.LookupNames = 15, 15
+		t.BurstFactor, t.BurstLeast, t.BurstUnknown = 3, 30, 300
 		t.YoungAge = 90 * day
 		t.EscalateDistinct = false
 	}
@@ -217,6 +229,40 @@ func median(sorted []time.Duration) time.Duration {
 
 // NXBurst says whether that many distinct domains that do not exist, asked for within NXBurstWindow, are a burst.
 func NXBurst(distinct int, t Thresholds) bool { return distinct >= t.NXDomains }
+
+const (
+	// usualHours is how many active hours tell what is usual for a device. With fewer, one quiet evening would: a laptop
+	// opened the next morning passed for a burst.
+	usualHours = 24
+	// usualDays is on how many days a device has to be that busy for it to be usual, however few hours it is. One more
+	// than a burst around midnight touches.
+	usualDays = 3
+)
+
+// Usual returns how many distinct domains a device asks for within DomainBurstWindow when it is busy, from the most it
+// did in each hour and on each day it was active; 0 when these are too few to tell. It is the 90th percentile of the
+// hours and not the most ever: one burst, which may reach into the next hour, would hide every later one. But a computer
+// that is always on and used in the evenings is busy in fewer hours than that, so what it does day after day counts too.
+func Usual(hours, days []int) int {
+	if len(hours) < usualHours {
+		return 0
+	}
+	sorted := slices.Sorted(slices.Values(hours))
+	usual := sorted[len(sorted)-1-len(sorted)/10]
+	if len(days) >= usualDays {
+		usual = max(usual, slices.Sorted(slices.Values(days))[len(days)-usualDays])
+	}
+	return usual
+}
+
+// BurstLimit is from how many distinct domains on, asked for within DomainBurstWindow, a device with that usual number, 0
+// for unknown, has a burst. Never more than a Window can count.
+func BurstLimit(usual int, t Thresholds) int {
+	if usual <= 0 {
+		return t.BurstUnknown
+	}
+	return min(max(t.BurstLeast, t.BurstFactor*usual), windowCap)
+}
 
 // LookupData says whether that many distinct names under one domain that pass DataLabel, asked for within
 // LookupDataWindow, carry data out.

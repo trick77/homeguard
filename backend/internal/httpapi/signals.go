@@ -28,6 +28,7 @@ const signalCounts = `s.counted_at IS NOT NULL AND s.damped = 0`
 var signalKinds = []string{
 	store.SignalNewDestination, store.SignalBeacon, store.SignalNXBurst, store.SignalLookupData,
 	store.SignalYoungDestination, store.SignalFrozen, store.SignalBypass, store.SignalVPN,
+	store.SignalDomainBurst,
 }
 
 // signalsLatest is the order of the signals s where nothing else is asked for.

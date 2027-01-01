@@ -23,6 +23,14 @@ import (
 // raised while it learns too, are never rated, look up no domain and join no incident. Their subject is a provider's id.
 func aboutSight(kind string) bool { return kind == store.SignalBypass || kind == store.SignalVPN }
 
+// whileLearning says whether signals of this kind are raised on a learning device too, instead of becoming normal for it.
+// What a frozen device was refused is no habit; one that a backup restored may still be learning. Nor is a bypass or a
+// VPN: whoever asks elsewhere is not seen here, however long it has done so. A domain_burst needs no profile, and learned
+// it would keep the device silent from then on.
+func whileLearning(kind string) bool {
+	return kind == store.SignalFrozen || kind == store.SignalDomainBurst || aboutSight(kind)
+}
+
 const (
 	candidateBuffer = 256
 	askEvery        = 5 * time.Second
@@ -46,6 +54,7 @@ const (
 // detail is what a signal was raised for, stored as its JSON.
 type detail struct {
 	Count      int      `json:"count,omitempty"`
+	Usual      int      `json:"usual,omitempty"` // of a domain_burst: what Count is at most in the device's busy hours
 	IntervalS  int64    `json:"interval_s,omitempty"`
 	Examples   []string `json:"examples,omitempty"`
 	Registered string   `json:"registered,omitempty"` // yyyy-mm-dd
@@ -77,19 +86,22 @@ func reason(kind, subject, raw string, clean func(string) string) string {
 		// Not within how long: the calls may have paused for hours in between.
 		return fmt.Sprintf("Asked for %s %d times, regularly every %s.", subject, d.Count,
 			strings.TrimPrefix(span(d.IntervalS), "1 "))
+	case store.SignalDomainBurst:
+		if d.Count == 0 {
+			return "Asked for far more different domains than usual."
+		}
+		text := fmt.Sprintf("Asked for %d different domains within %s", d.Count, span(int64(DomainBurstWindow.Seconds())))
+		text += suchAs(d.Examples, clean) + "."
+		if d.Usual > 0 {
+			text += fmt.Sprintf(" Even when busy, it usually asks for no more than about %d.", d.Usual)
+		}
+		return text
 	case store.SignalNXBurst:
 		if d.Count == 0 {
 			return "Asked for many names that do not exist."
 		}
-		text := fmt.Sprintf("Asked for %d names that do not exist within %s", d.Count, span(int64(NXBurstWindow.Seconds())))
-		if len(d.Examples) > 0 {
-			names := make([]string, len(d.Examples))
-			for i, n := range d.Examples {
-				names[i] = clean(n)
-			}
-			text += ", such as " + strings.Join(names, ", ")
-		}
-		return text + "."
+		return fmt.Sprintf("Asked for %d names that do not exist within %s", d.Count, span(int64(NXBurstWindow.Seconds()))) +
+			suchAs(d.Examples, clean) + "."
 	case store.SignalLookupData:
 		if d.Count == 0 {
 			return fmt.Sprintf("Asked for long random names under %s, which can carry data out.", subject)
@@ -113,6 +125,17 @@ func reason(kind, subject, raw string, clean func(string) string) string {
 		return fmt.Sprintf("Looks up %s's app servers: it may use this VPN, and then its lookups go past this server.", name)
 	}
 	return "Behaved unusually."
+}
+
+func suchAs(examples []string, clean func(string) string) string {
+	if len(examples) == 0 {
+		return ""
+	}
+	names := make([]string, len(examples))
+	for i, n := range examples {
+		names[i] = clean(n)
+	}
+	return ", such as " + strings.Join(names, ", ")
 }
 
 // bypassReason is the sentence of a bypass; id is the provider's, an unknown one stands for its name.
@@ -162,9 +185,7 @@ func learn(ctx context.Context, db interface {
 // what every query would repeat comes through hitHourly.
 func (e *Engine) hit(ctx context.Context, p *profile, kind, subject string, d detail, at time.Time) (*signal, error) {
 	key, ts := normalKey{kind, subject}, at.UnixMilli()
-	// What a frozen device was refused is no habit; one that a backup restored may still be learning. Nor is a bypass or
-	// a VPN: whoever asks elsewhere is not seen here, however long it has done so.
-	if p.learning() && kind != store.SignalFrozen && !aboutSight(kind) {
+	if p.learning() && !whileLearning(kind) {
 		if err := learn(ctx, e.opt.DB, p.id, key, habit{ts, ts}); err != nil {
 			return nil, err
 		}
@@ -239,7 +260,7 @@ func (e *Engine) follow(ctx context.Context, s signal) {
 	if aboutSight(s.kind) {
 		return // the digest tells of it: it has no domain to look up, and joins no incident
 	}
-	if s.count == 1 && s.kind != store.SignalNXBurst && s.kind != store.SignalYoungDestination {
+	if s.count == 1 && s.subject != "" && s.kind != store.SignalYoungDestination {
 		e.queueAge(ctx, s.subject)
 	}
 	if s.counted {
@@ -306,11 +327,11 @@ func (e *Engine) queueUnknownAges(ctx context.Context) error {
 func (e *Engine) unknownAges(ctx context.Context) ([]string, error) {
 	return selectAll(ctx, e.opt.DB, func(rows *sql.Rows) (d string, err error) { return d, rows.Scan(&d) },
 		`SELECT s.subject FROM signal s LEFT JOIN domain_age a ON a.domain = s.subject
-		WHERE s.state = ? AND s.kind NOT IN (?, ?, ?, ?) AND (a.domain IS NULL OR abs(? - a.checked_at) >=
+		WHERE s.state = ? AND s.subject <> '' AND s.kind NOT IN (?, ?, ?) AND (a.domain IS NULL OR abs(? - a.checked_at) >=
 			CASE WHEN a.registered_at IS NOT NULL THEN ? WHEN a.failures <= 0 THEN ? WHEN a.failures = 1 THEN ?
 				WHEN a.failures = 2 THEN ? WHEN a.failures = 3 THEN ? ELSE ? END)
 		GROUP BY s.subject ORDER BY min(s.first_seen) LIMIT ?`,
-		store.SignalOpen, store.SignalNXBurst, store.SignalYoungDestination, store.SignalBypass, store.SignalVPN,
+		store.SignalOpen, store.SignalYoungDestination, store.SignalBypass, store.SignalVPN,
 		e.opt.Now().UnixMilli(), ageStandsFor.Milliseconds(), askAgainAfter(0).Milliseconds(), askAgainAfter(1).Milliseconds(),
 		askAgainAfter(2).Milliseconds(), askAgainAfter(3).Milliseconds(), askAgainAfter(4).Milliseconds(),
 		candidateBuffer)
@@ -608,10 +629,9 @@ func (e *Engine) wantsAge(ctx context.Context, domain string) (bool, error) {
 // Read anew each time: devices are merged and signals closed while a registry answers.
 func (e *Engine) devicesWithoutAge(ctx context.Context, domain string) ([]int64, error) {
 	rows, err := e.opt.DB.QueryContext(ctx, `SELECT DISTINCT s.device_id FROM signal s
-		WHERE s.subject = ?1 AND s.state = ?2 AND s.kind NOT IN (?3, ?4, ?5, ?6) AND NOT EXISTS (SELECT 1 FROM signal y
-			WHERE y.device_id = s.device_id AND y.kind = ?4 AND y.subject = ?1 AND y.last_seen >= s.first_seen)
-		ORDER BY s.device_id`, domain, store.SignalOpen, store.SignalNXBurst, store.SignalYoungDestination, store.SignalBypass,
-		store.SignalVPN)
+		WHERE s.subject = ?1 AND s.state = ?2 AND s.subject <> '' AND s.kind NOT IN (?3, ?4, ?5) AND NOT EXISTS (SELECT 1 FROM signal y
+			WHERE y.device_id = s.device_id AND y.kind = ?3 AND y.subject = ?1 AND y.last_seen >= s.first_seen)
+		ORDER BY s.device_id`, domain, store.SignalOpen, store.SignalYoungDestination, store.SignalBypass, store.SignalVPN)
 	if err != nil {
 		return nil, err
 	}
@@ -705,7 +725,8 @@ func (e *Engine) young(ctx context.Context, domain string, registered time.Time)
 	return raised, lifted, nil
 }
 
-// Dismiss closes an open signal; the same behaviour raises another one, a beacon only after a whole new run, what a
+// Dismiss closes an open signal; the same behaviour raises another one, a beacon only after a whole new run, a
+// domain_burst once this one is over, what a
 // frozen device is refused only after dismissedFor: it keeps asking.
 func (e *Engine) Dismiss(ctx context.Context, signalID int64) error {
 	e.mu.Lock()
@@ -730,8 +751,13 @@ func (e *Engine) Dismiss(ctx context.Context, signalID int64) error {
 }
 
 // restart forgets the calls collected since a beacon was found, and when hitHourly let one through: after the owner's
-// word the next one counts. A signal expires long after beaconAge, there is none to forget then.
+// word the next one counts. A signal expires long after beaconAge, there is none to forget then. Of a
+// domain_burst once it is over: its window stays full for minutes, the same one would be back at once.
 func (p *profile) restart(key normalKey) {
+	if key.kind == store.SignalDomainBurst {
+		p.burst.closed = true
+		return
+	}
 	delete(p.repeats, key)
 	if key.kind == store.SignalBeacon {
 		delete(p.beacons, key.subject)

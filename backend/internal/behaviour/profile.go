@@ -3,8 +3,10 @@ package behaviour
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"slices"
 	"time"
@@ -28,10 +30,14 @@ const (
 	maxBeacons     = 64  // domains followed per device
 	maxBeaconTimes = 256 // queries kept per domain, over two hours of the fastest beacon
 	maxLookups     = 32  // lookup windows per device
-	examples       = 3   // names kept with an nx_burst
+	examples       = 3   // names kept with an nx_burst or a domain_burst
 
 	// repeatAfter is how long the same refusal or the same resolver's name on a device is not looked at again.
 	repeatAfter = time.Hour
+
+	// recentHours is how many of a device's latest active hours tell what is usual for it: two weeks of one that is always
+	// on. One that runs an hour a day needs longer to get there, so they are kept for keepFor.
+	recentHours = 14 * 24
 
 	backfillRead  = 5000 // query rows per read
 	backfillWrite = 500  // profile rows per transaction
@@ -53,25 +59,48 @@ type profile struct {
 	nx      *Window
 	lookups map[string]*Window
 	repeats map[normalKey]time.Time // the last query observation.hitHourly let through
+	recent  *Window                 // every domain
+	burst   ongoing
+
+	peaks map[int64]int // the most in recent during an hour, by its start in unix ms; of a burst only its limit
+	usual struct {      // from peaks, as of an hour
+		hour    int64
+		domains int
+	}
 
 	lastEvent time.Time
 	// Not written yet.
 	dirtyDevice  bool
 	dirtyDomains map[string]struct{}
+	dirtyPeaks   map[int64]struct{}
 	pending      int // events
+}
+
+// ongoing is the last domain_burst raised. It is raised as soon as it is one; what it grows to is added later.
+type ongoing struct {
+	signal int64 // its id, 0 for none
+	detail detail
+	last   int64 // unix ms
+	grown  bool  // not written yet
+	closed bool  // by the owner, and not over yet
 }
 
 func newProfile(id int64) *profile {
 	return &profile{
 		id: id, domains: map[string]*known{}, newDays: map[int]int{}, normal: map[normalKey]struct{}{},
 		beacons: map[string][]time.Time{}, lookups: map[string]*Window{}, repeats: map[normalKey]time.Time{},
-		dirtyDomains: map[string]struct{}{},
+		dirtyDomains: map[string]struct{}{}, peaks: map[int64]int{}, dirtyPeaks: map[int64]struct{}{},
 	}
 }
 
 func (p *profile) learning() bool { return p.learned.IsZero() }
 
-func (p *profile) dirty() bool { return p.dirtyDevice || len(p.dirtyDomains) > 0 }
+func (p *profile) dirty() bool {
+	return p.dirtyDevice || len(p.dirtyDomains) > 0 || len(p.dirtyPeaks) > 0 || p.burst.grown
+}
+
+// hourOf returns the start of t's hour, unix ms.
+func hourOf(t time.Time) int64 { return t.Truncate(time.Hour).UnixMilli() }
 
 // profile returns the device's profile, from the database on first use; nil without an error for a device that is gone.
 func (e *Engine) profile(ctx context.Context, id int64) (*profile, error) {
@@ -102,6 +131,9 @@ func (e *Engine) profile(ctx context.Context, id int64) (*profile, error) {
 	if err := e.loadNormal(ctx, p); err != nil {
 		return nil, fmt.Errorf("read what is normal: %w", err)
 	}
+	if err := e.loadPeaks(ctx, p); err != nil {
+		return nil, fmt.Errorf("read what is usual: %w", err)
+	}
 	e.devices[id] = p
 	return p, nil
 }
@@ -127,6 +159,16 @@ func (e *Engine) loadDomains(ctx context.Context, p *profile) error {
 		}
 	}
 	return rows.Err()
+}
+
+func (e *Engine) loadPeaks(ctx context.Context, p *profile) error {
+	peaks, err := selectAll(ctx, e.opt.DB, func(rows *sql.Rows) (k peak, err error) {
+		return k, rows.Scan(&k.hour, &k.domains)
+	}, `SELECT hour, domains FROM device_peak WHERE device_id = ? AND hour >= ?`, p.id, hourOf(e.opt.Now().Add(-keepFor)))
+	for _, k := range peaks {
+		p.peaks[k.hour] = k.domains
+	}
+	return err
 }
 
 func (e *Engine) loadNormal(ctx context.Context, p *profile) error {
@@ -230,7 +272,13 @@ func (o *observation) detect(ctx context.Context, name string, rcode int) (err e
 	if err != nil {
 		return err
 	}
-	return o.lookup(ctx, name)
+	if err := o.lookup(ctx, name); err != nil {
+		return err
+	}
+	if rcode == dns.RcodeNameError {
+		return nil // those make an nx_burst, and one cause must not pass for two
+	}
+	return o.domainBurst(ctx)
 }
 
 func (o *observation) hit(ctx context.Context, kind, subject string, d detail) error {
@@ -255,7 +303,7 @@ func (o *observation) hit(ctx context.Context, kind, subject string, d detail) e
 // that went through is dropped before any database work.
 func (o *observation) hitHourly(ctx context.Context, kind, subject string, d detail) error {
 	key := normalKey{kind, subject}
-	if last, ok := o.p.repeats[key]; ok && o.at.Sub(last).Abs() < repeatAfter {
+	if o.repeated(key) {
 		return nil
 	}
 	if err := o.hit(ctx, kind, subject, d); err != nil {
@@ -263,6 +311,11 @@ func (o *observation) hitHourly(ctx context.Context, kind, subject string, d det
 	}
 	o.p.repeats[key] = o.at
 	return nil
+}
+
+func (o *observation) repeated(key normalKey) bool {
+	last, ok := o.p.repeats[key]
+	return ok && o.at.Sub(last).Abs() < repeatAfter
 }
 
 // answered handles a name that exists: only those belong to the profile.
@@ -377,6 +430,66 @@ func (o *observation) lookup(ctx context.Context, name string) error {
 	return nil
 }
 
+// domainBurst compares how many domains the device asks for with what it usually does. Also while the device learns: too
+// little known of it, a limit of its own holds.
+func (o *observation) domainBurst(ctx context.Context) error {
+	if o.habits != nil {
+		return nil // no habit: it would silence the device for good
+	}
+	p := o.p
+	if p.recent == nil {
+		p.recent = NewWindow(DomainBurstWindow)
+	}
+	n, hour := p.recent.Add(o.domain, o.at), hourOf(o.at)
+	if p.usual.hour != hour {
+		p.usual.hour, p.usual.domains = hour, o.usual()
+	}
+	limit := BurstLimit(p.usual.domains, o.th)
+	// Not all of a burst: it would be usual soon. A device that changed for good still gets there, step by step.
+	if peak := min(n, limit); peak > p.peaks[hour] {
+		p.peaks[hour] = peak
+		p.dirtyPeaks[hour] = struct{}{}
+	}
+	if n < limit {
+		if p.burst.closed {
+			p.burst.closed = false
+			delete(p.repeats, normalKey{store.SignalDomainBurst, ""})
+		}
+		return nil
+	}
+	d := detail{Count: n, Usual: p.usual.domains}
+	if o.repeated(normalKey{store.SignalDomainBurst, ""}) {
+		if p.burst.signal != 0 && n > p.burst.detail.Count {
+			d.Examples = p.recent.Recent(examples)
+			p.burst.detail, p.burst.last, p.burst.grown = d, o.at.UnixMilli(), true
+		}
+		return nil
+	}
+	d.Examples = p.recent.Recent(examples)
+	before := len(o.raised)
+	if err := o.hitHourly(ctx, store.SignalDomainBurst, "", d); err != nil {
+		return err
+	}
+	p.burst = ongoing{detail: d}
+	if len(o.raised) > before {
+		p.burst.signal = o.raised[before].id
+	}
+	return nil
+}
+
+// usual is Usual of the hours before the present one.
+func (o *observation) usual() int {
+	present := hourOf(o.at)
+	hours := slices.DeleteFunc(slices.Sorted(maps.Keys(o.p.peaks)), func(h int64) bool { return h >= present })
+	hours = hours[max(0, len(hours)-recentHours):]
+	perHour, perDay := make([]int, len(hours)), map[int]int{}
+	for i, h := range hours {
+		n, d := o.p.peaks[h], o.e.date(time.UnixMilli(h), 0)
+		perHour[i], perDay[d] = n, max(perDay[d], n)
+	}
+	return Usual(perHour, slices.Collect(maps.Values(perDay)))
+}
+
 func evictOldest[V any](m map[string]V, newest func(V) time.Time) {
 	var (
 		oldest string
@@ -454,6 +567,8 @@ func (e *Engine) Flush(ctx context.Context) error {
 			p.domains[d].added = 0
 		}
 		clear(p.dirtyDomains)
+		clear(p.dirtyPeaks)
+		p.burst.grown = false
 		p.dirtyDevice = false
 	}
 	for _, id := range gone {
@@ -474,6 +589,25 @@ func (p *profile) write(ctx context.Context, tx *sql.Tx) (exists bool, err error
 			VALUES (?, ?, ?, ?, ?) ON CONFLICT (device_id, domain) DO UPDATE SET
 			first_seen = min(first_seen, excluded.first_seen), last_seen = max(last_seen, excluded.last_seen),
 			queries = queries + excluded.queries`, p.id, d, k.first, k.last, k.added); err != nil {
+			return false, err
+		}
+	}
+	for hour := range p.dirtyPeaks {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO device_peak (device_id, hour, domains) VALUES (?, ?, ?)
+			ON CONFLICT (device_id, hour) DO UPDATE SET domains = max(domains, excluded.domains)`,
+			p.id, hour, p.peaks[hour]); err != nil {
+			return false, err
+		}
+	}
+	if p.burst.grown {
+		raw, err := json.Marshal(p.burst.detail)
+		if err != nil {
+			return false, err
+		}
+		// Not one the owner has dealt with.
+		if _, err := tx.ExecContext(ctx, `UPDATE signal SET detail = ?, last_seen = max(last_seen, ?)
+			WHERE id = ? AND state IN (?, ?)`, string(raw), p.burst.last, p.burst.signal, store.SignalOpen,
+			store.SignalEscalated); err != nil {
 			return false, err
 		}
 	}
@@ -509,6 +643,11 @@ func (e *Engine) sweep(now time.Time) {
 				delete(p.domains, d)
 			}
 		}
+		for hour := range p.peaks {
+			if hour < hourOf(now.Add(-keepFor)) {
+				delete(p.peaks, hour)
+			}
+		}
 		for d := range p.newDays {
 			if d < oldestDay {
 				delete(p.newDays, d)
@@ -531,6 +670,9 @@ func (e *Engine) sweep(now time.Time) {
 		}
 		if p.nx != nil && now.Sub(p.nx.Newest()) > NXBurstWindow {
 			p.nx = nil
+		}
+		if p.recent != nil && now.Sub(p.recent.Newest()) > DomainBurstWindow {
+			p.recent = nil
 		}
 	}
 }
