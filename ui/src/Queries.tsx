@@ -1,5 +1,7 @@
 import {
   type ComponentProps,
+  Fragment,
+  type ReactNode,
   useEffect,
   useEffectEvent,
   useMemo,
@@ -331,15 +333,14 @@ function QueryTable({
 }) {
   return (
     <div className="table-scroll">
-      <table className="t min-w-[1060px]">
+      <table className="t min-w-[950px]">
         <thead>
           <tr>
             <th>Time</th>
             <th>Device</th>
-            <th>Name</th>
-            <th>Type</th>
             {/* Room for RuleNow, which takes none itself. */}
-            <th className="min-w-48">Result</th>
+            <th className="min-w-56">Name</th>
+            <th>Type</th>
             <th>Answer</th>
             <th className="num">Duration</th>
             {/* As wide without a button as with one. */}
@@ -417,6 +418,20 @@ function QueryRow({
     reason === ownReason &&
     rule?.action === "block" &&
     rule.domain === query.rule;
+  const outcome = outcomeOf(query);
+  const about = [
+    // The icon alone says a plain one.
+    !outcome.plain && (
+      <span
+        className={outcome.icon === "threat" ? "text-danger-ink" : undefined}
+        title={outcome.title}
+      >
+        {outcome.label}
+      </span>
+    ),
+    reason && !decided && <span>{reason}</span>,
+    query.route && <span>Via {query.route}</span>,
+  ].filter(Boolean);
   const answer = useAnswer(query, details);
   const row = (
     <tr>
@@ -458,32 +473,41 @@ function QueryRow({
         )}
       </td>
       <td>
-        <Link
-          to={queriesPath({ ...filter, q: exactly(query.name) })}
-          className="name text-inherit"
-          title={`Only queries for ${query.name}`}
-          aria-current={undefined}
-        >
-          <RuledName query={query} />
-        </Link>
+        <div className="grid grid-cols-[16px_minmax(0,1fr)] gap-x-2">
+          <OutcomeIcon outcome={outcome} />
+          <div>
+            <Link
+              to={queriesPath({ ...filter, q: exactly(query.name) })}
+              className="name text-inherit"
+              title={`Only queries for ${query.name}`}
+              aria-current={undefined}
+            >
+              <RuledName query={query} />
+            </Link>
+            {about.length > 0 && (
+              <small className="name">
+                {about.map((part, index) => (
+                  <Fragment key={index}>
+                    {index > 0 && " · "}
+                    {part}
+                  </Fragment>
+                ))}
+              </small>
+            )}
+            {ruled && rule && profile && (
+              <RuleNow rule={rule} profile={profile} decided={decided} />
+            )}
+          </div>
+        </div>
       </td>
       <td>{query.qtype}</td>
       <td>
-        <ResultPill
-          result={query.result}
-          cached={query.cached}
-          note={query.note}
-        />
-        {reason && !decided && <small className="name">{reason}</small>}
-        {query.route && <small className="name">via {query.route}</small>}
-        {ruled && rule && profile && (
-          <RuleNow rule={rule} profile={profile} decided={decided} />
-        )}
-      </td>
-      <td>
         <Answer answer={answer} rcode={query.rcode} />
       </td>
-      <td className="num">{formatDuration(query.durationMs)}</td>
+      <td className="num">
+        {formatDuration(query.durationMs)}
+        {query.cached && <small>Cached</small>}
+      </td>
       <td className="num">
         {profile && action && rule?.action !== action && (
           <Button
@@ -502,7 +526,7 @@ function QueryRow({
   return (
     <>
       {row}
-      <AnswerDetail answer={answer} columns={8} />
+      <AnswerDetail answer={answer} columns={7} />
     </>
   );
 }
@@ -562,6 +586,101 @@ const refusedLabels: Partial<
   },
 };
 
+interface Outcome {
+  icon: "allowed" | "passed" | "blocked" | "threat";
+  label: string;
+  title?: string;
+  /** The label says no more than the icon. */
+  plain?: boolean;
+}
+
+function outcomeOf({
+  result,
+  note,
+}: {
+  result: Result;
+  note: QueryNote;
+}): Outcome {
+  switch (result) {
+    case "allowed": {
+      const passed = passedNotes[note];
+      if (passed) return { icon: "passed", ...passed };
+      const label = allowedLabels[note];
+      return label
+        ? { icon: "allowed", label }
+        : { icon: "allowed", label: "Allowed", plain: true };
+    }
+    case "blocked": {
+      const refused = refusedLabels[note];
+      return refused
+        ? { icon: "blocked", ...refused }
+        : { icon: "blocked", label: "Blocked", plain: true };
+    }
+    case "threat_blocked":
+      return { icon: "threat", label: "Threat blocked" };
+  }
+}
+
+const outcomeIcons: Record<
+  Outcome["icon"],
+  { className: string; paths: ReactNode }
+> = {
+  allowed: {
+    className: "fill-none stroke-faint",
+    paths: <path d="m3.5 8.5 3 3 6-7" />,
+  },
+  passed: {
+    className: "fill-none stroke-muted",
+    paths: <path d="M5.5 4v8M10.5 4v8" />,
+  },
+  blocked: {
+    className: "fill-none stroke-muted",
+    paths: (
+      <>
+        <circle cx="8" cy="8" r="5.5" />
+        <path d="m4.2 4.2 7.6 7.6" />
+      </>
+    ),
+  },
+  threat: {
+    className: "fill-danger/35 stroke-danger-ink",
+    paths: (
+      <>
+        <path d="m8 1.8 5 1.9v3.9c0 3-2 5.4-5 6.6-3-1.2-5-3.6-5-6.6V3.7z" />
+        <path d="M8 5v3.2M8 10.7v.01" />
+      </>
+    ),
+  },
+};
+
+function OutcomeIcon({ outcome }: { outcome: Outcome }) {
+  const { className, paths } = outcomeIcons[outcome.icon];
+  return (
+    <span title={outcome.label} className="mt-[2.5px]">
+      <svg
+        viewBox="0 0 16 16"
+        className={`size-4 stroke-[1.5] ${className}`}
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        // Else it is read out twice: the label stands below the name.
+        {...(outcome.plain
+          ? { role: "img", "aria-label": outcome.label }
+          : { "aria-hidden": true })}
+      >
+        {paths}
+      </svg>
+    </span>
+  );
+}
+
+const pillVariants = {
+  allowed: "plain",
+  passed: "plain",
+  blocked: "muted",
+  threat: "bad",
+} as const;
+
+/** The outcome in words, where no name stands beside it. */
 export function ResultPill({
   result,
   cached,
@@ -571,37 +690,15 @@ export function ResultPill({
   cached: boolean;
   note: QueryNote;
 }) {
-  switch (result) {
-    case "allowed": {
-      const passed = passedNotes[note];
-      return (
-        <>
-          {passed ? (
-            <span title={passed.title}>
-              <Pill>{passed.label}</Pill>
-            </span>
-          ) : (
-            <Pill>{allowedLabels[note] ?? "Allowed"}</Pill>
-          )}
-          {cached && <span className="ml-2 text-xs text-muted">cached</span>}
-        </>
-      );
-    }
-    case "blocked": {
-      const refused = refusedLabels[note];
-      return refused ? (
-        <span title={refused.title}>
-          <Pill variant="muted">{refused.label}</Pill>
-        </span>
-      ) : (
-        <Pill variant="muted">Blocked</Pill>
-      );
-    }
-    case "threat_blocked":
-      return (
-        <Pill variant="bad" dot>
-          Threat blocked
+  const { icon, label, title } = outcomeOf({ result, note });
+  return (
+    <>
+      <span title={title}>
+        <Pill variant={pillVariants[icon]} dot={icon === "threat"}>
+          {label}
         </Pill>
-      );
-  }
+      </span>
+      {cached && <span className="ml-2 text-xs text-muted">Cached</span>}
+    </>
+  );
 }
