@@ -2,7 +2,7 @@
 
 # Database schema
 
-36 tables; the diagram is at the end. Go types are the `model.go` structs whose rows they hold.
+37 tables; the diagram is at the end. Go types are the `model.go` structs whose rows they hold.
 
 ## addr_info
 
@@ -277,6 +277,26 @@ Checks:
 
 - `CHECK (joined IN ('seen', 'name', 'owner'))`
 
+## device_peak
+
+Go types:
+
+- `behaviour.peak` (internal/behaviour): peak is the most distinct domains a device asked for within DomainBurstWindow during one hour.
+
+| Column | Type | Null | Default | PK |
+| --- | --- | --- | --- | --- |
+| `device_id` | INTEGER | no |  | 1 |
+| `hour` | INTEGER | no |  | 2 |
+| `domains` | INTEGER | no |  |  |
+
+Foreign keys:
+
+- `device_id` → `device` (`id`), on delete CASCADE
+
+Indexes:
+
+- `device_peak_hour` (`hour`)
+
 ## dns_route
 
 Go types:
@@ -525,7 +545,7 @@ Indexes:
 
 Checks:
 
-- `CHECK (kind IN ('new_destination', 'beacon', 'nx_burst', 'lookup_data', 'young_destination', 'frozen', 'bypass', 'vpn'))`
+- `CHECK (kind IN ('new_destination', 'beacon', 'nx_burst', 'lookup_data', 'young_destination', 'frozen', 'bypass', 'vpn', 'domain_burst'))`
 - `CHECK (source IN ('learned', 'owner'))`
 
 ## policy
@@ -758,7 +778,7 @@ Indexes:
 
 Checks:
 
-- `CHECK (kind IN ('new_destination', 'beacon', 'nx_burst', 'lookup_data', 'young_destination', 'frozen', 'bypass', 'vpn'))`
+- `CHECK (kind IN ('new_destination', 'beacon', 'nx_burst', 'lookup_data', 'young_destination', 'frozen', 'bypass', 'vpn', 'domain_burst'))`
 - `CHECK (state IN ('open', 'dismissed', 'normal', 'escalated', 'expired'))`
 - `CHECK (verdict IN ('likely_harmless', 'unclear', 'likely_malicious'))`
 - `CHECK (damped IN (0, 1))`
@@ -987,6 +1007,11 @@ erDiagram
         INTEGER last_seen
         TEXT joined
     }
+    device_peak {
+        INTEGER device_id PK, FK
+        INTEGER hour PK
+        INTEGER domains
+    }
     dns_route {
         INTEGER id PK
         INTEGER position
@@ -1191,6 +1216,7 @@ erDiagram
     device_domain }o--|| device : "device_id"
     device_hour }o--|| device : "device_id"
     device_mac }o--|| device : "device_id"
+    device_peak }o--|| device : "device_id"
     dns_route_domain }o--|| dns_route : "route_id"
     dns_route_list }o--|| list : "list_id"
     dns_route_list }o--|| dns_route : "route_id"

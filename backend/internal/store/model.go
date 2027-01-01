@@ -168,6 +168,7 @@ const (
 	SignalFrozen           = "frozen"
 	SignalBypass           = "bypass"
 	SignalVPN              = "vpn"
+	SignalDomainBurst      = "domain_burst"
 )
 
 // States of a signal.

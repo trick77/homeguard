@@ -370,6 +370,60 @@ func TestVPNSignalMigration(t *testing.T) {
 	st.refused(t, sqlite3.CONSTRAINT_UNIQUE, addVPN)
 }
 
+// 0018 rebuilds signal and normal once more, in a database that has the other migrations behind it.
+func TestDomainBurstMigration(t *testing.T) {
+	path := filepath.Join(t.TempDir(), FileName)
+	old := openAt(t, path, before(t, "0018")...)
+	const (
+		signals  = `SELECT * FROM signal ORDER BY id`
+		normals  = `SELECT * FROM normal ORDER BY id`
+		indexes  = `SELECT name, sql FROM sqlite_schema WHERE type = 'index' AND tbl_name IN ('signal', 'normal') ORDER BY name`
+		addBurst = `INSERT INTO signal (device_id, kind, state, first_seen, last_seen)
+			VALUES (1, 'domain_burst', 'open', 1, 1)`
+	)
+	old.exec(t, addDevice, 1)
+	old.exec(t, addIncident, 1, "x", ClassThreat, IncidentOpen)
+	old.exec(t, `INSERT INTO signal (id, device_id, kind, subject, detail, state, count, first_seen, last_seen,
+		digested_at, closed_at, incident_id, verdict, verdict_at, counted_at, damped) VALUES
+		(3, 1, 'beacon', 'a.example', '{"count":4}', 'escalated', 5, 6, 7, 8, 9, (SELECT max(id) FROM incident),
+			'unclear', 10, 11, 1),
+		(4, 1, 'vpn', 'nordvpn', '{}', 'open', 1, 2, 3, NULL, NULL, NULL, NULL, NULL, NULL, 0)`)
+	old.exec(t, `INSERT INTO normal (id, device_id, kind, subject, source, created_at, last_seen) VALUES
+		(5, 1, 'vpn', 'nordvpn', 'owner', 6, 7), (6, 1, 'beacon', 'b.example', 'learned', 8, 9)`)
+	want := map[string][]string{}
+	for _, q := range []string{signals, normals, indexes} {
+		want[q] = old.rows(t, q)
+	}
+	if err := old.DB.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	st := open(t, path)
+	for q, rows := range want {
+		if got := st.rows(t, q); len(got) < 2 || !slices.Equal(got, rows) {
+			t.Errorf("%s = %v, want %v", q, got, rows)
+		}
+	}
+	st.exec(t, addBurst)
+	st.refused(t, sqlite3.CONSTRAINT_UNIQUE, addBurst)
+}
+
+// before returns the migrations ahead of the one with that number.
+func before(t *testing.T, number string) []string {
+	t.Helper()
+	files, err := filepath.Glob(filepath.Join("migrations", "*.sql"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, f := range files {
+		if name := filepath.Base(f); name < number {
+			names = append(names, name)
+		}
+	}
+	return names
+}
+
 // 0009 rebuilds delivery: every column of a row survives, and the index that finds what is due.
 func TestDeliveryTestMigration(t *testing.T) {
 	path := filepath.Join(t.TempDir(), FileName)
@@ -774,7 +828,7 @@ func TestEnumerations(t *testing.T) {
 	st.exec(t, addDevice, 1)
 	st.exec(t, `INSERT INTO channel (id, name, url_enc) VALUES (1, 'c', x'00')`)
 	signalKinds := []string{SignalNewDestination, SignalBeacon, SignalNXBurst, SignalLookupData, SignalYoungDestination,
-		SignalFrozen, SignalBypass, SignalVPN}
+		SignalFrozen, SignalBypass, SignalVPN, SignalDomainBurst}
 	verdicts := []string{VerdictLikelyHarmless, VerdictUnclear, VerdictLikelyMalicious}
 	for _, tc := range []struct {
 		query  string
@@ -862,6 +916,7 @@ func TestDeleteDevice(t *testing.T) {
 	st.exec(t, `INSERT INTO device_domain (device_id, domain, first_seen, last_seen) VALUES (1, 'a.example', 1, 1)`)
 	st.exec(t, `INSERT INTO frozen_domain (device_id, domain, source, added_at) VALUES (1, 'a.example', 'snapshot', 1)`)
 	st.exec(t, `INSERT INTO device_hour (hour, device_id, queries, blocked) VALUES (1, 1, 1, 0), (1, 2, 1, 0)`)
+	st.exec(t, `INSERT INTO device_peak (device_id, hour, domains) VALUES (1, 1, 5), (2, 1, 5)`)
 	st.exec(t, addSignal, 1, SignalBeacon, "a.example", SignalOpen)
 	st.exec(t, addNormal, 1, SignalBeacon, "a.example", NormalOwner)
 	st.exec(t, `DELETE FROM device WHERE id = 1`)
@@ -872,6 +927,7 @@ func TestDeleteDevice(t *testing.T) {
 		`SELECT count(*) FROM device_domain`:                 0,
 		`SELECT count(*) FROM frozen_domain`:                 0,
 		`SELECT count(*) FROM device_hour`:                   1,
+		`SELECT count(*) FROM device_peak`:                   1,
 		`SELECT count(*) FROM signal`:                        0,
 		`SELECT count(*) FROM normal`:                        0,
 		`SELECT count(*) FROM device_addr`:                   0,
