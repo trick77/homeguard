@@ -192,13 +192,13 @@ test("shows result, reason and answer of a query", async () => {
   const mail = await row(/mail\.example/);
   expect(mail.getByText("21:55:48")).toBeInTheDocument();
   expect(mail.getByText("26 Dec 2020")).toBeInTheDocument();
-  expect(mail.getByText("cached")).toBeInTheDocument();
+  expect(mail.getByText("Cached")).toBeInTheDocument();
   expect(mail.getByText("18 ms")).toBeInTheDocument();
   const ad = await row(/ads\.example/);
-  expect(ad.getByText("Blocked")).toHaveClass("muted");
+  expect(ad.getByRole("img", { name: "Blocked" })).toBeInTheDocument();
   expect(ad.getByText("Trackers")).toBeInTheDocument();
   const threat = await row(/node7\.invalid/);
-  expect(threat.getByText("Threat blocked")).toHaveClass("bad");
+  expect(threat.getByText("Threat blocked")).toHaveClass("text-danger-ink");
   expect(threat.getAllByText("192.168.1.34")).toHaveLength(1);
   expect(
     (await row(/gone\.example/)).getByText("NXDOMAIN"),
@@ -219,8 +219,8 @@ test("names the DNS route a query took", async () => {
     next: null,
   }));
   render(<Queries />);
-  expect(await screen.findByText("via Sensitive")).toBeInTheDocument();
-  expect(screen.getAllByText(/^via /)).toHaveLength(1);
+  expect(await screen.findByText("Via Sensitive")).toBeInTheDocument();
+  expect(screen.getAllByText(/^Via /)).toHaveLength(1);
 });
 
 test("says which queries were let through or rewritten", async () => {
@@ -248,7 +248,9 @@ test("says which queries were let through or rewritten", async () => {
   expect(passed.getByText("Trackers")).toBeInTheDocument();
   const rewritten = await row(/nas\.home\.example/);
   expect(rewritten.getByText("Rewritten")).toBeInTheDocument();
-  expect(rewritten.queryByText("Allowed")).not.toBeInTheDocument();
+  expect(
+    rewritten.queryByRole("img", { name: "Allowed" }),
+  ).not.toBeInTheDocument();
 });
 
 test("says what Safe Search answered and what it blocked", async () => {
@@ -270,16 +272,20 @@ test("says what Safe Search answered and what it blocked", async () => {
     within(await screen.findByRole("row", { name }));
   const answered = await row(/ search\.example/);
   expect(answered.getByText("Safe search")).toBeInTheDocument();
-  expect(answered.queryByText("Allowed")).not.toBeInTheDocument();
+  expect(
+    answered.queryByRole("img", { name: "Allowed" }),
+  ).not.toBeInTheDocument();
   const blocked = await row(/unsafe\.example/);
   expect(
     within(blocked.getByTitle("Blocked by Safe Search")).getByText(
       "Safe search blocked",
     ),
   ).toBeInTheDocument();
-  expect(blocked.queryByText("Blocked")).not.toBeInTheDocument();
+  expect(
+    blocked.queryByRole("img", { name: "Blocked" }),
+  ).not.toBeInTheDocument();
   const ad = await row(/ads\.example/);
-  expect(ad.getByText("Blocked")).toBeInTheDocument();
+  expect(ad.getByRole("img", { name: "Blocked" })).toBeInTheDocument();
   expect(ad.queryByTitle("Blocked by Safe Search")).not.toBeInTheDocument();
 });
 
@@ -328,8 +334,8 @@ test("says what refused a name that no list blocked", async () => {
     [/evil\.example/, "Points into the home"],
   ] as const) {
     const row = within(await screen.findByRole("row", { name }));
-    expect(row.getByText(label)).toHaveClass("muted");
-    expect(row.queryByText(/^(threat )?blocked$/i)).not.toBeInTheDocument();
+    expect(row.getByText(label)).toBeInTheDocument();
+    expect(row.queryByRole("img")).not.toBeInTheDocument();
   }
 });
 
@@ -404,7 +410,7 @@ test("marks the rule in the name, spelled out only for what it led to", async ()
     .slice(1)
     .map((row) => [
       row.querySelector("a > [title]")?.textContent,
-      row.querySelector("td:nth-child(5) small")?.textContent,
+      row.querySelector("td:nth-child(3) small")?.textContent,
     ]);
   expect(shown).toEqual([
     ["one.example", "Trackers"],
@@ -413,9 +419,9 @@ test("marks the rule in the name, spelled out only for what it led to", async ()
     ["four.example", "Own rule"],
     [undefined, "List since removed"],
     [undefined, undefined],
-    ["seven.example", "Own rule or profile"],
-    [undefined, "Own rule or profile"],
-    [undefined, "192.168.1.1"],
+    ["seven.example", "Allowed, paused · Own rule or profile"],
+    [undefined, "Allowed, paused · Own rule or profile"],
+    [undefined, "Allowed, paused · 192.168.1.1"],
   ]);
   expect(
     screen.getByRole("link", { name: "cdn.one.example" }),
@@ -1190,7 +1196,7 @@ test("blocks the name in the device's profile and leaves the log alone", async (
   expect(said()).toEqual([]);
   fireEvent.click(add());
   const now = await screen.findAllByRole("link", {
-    name: "now blocked (Kids)",
+    name: "Now blocked (Kids)",
   });
   expect(backend.written).toEqual([
     { call: "PUT policies/2/rules/mail.example", body: { action: "block" } },
@@ -1201,12 +1207,14 @@ test("blocks the name in the device's profile and leaves the log alone", async (
 
   const [, first, second, third] = screen.getAllByRole("row");
   for (const row of [first!, second!]) {
-    expect(within(row).getByText("Allowed")).toBeInTheDocument();
+    expect(
+      within(row).getByRole("img", { name: "Allowed" }),
+    ).toBeInTheDocument();
     expect(within(row).queryByRole("button")).not.toBeInTheDocument();
   }
   // Another profile.
   expect(
-    within(third!).queryByRole("link", { name: /^now / }),
+    within(third!).queryByRole("link", { name: /^Now / }),
   ).not.toBeInTheDocument();
   expect(
     within(third!).getByRole("button", { name: `Block ${name}` }),
@@ -1225,7 +1233,7 @@ test("blocks the whole domain in every profile", async () => {
   choose("shop.example and everything below it");
   fireEvent.click(add());
   const now = await screen.findAllByRole("link", {
-    name: /^now blocked \(all\u00a0profiles\)$/,
+    name: /^Now blocked \(all\u00a0profiles\)$/,
   });
   expect(now).toHaveLength(2);
   expect(now[0]).toHaveAttribute("href", "/lists");
@@ -1281,7 +1289,7 @@ test("allows the name alone, and asks the threat lists twice", async () => {
   fireEvent.click(add());
   expect(
     await screen.findByRole("link", {
-      name: "now allowed (Kids)",
+      name: "Now allowed (Kids)",
     }),
   ).toBeInTheDocument();
   expect(backend.looked).toEqual(
@@ -1377,11 +1385,11 @@ test("a rule shows where it counts, not on what goes before it", async () => {
     { rules: { allow: [], block: ["example"] } },
   );
   render(<Queries />);
-  expect(await screen.findByText(/^now blocked/)).toBeInTheDocument();
+  expect(await screen.findByText(/^Now blocked/)).toBeInTheDocument();
   const row = (name: string) =>
     within(screen.getByRole("row", { name: new RegExp(name) }));
-  expect(row("plain.example").getByText(/^now blocked/)).toBeInTheDocument();
-  expect(screen.getAllByText(/^now /)).toHaveLength(1);
+  expect(row("plain.example").getByText(/^Now blocked/)).toBeInTheDocument();
+  expect(screen.getAllByText(/^Now /)).toHaveLength(1);
 });
 
 test("an own rule that refused the query and still stands is said once", async () => {
@@ -1403,14 +1411,14 @@ test("an own rule that refused the query and still stands is said once", async (
     .getAllByRole("row")
     .slice(1)
     .map((row) =>
-      [...row.querySelectorAll("td:nth-child(5) small")].map(
+      [...row.querySelectorAll("td:nth-child(3) small")].map(
         (line) => line.textContent,
       ),
     );
   expect(lines).toEqual([
     ["Own rule (all\u00a0profiles)"],
     ["Own rule"],
-    ["Own rule", "now allowed (all\u00a0profiles)"],
+    ["Own rule", "Now allowed (all\u00a0profiles)"],
   ]);
 });
 
@@ -1437,7 +1445,7 @@ test("a row goes by the profile its device has by now", async () => {
   });
   backend.devices = laptopIn(2);
   render(<Queries />);
-  expect(await screen.findByText("now blocked (Kids)")).toBeInTheDocument();
+  expect(await screen.findByText("Now blocked (Kids)")).toBeInTheDocument();
   expect(
     screen.queryByRole("button", { name: "Block mail.example" }),
   ).not.toBeInTheDocument();
@@ -1466,7 +1474,7 @@ test("the dialog asks for the device's profile before it chooses one", async () 
   );
   fireEvent.click(add());
   // The row learns of it too.
-  expect(await screen.findByText("now blocked (Kids)")).toBeInTheDocument();
+  expect(await screen.findByText("Now blocked (Kids)")).toBeInTheDocument();
   expect(backend.written.map(({ call }) => call)).toEqual([
     "PUT policies/2/rules/mail.example",
   ]);
@@ -1548,7 +1556,7 @@ test("the same rule for every profile does not keep the profile from one", async
     policies: [policy(1), policy(2, { allow: ["a.mail.example"] })],
   });
   render(<Queries />);
-  expect(await screen.findByText("now allowed (Kids)")).toBeInTheDocument();
+  expect(await screen.findByText("Now allowed (Kids)")).toBeInTheDocument();
   await ask("Block a.mail.example");
   expect(said()).toEqual(["Replaces your allow rule for a.mail.example."]);
   expect(add()).toBeEnabled();
@@ -1577,7 +1585,7 @@ test("the same domain with the other action is replaced", async () => {
   ]);
   choose("a.mail.example");
   fireEvent.click(add());
-  expect(await screen.findByText("now blocked (Kids)")).toBeInTheDocument();
+  expect(await screen.findByText("Now blocked (Kids)")).toBeInTheDocument();
   expect(backend.policies[1]).toMatchObject({
     allow: [],
     block: ["a.mail.example"],
@@ -1608,7 +1616,7 @@ test("a rule of the profile that wins is named, there and for every profile", as
     { call: "PUT rules/a.mail.example", body: { action: "block" } },
   ]);
   // Nothing changed for this profile.
-  expect(screen.getByText("now allowed (Kids)")).toBeInTheDocument();
+  expect(screen.getByText("Now allowed (Kids)")).toBeInTheDocument();
 });
 
 test("says until when a pause holds a block back", async () => {

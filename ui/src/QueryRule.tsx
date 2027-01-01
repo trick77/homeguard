@@ -83,7 +83,7 @@ export function RuleNow({
   /** It is the one that refused the query, so nothing changed since. */
   decided: boolean;
 }) {
-  const now = rule.action === "block" ? "now blocked" : "now allowed";
+  const now = rule.action === "block" ? "Now blocked" : "Now allowed";
   return (
     // Wraps in the room its column has: it comes after a click, and the other
     // columns must not move for it.
