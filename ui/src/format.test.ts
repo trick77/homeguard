@@ -7,7 +7,6 @@ import {
   formatCompact,
   formatDateTime,
   formatDay,
-  formatMonth,
   formatDuration,
   formatInteger,
   formatPercent,
@@ -78,12 +77,6 @@ test.each([
   expect(parts).toEqual(want);
   // Nothing is lost: what is copied is the address.
   expect(parts?.join("") ?? ip).toBe(ip);
-});
-
-test("month", () => {
-  expect(formatMonth("2000-03-01")).toBe("Mar 2000");
-  expect(formatMonth("")).toBe("");
-  expect(formatMonth("soon")).toBe("");
 });
 
 test("a step's span and name", () => {

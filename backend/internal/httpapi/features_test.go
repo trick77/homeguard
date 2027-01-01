@@ -135,7 +135,7 @@ func TestFeatures_failing(t *testing.T) {
 		// Storing the key again ends the state before.
 		f.call("PUT", "addrinfo", `{"key":"`+lensKey+`"}`, http.StatusNoContent)
 		f.gateway.status, f.gateway.body = c.status, c.body
-		f.call("POST", "addrinfo/lookup", `{"addresses":["203.0.113.7"]}`, http.StatusOK)
+		f.askGateway()
 		if s := get[addrInfoBody](f, "addrinfo").Status; s != c.wantStatus {
 			t.Fatalf("addrinfo is %q, want %q", s, c.wantStatus)
 		}

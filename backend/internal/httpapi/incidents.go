@@ -10,7 +10,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/trick77/homeguard/internal/addrinfo"
 	"github.com/trick77/homeguard/internal/asnet"
 	"github.com/trick77/homeguard/internal/store"
 )
@@ -215,8 +214,7 @@ type incidentAnswer struct {
 // lookupsStatement gathers the ids from the indexes first: a device's rows are many, those of an indicator few. Latest is
 // by id, the order of writing. The partial index query_rule needs its condition spelled out. Names below the indicator
 // are searched in the index query_name alone, without the rows.
-const lookupsStatement = `SELECT q.ts, q.name, q.qtype, q.result, q.cached, q.answer_ip, q.note, ` + addrinfo.Columns + `
-	FROM query q LEFT JOIN addr_info ai ON ai.addr = q.answer_ip
+const lookupsStatement = `SELECT q.ts, q.name, q.qtype, q.result, q.cached, q.answer_ip, q.note FROM query q
 	WHERE q.id IN (
 		SELECT id FROM (SELECT id FROM query WHERE device_id = ?1 AND name = ?2 ORDER BY id DESC LIMIT ?3)
 		UNION SELECT id FROM (SELECT id FROM query WHERE device_id = ?1 AND rule = ?2 AND rule <> '' ORDER BY id DESC LIMIT ?3)
@@ -232,11 +230,9 @@ func (a api) readLookups(ctx context.Context, deviceID int64, indicator string, 
 			l     lookupEntry
 			ts    int64
 			qtype int
-			info  addrinfo.Row
 		)
-		err := rows.Scan(append([]any{&ts, &l.Name, &qtype, &l.Result, &l.Cached, &l.AnswerIP, &l.Note}, info.Dest()...)...)
+		err := rows.Scan(&ts, &l.Name, &qtype, &l.Result, &l.Cached, &l.AnswerIP, &l.Note)
 		l.TS, l.Qtype = fromMillis(ts), qtypeName(qtype)
-		l.AnswerInfo, l.AnswerPublic = info.Info(), publicAnswer(l.AnswerIP)
 		return l, err
 	}, lookupsStatement, deviceID, indicator, maxLookups, below)
 	if err != nil {

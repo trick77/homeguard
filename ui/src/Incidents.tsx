@@ -1,19 +1,6 @@
-import {
-  type ReactNode,
-  useEffect,
-  useEffectEvent,
-  useId,
-  useRef,
-  useState,
-} from "react";
+import { type ReactNode, useId, useState } from "react";
 
-import {
-  type AddressDetails,
-  Answer,
-  AnswerDetail,
-  useAddressDetails,
-  useAnswer,
-} from "./Address";
+import { Answer } from "./Address";
 import {
   allowIncident,
   type Delivery,
@@ -23,7 +10,7 @@ import {
   type Incident,
   type IncidentDetail,
   type IncidentFilter,
-  maxLookupAddresses,
+  type IncidentLookup,
   muteDevice,
   resolveIncident,
 } from "./api";
@@ -34,7 +21,7 @@ import {
   formatInteger,
   formatRelative,
 } from "./format";
-import { type Asked, pairUp, typesOf } from "./pairs";
+import { pairUp, typesOf } from "./pairs";
 import { LogTime, ResultPill } from "./Queries";
 import { Link } from "./router";
 import { KindPill, SignalActions, SignalHelp } from "./Signals";
@@ -273,30 +260,6 @@ function IncidentRows({
   );
 }
 
-/**
- * Looks up the public addresses the incident holds when it is opened. Those a
- * poll adds wait for a click: each one new counts against the month's lookups.
- */
-function useLookupOnce(
-  lookups: IncidentDetail["lookups"] | undefined,
-  { keySet, lookUp }: AddressDetails,
-) {
-  const sent = useRef(false);
-  const send = useEffectEvent((lookups: IncidentDetail["lookups"]) => {
-    if (sent.current) return;
-    // Without a public address too, or a later one would be looked up.
-    sent.current = true;
-    const addresses = [
-      ...new Set(lookups.filter((l) => l.answerPublic).map((l) => l.answerIp)),
-    ];
-    for (let i = 0; i < addresses.length; i += maxLookupAddresses)
-      void lookUp(addresses.slice(i, i + maxLookupAddresses), true);
-  });
-  useEffect(() => {
-    if (keySet && lookups) send(lookups);
-  }, [keySet, lookups]);
-}
-
 function Detail({ id, onChanged }: { id: number; onChanged: () => void }) {
   const { data, error, reload } = usePoll(
     (signal) => getIncident(id, signal),
@@ -304,8 +267,6 @@ function Detail({ id, onChanged }: { id: number; onChanged: () => void }) {
     String(id),
   );
   useSignalsChanged(reload);
-  const details = useAddressDetails();
-  useLookupOnce(data?.lookups, details);
   const [problem, setProblem] = useState<string>();
   const [busy, setBusy] = useState(false);
 
@@ -396,7 +357,7 @@ function Detail({ id, onChanged }: { id: number; onChanged: () => void }) {
                 </p>
               )}
               <div className="lookups">
-                <Lookups lookups={data.lookups} details={details} />
+                <Lookups lookups={data.lookups} />
               </div>
             </Block>
           )}
@@ -449,27 +410,7 @@ function IncidentSignals({ signals }: { signals: IncidentDetail["signals"] }) {
   );
 }
 
-/**
- * Stay with their lookup when a poll puts new ones on top, or an unfolded
- * answer would move to another row.
- */
-function withKeys(lookups: IncidentDetail["lookups"]) {
-  const seen = new Map<string, number>();
-  return lookups.map((lookup) => {
-    const key = `${lookup.ts} ${lookup.qtype} ${lookup.answerIp}`;
-    const count = seen.get(key) ?? 0;
-    seen.set(key, count + 1);
-    return { ...lookup, key: `${key} ${count}` };
-  });
-}
-
-function Lookups({
-  lookups,
-  details,
-}: {
-  lookups: IncidentDetail["lookups"];
-  details: AddressDetails;
-}) {
+function Lookups({ lookups }: { lookups: IncidentLookup[] }) {
   if (lookups.length === 0)
     return (
       <p className="text-muted">The lookups are no longer in the query log.</p>
@@ -485,49 +426,32 @@ function Lookups({
         </tr>
       </thead>
       <tbody>
-        {pairUp(withKeys(lookups), alike).map((asked) => (
-          <LookupRow key={asked.first.key} asked={asked} details={details} />
+        {pairUp(lookups, alike).map(({ first: lookup, all }, index) => (
+          // They have no id, and a row keeps nothing.
+          <tr key={index}>
+            <td>
+              <LogTime ts={lookup.ts} />
+            </td>
+            <td>{typesOf(all)}</td>
+            <td>
+              <ResultPill
+                result={lookup.result}
+                cached={all.every(({ cached }) => cached)}
+                note={lookup.note}
+              />
+            </td>
+            <td>
+              <Answer rows={all} />
+            </td>
+          </tr>
         ))}
       </tbody>
     </table>
   );
 }
 
-type Lookup = ReturnType<typeof withKeys>[number];
-
-const alike = (a: Lookup, b: Lookup) =>
+const alike = (a: IncidentLookup, b: IncidentLookup) =>
   a.name === b.name && a.result === b.result && a.note === b.note;
-
-function LookupRow({
-  asked: { first: lookup, all },
-  details,
-}: {
-  asked: Asked<Lookup>;
-  details: AddressDetails;
-}) {
-  const answer = useAnswer(all, details);
-  return (
-    <>
-      <tr>
-        <td>
-          <LogTime ts={lookup.ts} />
-        </td>
-        <td>{typesOf(all)}</td>
-        <td>
-          <ResultPill
-            result={lookup.result}
-            cached={all.every(({ cached }) => cached)}
-            note={lookup.note}
-          />
-        </td>
-        <td>
-          <Answer answer={answer} />
-        </td>
-      </tr>
-      <AnswerDetail answer={answer} columns={4} />
-    </>
-  );
-}
 
 function Deliveries({
   deliveries,

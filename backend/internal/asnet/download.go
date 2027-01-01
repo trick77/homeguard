@@ -3,6 +3,7 @@ package asnet
 import (
 	"archive/tar"
 	"bufio"
+	"cmp"
 	"compress/gzip"
 	"context"
 	"encoding/json"
@@ -30,46 +31,12 @@ type published struct {
 		Handle      string `json:"handle"`
 		Description string `json:"description"`
 		CountryCode string `json:"countryCode"`
-		Country     string `json:"country"`
-		Category    string `json:"category"`
-		NetworkRole string `json:"networkRole"`
-		Registered  string `json:"registered"`
 	} `json:"metadata"`
-	Stats *struct {
-		IPv4 struct {
-			PrefixesAggregated int64 `json:"prefixesAggregated"`
-			TotalAddresses     int64 `json:"totalAddresses"`
-		} `json:"ipv4"`
-		IPv6 struct {
-			PrefixesAggregated int64 `json:"prefixesAggregated"`
-		} `json:"ipv6"`
-		Connectivity *struct {
-			Providers    int64    `json:"providers"`
-			ProviderASNs []uint32 `json:"providerAsns"`
-			Customers    int64    `json:"customers"`
-			Peers        int64    `json:"peers"`
-		} `json:"connectivity"`
-	} `json:"stats"`
 }
 
 func (p published) record() record {
 	m := p.Metadata
-	r := record{
-		ASN: p.ASN, Name: clean(m.Description), Handle: clean(m.Handle), Country: clean(m.CountryCode),
-		CountryName: clean(m.Country), Category: clean(m.Category), Role: clean(m.NetworkRole), Registered: clean(m.Registered),
-	}
-	if r.Name == "" {
-		r.Name = r.Handle
-	}
-	if s := p.Stats; s != nil {
-		r.IPv4, r.IPv4Blocks, r.IPv6Blocks = s.IPv4.TotalAddresses, s.IPv4.PrefixesAggregated, s.IPv6.PrefixesAggregated
-		if c := s.Connectivity; c != nil {
-			r.Connected = true
-			r.Providers, r.ProviderNum = c.ProviderASNs[:min(len(c.ProviderASNs), maxProviders)], c.Providers
-			r.Customers, r.Peers = c.Customers, c.Peers
-		}
-	}
-	return r
+	return record{ASN: p.ASN, Name: cmp.Or(clean(m.Description), clean(m.Handle)), Country: clean(m.CountryCode)}
 }
 
 // announced is a network's file in the archive of address blocks.

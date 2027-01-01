@@ -618,7 +618,7 @@ test("saves the key for address details, never shows it, removes it", async () =
   const click = (name: string) =>
     fireEvent.click(section.getByRole("button", { name }));
   expect(section.getByText(/go to gateway\.ipverse\.net/)).toHaveTextContent(
-    "Only the answer addresses of an incident you open, the addresses you click in the query log and, once a day or when they change, your own public addresses and your IPv6 network",
+    "Only your own public addresses and your IPv6 network go to gateway.ipverse.net, once a day or when they change.",
   );
   expect(section.getByText("Lens by ipverse")).toBeInTheDocument();
   expect(
@@ -671,13 +671,13 @@ test.each<[Partial<AddrInfoState>, string, string, string]>([
     { keySet: false, status: "off" },
     "Not set up",
     "muted",
-    "No key is set, so addresses are not checked against threat lists.",
+    "No key is set, so your public addresses are not checked against threat lists.",
   ],
   [
     { status: "ready" },
     "Ready",
     "ok",
-    "Tells how many threat lists an address is on.",
+    "Checks your public addresses against threat lists.",
   ],
   [
     { status: "key_refused" },
