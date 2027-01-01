@@ -732,6 +732,7 @@ func TestWrite_lists(t *testing.T) {
 		{URL: testLists.AdsURL, Class: filter.Nuisance}, {URL: testLists.ThreatURL, Class: filter.Threat},
 		{URL: testLists.ResolversURL, Class: filter.Resolvers}, {URL: testLists.EnginesURL, Class: filter.Engines},
 	} {
+		n.Name = "Simulated " + string(n.Class)
 		if _, err := manager(t, added).Add(t.Context(), n); err != nil {
 			t.Fatal(err)
 		}

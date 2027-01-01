@@ -500,6 +500,7 @@ function RenameList({ list, onDone }: EditProps) {
 
   async function submit(event: FormEvent) {
     event.preventDefault();
+    if (!next) return action.fail("Enter a name.");
     if (await action.run(() => renameList(list.id, next))) onDone(true);
   }
 
@@ -510,7 +511,7 @@ function RenameList({ list, onDone }: EditProps) {
       onSubmit={(event) => void submit(event)}
     >
       <TextField
-        label="New name, empty for the automatic one"
+        label="New name, shown in the query log"
         autoFocus
         value={name}
         onChange={setName}
@@ -634,18 +635,20 @@ function AddList({ onDone }: { onDone: () => void }) {
   async function submit(event: FormEvent) {
     event.preventDefault();
     const address = url.trim();
-    const problem =
+    const sourceProblem =
       source === "content"
         ? contentProblem(content)
         : /^https?:\/\/\S+$/i.test(address)
           ? undefined
           : "Enter an address that starts with http:// or https://.";
+    const problem =
+      sourceProblem ?? (name.trim() ? undefined : "Enter a name.");
     if (problem) return action.fail(problem);
     const added = await action.run(() =>
       addList({
         ...(source === "content" ? { content } : { url: address }),
         class: listClass,
-        ...(name.trim() && { name: name.trim() }),
+        name: name.trim(),
         ...(listClass === "nuisance" && unused && { unused }),
       }),
     );
@@ -711,7 +714,11 @@ function AddList({ onDone }: { onDone: () => void }) {
             </div>
           </>
         )}
-        <TextField label="Name (optional)" value={name} onChange={setName} />
+        <TextField
+          label="Name, shown in the query log"
+          value={name}
+          onChange={setName}
+        />
         <label className="field-label">
           Class
           <select
