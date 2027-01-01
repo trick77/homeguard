@@ -269,7 +269,7 @@ function stubBackend(
       if (call.startsWith("PUT lists/")) {
         const { content, name, ...part } = body;
         if (content !== undefined) backend.content = content;
-        if (name !== undefined) part.name = name || "Derived name";
+        if (name !== undefined) part.name = name;
         backend.lists = backend.lists.map((l) =>
           l.id === id ? { ...l, ...part } : l,
         );
@@ -512,8 +512,15 @@ test("adds a list by URL", async () => {
   expect(screen.getByRole("alert")).toHaveTextContent("http:// or https://");
   expect(backend.sent("POST lists")).toEqual([]);
 
-  backend.failing.add("POST lists");
   type(url, " https://my.example/list.txt ");
+  const name = screen.getByLabelText("Name, shown in the query log");
+  type(name, "  ");
+  press("Add list");
+  expect(screen.getByRole("alert")).toHaveTextContent("Enter a name.");
+  expect(backend.sent("POST lists")).toEqual([]);
+
+  backend.failing.add("POST lists");
+  type(name, "My trackers");
   fireEvent.change(screen.getByLabelText("Class"), {
     target: { value: "nuisance" },
   });
@@ -526,15 +533,17 @@ test("adds a list by URL", async () => {
   backend.failing.clear();
   press("Add list");
   expect(
-    await screen.findByRole("switch", {
-      name: "Enable my.example/list.txt",
-    }),
+    await screen.findByRole("switch", { name: "Enable My trackers" }),
   ).toBeChecked();
   expect(section("Nuisance")).toHaveLength(1);
   expect(url).toHaveValue("");
   expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   expect(backend.sent("POST lists")).toEqual(
-    Array(2).fill({ url: "https://my.example/list.txt", class: "nuisance" }),
+    Array(2).fill({
+      url: "https://my.example/list.txt",
+      class: "nuisance",
+      name: "My trackers",
+    }),
   );
 });
 
@@ -608,17 +617,16 @@ test.each([
   type(screen.getByLabelText("Class"), listClass);
   expect(screen.getByLabelText("Class")).toHaveDisplayValue(title);
   type(screen.getByLabelText("URL"), "https://my.example/list.txt");
+  type(screen.getByLabelText("Name, shown in the query log"), "Theirs");
   press("Add list");
-  await region(title).findByRole("switch", {
-    name: "Enable my.example/list.txt",
-  });
+  await region(title).findByRole("switch", { name: "Enable Theirs" });
   press("Paste or upload");
   type(screen.getByLabelText(pasteLabel), "one.example");
-  type(screen.getByLabelText("Name (optional)"), "Mine");
+  type(screen.getByLabelText("Name, shown in the query log"), "Mine");
   press("Add list");
   await region(title).findByRole("switch", { name: "Enable Mine" });
   expect(backend.sent("POST lists")).toEqual([
-    { url: "https://my.example/list.txt", class: listClass },
+    { url: "https://my.example/list.txt", class: listClass, name: "Theirs" },
     { content: "one.example", class: listClass, name: "Mine" },
   ]);
 });
@@ -648,7 +656,7 @@ test("adds a pasted list of exceptions with a name", async () => {
   expect(screen.getByRole("alert")).toHaveTextContent("larger than 2 MiB");
 
   type(field, "shop.example\nbank.example\n");
-  type(screen.getByLabelText("Name (optional)"), " Known good ");
+  type(screen.getByLabelText("Name, shown in the query log"), " Known good ");
   type(screen.getByLabelText("Class"), "allow");
   expect(screen.getByLabelText("Class")).toHaveDisplayValue("Exceptions");
   press("Add list");
@@ -664,7 +672,7 @@ test("adds a pasted list of exceptions with a name", async () => {
   expect(within(row!).getByText("Pasted")).toBeInTheDocument();
   expect(row).not.toHaveTextContent("Not loaded yet");
   expect(field).toHaveValue("");
-  expect(screen.getByLabelText("Name (optional)")).toHaveValue("");
+  expect(screen.getByLabelText("Name, shown in the query log")).toHaveValue("");
 });
 
 test("reads a chosen file into the field, unless it is too large", async () => {
@@ -684,7 +692,7 @@ test("reads a chosen file into the field, unless it is too large", async () => {
   expect(screen.queryByRole("alert")).not.toBeInTheDocument();
 });
 
-test("renames an own list, empty for the derived name", async () => {
+test("renames an own list, never to nothing", async () => {
   const name = "my.example/list.txt";
   const backend = stubBackend([
     list(1),
@@ -722,13 +730,12 @@ test("renames an own list, empty for the derived name", async () => {
   // The host says what the name no longer does.
   expect(await screen.findByText("my.example")).toBeInTheDocument();
   press("Rename Mine");
-  type(field(), "");
+  type(field(), "  ");
   press("Save");
-  await screen.findByRole("button", { name: "Rename Derived name" });
+  expect(screen.getByRole("alert")).toHaveTextContent("Enter a name.");
   expect(backend.sent("PUT lists/2")).toEqual([
     { name: "Mine" },
     { name: "Mine" },
-    { name: "" },
   ]);
 });
 

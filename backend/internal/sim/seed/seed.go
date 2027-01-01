@@ -202,8 +202,8 @@ func deviceID(index int) int { return index + 1 }
 // id of the ads list.
 func insertLists(ctx context.Context, tx *sql.Tx, lists Lists) (ads int64, err error) {
 	insert := func(url, class string) (id int64, err error) {
-		err = tx.QueryRowContext(ctx, `INSERT INTO list (url, class, enabled) VALUES (?, ?, 1) RETURNING id`, url, class).
-			Scan(&id)
+		err = tx.QueryRowContext(ctx, `INSERT INTO list (url, class, name, enabled) VALUES (?, ?, ?, 1) RETURNING id`,
+			url, class, "Simulated "+class).Scan(&id)
 		return id, err
 	}
 	if ads, err = insert(lists.AdsURL, store.ClassNuisance); err != nil {
