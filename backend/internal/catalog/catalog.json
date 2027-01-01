@@ -9,7 +9,7 @@
   },
   {
     "id": "oisd-big",
-    "name": "oisd big",
+    "name": "OISD Big",
     "description": "Blocks ads, trackers and telemetry with a focus on not breaking sites and apps.",
     "class": "nuisance",
     "url": "https://big.oisd.nl",
@@ -17,7 +17,7 @@
   },
   {
     "id": "oisd-nsfw",
-    "name": "oisd nsfw",
+    "name": "OISD NSFW",
     "description": "Blocks adult sites; a large list, meant for the profiles of children.",
     "class": "nuisance",
     "url": "https://nsfw.oisd.nl",
