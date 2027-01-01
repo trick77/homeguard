@@ -656,6 +656,17 @@ test("a pair in two networks has each below its address", async () => {
   expect(cell).toHaveTextContent(`8.8.8.8Other, US${v6}Google LLC, US`);
 });
 
+test("a pair in two networks of one name has it once", async () => {
+  stubBackend(() => pair({ answerNetwork: { ...google, asn: 396982 } }));
+  render(<Queries />);
+  expect(await address()).toHaveTextContent(`8.8.8.8, ${v6}`);
+  // getBy: there is one only, of the IPv4 address.
+  expect(screen.getByRole("link", { name: "Google LLC, US" })).toHaveAttribute(
+    "href",
+    "https://lens.ipverse.net/AS396982",
+  );
+});
+
 test("of a pair with one address only that is shown", async () => {
   stubBackend(() => pair({}, { answerIp: "", answerNetwork: null }));
   render(<Queries />);

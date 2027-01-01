@@ -58,15 +58,17 @@ export function Answer({
   ));
 }
 
-/** The different addresses, those of the same network together. */
+/**
+ * The different addresses, those whose network reads the same together: a
+ * company has several, and its name twice says nothing. The first one is linked.
+ */
 function byNetwork(rows: Answered[]) {
   const groups: { network: Network | null; ips: string[] }[] = [];
   for (const { answerIp: ip, answerNetwork: network } of rows) {
     if (!ip) continue;
+    const name = network && networkOf(network);
     const group = groups.find(
-      (other) =>
-        other.network?.asn === network?.asn &&
-        other.network?.shared === network?.shared,
+      (other) => (other.network && networkOf(other.network)) === name,
     );
     if (!group) groups.push({ network, ips: [ip] });
     else if (!group.ips.includes(ip)) group.ips.push(ip);
