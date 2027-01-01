@@ -211,11 +211,16 @@ type incidentAnswer struct {
 	Bundled bool `json:"bundled"` // was reported together with them
 }
 
-// lookupsStatement goes by id, the order of writing: the index query_device delivers it without a sort.
+// lookupsStatement gathers the ids from the indexes first: a device's rows are many, those of an indicator few. Latest is
+// by id, the order of writing. The partial index query_rule needs its condition spelled out. Names below the indicator
+// are searched in the index query_name alone, without the rows.
 const lookupsStatement = `SELECT q.ts, q.name, q.qtype, q.result, q.cached, q.answer_ip, q.note, ` + addrinfo.Columns + `
 	FROM query q LEFT JOIN addr_info ai ON ai.addr = q.answer_ip
-	WHERE q.device_id = ?1 AND (q.name = ?2 OR q.rule = ?2
-		OR ?4 AND substr(q.name, -length(?2) - 1) = '.' || ?2) -- not LIKE: "_" is a character of names
+	WHERE q.id IN (
+		SELECT id FROM (SELECT id FROM query WHERE device_id = ?1 AND name = ?2 ORDER BY id DESC LIMIT ?3)
+		UNION SELECT id FROM (SELECT id FROM query WHERE device_id = ?1 AND rule = ?2 AND rule <> '' ORDER BY id DESC LIMIT ?3)
+		UNION SELECT id FROM (SELECT id FROM query INDEXED BY query_name WHERE ?4 AND device_id = ?1
+			AND substr(name, -length(?2) - 1) = '.' || ?2 ORDER BY id DESC LIMIT ?3)) -- not LIKE: "_" is a character of names
 	ORDER BY q.id DESC LIMIT ?3`
 
 // readLookups returns the latest queries of a device for an indicator. below adds those for names under it that no rule

@@ -648,6 +648,8 @@ Indexes:
 
 - `query_blocked` (`result`, `id`) where `result <> 'allowed'`
 - `query_device` (`device_id`, `id`)
+- `query_name` (`device_id`, `name`, `id`)
+- `query_rule` (`device_id`, `rule`, `id`) where `rule <> ''`
 - `query_ts` (`ts`)
 
 Checks:

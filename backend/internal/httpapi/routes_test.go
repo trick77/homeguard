@@ -176,6 +176,32 @@ func TestIncident_lookupsBeforeItWasListed(t *testing.T) {
 	want("cdn.my_old.example", "my_old.example") // by id, the one written last first
 }
 
+// A name that is its own rule is found by both, and counts once.
+func TestIncident_latestLookups(t *testing.T) {
+	f := signedIn(t)
+	f.household()
+	var want []string
+	for i := range maxLookups + 15 {
+		name, rule := "bad.example", "bad.example"
+		switch i % 3 {
+		case 1:
+			rule = ""
+		case 2:
+			name = "www.bad.example"
+		}
+		f.query(time.Duration(i)*time.Second, 1, name, "threat_blocked", rule, 5)
+		want = append(want, fmt.Sprint(at(time.Duration(i)*time.Second), name))
+	}
+	slices.Reverse(want)
+	var got []string
+	for _, l := range get[incidentDetail](f, "incidents/1").Lookups {
+		got = append(got, fmt.Sprint(l.TS.UnixMilli(), l.Name))
+	}
+	if !slices.Equal(got, want[:maxLookups]) {
+		t.Errorf("lookups = %v, want %v", got, want[:maxLookups])
+	}
+}
+
 func TestIncidents_countsThoseCutOff(t *testing.T) {
 	f := signedIn(t)
 	f.household()
