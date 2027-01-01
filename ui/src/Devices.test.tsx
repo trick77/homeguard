@@ -1,4 +1,5 @@
 import {
+  act,
   fireEvent,
   render,
   screen,
@@ -15,6 +16,7 @@ import type {
   SilentDevice,
 } from "./api";
 import { Devices } from "./Devices";
+import { navigate } from "./router";
 import { useIncidentsChanged, useSignalsChanged } from "./ui";
 
 const device = (change: Partial<Device>): Device => ({
@@ -1615,6 +1617,234 @@ test("a failed identify says why, and the next one goes through", async () => {
   press("Identify garden-camera");
   expect(await detail.findByText(/^It is there, but/)).toBeInTheDocument();
   expect(detail.queryByRole("alert")).not.toBeInTheDocument();
+});
+
+const searchField = () =>
+  screen.getByRole("searchbox", { name: "Search devices" });
+const searchFor = (text: string) =>
+  fireEvent.change(searchField(), { target: { value: text } });
+
+const findable = () => [
+  device({
+    id: 1,
+    name: "Anna's phone",
+    autoName: "iphone-7.lan",
+    nameOwner: true,
+    randomMac: true,
+    kind: "phone",
+    mac: "a6:00:00:00:00:01",
+    macs: [
+      {
+        mac: "a6:00:00:00:00:01",
+        firstSeen: seenAt(1),
+        lastSeen: seenAt(2),
+        joined: "seen",
+      },
+      {
+        mac: "b2:11:22:33:44:55",
+        firstSeen: seenAt(0),
+        lastSeen: seenAt(1),
+        joined: "seen",
+      },
+    ],
+    addresses: ["192.168.1.20", "fd00::1", "fd00::2", "fd00::3"],
+    openSignals: 1,
+    learning: { state: "learning", activeDays: 2, learnedAt: null },
+    mutedUntil: new Date(Date.now() + 3_600_000).toISOString(),
+    lastSeen: seenAt(3),
+  }),
+  device({
+    id: 2,
+    name: "Living room",
+    vendor: "Sony",
+    kind: "tv",
+    mac: "00:04:1f:00:00:02",
+    addresses: ["192.168.1.30"],
+    policy: 2,
+    frozenAt: seenAt(0),
+    frozenDomains: 1,
+    openIncidents: 1,
+    lastSeen: seenAt(2),
+  }),
+  device({
+    id: 3,
+    name: "",
+    vendor: "Espressif",
+    mac: "24:0a:c4:00:00:03",
+    addresses: ["192.168.1.40"],
+    sameAs: { id: 2, name: "Living room", lastSeen: seenAt(2), why: "name" },
+    bannedAt: seenAt(0),
+    learning: { state: "learning", activeDays: 1, learnedAt: null },
+    lastSeen: seenAt(1),
+  }),
+];
+
+const phone = "Anna's phone";
+const tv = "Living room";
+const chip = "192.168.1.40";
+
+async function showFindable(search = "") {
+  window.history.replaceState(null, "", `/devices${search}`);
+  stubBackend(findable(), [policy(1, "Default"), policy(2, "Kids")]);
+  render(<Devices />);
+  await screen.findByText(/3 devices/);
+}
+
+test("a device is found by all that is known of it", async () => {
+  await showFindable();
+  for (const [text, names] of [
+    ["ANNA", [phone]],
+    ["iphone", [phone]],
+    ["private", [phone]],
+    ["fd00::3", [phone]],
+    ["b21122", [phone]],
+    ["muted", [phone]],
+    ["signal", [phone]],
+    ["signals", [phone]],
+    ["sony", [tv]],
+    ["living", [tv, chip]],
+    ["kids", [tv]],
+    ["frozen", [tv]],
+    ["incident", [tv]],
+    ["banned", [chip]],
+    ["learning", [phone, chip]],
+    ["1.40", [chip]],
+    ["default learning espressif", [chip]],
+    ["tv", [tv]],
+  ] as const) {
+    searchFor(text);
+    expect(listed(), text).toEqual(names);
+    expect(screen.getByText(`${names.length} of 3 devices`)).toBeVisible();
+  }
+  // "probably a" stands before every kind.
+  searchFor("prob");
+  expect(
+    screen.getByText("No match among the devices that ask."),
+  ).toBeVisible();
+  expect(screen.queryByRole("table")).not.toBeInTheDocument();
+  searchFor(" ");
+  expect(listed()).toEqual([phone, tv, chip]);
+  expect(screen.getByText("3 devices")).toBeVisible();
+});
+
+test("a device is found by what its row says of a ban and its behaviour", async () => {
+  stubBackend([
+    device({ id: 1, name: "calm" }),
+    device({ id: 2, name: "loose", bannedAt: seenAt(0), macVisible: false }),
+    device({ id: 3, name: "busy", openIncidents: 2 }),
+  ]);
+  render(<Devices />);
+  await screen.findByText("3 devices");
+  searchFor("not enforced");
+  expect(listed()).toEqual(["loose"]);
+  searchFor("incidents");
+  expect(listed()).toEqual(["busy"]);
+  searchFor("watching calm");
+  expect(listed()).toEqual(["calm"]);
+});
+
+test("a row says what was found when it does not show it", async () => {
+  await showFindable();
+  const row = () => screen.getAllByRole("row")[1];
+  for (const [text, unseen] of [
+    ["b2:11", "b2:11:22:33:44:55"],
+    ["::3", "fd00::3"],
+    ["kids", "profile Kids"],
+    ["muted learning", "learning"],
+  ] as const) {
+    expect(row()).not.toHaveTextContent(unseen);
+    searchFor(text);
+    expect(row()).toHaveTextContent(unseen);
+    searchFor("");
+  }
+});
+
+test("the search stands in the address beside the order, and follows it", async () => {
+  await showFindable("?sort=device&q=living");
+  expect(searchField()).toHaveValue("living");
+  expect(listed()).toEqual([chip, tv]);
+  searchFor("sony ");
+  await waitFor(() =>
+    expect(window.location.search).toBe("?sort=device&q=sony"),
+  );
+  expect(searchField()).toHaveValue("sony ");
+  // As the menu entry does.
+  act(() => navigate("/devices"));
+  expect(searchField()).toHaveValue("");
+  expect(listed()).toEqual([phone, tv, chip]);
+});
+
+test("what is typed below a row outlives a search that leaves it out", async () => {
+  await showFindable();
+  const detail = await unfold(tv);
+  fireEvent.click(detail.getByRole("button", { name: "Rename Living room" }));
+  const field = detail.getByRole("textbox", { name: /New name/ });
+  fireEvent.change(field, { target: { value: "Den" } });
+  searchFor("anna");
+  expect(field).not.toBeVisible();
+  searchFor("");
+  expect(field).toBeVisible();
+  expect(field).toHaveValue("Den");
+});
+
+test("the search counts for the silent devices too", async () => {
+  const printer: SilentDevice = {
+    mac: "00:80:77:00:00:02",
+    address: "192.168.1.8",
+    name: "printer.lan",
+    vendor: "Brother",
+    randomMac: false,
+    askedAt: null,
+    lastSeen: seenAt(0),
+    expected: false,
+  };
+  const backend = stubBackend([device({})]);
+  backend.silent = [
+    printer,
+    { ...printer, mac: "02:00:00:00:00:01", name: "switch", vendor: "" },
+  ];
+  render(<Devices />);
+  const section = await screen.findByRole("region", {
+    name: "Online but not asking",
+  });
+  for (const text of ["printer", "brother", "008077", "00:80"]) {
+    searchFor(text);
+    expect(within(section).getAllByRole("listitem"), text).toHaveLength(1);
+  }
+  searchFor("garden");
+  expect(section).not.toBeInTheDocument();
+});
+
+test("many frozen domains can be searched, a few need no field", async () => {
+  const backend = stubBackend([
+    device({ frozenAt: seenAt(0), frozenDomains: 11 }),
+  ]);
+  backend.frozen = Array.from({ length: 11 }, (_, i) => `host${i}.example`);
+  render(<Devices />);
+  const detail = await unfold("garden-camera");
+  fireEvent.click(detail.getByRole("button", { name: "11 domains" }));
+  const field = await detail.findByRole("searchbox", {
+    name: "Search domains",
+  });
+  const type = (text: string) =>
+    fireEvent.change(field, { target: { value: text } });
+  type("T1");
+  expect(
+    detail.getAllByRole("listitem").map((item) => item.textContent),
+  ).toEqual(["host1.example×", "host10.example×"]);
+  type("none");
+  expect(detail.getByText("No domain matches.")).toBeVisible();
+
+  // Down to ten: the field stays while it holds something.
+  type("host10");
+  fireEvent.click(
+    detail.getByRole("button", { name: "Remove host10.example" }),
+  );
+  fireEvent.click(detail.getByRole("button", { name: "Yes" }));
+  expect(await detail.findByText("No domain matches.")).toBeVisible();
+  type("");
+  expect(field).not.toBeInTheDocument();
+  expect(detail.getAllByRole("listitem")).toHaveLength(10);
 });
 
 test("no devices yet", async () => {
