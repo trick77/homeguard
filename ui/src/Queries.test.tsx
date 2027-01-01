@@ -130,7 +130,7 @@ test("shows result, reason and answer of a query", async () => {
         id: 2,
         name: "ads.example",
         result: "blocked",
-        list: "Ad networks",
+        list: "Trackers",
         rule: "ads.example",
         answerIp: "0.0.0.0",
         durationMs: 0.2,
@@ -159,7 +159,7 @@ test("shows result, reason and answer of a query", async () => {
   expect(mail.getByText("18 ms")).toBeInTheDocument();
   const ad = await row(/ads\.example/);
   expect(ad.getByText("Blocked")).toHaveClass("muted");
-  expect(ad.getByText("Ad networks")).toBeInTheDocument();
+  expect(ad.getByText("Trackers")).toBeInTheDocument();
   const threat = await row(/node7\.invalid/);
   expect(threat.getByText("Threat blocked")).toHaveClass("bad");
   expect(threat.getAllByText("192.168.1.34")).toHaveLength(1);
@@ -192,7 +192,7 @@ test("says which queries were let through or rewritten", async () => {
       query({
         name: "ads.example",
         note: "paused",
-        list: "Ad networks",
+        list: "Trackers",
         rule: "ads.example",
       }),
       query({ id: 2, name: "nas.home.example", note: "rewritten" }),
@@ -208,7 +208,7 @@ test("says which queries were let through or rewritten", async () => {
       passed.getByTitle("A list would have blocked this; blocking was paused."),
     ).getByText("Allowed, paused"),
   ).toBeInTheDocument();
-  expect(passed.getByText("Ad networks")).toBeInTheDocument();
+  expect(passed.getByText("Trackers")).toBeInTheDocument();
   const rewritten = await row(/nas\.home\.example/);
   expect(rewritten.getByText("Rewritten")).toBeInTheDocument();
   expect(rewritten.queryByText("Allowed")).not.toBeInTheDocument();
@@ -890,7 +890,7 @@ const verdict = (change: Partial<DomainLookup> = {}): DomainLookup => ({
   domain: "",
   blocked: true,
   rule: "ads.example",
-  source: "Ad networks",
+  source: "Trackers",
   class: "nuisance",
   rewrite: [],
   rewriteTarget: null,
@@ -976,7 +976,7 @@ const listed = (change: Partial<Query> = {}) =>
     name: "cdn.ads.example",
     domain: "ads.example",
     result: "blocked",
-    list: "Ad networks",
+    list: "Trackers",
     policy: 2,
     ...change,
   });
@@ -1006,14 +1006,10 @@ test.each<[string, Partial<Query>, "Block" | "Allow" | undefined]>([
   ["allowed", {}, "Block"],
   ["redirected by Safe Search", { note: "safesearch" }, "Block"],
   ["rewritten", { note: "rewritten" }, undefined],
-  [
-    "let through by a pause",
-    { note: "paused", list: "Ad networks" },
-    undefined,
-  ],
+  ["let through by a pause", { note: "paused", list: "Trackers" }, undefined],
   [
     "blocked by a list",
-    { result: "blocked", list: "Ad networks", rule: "x.example" },
+    { result: "blocked", list: "Trackers", rule: "x.example" },
     "Allow",
   ],
   [

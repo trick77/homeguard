@@ -406,7 +406,7 @@ test("lists stand in the section of their class, enabled ones count", async () =
   expect(phishing).not.toHaveTextContent("Source updated");
   expect(phishing).toHaveTextContent("Not loaded yet");
   expect(phishing).not.toHaveTextContent("Recommended");
-  expect(section("Ads & tracking")).toHaveLength(2);
+  expect(section("Nuisance")).toHaveLength(2);
   expect(screen.getByRole("switch", { name: "Enable Banners" })).toBeChecked();
   expect(screen.getByText("Banners")).not.toHaveClass("text-muted");
   expect(screen.getByText("Trackers")).toHaveClass("text-muted");
@@ -530,7 +530,7 @@ test("adds a list by URL", async () => {
       name: "Enable my.example/list.txt",
     }),
   ).toBeChecked();
-  expect(section("Ads & tracking")).toHaveLength(1);
+  expect(section("Nuisance")).toHaveLength(1);
   expect(url).toHaveValue("");
   expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   expect(backend.sent("POST lists")).toEqual(
@@ -552,11 +552,11 @@ test("exceptions have their own section and block nothing by themselves", async 
   ).toBeInTheDocument();
   expect(section("Exceptions")).toHaveLength(1);
   expect(section("Threats")).toHaveLength(1);
-  expect(region("Ads & tracking").getByText("No list here yet.")).toBeVisible();
+  expect(region("Nuisance").getByText("No list here yet.")).toBeVisible();
   const heads = screen
     .getAllByRole("heading", { level: 2 })
     .map((head) => head.textContent);
-  expect(heads.indexOf("Exceptions")).toBe(heads.indexOf("Ads & tracking") + 1);
+  expect(heads.indexOf("Exceptions")).toBe(heads.indexOf("Nuisance") + 1);
 });
 
 test("lists of resolvers and of search engines have one switch for all profiles", async () => {
@@ -587,11 +587,9 @@ test("lists of resolvers and of search engines have one switch for all profiles"
     await waitFor(() =>
       expect(backend.sent(`PUT lists/${id}`)).toEqual([{ enabled: true }]),
     );
-    // Neither finds a threat, an ad or a tracker.
-    expect(
-      await line("No threat or ads & tracking list is on"),
-    ).toHaveTextContent(
-      "No ads or trackers are blocked and no threat can be detected",
+    // Neither finds a threat or a nuisance.
+    expect(await line("No threat or nuisance list is on")).toHaveTextContent(
+      "No nuisances are blocked and no threat can be detected",
     );
     expect(toggle).toBeChecked();
   }
@@ -1082,7 +1080,7 @@ test.each([
   [
     "ads.example",
     "ads.example is blocked by Banners (rule ads.example)",
-    "Ads & tracking",
+    "Nuisance",
   ],
   [
     "own.example",
@@ -1109,7 +1107,7 @@ test.each([
   [
     "blocked-resolver.example",
     "blocked-resolver.example is blocked by Banners (rule blocked-resolver.example)",
-    "Ads & tracking",
+    "Nuisance",
   ],
   [
     "fine.example",
@@ -1159,7 +1157,7 @@ test.each([
   [
     "blocked-search.example",
     "blocked-search.example is blocked by Banners (rule blocked-search.example)",
-    "Ads & tracking",
+    "Nuisance",
   ],
   [
     "rewritten-search.example",

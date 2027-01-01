@@ -62,7 +62,7 @@ test("controls report the new value", () => {
         value="open"
         onChange={chosen}
       />
-      <Switch label="Ad networks" checked onChange={switched} />
+      <Switch label="Trackers" checked onChange={switched} />
       <Button variant="plain">Remove</Button>
     </>,
   );
