@@ -91,6 +91,8 @@ function stubBackend(channels: Channel[]) {
       status: "off",
       lastError: "",
       quotaResetAt: null,
+      networksAt: null,
+      networksError: "",
     } as AddrInfoState,
     features: [
       { id: "model", state: "on", detail: "small-model" },
@@ -669,9 +671,14 @@ test.each<[Partial<AddrInfoState>, string, string, string]>([
     { keySet: false, status: "off" },
     "Not set up",
     "muted",
-    "No key is set, so addresses are shown without details.",
+    "No key is set, so addresses are not checked against threat lists.",
   ],
-  [{ status: "ready" }, "Ready", "ok", "Addresses are looked up."],
+  [
+    { status: "ready" },
+    "Ready",
+    "ok",
+    "Tells how many threat lists an address is on.",
+  ],
   [
     { status: "key_refused" },
     "Key refused",
@@ -702,6 +709,32 @@ test.each<[Partial<AddrInfoState>, string, string, string]>([
 ])("address details: %o", async (state, label, variant, text) => {
   const backend = stubBackend([]);
   backend.addrInfo = { ...backend.addrInfo, keySet: true, ...state };
+  renderTab("detection");
+  const section = await addressSection();
+  expect(section.getByText(label)).toHaveClass("pill", variant);
+  expect(section.getByText(text)).toBeInTheDocument();
+});
+
+const networksAt = new Date(2020, 11, 26, 21, 55).toISOString();
+
+test.each<[Partial<AddrInfoState>, string, string, string]>([
+  [{}, "Loading", "muted", "They are being downloaded."],
+  [{ networksAt }, "Ready", "ok", "From 26 Dec 2020 21:55."],
+  [
+    { networksError: "no route" },
+    "Not updated",
+    "warn",
+    "The last download failed: no route.",
+  ],
+  [
+    { networksAt, networksError: "no route" },
+    "Not updated",
+    "warn",
+    "From 26 Dec 2020 21:55. The last download failed: no route.",
+  ],
+])("networks: %o", async (state, label, variant, text) => {
+  const backend = stubBackend([]);
+  backend.addrInfo = { ...backend.addrInfo, ...state };
   renderTab("detection");
   const section = await addressSection();
   expect(section.getByText(label)).toHaveClass("pill", variant);

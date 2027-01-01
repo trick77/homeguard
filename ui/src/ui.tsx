@@ -11,7 +11,7 @@ import {
 } from "react";
 
 import { errorMessage, type Verdict } from "./api";
-import { formatInteger, formatUntil } from "./format";
+import { addressParts, formatInteger, formatUntil } from "./format";
 import { useUnsaved } from "./unsaved";
 
 export type State = "ok" | "warn" | "bad";
@@ -92,6 +92,23 @@ export function Panel({
       )}
       {padded ? <div className="pad">{children}</div> : children}
     </div>
+  );
+}
+
+/**
+ * An address in a list. A full IPv6 one shows "…" for its middle, which is
+ * still there: whoever copies it gets all of it.
+ */
+export function ShortAddress({ ip }: { ip: string }) {
+  const parts = addressParts(ip);
+  if (!parts) return ip;
+  const [start, middle, end] = parts;
+  return (
+    <span className="whitespace-nowrap" title={ip}>
+      {start}
+      <span className="cut">{middle}</span>
+      {end}
+    </span>
   );
 }
 

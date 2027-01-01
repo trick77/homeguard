@@ -12,6 +12,8 @@ import type {
   AddrInfoState,
   AddrInfoStatus,
   DomainLookup,
+  Network,
+  NetworkDetails,
   Policy,
   Query,
   QueryPage,
@@ -38,6 +40,7 @@ const query = (change: Partial<Query> = {}): Query => ({
   note: "",
   answerInfo: null,
   answerPublic: false,
+  answerNetwork: null,
   policy: 1,
   ...change,
 });
@@ -65,15 +68,46 @@ const info = (change: Partial<AddressInfo> = {}): AddressInfo => ({
   ...change,
 });
 
+const google: Network = {
+  asn: 15169,
+  name: "Google LLC",
+  country: "US",
+  shared: false,
+};
+
+const network = (change: Partial<NetworkDetails> = {}): NetworkDetails => ({
+  ...google,
+  prefix: "8.8.8.0/24",
+  handle: "GOOGLE",
+  countryName: "United States",
+  category: "hosting",
+  role: "midsize_transit",
+  registered: "2000-03-30",
+  connected: true,
+  ipv4: 2_600_000,
+  ipv4Blocks: 64,
+  ipv6Blocks: 12,
+  providers: [
+    { asn: 3356, name: "Lumen" },
+    { asn: 6453, name: "" },
+  ],
+  providerNum: 5,
+  customers: 18,
+  peers: 1,
+  ...change,
+});
+
 /** page answers a request for queries by its query string. */
 function stubBackend(
   page: (search: string) => QueryPage | Response,
   {
     keySet = false,
     lookup = () => Response.json({ error: "no lookup" }, { status: 500 }),
+    networkOf = () => Response.json(network()),
   }: {
     keySet?: boolean;
     lookup?: (addresses: string[]) => Response | Promise<Response>;
+    networkOf?: (path: string) => Response | Promise<Response>;
   } = {},
 ) {
   const asked: string[] = [];
@@ -86,7 +120,10 @@ function stubBackend(
           status: keySet ? "ready" : "off",
           lastError: "",
           quotaResetAt: null,
+          networksAt: null,
+          networksError: "",
         } satisfies AddrInfoState);
+      if (path.startsWith("/api/v1/networks/")) return networkOf(path);
       if (path === "/api/v1/addrinfo/lookup")
         return lookup(
           (JSON.parse(init.body as string) as { addresses: string[] })
@@ -611,7 +648,24 @@ const answered = (change: Partial<Query> = {}) => ({
 });
 const found = (details: AddressInfo[], status: AddrInfoStatus = "ready") =>
   Response.json({ details, status });
-const address = () => screen.findByRole("button", { name: "8.8.8.8" });
+const address = () => screen.findByRole("button", { name: "About 8.8.8.8" });
+/** Waits until the page was told whether there is a key. */
+async function keyKnown() {
+  const { calls, results } = vi.mocked(fetch).mock;
+  const index = () => calls.findIndex(([path]) => path === "/api/v1/addrinfo");
+  await waitFor(() => expect(index()).toBeGreaterThanOrEqual(0));
+  await act(async () => {
+    const response = (await results[index()]!.value) as Response;
+    // Read by the page alone: a macrotask later it has.
+    await new Promise((resolve) => setTimeout(resolve));
+    expect(response.bodyUsed).toBe(true);
+  });
+}
+async function openWithKey() {
+  const button = await address();
+  await keyKnown();
+  fireEvent.click(button);
+}
 /** What is unfolded, each label with its value. */
 const fields = () =>
   screen
@@ -626,127 +680,187 @@ test("a click looks an address up, once, and a refresh keeps the result", async 
   const asked = stubBackend(() => answered(), { keySet: true, lookup });
   render(<Queries />);
   const button = await address();
-  expect(button).not.toHaveAttribute("aria-expanded");
+  await keyKnown();
+  expect(button).toHaveAttribute("aria-expanded", "false");
   fireEvent.click(button);
-  expect(button).toBeDisabled();
+  // Open at once, the lookup goes on even when it is closed and opened again.
+  expect(button).toHaveAttribute("aria-expanded", "true");
+  expect(screen.getByText("Asking ipverse …")).toBeInTheDocument();
+  fireEvent.click(button);
   fireEvent.click(button);
   await act(async () => answer(found([info()])));
-  expect(await screen.findByText("AS15169 Google LLC, US")).toBeInTheDocument();
+  expect(screen.getAllByText("On no threat list")).toHaveLength(2);
   press("Refresh");
   await waitFor(() => expect(asked).toHaveLength(2));
   await waitFor(() =>
     expect(document.querySelector(".panel")).not.toHaveClass("opacity-60"),
   );
-  expect(screen.getByText("AS15169 Google LLC, US")).toBeInTheDocument();
+  expect(screen.getAllByText("On no threat list")).toHaveLength(2);
   expect(lookup.mock.calls).toEqual([[["8.8.8.8"]]]);
 });
 
-test("a known address unfolds the fields that are set", async () => {
-  const lookup = vi.fn(() => found([]));
+test("a click before the key is known looks up once it is", async () => {
+  const lookup = vi.fn((_: string[]) => found([info()]));
+  stubBackend(() => answered(), { keySet: true, lookup });
+  const backend = fetch;
+  let release = () => {};
+  const held = new Promise<void>((resolve) => (release = resolve));
+  vi.stubGlobal("fetch", async (path: string, init: RequestInit) => {
+    if (path === "/api/v1/addrinfo") await held;
+    return backend(path, init);
+  });
+  render(<Queries />);
+  fireEvent.click(await address());
+  expect(screen.getAllByText("Loading …")[0]).toBeInTheDocument();
+  expect(screen.queryByText(/^Not checked against/)).not.toBeInTheDocument();
+  expect(lookup).not.toHaveBeenCalled();
+  release();
+  expect(await screen.findAllByText("On no threat list")).toHaveLength(2);
+  expect(lookup.mock.calls).toEqual([[["8.8.8.8"]]]);
+});
+
+test("says so when it cannot tell whether there is a key", async () => {
+  stubBackend(() => answered());
+  const backend = fetch;
+  vi.stubGlobal("fetch", async (path: string, init: RequestInit) =>
+    path === "/api/v1/addrinfo"
+      ? Response.json({ error: "disk gone" }, { status: 500 })
+      : backend(path, init),
+  );
+  render(<Queries />);
+  fireEvent.click(await address());
+  expect(await screen.findByRole("alert")).toHaveTextContent("disk gone");
+  expect(screen.queryByText(/^Not checked against/)).not.toBeInTheDocument();
+});
+
+test("the network unfolds all about the address and its network", async () => {
+  const listed = info({
+    threat: "malicious",
+    feedCount: 2,
+    flaggedPercent: 1.5,
+  });
+  const lookup = vi.fn((_: string[]) => found([listed]));
+  const networkOf = vi.fn((_: string) => Response.json(network()));
   stubBackend(
     () =>
       answered({
-        answerInfo: info({
-          organization: "<b>Google</b>",
-          feedCount: 2,
-          flaggedPercent: 1.5,
-        }),
+        answerNetwork: { ...google, name: "<b>Google</b>" },
+        answerInfo: listed,
       }),
-    { keySet: true, lookup },
+    { keySet: true, lookup, networkOf },
   );
   render(<Queries />);
   const button = await address();
-  expect(screen.getByText("AS15169 <b>Google</b>, US")).toBeInTheDocument();
+  expect(screen.getByText("<b>Google</b>, US")).toBe(button);
+  expect(await screen.findByText("On 2 threat lists")).toHaveClass(
+    "text-danger-ink",
+  );
   expect(screen.queryByText("dns.google")).not.toBeInTheDocument();
-  expect(button).toHaveAttribute("aria-expanded", "false");
+  expect(networkOf).not.toHaveBeenCalled();
   fireEvent.click(button);
-  expect(button).toHaveAttribute("aria-expanded", "true");
+  expect(await screen.findByText("Connections")).toBeInTheDocument();
   expect(fields()).toEqual([
     ["Hostname", "dns.google"],
-    ["AS", "AS15169"],
-    ["Organization", "<b>Google</b>"],
-    ["Country", "US"],
-    ["Prefix", "8.8.8.0/24"],
-    ["Threat", "clean"],
-    ["Threat feeds", "2"],
-    ["Network reputation", "good"],
-    ["Flagged in network", "1.5%"],
+    ["Owner", "Google LLC"],
+    ["AS", "AS15169 GOOGLE"],
+    ["Country", "United States"],
+    ["Kind", "Hosting"],
+    ["Registered", "Mar 2000"],
+    ["Size", "2.6M IPv4 addresses"],
+    ["Blocks", "64 IPv4, 12 IPv6"],
+    ["This block", "8.8.8.0/24"],
+    ["Flagged", "1.5% of the whole network, not this address"],
+    ["Role", "Mid-size transit network"],
+    ["Connected by", "LumenAS6453and 3 more"],
+    ["Carries", "18 other networks"],
+    ["Peers with", "1 network"],
   ]);
-  expect(screen.getByText("checked 2 days ago")).toBeInTheDocument();
-  expect(
-    screen.queryByRole("button", { name: "Look up again" }),
-  ).not.toBeInTheDocument();
   fireEvent.click(button);
   expect(screen.queryByText("dns.google")).not.toBeInTheDocument();
-  expect(lookup).not.toHaveBeenCalled();
+  expect(networkOf.mock.calls).toEqual([["/api/v1/networks/8.8.8.8"]]);
+  // Known from before, but a click asks.
+  expect(lookup.mock.calls).toEqual([[["8.8.8.8"]]]);
 });
 
-test.each<[string, Partial<AddressInfo>, string[][]]>([
-  [
-    "a clean address",
-    { feedCount: 0 },
-    [
-      ["Hostname", "dns.google"],
-      ["AS", "AS15169"],
-      ["Organization", "Google LLC"],
-      ["Country", "US"],
-      ["Prefix", "8.8.8.0/24"],
-      ["Threat", "clean"],
-      ["Network reputation", "good"],
-      ["Flagged in network", "0%"],
-    ],
-  ],
-  [
-    "a network without a number and a reputation",
-    { asn: 0, reputation: "" },
-    [
-      ["Hostname", "dns.google"],
-      ["Organization", "Google LLC"],
-      ["Country", "US"],
-      ["Prefix", "8.8.8.0/24"],
-      ["Threat", "clean"],
-    ],
-  ],
-  [
-    "no network",
-    { routed: false, asn: 0, threat: "unknown" },
-    [["Threat", "unknown"]],
-  ],
-  [
-    "no network, but a threat",
-    { routed: false, asn: 0, threat: "malicious", feedCount: 3 },
-    [
-      ["Threat", "malicious"],
-      ["Threat feeds", "3"],
-    ],
-  ],
-])("%s shows no stray zero", async (_, change, expected) => {
-  stubBackend(() => answered({ answerInfo: info(change) }), { keySet: true });
-  render(<Queries />);
-  fireEvent.click(await address());
-  expect(fields()).toEqual(expected);
-  // Nothing stands between the pairs.
-  expect(screen.getAllByRole("term")[0]!.closest("dl")).toHaveTextContent(
-    expected.flat().join(""),
-    { normalizeWhitespace: false },
+test("what is not known of a network is left out", async () => {
+  stubBackend(
+    () => answered({ answerNetwork: { ...google, name: "", country: "" } }),
+    {
+      networkOf: () =>
+        Response.json(
+          network({
+            name: "",
+            handle: "",
+            country: "",
+            countryName: "",
+            category: "",
+            role: "",
+            registered: "",
+            connected: false,
+            ipv4: 0,
+            ipv4Blocks: 0,
+            ipv6Blocks: 0,
+            providers: [],
+            providerNum: 0,
+            customers: 0,
+            peers: 0,
+            shared: true,
+          }),
+        ),
+    },
   );
+  render(<Queries />);
+  expect(await screen.findByText("AS15169")).toBeInTheDocument();
+  fireEvent.click(await address());
+  expect(await screen.findByText("Nothing is known.")).toBeInTheDocument();
+  expect(fields()).toEqual([
+    ["AS", "AS15169 "],
+    ["This block", "8.8.8.0/24"],
+  ]);
+  expect(
+    screen.getByText(/^Other networks announce this block too/),
+  ).toBeInTheDocument();
+  // Nothing stands between the pairs.
   expect(screen.queryByText("0")).not.toBeInTheDocument();
-  expect(screen.getByText("checked 2 days ago")).toBeInTheDocument();
+});
+
+test("a block of several networks says so in the row", async () => {
+  stubBackend(() => answered({ answerNetwork: { ...google, shared: true } }));
+  render(<Queries />);
+  expect(
+    await screen.findByText("Google LLC, US and others"),
+  ).toBeInTheDocument();
 });
 
 test("an address without a network says so", async () => {
-  stubBackend(() => answered({ answerInfo: info({ routed: false, asn: 0 }) }), {
-    keySet: true,
+  stubBackend(() => answered(), {
+    networkOf: () => Response.json({ error: "not found" }, { status: 404 }),
   });
   render(<Queries />);
-  expect(await screen.findByText("no network known")).toBeInTheDocument();
+  const button = await address();
+  expect(button).toHaveTextContent("Unknown network");
+  fireEvent.click(button);
+  expect(
+    await screen.findByText("No network is known for this address."),
+  ).toBeInTheDocument();
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
 });
 
-test("an old entry is shown and can be looked up again", async () => {
+test("a network that does not load says why", async () => {
+  // As before the first download: that is not the same as none.
+  stubBackend(() => answered(), {
+    networkOf: () => Response.json({ error: "not there yet" }, { status: 409 }),
+  });
+  render(<Queries />);
+  fireEvent.click(await address());
+  expect(await screen.findByRole("alert")).toHaveTextContent("not there yet");
+});
+
+test("what is known already is shown until the new answer is there", async () => {
   const answers = [
     // The gateway failed: what is stored comes back.
     found([info({ checkedAt: daysAgo(8) })], "failing"),
-    found([info({ checkedAt: daysAgo(0), organization: "New Org" })]),
+    found([info({ checkedAt: daysAgo(0), feedCount: 3 })]),
   ];
   const lookup = vi.fn((_: string[]) => answers.shift()!);
   stubBackend(() => answered({ answerInfo: info({ checkedAt: daysAgo(8) }) }), {
@@ -754,17 +868,17 @@ test("an old entry is shown and can be looked up again", async () => {
     lookup,
   });
   render(<Queries />);
-  fireEvent.click(await address());
-  expect(screen.getByText("checked 8 days ago")).toBeInTheDocument();
-  press("Look up again");
+  await screen.findByText("On no threat list");
+  const button = await address();
+  fireEvent.click(button);
+  expect(screen.getAllByText("On no threat list")).toHaveLength(2);
   expect(await screen.findByRole("alert")).toHaveTextContent(
     "The gateway is not answering.",
   );
-  press("Look up again");
-  expect(await screen.findByText("AS15169 New Org, US")).toBeInTheDocument();
-  expect(
-    screen.queryByRole("button", { name: "Look up again" }),
-  ).not.toBeInTheDocument();
+  fireEvent.click(button);
+  expect(lookup).toHaveBeenCalledTimes(1);
+  fireEvent.click(button);
+  expect(await screen.findAllByText("On 3 threat lists")).toHaveLength(2);
   expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   expect(lookup.mock.calls).toEqual([[["8.8.8.8"]], [["8.8.8.8"]]]);
 });
@@ -780,44 +894,36 @@ test.each([
     lookup: () => found([], status),
   });
   render(<Queries />);
-  fireEvent.click(await address());
+  await openWithKey();
   expect(await screen.findByRole("alert")).toHaveTextContent(text);
-  expect(await address()).toBeEnabled();
+  expect(screen.getByRole("button", { name: "Look up" })).toBeEnabled();
 });
 
 test("a lookup that fails says why", async () => {
   stubBackend(() => answered(), { keySet: true });
   render(<Queries />);
-  fireEvent.click(await address());
+  await openWithKey();
   expect(await screen.findByRole("alert")).toHaveTextContent("no lookup");
 });
 
-test.each<[Partial<AddressInfo>, string, "warn" | "bad"]>([
-  [{ threat: "suspicious" }, "Suspicious", "warn"],
-  [{ reputation: "shady" }, "Shady network", "warn"],
-  [{ reputation: "poor" }, "Poor network", "warn"],
-  [{ threat: "malicious" }, "Malicious", "bad"],
-  [{ reputation: "dirty" }, "Dirty network", "bad"],
-  [{ reputation: "evil" }, "Evil network", "bad"],
-  [{ threat: "suspicious", reputation: "evil" }, "Evil network", "bad"],
-  [{ threat: "malicious", reputation: "shady" }, "Malicious", "bad"],
-])("%o has the pill %s", async (change, text, variant) => {
+test.each<[Partial<AddressInfo>, string, string]>([
+  [{}, "On no threat list", "text-muted"],
+  // Of the network, which says nothing about the address.
+  [{ reputation: "evil" }, "On no threat list", "text-muted"],
+  [{ threat: "unknown" }, "Not rated", "text-muted"],
+  [{ threat: "unknown", feedCount: 1 }, "On 1 threat list", "text-ochre"],
+  [{ threat: "suspicious" }, "Rated suspicious", "text-ochre"],
+  [{ threat: "suspicious", feedCount: 2 }, "On 2 threat lists", "text-ochre"],
+  [
+    { threat: "malicious", feedCount: 4 },
+    "On 4 threat lists",
+    "text-danger-ink",
+  ],
+])("%o reads %s", async (change, text, tone) => {
   stubBackend(() => answered({ answerInfo: info(change) }), { keySet: true });
   render(<Queries />);
-  const cell = (await address()).closest("td")!;
-  expect(within(cell).getByText(text)).toHaveClass("pill", variant);
-  expect(cell.querySelectorAll(".pill")).toHaveLength(1);
-});
-
-test.each<Partial<AddressInfo>>([
-  { threat: "clean", reputation: "pristine" },
-  { threat: "unknown", reputation: "" },
-  { reputation: "fair" },
-])("%o has no pill", async (change) => {
-  stubBackend(() => answered({ answerInfo: info(change) }), { keySet: true });
-  render(<Queries />);
-  const cell = (await address()).closest("td")!;
-  expect(cell.querySelector(".pill")).toBeNull();
+  expect(await screen.findByText(text)).toHaveClass(tone);
+  expect(screen.queryByText(/evil/i)).not.toBeInTheDocument();
 });
 
 test("an address that is not public stays text", async () => {
@@ -833,45 +939,43 @@ test("an address that is not public stays text", async () => {
     { keySet: true, lookup },
   );
   render(<Queries />);
-  // The key is known by now.
   await address();
-  const text = screen.getByText("192.168.1.7");
-  expect(text.closest("button")).toBeNull();
-  fireEvent.click(text);
-  expect(lookup).not.toHaveBeenCalled();
+  const row = within(screen.getByText("192.168.1.7").closest("tr")!);
+  expect(row.queryByRole("button", { name: /^About/ })).toBeNull();
 });
 
-test("without a key an address stays text, known or not", async () => {
+test("a full IPv6 address is cut in the middle, but copied whole", async () => {
+  const ip = "2a02:26f0:3400:198:1111:2222:2e6f:b33a";
+  const client = "2001:db8:7a1c:fa00:1c5d:7ab2:9f01:44c8";
+  stubBackend(() => answered({ answerIp: ip, clientIp: client }));
+  render(<Queries />);
+  for (const each of [ip, client]) {
+    const shown = await screen.findByTitle(each);
+    expect(shown).toHaveTextContent(each);
+    expect(shown.querySelector(".cut")).not.toBeNull();
+  }
+});
+
+test("without a key an address shows its network, unchecked", async () => {
   const lookup = vi.fn(() => found([]));
-  const answers: Promise<Response>[] = [];
   stubBackend(
-    () => ({
-      queries: [
-        ...answered({ answerInfo: info({ threat: "malicious" }) }).queries,
-        ...answered({ id: 2, answerIp: "1.1.1.1" }).queries,
-      ],
-      next: null,
-    }),
+    () =>
+      answered({
+        answerNetwork: google,
+        // From when there was a key.
+        answerInfo: info({ threat: "malicious", feedCount: 2 }),
+      }),
     { lookup },
   );
-  const backend = fetch;
-  vi.stubGlobal("fetch", (path: string, init: RequestInit) => {
-    const answer = backend(path, init);
-    if (path === "/api/v1/addrinfo") answers.push(answer);
-    return answer;
-  });
   render(<Queries />);
-  const known = await screen.findByText("8.8.8.8");
-  await act(async () => {
-    await Promise.all(answers);
-  });
-  expect(answers).toHaveLength(1);
-  for (const text of [known, screen.getByText("1.1.1.1")]) {
-    expect(text.closest("button")).toBeNull();
-    fireEvent.click(text);
-  }
-  expect(screen.queryByText(/AS15169/)).not.toBeInTheDocument();
-  expect(screen.queryByText("Malicious")).not.toBeInTheDocument();
+  await openWithKey();
+  expect(await screen.findByText("Connections")).toBeInTheDocument();
+  expect(screen.getByText(/^Not checked against/)).toBeInTheDocument();
+  expect(screen.getByRole("link", { name: "Add an API key" })).toHaveAttribute(
+    "href",
+    "/settings?tab=detection",
+  );
+  expect(screen.queryByText("On 2 threat lists")).not.toBeInTheDocument();
   expect(lookup).not.toHaveBeenCalled();
 });
 

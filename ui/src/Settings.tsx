@@ -196,7 +196,7 @@ export function Settings() {
         </Section>
         <Section
           title="Address details"
-          lead="Who an answer address belongs to and what is known about its network."
+          lead="Whose network an answer address is in, and how many threat lists it is on."
         >
           <AddressDetails />
         </Section>
@@ -1739,6 +1739,36 @@ function ModelRow({
   );
 }
 
+/** How current the downloaded networks are. */
+function NetworkData({
+  state: { networksAt, networksError },
+}: {
+  state: AddrInfoState;
+}) {
+  const from = networksAt && `From ${formatDateTime(networksAt)}.`;
+  const failed = networksError && `The last download failed: ${networksError}.`;
+  return (
+    <li>
+      <div className="min-w-0 flex-[1_1_220px]">
+        <p>Networks by ipverse</p>
+        <p className="name text-[13px] text-muted">
+          {[from, failed].filter(Boolean).join(" ") ||
+            "They are being downloaded."}
+        </p>
+      </div>
+      {failed ? (
+        <Pill variant="warn" dot>
+          Not updated
+        </Pill>
+      ) : (
+        <Pill variant={from ? "ok" : "muted"} dot={from !== null}>
+          {from ? "Ready" : "Loading"}
+        </Pill>
+      )}
+    </li>
+  );
+}
+
 const addrInfoStatus: Record<
   AddrInfoStatus,
   {
@@ -1750,12 +1780,13 @@ const addrInfoStatus: Record<
   off: {
     variant: "muted",
     label: "Not set up",
-    text: () => "No key is set, so addresses are shown without details.",
+    text: () =>
+      "No key is set, so addresses are not checked against threat lists.",
   },
   ready: {
     variant: "ok",
     label: "Ready",
-    text: () => "Addresses are looked up.",
+    text: () => "Tells how many threat lists an address is on.",
   },
   key_refused: {
     variant: "warn",
@@ -1823,6 +1854,7 @@ function AddressDetails() {
       {problem}
       <Panel>
         <ul className="rows">
+          <NetworkData state={data} />
           <li>
             <div className="min-w-0 flex-[1_1_220px]">
               <p>Lens by ipverse</p>
@@ -1904,7 +1936,8 @@ function AddressDetails() {
         public addresses and your IPv6 network go to gateway.ipverse.net.
         ipv4.o11.net and ipv6.o11.net tell every hour which addresses are your
         own, or icanhazip.com when they fail. Without a key none of them is
-        asked.
+        asked. The networks are a file from github.com, downloaded once a week:
+        no address leaves for them.
       </p>
     </div>
   );

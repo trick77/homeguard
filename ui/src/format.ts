@@ -17,6 +17,12 @@ const dayAndYear = new Intl.DateTimeFormat(locale, {
   month: "short",
   year: "numeric",
 });
+// A bare date is midnight UTC: west of it the 1st would be the month before.
+const month = new Intl.DateTimeFormat(locale, {
+  month: "short",
+  year: "numeric",
+  timeZone: "UTC",
+});
 const minutes = new Intl.DateTimeFormat(locale, {
   hour: "2-digit",
   minute: "2-digit",
@@ -38,6 +44,22 @@ export function formatInteger(n: number): string {
 /** What a device goes by: its name, or its address while it has none */
 export function deviceLabel(name: string, address: string | undefined): string {
   return name || address || "Unnamed device";
+}
+
+/**
+ * A full IPv6 address in three parts, to show without the middle one: the start
+ * tells the network, the end which address. undefined for one that is short.
+ */
+export function addressParts(
+  ip: string,
+): [start: string, middle: string, end: string] | undefined {
+  const groups = ip.split(":");
+  if (ip.length <= 24 || groups.length < 6) return undefined;
+  return [
+    `${groups.slice(0, 3).join(":")}:`,
+    groups.slice(3, -2).join(":"),
+    `:${groups.slice(-2).join(":")}`,
+  ];
 }
 
 /** (1, "query", "queries") → "1 query"; without a plural an s is added */
@@ -68,6 +90,12 @@ export function formatDay(iso: string, now: Date = new Date()): string {
   const date = new Date(iso);
   const format = date.getFullYear() === now.getFullYear() ? day : dayAndYear;
   return format.format(date);
+}
+
+/** "2000-03-30" → "Mar 2000"; "" for what is no date */
+export function formatMonth(date: string): string {
+  const at = new Date(date);
+  return Number.isNaN(at.getTime()) ? "" : month.format(at);
 }
 
 /** "14:32"; on another day than now "28 Dec 14:32" */
