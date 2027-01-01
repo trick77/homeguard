@@ -72,6 +72,7 @@ const kindLabels: Record<SignalKind, string> = {
   frozen: "Outside frozen profile",
   bypass: "Asks elsewhere",
   vpn: "Possible VPN",
+  domain_burst: "Sudden activity",
 };
 
 /** An ordinary explanation of each kind, and what to do about it. */
@@ -112,6 +113,11 @@ const help: Record<SignalKind, { harmless: string; next: string }> = {
   vpn: {
     harmless: "Many use a VPN for work or while travelling.",
     next: "Ask whose device it is. While the VPN is on, Homeguard neither sees nor blocks what the device looks up. If it is wanted, mark the signal as normal, otherwise remove the app.",
+  },
+  domain_burst: {
+    harmless:
+      "A crawler, a network scanner or a device that is being set up asks for many domains at once.",
+    next: "Look at the names in the query log and ask whoever uses the device what was running. On a TV, a streaming box or a camera it is a reason to worry: remove the app installed last, or reset the device.",
   },
 };
 
@@ -342,9 +348,10 @@ export function Signals() {
         )}
         <p className="note">
           Homeguard learns what a device usually does on its first 7 active days
-          and raises no signals for it until then. Marking a signal as normal
-          closes it, and the same behaviour of that device raises no signal
-          again until you remove the entry here.
+          and raises few signals for it until then: sudden activity, encrypted
+          DNS elsewhere and a possible VPN. Marking a signal as normal closes
+          it, and the same behaviour of that device raises no signal again until
+          you remove the entry here.
         </p>
       </Section>
     </>
@@ -524,7 +531,11 @@ function NormalRow({
         {normal.subject ? (
           <Subject of={normal} />
         ) : (
-          <span className="text-muted">bursts of names that do not exist</span>
+          <span className="text-muted">
+            {normal.kind === "domain_burst"
+              ? "bursts of many domains"
+              : "bursts of names that do not exist"}
+          </span>
         )}
       </td>
       <td className="whitespace-nowrap [grid-area:first]" data-label="Since">
