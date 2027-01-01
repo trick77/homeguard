@@ -23,7 +23,7 @@ const route = (id: number, more: Partial<DnsRoute> = {}): DnsRoute => ({
 });
 
 const lists = [
-  { id: 1, catalogId: "oisd-nsfw", name: "oisd nsfw", class: "nuisance" },
+  { id: 1, catalogId: "oisd-nsfw", name: "OISD NSFW", class: "nuisance" },
   { id: 2, catalogId: "other", name: "Other", class: "nuisance" },
   { id: 3, catalogId: "bad", name: "Bad hosts", class: "threat" },
 ];
@@ -86,7 +86,7 @@ test("adds a route, with nothing chosen beforehand", async () => {
   fireEvent.click(await screen.findByRole("button", { name: "Add route" }));
   expect(screen.getByLabelText("Route name")).toHaveValue("");
   type("Route name", "Sensitive sites");
-  const adult = await screen.findByRole("switch", { name: "Route oisd nsfw" });
+  const adult = await screen.findByRole("switch", { name: "Route OISD NSFW" });
   expect(adult).not.toBeChecked();
   fireEvent.click(adult);
   expect(screen.getByRole("switch", { name: "Route Other" })).not.toBeChecked();
