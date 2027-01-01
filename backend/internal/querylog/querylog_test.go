@@ -134,7 +134,7 @@ func TestHoursAddUp(t *testing.T) {
 	want(t, db, 4, `SELECT count FROM query_hour`)
 }
 
-// The counters of the overview's top lists.
+// The counters of the top lists.
 func TestTopHours(t *testing.T) {
 	db := openDB(t)
 	l := newLog(db, nil)
@@ -157,8 +157,11 @@ func TestTopHours(t *testing.T) {
 	want(t, db, 2, name, next.UnixMilli(), "a.example", "blocked")
 	want(t, db, 4, `SELECT count(*) FROM blocked_hour`)
 
-	l.chunk = 1 // more than one chunk
-	l.prune(t.Context(), next.Add(keepSlots))
+	l.chunk = 1                                // more than one chunk
+	l.prune(t.Context(), t0.Add(maxKeepNames)) // the statistics show as much of them
+	want(t, db, 2, `SELECT count(*) FROM device_hour`)
+	want(t, db, 4, `SELECT count(*) FROM blocked_hour`)
+	l.prune(t.Context(), next.Add(maxKeepNames))
 	for _, table := range []string{"device_hour", "blocked_hour"} {
 		want(t, db, 1, `SELECT count(*) FROM `+table)
 		want(t, db, 1, `SELECT count(*) FROM `+table+` WHERE hour = ?`, next.UnixMilli())
