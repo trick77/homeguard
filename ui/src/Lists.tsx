@@ -409,27 +409,20 @@ function ListRow({
             Routed by: {list.routes.join(", ")}
           </p>
         )}
-        {(own || updatable) && (
+        {own && (
           <div className="mt-1.5 flex flex-wrap items-center gap-2">
-            {updatable && (
-              <UpdateNow list={list} action={action} reload={reload} />
-            )}
-            {own && (
-              <>
-                {editButton("name", "Rename")}
-                {list.pasted && editButton("content", "Edit")}
-                <Remove
-                  name={name}
-                  question="Remove this list?"
-                  busy={action.busy}
-                  onRemove={async () => {
-                    const done = await action.run(() => deleteList(list.id));
-                    if (done) reload();
-                    return done;
-                  }}
-                />
-              </>
-            )}
+            {editButton("name", "Rename")}
+            {list.pasted && editButton("content", "Edit")}
+            <Remove
+              name={name}
+              question="Remove this list?"
+              busy={action.busy}
+              onRemove={async () => {
+                const done = await action.run(() => deleteList(list.id));
+                if (done) reload();
+                return done;
+              }}
+            />
           </div>
         )}
       </div>
@@ -440,7 +433,7 @@ function ListRow({
         <span className="tabular-nums sm:text-right">
           {count(list.rules, "rule")}
         </span>
-        <span className="sm:w-52 sm:text-right">
+        <div className="sm:w-52 sm:text-right">
           {list.publishedAt && (
             <span
               className="block text-ink-dim"
@@ -457,7 +450,12 @@ function ListRow({
           ) : (
             !list.pasted && "Not loaded yet"
           )}
-        </span>
+          {updatable && (
+            <div className="mt-1.5">
+              <UpdateNow list={list} action={action} reload={reload} />
+            </div>
+          )}
+        </div>
       </div>
       {perProfile && (
         <div
