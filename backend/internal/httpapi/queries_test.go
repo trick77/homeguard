@@ -73,10 +73,13 @@ func TestQueryLog_plans(t *testing.T) {
 	if strings.Contains(lookups, "query_device") {
 		t.Error("lookups: walks the device's queries")
 	}
-	check("top devices", f.plan(topDevicesStatement, at(time.Hour), overviewTop),
-		"SEARCH device_hour USING PRIMARY KEY (hour>?)", true)
-	check("top blocked", f.plan(topBlockedStatement, at(time.Hour), overviewTop),
-		"SEARCH blocked_hour USING PRIMARY KEY (hour>?)", true)
+	check("top devices", f.plan(topDevicesStatement, at(time.Hour), at(0), overviewTop),
+		"SEARCH device_hour USING PRIMARY KEY (hour>? AND hour<?)", true)
+	check("top blocked", f.plan(topBlockedStatement, at(time.Hour), at(0), overviewTop),
+		"SEARCH blocked_hour USING PRIMARY KEY (hour>? AND hour<?)", true)
+	oldest := f.plan(oldestTopStatement, at(time.Hour), at(0))
+	check("oldest top, devices", oldest, "SEARCH device_hour USING PRIMARY KEY (hour>? AND hour<?)", false)
+	check("oldest top, blocked", oldest, "SEARCH blocked_hour USING PRIMARY KEY (hour>? AND hour<?)", false)
 }
 
 func TestQueries_filtersAndCursor(t *testing.T) {

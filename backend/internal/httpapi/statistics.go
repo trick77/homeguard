@@ -22,6 +22,7 @@ type sinceBody struct { // null: no data in the range
 	Answers   *time.Time `json:"answers"`
 	Names     *time.Time `json:"names"`
 	Upstreams *time.Time `json:"upstreams"`
+	Tops      *time.Time `json:"tops"` // of topDevices and topBlocked
 }
 
 type cacheStatsBody struct {
@@ -37,6 +38,9 @@ type cacheStatsBody struct {
 
 type bucketBody struct {
 	Start           time.Time    `json:"start"`
+	Allowed         int64        `json:"allowed"` // this and the next two: queries
+	Blocked         int64        `json:"blocked"` // without being a threat
+	ThreatBlocked   int64        `json:"threatBlocked"`
 	FromCache       int64        `json:"fromCache"`
 	FromUpstream    int64        `json:"fromUpstream"`
 	UpstreamClassMs *int64       `json:"upstreamClassMs"` // a time class as all below, null: nothing measured
@@ -125,6 +129,8 @@ type statisticsBody struct {
 	Codes        []codeCount         `json:"codes"`
 	TopNames     []nameCount         `json:"topNames"`
 	HiddenNames  []string            `json:"hiddenNames"` // left out of topNames, with everything below them
+	TopDevices   []topDevice         `json:"topDevices"`
+	TopBlocked   []topBlocked        `json:"topBlocked"`
 	Lists        []listCount         `json:"lists"`
 	Upstreams    []upstreamStatsBody `json:"upstreams"`
 	RateLimit    rateLimitBody       `json:"rateLimit"`
@@ -163,17 +169,23 @@ func (a api) statistics(w http.ResponseWriter, r *http.Request) error {
 		}
 		for _, s := range slots {
 			buckets = append(buckets, bucketBody{
-				Start: s.Start.UTC(), FromCache: s.FromCache, FromUpstream: s.FromUpstream,
+				Start: s.Start.UTC(), Allowed: s.Allowed, Blocked: s.Blocked, ThreatBlocked: s.ThreatBlocked,
+				FromCache: s.FromCache, FromUpstream: s.FromUpstream,
 				UpstreamClassMs: timeClass(s.UpstreamClass), UpstreamClasses: classCounts(s.UpstreamClasses), Limited: s.Limited,
 			})
 		}
 	} else {
 		for _, h := range rep.Hours {
 			buckets = append(buckets, bucketBody{
-				Start: h.Start.UTC(), FromCache: h.FromCache, FromUpstream: h.FromUpstream,
+				Start: h.Start.UTC(), Allowed: h.Allowed, Blocked: h.Blocked, ThreatBlocked: h.ThreatBlocked,
+				FromCache: h.FromCache, FromUpstream: h.FromUpstream,
 				UpstreamClassMs: timeClass(h.UpstreamClass), UpstreamClasses: classCounts(h.UpstreamClasses), Limited: h.Limited,
 			})
 		}
+	}
+	top, err := a.tops(r.Context(), asked, until.Add(-span), span)
+	if err != nil {
+		return err
 	}
 	ls, err := a.Lists.Lists(r.Context())
 	if err != nil {
@@ -192,6 +204,7 @@ func (a api) statistics(w http.ResponseWriter, r *http.Request) error {
 		StepMinutes: int(step / time.Minute), StartedAt: a.StartedAt.UTC(),
 		Since: sinceBody{
 			Answers: optional(rep.SinceAnswers), Names: optional(rep.SinceNames), Upstreams: optional(rep.SinceUpstreams),
+			Tops: top.oldest,
 		},
 		Cache: cacheStatsBody{
 			Entries: now.CacheEntries, Size: now.CacheSize, Evicted: now.Evicted, ServedStale: now.ServedStale,
@@ -204,6 +217,8 @@ func (a api) statistics(w http.ResponseWriter, r *http.Request) error {
 		Codes:        []codeCount{},
 		TopNames:     make([]nameCount, 0, len(rep.Names)),
 		HiddenNames:  hidden,
+		TopDevices:   top.devices,
+		TopBlocked:   top.blocked,
 		Lists:        listCountsOf(ls, rep.Lists),
 		Upstreams:    upstreamStats(ups, routes, rep.Upstreams),
 		RateLimit:    rateLimitBody{Dropped: rep.Limited},

@@ -209,9 +209,11 @@ func (a api) overview(w http.ResponseWriter, r *http.Request) error {
 	if b.Marks, err = a.marks(ctx, first, first.Add(overviewHours*time.Hour)); err != nil {
 		return err
 	}
-	if b.TopDevices, b.TopBlocked, err = a.tops(ctx, now, first); err != nil {
+	top, err := a.tops(ctx, now, first, overviewHours*time.Hour)
+	if err != nil {
 		return err
 	}
+	b.TopDevices, b.TopBlocked = top.devices, top.blocked
 	if b.Engine, err = a.engine(ctx, now); err != nil {
 		return err
 	}
@@ -313,37 +315,49 @@ func overviewState(b overviewBody) string {
 
 // topLists is the last answer of tops that was not empty.
 type topLists struct {
-	mu      sync.Mutex
-	at      time.Time // zero before the first one
-	since   int64
+	mu    sync.Mutex
+	at    time.Time // zero before the first one
+	since int64
+	tops  tops
+}
+
+type tops struct {
 	devices []topDevice
 	blocked []topBlocked
+	oldest  *time.Time // the first hour they have, nil: none
 }
 
 // tops returns the top lists of what was asked from first on, the start of the steps shown: the UI relates them to the
-// totals of those. They are up to topsFor old. The lock is held over the queries, so that requests at the same time run
-// them once.
-func (a api) tops(ctx context.Context, now, first time.Time) ([]topDevice, []topBlocked, error) {
-	t, since := a.topLists, first.UnixMilli()
+// totals of those. span is what the steps cover, a key of topLists. They are up to topsFor old. The lock is held over
+// the queries, so that requests at the same time run them once.
+func (a api) tops(ctx context.Context, now, first time.Time, span time.Duration) (tops, error) {
+	t, since, until := a.topLists[span], first.UnixMilli(), first.Add(span).UnixMilli()
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	// Abs: after the clock was set back, a time in the future must not keep the lists until then.
 	if t.since == since && now.Sub(t.at).Abs() < topsFor {
-		return t.devices, t.blocked, nil
+		return t.tops, nil
 	}
-	devices, err := a.topDevices(ctx, since)
-	if err != nil {
-		return nil, nil, err
+	var (
+		got    tops
+		oldest sql.NullInt64
+		err    error
+	)
+	if got.devices, err = a.topDevices(ctx, since, until); err != nil {
+		return tops{}, err
 	}
-	blocked, err := a.topBlocked(ctx, since)
-	if err != nil {
-		return nil, nil, err
+	if got.blocked, err = a.topBlocked(ctx, since, until); err != nil {
+		return tops{}, err
 	}
+	if err := a.DB.QueryRowContext(ctx, oldestTopStatement, since, until).Scan(&oldest); err != nil {
+		return tops{}, fmt.Errorf("read the start of the top lists: %w", err)
+	}
+	got.oldest = nullTime(oldest)
 	// Empty ones cost nothing to read, and kept they would deny a fresh start's first queries for a minute.
-	if len(devices) > 0 || len(blocked) > 0 {
-		t.at, t.since, t.devices, t.blocked = now, since, devices, blocked
+	if len(got.devices) > 0 || len(got.blocked) > 0 {
+		t.at, t.since, t.tops = now, since, got
 	}
-	return devices, blocked, nil
+	return got, nil
 }
 
 func countLists(ls []lists.List) listCounts {
@@ -550,29 +564,35 @@ func (a api) steps(ctx context.Context, now time.Time) ([]stepBody, totalsBody, 
 
 // The top lists come from the hourly counters, never from the query log: scanning a day of it took 3 s on a gateway,
 // and the page waits for the answer. topDevicesStatement names its index, for the grouping the planner may prefer
-// device_hour_device.
+// device_hour_device. They end where the steps do: hours counted while the clock was ahead lie in the future, and the
+// totals leave them out.
 const topDevicesStatement = `SELECT d.id, ` + store.DeviceLabel + `, ` + deviceIP + `, t.queries, t.blocked
 	FROM (SELECT device_id, sum(queries) AS queries, sum(blocked) AS blocked
-		FROM device_hour NOT INDEXED WHERE hour >= ?1
-		GROUP BY device_id ORDER BY sum(queries) DESC, device_id LIMIT ?2) t
+		FROM device_hour NOT INDEXED WHERE hour >= ?1 AND hour < ?2
+		GROUP BY device_id ORDER BY sum(queries) DESC, device_id LIMIT ?3) t
 	JOIN device d ON d.id = t.device_id ORDER BY t.queries DESC, d.id`
 
-func (a api) topDevices(ctx context.Context, since int64) ([]topDevice, error) {
+// Of both tables: a deleted device takes its hours along.
+const oldestTopStatement = `SELECT min(hour) FROM (
+	SELECT min(hour) AS hour FROM device_hour NOT INDEXED WHERE hour >= ?1 AND hour < ?2
+	UNION ALL SELECT min(hour) FROM blocked_hour WHERE hour >= ?1 AND hour < ?2)`
+
+func (a api) topDevices(ctx context.Context, since, until int64) ([]topDevice, error) {
 	ds, err := selectAll(ctx, a.DB, func(rows *sql.Rows) (topDevice, error) {
 		var d topDevice
 		err := rows.Scan(&d.ID, &d.Name, &d.IP, &d.Queries, &d.Blocked)
 		return d, err
-	}, topDevicesStatement, since, overviewTop)
+	}, topDevicesStatement, since, until, overviewTop)
 	if err != nil {
 		return nil, fmt.Errorf("read top devices: %w", err)
 	}
 	return ds, nil
 }
 
-const topBlockedStatement = `SELECT name, result, sum(count) AS n FROM blocked_hour WHERE hour >= ?
-	GROUP BY name, result ORDER BY n DESC, name, result LIMIT ?`
+const topBlockedStatement = `SELECT name, result, sum(count) AS n FROM blocked_hour
+	WHERE hour >= ?1 AND hour < ?2 GROUP BY name, result ORDER BY n DESC, name, result LIMIT ?3`
 
-func (a api) topBlocked(ctx context.Context, since int64) ([]topBlocked, error) {
+func (a api) topBlocked(ctx context.Context, since, until int64) ([]topBlocked, error) {
 	ns, err := selectAll(ctx, a.DB, func(rows *sql.Rows) (topBlocked, error) {
 		var (
 			n      topBlocked
@@ -584,7 +604,7 @@ func (a api) topBlocked(ctx context.Context, since int64) ([]topBlocked, error) 
 			n.Class = store.ClassThreat
 		}
 		return n, err
-	}, topBlockedStatement, since, overviewTop)
+	}, topBlockedStatement, since, until, overviewTop)
 	if err != nil {
 		return nil, fmt.Errorf("read top blocked names: %w", err)
 	}

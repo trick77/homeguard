@@ -92,7 +92,7 @@ type Options struct {
 
 type api struct {
 	Options
-	topLists    *topLists
+	topLists    map[time.Duration]*topLists // by what they cover, never written to
 	keptFigures *keptFigures
 }
 
@@ -105,8 +105,10 @@ func New(o Options) http.Handler {
 	mux := http.NewServeMux()
 	httpx.Health(mux, o.Log)
 	o.Auth.Routes(mux)
+	// Each with a lock of its own: the overview does not wait for 30 days to be added up.
+	tops := map[time.Duration]*topLists{day: {}, 7 * day: {}, 30 * day: {}}
 	// One guard around all of them: a new route cannot be forgotten outside it.
-	mux.Handle("/api/v1/", o.Auth.Guard(api{o, &topLists{}, &keptFigures{}}.routes()))
+	mux.Handle("/api/v1/", o.Auth.Guard(api{o, tops, &keptFigures{}}.routes()))
 	mux.Handle("/", web.Handler(o.Dist))
 	return httpx.Chain(mux,
 		// The UI polls: at info that alone would fill the log.

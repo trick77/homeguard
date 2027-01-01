@@ -450,7 +450,7 @@ func TestOverview_keepsTheTopListsAMinute(t *testing.T) {
 	f.now = t0.Add(topsFor)
 	want(2, 2)
 	block()
-	f.now = t0.Add(-time.Hour) // set back
+	f.now = t0.Add(-10 * time.Minute) // set back, within the hour: the same steps
 	want(3, 3)
 }
 

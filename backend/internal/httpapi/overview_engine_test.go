@@ -217,6 +217,7 @@ func TestOverview_topListsOfTheHoursShown(t *testing.T) {
 	hour := t0.Truncate(time.Hour)
 	f.query(t0.Sub(hour)+23*time.Hour, 1, "in.example", "blocked", "x", 1)
 	f.query(t0.Sub(hour)+23*time.Hour+time.Millisecond, 1, "before.example", "blocked", "x", 1)
+	f.query(t0.Sub(hour)-2*time.Hour, 1, "clock-ahead.example", "blocked", "x", 1)
 	names := func() (names []string) {
 		for _, n := range get[overviewBody](f, "overview").TopBlocked {
 			names = append(names, n.Name)
