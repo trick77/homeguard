@@ -76,6 +76,13 @@ type known struct {
 	added       int   // queries not written yet
 }
 
+// peak is the most distinct domains a device asked for within DomainBurstWindow during one hour.
+// Table: device_peak
+type peak struct {
+	hour    int64 // its start, unix ms
+	domains int
+}
+
 // logPlace is a place in the query log, read in the order of time.
 // Table: query
 type logPlace struct {

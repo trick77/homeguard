@@ -56,8 +56,8 @@ var (
 
 // VerdictInput is all the model gets to see of a signal: no address, no name of a device, no time.
 type VerdictInput struct {
-	Kind, Subject string    // subject is the domain, "" for an nx_burst
-	Examples      []string  // names of an nx_burst
+	Kind, Subject string    // subject is the domain, "" for an nx_burst or a domain_burst
+	Examples      []string  // names of an nx_burst, domains of a domain_burst
 	Vendor        string    // "" when unknown
 	DeviceKind    string    // "" when unknown
 	TopDomains    []string  // the device's most asked ones, the most asked first

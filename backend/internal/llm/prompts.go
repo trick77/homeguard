@@ -24,7 +24,10 @@ const signalKinds = `
 - "young_destination": the domain was registered only recently, as domains used for attacks often are.
 - "frozen": a frozen device, held to the domains it was frozen with, asked for a domain outside that set and was refused.
 - "bypass": the device looked up the name of a public encrypted DNS resolver or relay and may ask its questions there.
-- "vpn": the device looked up a name that the app of a known VPN service talks to and may use that VPN.`
+- "vpn": the device looked up a name that the app of a known VPN service talks to and may use that VPN.
+- "domain_burst": the device asked for far more different domains within a few minutes than it usually does, as an
+  infected device does that is abused to fetch pages or send spam for others, but also as a crawler, a scanner or a
+  freshly set up device does.`
 
 const verdictPrompt = `You rate one unusual behaviour of a device in a home network, seen in its DNS lookups.
 
