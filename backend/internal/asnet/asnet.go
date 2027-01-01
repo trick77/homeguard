@@ -1,6 +1,5 @@
-// Package asnet tells which network (AS) a public address belongs to and what is known about that network, from two
-// files ipverse publishes on GitHub. It asks nobody about an address, and says nothing about one: only whose network it
-// is in.
+// Package asnet tells which network (AS) a public address belongs to, from two files ipverse publishes on GitHub. It asks
+// nobody about an address, and says nothing about one: only whose network it is in.
 package asnet
 
 import (
@@ -34,12 +33,8 @@ const (
 	firstRetry = time.Minute
 	maxRetry   = 6 * time.Hour
 
-	maxProviders = 4   // named of a network
-	maxText      = 200 // characters
+	maxText = 200 // characters
 )
-
-// ErrNone is for a question that cannot be answered before the first download. Its text is shown.
-var ErrNone = errors.New("The networks are not downloaded yet, the settings say why.") //nolint:staticcheck,revive // a sentence for the UI
 
 // Options configures a Service.
 type Options struct {
@@ -56,31 +51,6 @@ type Network struct {
 	Name    string `json:"name"`    // a stranger's text, "" for unknown
 	Country string `json:"country"` // two letters, "" for unknown
 	Shared  bool   `json:"shared"`  // other networks announce the same prefix, nobody can tell which one it is
-}
-
-// Details is all that is known about the network of an address. Texts are "" and numbers 0 for unknown.
-type Details struct {
-	Network
-	Prefix      string     `json:"prefix"` // the smallest one around the address
-	Handle      string     `json:"handle"`
-	CountryName string     `json:"countryName"`
-	Category    string     `json:"category"`    // business, hosting, isp, ...
-	Role        string     `json:"role"`        // stub, tier1_transit, ...
-	Registered  string     `json:"registered"`  // 2006-01-02
-	IPv4        int64      `json:"ipv4"`        // addresses
-	IPv4Blocks  int64      `json:"ipv4Blocks"`  // prefixes, adjacent ones as one
-	IPv6Blocks  int64      `json:"ipv6Blocks"`  // as well
-	Connected   bool       `json:"connected"`   // false: nothing is known about the figures below
-	Providers   []Provider `json:"providers"`   // the first few
-	ProviderNum int64      `json:"providerNum"` // all of them
-	Customers   int64      `json:"customers"`
-	Peers       int64      `json:"peers"`
-}
-
-// Provider is a network that connects another one.
-type Provider struct {
-	ASN  int64  `json:"asn"`
-	Name string `json:"name"`
 }
 
 // State is how current the networks are.
@@ -212,56 +182,12 @@ func (s *Service) Find(addrs []string) (_ map[string]Network, failed error) {
 	return out, failed
 }
 
-// Details returns all about the network of an address, false for an address in none.
-func (s *Service) Details(a netip.Addr) (Details, bool, error) {
-	d := s.current()
-	if d == nil {
-		return Details{}, false, nil
-	}
-	m, ok := d.prefixes.find(a)
-	if !ok {
-		return Details{}, false, nil
-	}
-	r, err := d.record(m.asn)
-	if err != nil {
-		return Details{}, false, err
-	}
-	out := Details{
-		Network: r.network(), Prefix: m.prefix.String(), Handle: r.Handle, CountryName: r.CountryName, Category: r.Category,
-		Role: r.Role, Registered: r.Registered, Connected: r.Connected, IPv4: r.IPv4, IPv4Blocks: r.IPv4Blocks,
-		IPv6Blocks: r.IPv6Blocks, Providers: []Provider{}, ProviderNum: r.ProviderNum, Customers: r.Customers, Peers: r.Peers,
-	}
-	out.Shared = m.shared
-	for _, asn := range r.Providers {
-		p, err := d.record(asn)
-		if err != nil {
-			return Details{}, false, err
-		}
-		out.Providers = append(out.Providers, Provider{ASN: int64(asn), Name: p.Name})
-	}
-	return out, true, nil
-}
-
 // record is a line of the file: a network, or the prefixes of one. A network's line comes before its prefixes' line, or
 // there is none.
 type record struct {
-	ASN         uint32   `json:"asn"`
-	Name        string   `json:"name,omitempty"`
-	Handle      string   `json:"handle,omitempty"`
-	Country     string   `json:"country,omitempty"`
-	CountryName string   `json:"countryName,omitempty"`
-	Category    string   `json:"category,omitempty"`
-	Role        string   `json:"role,omitempty"`
-	Registered  string   `json:"registered,omitempty"`
-	Connected   bool     `json:"connected,omitempty"`
-	IPv4        int64    `json:"ipv4,omitempty"`
-	IPv4Blocks  int64    `json:"ipv4Blocks,omitempty"`
-	IPv6Blocks  int64    `json:"ipv6Blocks,omitempty"`
-	Providers   []uint32 `json:"providers,omitempty"`
-	ProviderNum int64    `json:"providerNum,omitempty"`
-	Customers   int64    `json:"customers,omitempty"`
-	Peers       int64    `json:"peers,omitempty"`
-
+	ASN      uint32         `json:"asn"`
+	Name     string         `json:"name,omitempty"`
+	Country  string         `json:"country,omitempty"`
 	Prefixes []netip.Prefix `json:"prefixes,omitempty"`
 }
 

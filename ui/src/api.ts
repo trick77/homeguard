@@ -275,30 +275,6 @@ export interface IncidentPage {
   total: number;
 }
 
-/** What the gateway knows about an address; a field it left out is "" or 0. */
-export interface AddressInfo {
-  address: string;
-  checkedAt: string;
-  /** false: no network is known for it. */
-  routed: boolean;
-  asn: number;
-  organization: string;
-  asCountry: string;
-  category: string;
-  networkRole: string;
-  prefix: string;
-  prefixCountry: string;
-  ipClass: string;
-  hostname: string;
-  threat: "clean" | "suspicious" | "malicious" | "unknown";
-  /** Threat feeds that name the address. */
-  feedCount: number;
-  /** Of the network. */
-  reputation:
-    "" | "pristine" | "good" | "fair" | "shady" | "poor" | "dirty" | "evil";
-  flaggedPercent: number;
-}
-
 /** off: no key. quota: the month's lookups are used up. */
 export type AddrInfoStatus =
   "off" | "ready" | "key_refused" | "quota" | "failing";
@@ -323,45 +299,15 @@ export interface Network {
   shared: boolean;
 }
 
-/** All about the network of an address; what is not known is "" or 0. */
-export interface NetworkDetails extends Network {
-  prefix: string;
-  handle: string;
-  countryName: string;
-  category: string;
-  role: string;
-  /** 2006-01-02 */
-  registered: string;
-  /** Addresses. */
-  ipv4: number;
-  ipv4Blocks: number;
-  ipv6Blocks: number;
-  /** false: nothing is known about the figures below. */
-  connected: boolean;
-  /** The first few of providerNum. */
-  providers: { asn: number; name: string }[];
-  providerNum: number;
-  customers: number;
-  peers: number;
-}
-
-/** How a row says what is known about the address it answered. */
-export interface AnswerDetails {
-  /** As stored, however old; null: never looked up. */
-  answerInfo: AddressInfo | null;
-  /** Only public addresses can be looked up. */
-  answerPublic: boolean;
-  /** null: none is known. */
-  answerNetwork: Network | null;
-}
-
-export interface IncidentLookup extends AnswerDetails {
+export interface IncidentLookup {
   ts: string;
   name: string;
   qtype: string;
   result: Result;
   cached: boolean;
   answerIp: string;
+  /** null: none is known. */
+  answerNetwork: Network | null;
   note: QueryNote;
 }
 
@@ -484,7 +430,7 @@ export interface ModelState {
   dailyCalls: number;
 }
 
-export interface Query extends AnswerDetails {
+export interface Query {
   id: number;
   ts: string;
   deviceId: number;
@@ -500,6 +446,8 @@ export interface Query extends AnswerDetails {
   listRemoved?: boolean;
   rule: string;
   answerIp: string;
+  /** null: none is known. */
+  answerNetwork: Network | null;
   durationMs: number;
   note: QueryNote;
   /** The name of the blocked service, with that note only. */
@@ -1251,9 +1199,6 @@ export const getModel = (signal?: AbortSignal) =>
 export const getAddrInfo = (signal?: AbortSignal) =>
   request<AddrInfoState>("addrinfo", { signal });
 
-export const getNetwork = (ip: string, signal?: AbortSignal) =>
-  request<NetworkDetails>(`networks/${encodeURIComponent(ip)}`, { signal });
-
 export const setAddrInfoKey = (key: string) =>
   request<void>("addrinfo", { method: "PUT", body: { key } });
 
@@ -1335,19 +1280,6 @@ export const startDetectionTest = () =>
 /** Fails once the test is over, 15 minutes after its start. */
 export const getDetectionTest = (id: string, signal?: AbortSignal) =>
   request<DetectionTest>(`detection-test/${id}`, { signal });
-
-/** Per call. */
-export const maxLookupAddresses = 25;
-
-/**
- * Answers with what is known, also when the gateway is not answering. fresh:
- * the gateway is asked about those known already too.
- */
-export const lookUpAddresses = (addresses: string[], fresh: boolean) =>
-  request<{ details: AddressInfo[]; status: AddrInfoStatus }>(
-    "addrinfo/lookup",
-    { method: "POST", body: { addresses, fresh } },
-  );
 
 export const getQueries = (
   { before, result, device, client, q }: QueryFilter = {},

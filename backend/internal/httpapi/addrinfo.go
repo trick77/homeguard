@@ -37,25 +37,6 @@ func (a api) addrInfo(w http.ResponseWriter, r *http.Request) error {
 	})
 }
 
-// network answers with all about the network of an address, 404 for one in none, 409 while no networks are there.
-func (a api) network(w http.ResponseWriter, r *http.Request) error {
-	ip, err := netip.ParseAddr(r.PathValue("ip"))
-	if err != nil {
-		return badRequest("that is not an IP address")
-	}
-	if a.Networks.State().UpdatedAt.IsZero() {
-		return asnet.ErrNone
-	}
-	d, found, err := a.Networks.Details(ip)
-	if err != nil {
-		return err
-	}
-	if !found || !addrinfo.Public(ip) {
-		return sql.ErrNoRows
-	}
-	return ok(w, d)
-}
-
 // addNetworks sets whose the public addresses of rows are; field names a row's address and where its network goes.
 func addNetworks[T any](a api, rows []T, field func(*T) (string, **asnet.Network)) {
 	addrs := make([]string, 0, len(rows))
@@ -92,35 +73,7 @@ func (a api) removeAddrInfoKey(w http.ResponseWriter, r *http.Request) error {
 	return done(w, a.AddrInfo.RemoveKey(r.Context()))
 }
 
-type addrLookupRequest struct {
-	Addresses []string `json:"addresses"`
-	Fresh     bool     `json:"fresh"` // ask the gateway, whatever is known already
-}
-
-type addrLookupBody struct {
-	Details []addrinfo.Info `json:"details"` // without the addresses nothing is known about
-	Status  string          `json:"status"`
-}
-
-func (a api) lookupAddresses(w http.ResponseWriter, r *http.Request) error {
-	b, err := decode[addrLookupRequest](w, r)
-	if err != nil {
-		return err
-	}
-	lookup := a.AddrInfo.Lookup
-	if b.Fresh {
-		lookup = func(ctx context.Context, addrs []string) ([]addrinfo.Info, addrinfo.State, error) {
-			return a.AddrInfo.LookupWithin(ctx, addrs, 0)
-		}
-	}
-	details, s, err := lookup(r.Context(), b.Addresses)
-	if err != nil {
-		return err
-	}
-	return ok(w, addrLookupBody{Details: details, Status: s.Status})
-}
-
-// publicAnswer says whether an answer_ip can be looked up.
+// publicAnswer says whether an answer_ip can be in a network.
 func publicAnswer(ip string) bool {
 	a, err := netip.ParseAddr(ip)
 	return err == nil && addrinfo.Public(a)

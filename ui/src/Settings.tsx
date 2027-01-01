@@ -196,7 +196,7 @@ export function Settings() {
         </Section>
         <Section
           title="Address details"
-          lead="Whose network an answer address is in, and how many threat lists it is on."
+          lead="Whose network an answer is in, and whether your own public addresses are on threat lists."
         >
           <AddressDetails />
         </Section>
@@ -1781,12 +1781,12 @@ const addrInfoStatus: Record<
     variant: "muted",
     label: "Not set up",
     text: () =>
-      "No key is set, so addresses are not checked against threat lists.",
+      "No key is set, so your public addresses are not checked against threat lists.",
   },
   ready: {
     variant: "ok",
     label: "Ready",
-    text: () => "Tells how many threat lists an address is on.",
+    text: () => "Checks your public addresses against threat lists.",
   },
   key_refused: {
     variant: "warn",
@@ -1931,13 +1931,12 @@ function AddressDetails() {
         </ul>
       </Panel>
       <p className="note mt-0">
-        Only the answer addresses of an incident you open, the addresses you
-        click in the query log and, once a day or when they change, your own
-        public addresses and your IPv6 network go to gateway.ipverse.net.
-        ipv4.o11.net and ipv6.o11.net tell every hour which addresses are your
-        own, or icanhazip.com when they fail. Without a key none of them is
-        asked. The networks are a file from github.com, downloaded once a week:
-        no address leaves for them.
+        Only your own public addresses and your IPv6 network go to
+        gateway.ipverse.net, once a day or when they change. ipv4.o11.net and
+        ipv6.o11.net tell every hour which addresses are your own, or
+        icanhazip.com when they fail. Without a key none of them is asked. The
+        networks are a file from github.com, downloaded once a week: no address
+        leaves for them.
       </p>
     </div>
   );

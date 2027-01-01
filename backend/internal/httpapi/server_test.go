@@ -71,6 +71,7 @@ type fixture struct {
 	model     llm.State          // answering unless a test changes it
 	sendErr   error
 	gateway   fakeGateway
+	addresses *addrinfo.Service
 	networks  *asnet.Service  // knows none until a test runs it
 	dataDir   string          // of networks
 	updates   *update.Checker // asks only in a test that runs it
@@ -218,7 +219,7 @@ func newTokenFixture(t *testing.T, apiToken string) *fixture {
 	})
 	f.ok(conf.Start(t.Context()))
 	f.conf = nil // only what the test changes
-	addresses, err := addrinfo.New(addrinfo.Options{
+	f.addresses, err = addrinfo.New(addrinfo.Options{
 		DB: st.DB, Log: log, Now: now, Key: bytes.Repeat([]byte{8}, 32), URL: "https://gateway.example",
 		HTTP: &http.Client{Transport: &f.gateway},
 	})
@@ -245,7 +246,7 @@ func newTokenFixture(t *testing.T, apiToken string) *fixture {
 		},
 		DNS: func() dnsproxy.Stats { return f.dns }, Activity: func() dnsproxy.Activity { return f.activity },
 		Dropped: func() (uint64, time.Time) { return f.dropped, t0 },
-		Model:   func(context.Context) (llm.State, error) { return f.model, nil }, AddrInfo: addresses,
+		Model:   func(context.Context) (llm.State, error) { return f.model, nil }, AddrInfo: f.addresses,
 		OwnAddr: func(context.Context) (ownaddr.State, error) { return f.ownAddr, nil },
 		Identify: func(_ context.Context, _ int64, ips []netip.Addr) (identify.Result, error) {
 			f.identifyIPs = ips
@@ -433,9 +434,7 @@ var dataRoutes = []struct {
 	{"DELETE", "rewrites/1", "", 204},
 	{"GET", "addrinfo", "", 200},
 	{"PUT", "addrinfo", `{"key":"k"}`, 204},
-	{"POST", "addrinfo/lookup", `{"addresses":["192.168.1.1"]}`, 200},
 	{"DELETE", "addrinfo", "", 204},
-	{"GET", "networks/203.0.113.7", "", 409}, // not downloaded yet
 	{"GET", "safesearch", "", 200},
 	{"GET", "services", "", 200},
 	{"GET", "policies", "", 200},

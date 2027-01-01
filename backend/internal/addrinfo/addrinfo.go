@@ -31,8 +31,7 @@ const (
 	// MaxAddresses is how many addresses a lookup takes, which is the gateway's limit too.
 	MaxAddresses = 25
 
-	freshFor   = 7 * 24 * time.Hour  // answered from the cache
-	keepFor    = 30 * 24 * time.Hour // shown at all
+	keepFor    = 30 * 24 * time.Hour
 	pruneEvery = 24 * time.Hour
 
 	maxRetryAfter = time.Hour // the gateway's own cap
@@ -211,14 +210,10 @@ func (s *Service) changeKey(ctx context.Context, what, query string, args ...any
 	return nil
 }
 
-// Lookup returns what is known about addrs, in their order. What is missing or stale is asked of the gateway first, when
-// that is possible; when not, stale details are returned as they are. Addresses that are not public or none at all are
-// left out. ErrInvalid for none or more than MaxAddresses; a failing gateway is no error, the State tells.
-func (s *Service) Lookup(ctx context.Context, addrs []string) ([]Info, State, error) {
-	return s.LookupWithin(ctx, addrs, freshFor)
-}
-
-// LookupWithin is Lookup for a caller to whom details older than maxAge are stale.
+// LookupWithin returns what is known about addrs, in their order. What is missing or older than maxAge is asked of the
+// gateway first, when that is possible; when not, stale details are returned as they are. Addresses that are not public
+// or none at all are left out. ErrInvalid for none or more than MaxAddresses; a failing gateway is no error, the State
+// tells.
 func (s *Service) LookupWithin(ctx context.Context, addrs []string, maxAge time.Duration) ([]Info, State, error) {
 	if len(addrs) == 0 || len(addrs) > MaxAddresses {
 		return nil, State{}, fmt.Errorf("%w: a lookup takes 1 to %d addresses", ErrInvalid, MaxAddresses)

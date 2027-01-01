@@ -9,7 +9,6 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
-	"net/netip"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -23,11 +22,8 @@ import (
 
 const networks = `[
 	{"asn":64500,"metadata":{"handle":"EXAMPLE","description":"Example\n\tHosting <b>Ltd.</b>","countryCode":"CH",
-		"country":"Switzerland","category":"hosting","networkRole":"stub","registered":"2026-10-02"},
-	 "stats":{"ipv4":{"prefixesAggregated":2,"totalAddresses":512},"ipv6":{"prefixesAggregated":1,"totalAddresses":null},
-		"connectivity":{"providers":6,"providerAsns":[64501,64502,64503,64504,64505,64506],"customers":3,"peers":9}}},
-	{"asn":64501,"metadata":{"handle":"TRANSIT","description":null,"countryCode":null,"category":null},
-	 "stats":{"ipv4":{"prefixesAggregated":1,"totalAddresses":4096},"ipv6":null,"connectivity":null}},
+		"country":"Switzerland"},"stats":{"ipv4":{"totalAddresses":512}}},
+	{"asn":64501,"metadata":{"handle":"TRANSIT","description":null,"countryCode":null}},
 	{"asn":64502,"metadata":{"handle":null},"stats":null}
 ]`
 
@@ -126,7 +122,7 @@ func TestFind(t *testing.T) {
 	s := downloaded(t)
 	got, err := s.Find([]string{
 		"203.0.113.7", "203.0.113.7", "203.0.112.9", "198.51.100.1", "198.51.100.200", "192.0.2.1", "2001:db8:1::5", "2001:db8:2::5",
-		"8.8.8.8", "", "nonsense",
+		"::ffff:203.0.113.7", "8.8.8.8", "", "nonsense",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -140,37 +136,11 @@ func TestFind(t *testing.T) {
 		"198.51.100.1":  both,
 		"192.0.2.1":     {ASN: 64510}, // not in the other file
 		"2001:db8:1::5": example,
+
+		"::ffff:203.0.113.7": example,
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("networks = %+v, want %+v", got, want)
-	}
-}
-
-func TestDetails(t *testing.T) {
-	s := downloaded(t)
-	got, ok, err := s.Details(netip.MustParseAddr("::ffff:203.0.113.7"))
-	if err != nil || !ok {
-		t.Fatal(ok, err)
-	}
-	want := Details{
-		Network: Network{ASN: 64500, Name: "Example Hosting <b>Ltd.</b>", Country: "CH"}, Prefix: "203.0.113.0/24",
-		Handle: "EXAMPLE", CountryName: "Switzerland", Category: "hosting", Role: "stub", Registered: "2026-10-02",
-		Connected: true, IPv4: 512, IPv4Blocks: 2, IPv6Blocks: 1,
-		Providers:   []Provider{{64501, "TRANSIT"}, {64502, ""}, {64503, ""}, {64504, ""}},
-		ProviderNum: 6, Customers: 3, Peers: 9,
-	}
-	if !reflect.DeepEqual(got, want) {
-		t.Errorf("details = %+v\nwant %+v", got, want)
-	}
-	// Its size is known, its connections are not.
-	if got, ok, err := s.Details(netip.MustParseAddr("203.0.112.9")); !ok || err != nil || got.Connected || got.IPv4 != 4096 {
-		t.Errorf("without connections: %+v, %v, %v", got, ok, err)
-	}
-	if got, ok, err := s.Details(netip.MustParseAddr("8.8.8.8")); ok || err != nil {
-		t.Errorf("an address in no network: %+v, %v", got, err)
-	}
-	if got, ok, err := s.Details(netip.Addr{}); ok || err != nil {
-		t.Errorf("no address: %+v, %v", got, err)
 	}
 }
 
@@ -178,9 +148,6 @@ func TestNothingYet(t *testing.T) {
 	s := newService(t.TempDir(), &publisher{})
 	if got, err := s.Find([]string{"203.0.113.7"}); len(got) != 0 || err != nil {
 		t.Errorf("networks = %v, %v", got, err)
-	}
-	if _, ok, err := s.Details(netip.MustParseAddr("203.0.113.7")); ok || err != nil {
-		t.Errorf("details: %v, %v", ok, err)
 	}
 	if got := s.State(); got != (State{}) {
 		t.Errorf("state = %+v", got)

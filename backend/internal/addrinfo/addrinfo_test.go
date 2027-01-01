@@ -161,9 +161,11 @@ func (r *rig) ok(err error) {
 	}
 }
 
+const freshFor = 7 * 24 * time.Hour
+
 func (r *rig) lookup(status string, addrs ...string) []Info {
 	r.t.Helper()
-	infos, st, err := r.Lookup(r.t.Context(), addrs)
+	infos, st, err := r.LookupWithin(r.t.Context(), addrs, freshFor)
 	r.ok(err)
 	if st.Status != status {
 		r.t.Errorf("status = %+v, want %s", st, status)
@@ -266,7 +268,7 @@ func TestLookup_limit(t *testing.T) {
 		addrs = append(addrs, "203.0.113."+strconv.Itoa(i))
 	}
 	for _, bad := range [][]string{nil, addrs} {
-		if _, _, err := r.Lookup(t.Context(), bad); !errors.Is(err, ErrInvalid) {
+		if _, _, err := r.LookupWithin(t.Context(), bad, freshFor); !errors.Is(err, ErrInvalid) {
 			t.Errorf("%d addresses: %v", len(bad), err)
 		}
 	}
@@ -505,7 +507,7 @@ func TestLookup_oneAtATime(t *testing.T) {
 		done := make(chan int, 2)
 		for range 2 {
 			go func() {
-				infos, _, err := r.Lookup(t.Context(), []string{"8.8.8.8"})
+				infos, _, err := r.LookupWithin(t.Context(), []string{"8.8.8.8"}, freshFor)
 				if err != nil {
 					t.Error(err)
 				}
@@ -550,7 +552,7 @@ func TestLookup_callerGone(t *testing.T) {
 		done := make(chan struct{})
 		go func() {
 			defer close(done)
-			_, _, _ = r.Lookup(ctx, []string{"8.8.8.8"})
+			_, _, _ = r.LookupWithin(ctx, []string{"8.8.8.8"}, freshFor)
 		}()
 		synctest.Wait()
 		cancel()

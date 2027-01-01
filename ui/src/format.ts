@@ -17,12 +17,6 @@ const dayAndYear = new Intl.DateTimeFormat(locale, {
   month: "short",
   year: "numeric",
 });
-// A bare date is midnight UTC: west of it the 1st would be the month before.
-const month = new Intl.DateTimeFormat(locale, {
-  month: "short",
-  year: "numeric",
-  timeZone: "UTC",
-});
 const minutes = new Intl.DateTimeFormat(locale, {
   hour: "2-digit",
   minute: "2-digit",
@@ -90,12 +84,6 @@ export function formatDay(iso: string, now: Date = new Date()): string {
   const date = new Date(iso);
   const format = date.getFullYear() === now.getFullYear() ? day : dayAndYear;
   return format.format(date);
-}
-
-/** "2000-03-30" → "Mar 2000"; "" for what is no date */
-export function formatMonth(date: string): string {
-  const at = new Date(date);
-  return Number.isNaN(at.getTime()) ? "" : month.format(at);
 }
 
 /** "14:32"; on another day than now "28 Dec 14:32" */

@@ -20,7 +20,6 @@ type row struct {
 }
 
 type match struct {
-	prefix netip.Prefix
 	asn    uint32
 	shared bool // another network has the same prefix
 }
@@ -78,7 +77,7 @@ func (t *table) find(a netip.Addr) (match, bool) {
 			return bytes.Compare(r.addr[:], addr[:])
 		})
 		if ok {
-			return match{prefix: p, asn: rows[i].asn, shared: i+1 < len(rows) && rows[i+1].addr == addr}, true
+			return match{asn: rows[i].asn, shared: i+1 < len(rows) && rows[i+1].addr == addr}, true
 		}
 	}
 	return match{}, false

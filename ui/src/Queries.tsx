@@ -8,13 +8,7 @@ import {
   useState,
 } from "react";
 
-import {
-  type AddressDetails,
-  Answer,
-  AnswerDetail,
-  useAddressDetails,
-  useAnswer,
-} from "./Address";
+import { Answer } from "./Address";
 import {
   type Device,
   errorMessage,
@@ -102,7 +96,6 @@ export function Queries() {
     error: devicesError,
     reload: reloadDevices,
   } = usePoll(getDevices, 60_000);
-  const details = useAddressDetails();
   const {
     data: own,
     error: ownError,
@@ -274,7 +267,6 @@ export function Queries() {
               <QueryTable
                 queries={queries}
                 filter={filter}
-                details={details}
                 own={own}
                 devices={devices}
                 onAsk={(query, action) => setAsking({ query, action })}
@@ -317,7 +309,6 @@ async function getOwnRules(signal: AbortSignal): Promise<OwnRules> {
 function QueryTable({
   queries,
   filter,
-  details,
   own,
   devices,
   onAsk,
@@ -325,7 +316,6 @@ function QueryTable({
   queries: Query[];
   /** The view's: a row's device, address or name is added to it. */
   filter: QueryFilter;
-  details: AddressDetails;
   /** undefined until they are there: what a row offers depends on them. */
   own: OwnRules | undefined;
   /** They know their profile of today, the rows the one when they loaded. */
@@ -354,7 +344,6 @@ function QueryTable({
               key={asked.first.id}
               asked={asked}
               filter={filter}
-              details={details}
               own={own}
               devices={devices}
               onAsk={onAsk}
@@ -421,7 +410,6 @@ function RuledName({ query }: { query: Query }) {
 function QueryRow({
   asked: { first: query, all },
   filter,
-  details,
   own,
   devices,
   onAsk,
@@ -453,11 +441,7 @@ function QueryRow({
     reason && !decided && <span>{reason}</span>,
     query.route && <span>Via {query.route}</span>,
   ].filter(Boolean);
-  const answer = useAnswer(
-    all.map((each) => ({ ...each, key: String(each.id) })),
-    details,
-  );
-  const row = (
+  return (
     <tr>
       <td>
         <LogTime ts={query.ts} />
@@ -526,7 +510,7 @@ function QueryRow({
       </td>
       <td className="whitespace-nowrap">{typesOf(all)}</td>
       <td>
-        <Answer answer={answer} rcode={query.rcode} />
+        <Answer rows={all} rcode={query.rcode} />
       </td>
       {/* Asked at once: the device waited for the slower one. */}
       <td
@@ -559,12 +543,6 @@ function QueryRow({
         )}
       </td>
     </tr>
-  );
-  return (
-    <>
-      {row}
-      <AnswerDetail answer={answer} columns={7} />
-    </>
   );
 }
 
