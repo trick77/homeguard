@@ -287,7 +287,7 @@ function Hints({
       .filter(({ unfit }) => unfit)
       .map(
         ({ name }) =>
-          `${name} is no longer an ads & tracking list: its names go to the default upstreams.`,
+          `${name} is no longer a nuisance list: its names go to the default upstreams.`,
       ),
     ...lists
       .filter(({ loaded, unfit }) => !loaded && !unfit)
@@ -429,7 +429,7 @@ function RouteForm({
         </ul>
         <p className="note">
           A list need not block in any profile. One of your own is added under
-          Lists, in the class Ads &amp; tracking.
+          Lists, in the class Nuisance.
         </p>
       </fieldset>
       <label className="field-label">

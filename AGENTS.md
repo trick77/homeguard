@@ -14,7 +14,7 @@ Filtering DNS proxy for a home network. Go backend (`backend/`), React UI (`ui/`
 
 ## Why it is this way
 
-- Two classes, never mixed: ads and trackers block silently, never notify; a threat opens an incident, notifies and, when a list knows it, blocks. A notification for an ad would train the owner to ignore them.
+- Two classes, never mixed: nuisances (trackers and the like) block silently, never notify; a threat opens an incident, notifies and, when a list knows it, blocks. A notification for a nuisance would train the owner to ignore them.
 - Behaviour signal = "suspicious", never red: red is for threats. A single one never notifies at once, it waits for the digest; except on a freshly registered domain (owner's decision).
 - Learning phase files what it sees as normal for the device: one that arrives infected stays unnoticed for that behaviour. Accepted, the alternative floods on day one.
 - "New destination" counts only for quiet devices: a laptop asks for dozens of new domains a day.

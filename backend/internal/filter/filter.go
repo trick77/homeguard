@@ -49,7 +49,7 @@ type Class string
 
 // The classes of a list. A name on lists of both counts as a threat: that is the one worth an alarm.
 const (
-	Nuisance Class = "nuisance" // ads and trackers
+	Nuisance Class = "nuisance" // unwanted but no danger, such as trackers
 	Threat   Class = "threat"
 	Allow    Class = "allow" // a list of exceptions; it counts against nuisance lists, never against threat lists
 )

@@ -33,7 +33,7 @@ func TestReason(t *testing.T) {
 	const usual = "192.168.1.21"
 	for _, tc := range []struct{ client, name, want string }{
 		{usual, "threat.example", threat},
-		{usual, "ad.example", "Blocked: ads and trackers"},
+		{usual, "ad.example", "Blocked: nuisance"},
 		{usual, "own.example", "Blocked: own rule"},
 		{usual, "tiktok.com", "Blocked: service"},
 		{usual, "dns.google", "Blocked: other DNS resolver"},

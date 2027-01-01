@@ -277,7 +277,7 @@ test("a list that is no longer one for a route can be taken out", async () => {
   ]);
   render(<DnsRoutes restored={0} />);
   expect(
-    await screen.findByText(/^Bad hosts is no longer an ads & tracking list/),
+    await screen.findByText(/^Bad hosts is no longer a nuisance list/),
   ).toBeInTheDocument();
   expect(screen.getByText(/^Its lists are gone/)).toBeInTheDocument();
   press("Edit route Route 1");

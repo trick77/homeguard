@@ -1,12 +1,12 @@
 # Homeguard
 
-A filtering DNS proxy for the home network. Ads and trackers are blocked silently. A threat is blocked too, opens an
+A filtering DNS proxy for the home network. Nuisances such as trackers are blocked silently. A threat is blocked too, opens an
 incident and notifies, and behaviour that is unusual for a device is signalled. A package for OPNsense with a web UI of
 its own.
 
 ![The overview: an open incident, figures and the queries of the last 24 hours](docs/overview.png)
 
-- **Lists** against ads, trackers and threats, chosen in the UI, plus domains you always allow or block.
+- **Lists** against nuisances and threats, chosen in the UI, plus domains you always allow or block.
 - **Profiles** per device: which lists, Safe Search, blocked services with free times.
 - **Detection**: learns what is normal for each device and signals what is not. A language model rates the signals and
   explains incidents; without its key blocking works the same, but signals stay unrated.

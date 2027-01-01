@@ -29,7 +29,7 @@ func (d decision) reason() string {
 	case d.listID == 0:
 		return "Blocked: own rule"
 	}
-	return "Blocked: ads and trackers"
+	return "Blocked: nuisance"
 }
 
 // explain adds to resp, a finished answer, why d refused the name (Extended DNS Errors, RFC 8914). Only a client that

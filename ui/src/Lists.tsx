@@ -68,7 +68,7 @@ const pollEvery = 10_000;
 
 const classNames: Record<ListClass, string> = {
   threat: "Threat",
-  nuisance: "Ads & tracking",
+  nuisance: "Nuisance",
   allow: "Exceptions",
   resolvers: "Encrypted DNS",
   engines: "Search engines",
@@ -152,7 +152,7 @@ export function Lists() {
             "rule",
             formatCompact,
           )}.`}
-          sub="Lists catch known threats, ads and trackers. Ads and trackers are blocked silently, threats open an incident."
+          sub="Lists catch known threats and nuisances such as trackers. Nuisances are blocked silently, threats open an incident."
         />
       ) : (
         <>
@@ -164,12 +164,12 @@ export function Lists() {
                 onlyExceptions
                   ? "Only exceptions are on"
                   : on.length
-                    ? "No threat or ads & tracking list is on"
+                    ? "No threat or nuisance list is on"
                     : "No list is on"
               }
             >
               {on.length && !onlyExceptions
-                ? "No ads or trackers are blocked and no threat can be detected"
+                ? "No nuisances are blocked and no threat can be detected"
                 : "Nothing is blocked and no threat can be detected"}
             </StatusLine>
           </div>
@@ -195,12 +195,12 @@ export function Lists() {
           <Section title="Threats" lead="A hit opens an incident.">
             {rows("threat")}
           </Section>
-          <Section title="Ads & tracking" lead="Blocked silently.">
+          <Section title="Nuisance" lead="Blocked silently.">
             {rows("nuisance")}
           </Section>
           <Section
             title="Exceptions"
-            lead="Names on these lists are never blocked by an ads & tracking list. Threat lists still apply."
+            lead="Names on these lists are never blocked by a nuisance list. Threat lists still apply."
           >
             {rows("allow")}
           </Section>
