@@ -367,6 +367,8 @@ function QueryTable({
 const wasRefused = ({ result, note }: Query) =>
   result !== "allowed" || passedNotes[note] !== undefined;
 
+const ownReason = "Own rule";
+
 /**
  * What refused the name. The rule only where RuledName cannot show it: it was
  * for an alias the name led to, or it is an address at home.
@@ -375,7 +377,7 @@ function reasonOf({ name, note, rule, service, list, listRemoved }: Query) {
   const source =
     service ||
     list ||
-    (listRemoved ? "List since removed" : note === "" && rule && "Own rule");
+    (listRemoved ? "List since removed" : note === "" && rule && ownReason);
   if (!rule || covers(rule, name)) return source;
   return source ? `${source}: alias ${rule}` : rule;
 }
@@ -388,9 +390,7 @@ function RuledName({ query }: { query: Query }) {
   return (
     <>
       <span className="text-muted">{name.slice(0, -rule.length)}</span>
-      <b className="font-semibold" title={`The rule is for ${rule}`}>
-        {rule}
-      </b>
+      <span title={`The rule is for ${rule}`}>{rule}</span>
     </>
   );
 }
@@ -409,6 +409,11 @@ function QueryRow({
   // A rewrite and a ban go before any rule: it changes nothing here.
   const ruled = query.note !== "rewritten" && query.note !== "banned";
   const reason = wasRefused(query) && reasonOf(query);
+  // Then RuleNow alone says it, with the way to the rule.
+  const decided =
+    reason === ownReason &&
+    rule?.action === "block" &&
+    rule.domain === query.rule;
   return (
     <tr>
       <td>
@@ -465,9 +470,11 @@ function QueryRow({
           cached={query.cached}
           note={query.note}
         />
-        {reason && <small className="name">{reason}</small>}
+        {reason && !decided && <small className="name">{reason}</small>}
         {query.route && <small className="name">via {query.route}</small>}
-        {ruled && rule && profile && <RuleNow rule={rule} profile={profile} />}
+        {ruled && rule && profile && (
+          <RuleNow rule={rule} profile={profile} decided={decided} />
+        )}
       </td>
       <td>
         <Answer
