@@ -378,7 +378,9 @@ function reasonOf({ name, note, rule, service, list, listRemoved }: Query) {
     service ||
     list ||
     (listRemoved ? "List since removed" : note === "" && rule && ownReason);
-  if (!rule || covers(rule, name)) return source;
+  // The note of a pause hides which of the owner's settings it was.
+  if (!rule || covers(rule, name))
+    return source || (note === "paused" && "Own rule or profile");
   return source ? `${source}: alias ${rule}` : rule;
 }
 
@@ -526,7 +528,7 @@ const passedNotes: Partial<
 > = {
   paused: {
     label: "Allowed, paused",
-    title: "A list would have blocked this; blocking was paused.",
+    title: "This would have been blocked; blocking was paused.",
   },
 };
 

@@ -205,7 +205,7 @@ test("says which queries were let through or rewritten", async () => {
   const passed = await row(/ads\.example/);
   expect(
     within(
-      passed.getByTitle("A list would have blocked this; blocking was paused."),
+      passed.getByTitle("This would have been blocked; blocking was paused."),
     ).getByText("Allowed, paused"),
   ).toBeInTheDocument();
   expect(passed.getByText("Trackers")).toBeInTheDocument();
@@ -345,6 +345,18 @@ test("marks the rule in the name, spelled out only for what it led to", async ()
         rule: "seven.example",
         note: "paused",
       }),
+      query({
+        id: 8,
+        name: "eight.example",
+        rule: "eight.example",
+        note: "paused",
+      }),
+      query({
+        id: 9,
+        name: "nine.example",
+        rule: "192.168.1.1",
+        note: "paused",
+      }),
     ],
     next: null,
   }));
@@ -364,7 +376,9 @@ test("marks the rule in the name, spelled out only for what it led to", async ()
     ["four.example", "Own rule"],
     [undefined, "List since removed"],
     [undefined, undefined],
-    ["seven.example", undefined],
+    ["seven.example", "Own rule or profile"],
+    [undefined, "Own rule or profile"],
+    [undefined, "192.168.1.1"],
   ]);
   expect(
     screen.getByRole("link", { name: "cdn.one.example" }),
