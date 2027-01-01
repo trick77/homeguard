@@ -22,6 +22,8 @@ Filtering DNS proxy for a home network. Go backend (`backend/`), React UI (`ui/`
 - `domain_burst` is raised while learning too (owner's decision): filed as normal it would be silent for good.
 - RDAP only for domains that already raised a signal: the registry sees the name.
 - Address details only for an opened incident's addresses, on a click, and once a day, or when they changed, for the home's own public addresses and its IPv6 network (owner's decision; the network because each device has an address of its own there, an infected one would go unseen): the gateway sees the address, quota is 1000 a month. They only show: never open, raise or notify anything, never reach the model. Red there without an incident is the owner's decision.
+- Whose network an address is in comes from a downloaded file, never from the gateway: it stands under every answer, so the gateway would see every address the home talks to. The gateway is for threat lists only (owner's decisions).
+- Never a network's reputation beside an address: a hoster's other customers say nothing about it. In the details only, named as the network's (owner's decision).
 - Incidents never depend on the query log: it drops under load, an incident must not. Look-back alone reads it too, best effort (owner's decision); a find that ever had an incident never comes back.
 - "No anomalies detected" never while detection is blind (no threat list, list never loaded, entries dropped): then "Detection is limited".
 - Model is not optional, no switch: without it, failing or over budget, DNS and signals go on unrated and it is "Detection is limited".

@@ -4,6 +4,7 @@ import (
 	"time"
 
 	"github.com/trick77/homeguard/internal/addrinfo"
+	"github.com/trick77/homeguard/internal/asnet"
 	"github.com/trick77/homeguard/internal/behaviour"
 	"github.com/trick77/homeguard/internal/services"
 )
@@ -218,8 +219,9 @@ type lookupEntry struct {
 	AnswerIP string    `json:"answerIp"`
 	Note     string    `json:"note"` // paused, rewritten or ""
 
-	AnswerInfo   *addrinfo.Info `json:"answerInfo"`   // of answerIp, stale or not, null when nothing is stored
-	AnswerPublic bool           `json:"answerPublic"` // answerIp can be looked up
+	AnswerInfo    *addrinfo.Info `json:"answerInfo"`    // of answerIp, stale or not, null when nothing is stored
+	AnswerPublic  bool           `json:"answerPublic"`  // answerIp can be looked up
+	AnswerNetwork *asnet.Network `json:"answerNetwork"` // whose answerIp is, null for unknown
 }
 
 // deliveryBody is what became of an incident's notification on one channel.
@@ -255,9 +257,10 @@ type queryBody struct {
 	Domain     string    `json:"domain,omitempty"`  // the registrable one name is below, missing when there is none
 	Route      string    `json:"route,omitempty"`   // the name of the DNS route the answer came by, while there is one
 
-	ListRemoved  bool           `json:"listRemoved,omitempty"` // a list decided that is gone since: no own rule did
-	AnswerInfo   *addrinfo.Info `json:"answerInfo"`            // of answerIp, stale or not, null when nothing is stored
-	AnswerPublic bool           `json:"answerPublic"`          // answerIp can be looked up
+	ListRemoved   bool           `json:"listRemoved,omitempty"` // a list decided that is gone since: no own rule did
+	AnswerInfo    *addrinfo.Info `json:"answerInfo"`            // of answerIp, stale or not, null when nothing is stored
+	AnswerPublic  bool           `json:"answerPublic"`          // answerIp can be looked up
+	AnswerNetwork *asnet.Network `json:"answerNetwork"`         // whose answerIp is, null for unknown
 }
 
 // topDevice is one of the devices that ask most, added up from device_hour.

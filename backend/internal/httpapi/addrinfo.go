@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/trick77/homeguard/internal/addrinfo"
+	"github.com/trick77/homeguard/internal/asnet"
 	"github.com/trick77/homeguard/internal/store"
 )
 
@@ -19,6 +20,9 @@ type addrInfoBody struct {
 	Status       string     `json:"status"`       // off, ready, key_refused, quota or failing
 	LastError    string     `json:"lastError"`    // "" unless failing or key_refused
 	QuotaResetAt *time.Time `json:"quotaResetAt"` // null unless quota
+
+	NetworksAt    *time.Time `json:"networksAt"`    // when the networks were downloaded, null while there are none
+	NetworksError string     `json:"networksError"` // of the last download, "" when it went well
 }
 
 func (a api) addrInfo(w http.ResponseWriter, r *http.Request) error {
@@ -26,9 +30,50 @@ func (a api) addrInfo(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
+	n := a.Networks.State()
 	return ok(w, addrInfoBody{
 		KeySet: s.KeySet, Status: s.Status, LastError: s.LastError, QuotaResetAt: optional(s.QuotaResetAt),
+		NetworksAt: optional(n.UpdatedAt), NetworksError: n.LastError,
 	})
+}
+
+// network answers with all about the network of an address, 404 for one in none, 409 while no networks are there.
+func (a api) network(w http.ResponseWriter, r *http.Request) error {
+	ip, err := netip.ParseAddr(r.PathValue("ip"))
+	if err != nil {
+		return badRequest("that is not an IP address")
+	}
+	if a.Networks.State().UpdatedAt.IsZero() {
+		return asnet.ErrNone
+	}
+	d, found, err := a.Networks.Details(ip)
+	if err != nil {
+		return err
+	}
+	if !found || !addrinfo.Public(ip) {
+		return sql.ErrNoRows
+	}
+	return ok(w, d)
+}
+
+// addNetworks sets whose the public addresses of rows are; field names a row's address and where its network goes.
+func addNetworks[T any](a api, rows []T, field func(*T) (string, **asnet.Network)) {
+	addrs := make([]string, 0, len(rows))
+	for i := range rows {
+		if ip, _ := field(&rows[i]); publicAnswer(ip) {
+			addrs = append(addrs, ip)
+		}
+	}
+	networks, err := a.Networks.Find(addrs)
+	if err != nil { // no reason to keep the rows back
+		a.Log.Warn("the names of some networks are missing", "err", err)
+	}
+	for i := range rows {
+		ip, to := field(&rows[i])
+		if n, ok := networks[ip]; ok {
+			*to = &n
+		}
+	}
 }
 
 type addrInfoKeyBody struct {
@@ -49,6 +94,7 @@ func (a api) removeAddrInfoKey(w http.ResponseWriter, r *http.Request) error {
 
 type addrLookupRequest struct {
 	Addresses []string `json:"addresses"`
+	Fresh     bool     `json:"fresh"` // ask the gateway, whatever is known already
 }
 
 type addrLookupBody struct {
@@ -61,7 +107,13 @@ func (a api) lookupAddresses(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	details, s, err := a.AddrInfo.Lookup(r.Context(), b.Addresses)
+	lookup := a.AddrInfo.Lookup
+	if b.Fresh {
+		lookup = func(ctx context.Context, addrs []string) ([]addrinfo.Info, addrinfo.State, error) {
+			return a.AddrInfo.LookupWithin(ctx, addrs, 0)
+		}
+	}
+	details, s, err := lookup(r.Context(), b.Addresses)
 	if err != nil {
 		return err
 	}

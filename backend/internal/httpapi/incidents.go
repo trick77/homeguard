@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/trick77/homeguard/internal/addrinfo"
+	"github.com/trick77/homeguard/internal/asnet"
 	"github.com/trick77/homeguard/internal/store"
 )
 
@@ -241,6 +242,7 @@ func (a api) readLookups(ctx context.Context, deviceID int64, indicator string, 
 	if err != nil {
 		return nil, fmt.Errorf("read an incident's lookups: %w", err)
 	}
+	addNetworks(a, ls, func(l *lookupEntry) (string, **asnet.Network) { return l.AnswerIP, &l.AnswerNetwork })
 	return ls, nil
 }
 

@@ -20,6 +20,7 @@ import (
 	"github.com/trick77/toolkit/notify"
 
 	"github.com/trick77/homeguard/internal/addrinfo"
+	"github.com/trick77/homeguard/internal/asnet"
 	"github.com/trick77/homeguard/internal/authn"
 	"github.com/trick77/homeguard/internal/backup"
 	"github.com/trick77/homeguard/internal/behaviour"
@@ -70,6 +71,8 @@ type fixture struct {
 	model     llm.State          // answering unless a test changes it
 	sendErr   error
 	gateway   fakeGateway
+	networks  *asnet.Service  // knows none until a test runs it
+	dataDir   string          // of networks
 	updates   *update.Checker // asks only in a test that runs it
 	redirect  *redirect.Checker
 	detection *detectiontest.Tester
@@ -223,6 +226,8 @@ func newTokenFixture(t *testing.T, apiToken string) *fixture {
 	f.updates = update.New(update.Options{
 		DB: st.DB, Log: log, Version: "0.1.0", HTTP: &http.Client{Transport: newRelease{}},
 	})
+	f.dataDir = t.TempDir()
+	f.networks = asnet.New(asnet.Options{Dir: f.dataDir, Log: log, HTTP: &http.Client{Transport: noNetworks{}}})
 	f.redirect, f.detection = redirect.New(now), detectiontest.New(now)
 	f.h = New(Options{
 		Log: log, Logs: f.logs, Dist: fstest.MapFS{"index.html": {Data: []byte("INDEX")}}, DB: st.DB, Auth: auth,
@@ -249,7 +254,7 @@ func newTokenFixture(t *testing.T, apiToken string) *fixture {
 		Installer: update.NewInstaller(update.InstallOptions{
 			Checker: f.updates, Database: filepath.Join(t.TempDir(), store.FileName), Script: "/nonexistent",
 		}),
-		Update: f.updates, Redirect: f.redirect, Detection: f.detection,
+		Update: f.updates, Redirect: f.redirect, Detection: f.detection, Networks: f.networks,
 		APIAccess: apiToken != "", Version: "v1", StartedAt: t0.Add(-time.Hour), Now: now,
 	})
 	return f
@@ -430,6 +435,7 @@ var dataRoutes = []struct {
 	{"PUT", "addrinfo", `{"key":"k"}`, 204},
 	{"POST", "addrinfo/lookup", `{"addresses":["192.168.1.1"]}`, 200},
 	{"DELETE", "addrinfo", "", 204},
+	{"GET", "networks/203.0.113.7", "", 409}, // not downloaded yet
 	{"GET", "safesearch", "", 200},
 	{"GET", "services", "", 200},
 	{"GET", "policies", "", 200},

@@ -13,6 +13,7 @@ import (
 	"github.com/miekg/dns"
 
 	"github.com/trick77/homeguard/internal/addrinfo"
+	"github.com/trick77/homeguard/internal/asnet"
 	"github.com/trick77/homeguard/internal/behaviour"
 	"github.com/trick77/homeguard/internal/filter"
 	"github.com/trick77/homeguard/internal/store"
@@ -73,6 +74,7 @@ func (a api) queries(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return fmt.Errorf("read queries: %w", err)
 	}
+	addNetworks(a, qs, func(q *queryBody) (string, **asnet.Network) { return q.AnswerIP, &q.AnswerNetwork })
 	b := queriesBody{Queries: qs}
 	if len(qs) > limit {
 		b.Queries = qs[:limit]
