@@ -73,13 +73,23 @@ const RuleLink = ({ rule }: { rule: OwnRule }) => (
 );
 
 /** The own rule that covers a query's name by now, below its result. */
-export function RuleNow({ rule, profile }: { rule: OwnRule; profile: Policy }) {
+export function RuleNow({
+  rule,
+  profile,
+  decided,
+}: {
+  rule: OwnRule;
+  profile: Policy;
+  /** It is the one that refused the query, so nothing changed since. */
+  decided: boolean;
+}) {
+  const now = rule.action === "block" ? "now blocked" : "now allowed";
   return (
     // Wraps in the room its column has: it comes after a click, and the other
     // columns must not move for it.
     <small className="name contain-inline-size">
-      <Link to={rulePath(rule)}>
-        now {rule.action === "block" ? "blocked" : "allowed"}: {rule.domain} (
+      <Link to={rulePath(rule)} title={`The rule is for ${rule.domain}`}>
+        {decided ? "Own rule" : now} (
         {rule.policy === 0 ? <>all&nbsp;profiles</> : profile.name})
       </Link>
     </small>
