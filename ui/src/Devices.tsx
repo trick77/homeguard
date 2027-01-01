@@ -1,4 +1,5 @@
 import {
+  Fragment,
   type FormEvent,
   type MouseEvent,
   type ReactNode,
@@ -45,6 +46,13 @@ import {
 } from "./format";
 import { Link, queriesPath } from "./router";
 import { SameDevice } from "./SameDevice";
+import {
+  type Field,
+  type Found,
+  matcher,
+  SearchField,
+  useSearch,
+} from "./search";
 import { type Sort, SortBy, type SortColumn, SortTh, useSort } from "./sort";
 import {
   announceIncidentsChanged,
@@ -69,6 +77,8 @@ import { useUnsaved } from "./unsaved";
 
 const maxAddresses = 3;
 const learningDays = 7;
+/** More domains than this are worth a search. */
+const fewDomains = 10;
 
 type SortKey = "device" | "last" | "queries" | "blocked" | "behaviour";
 
@@ -116,8 +126,70 @@ function sorted(devices: Device[], { key, dir }: Sort<SortKey>): Device[] {
   );
 }
 
+/** What the owner did to a device, warn where it does not hold. */
+function statesOf(device: Device): { label: string; warn?: boolean }[] {
+  const held = (label: string, enforced: boolean) => {
+    if (!enforced) return { label: `${label}, not enforced`, warn: true };
+    return device.unenforced
+      ? { label: `${label}, not everywhere`, warn: true }
+      : { label };
+  };
+  return [
+    ...(device.bannedAt !== undefined
+      ? [held("Banned", device.macVisible)]
+      : []),
+    ...(device.frozenAt !== undefined
+      ? [held("Frozen", device.freeze !== "mac")]
+      : []),
+    ...(isMuted(device) ? [{ label: "Muted" }] : []),
+  ];
+}
+
+/** What a device is found by. Its figures are not: a 7 would find half the list. */
+function searchable(
+  device: Device,
+  devices: Device[],
+  policies: Policy[],
+): Field[] {
+  const { name, autoName, addresses, sameAs } = device;
+  const open = device.openIncidents > 0 || device.openSignals > 0;
+  const policy = policies.find(({ id }) => id === device.policy);
+  const shown = [
+    labelOf(device),
+    autoName,
+    device.randomMac ? "Private address" : device.vendor,
+    // "pro" would find every kind.
+    deviceKindLabel(device.kind).replace(/^probably (an? )?/, ""),
+    addresses[0],
+    sameAs && sameLabel(sameAs, devices),
+    ...statesOf(device).map(({ label }) => label),
+    // The singular is a part of it.
+    device.openIncidents > 0 && "incidents",
+    device.openSignals > 0 && "signals",
+    !open && (isLearning(device) ? "Learning" : "Watching"),
+  ];
+  const macs = new Set([device.mac, ...device.macs.map(({ mac }) => mac)]);
+  return [
+    ...shown
+      .filter((text) => typeof text === "string")
+      .map((text) => ({ text })),
+    // The label cuts a long one.
+    { text: name, unseen: name },
+    ...addresses.slice(1).map((text) => ({ text, unseen: text })),
+    ...[...macs].map((text) => ({ text, mac: true, unseen: text })),
+    // With one there is none to choose.
+    ...(policy && policies.length > 1
+      ? [{ text: policy.name, unseen: `profile ${policy.name}` }]
+      : []),
+    ...(open && isLearning(device)
+      ? [{ text: "Learning", unseen: "learning" }]
+      : []),
+  ];
+}
+
 export function Devices() {
   const sort = useSort(sortColumns, "last");
+  const [search, setSearch] = useSearch();
   const { data, error, reload } = usePoll(
     (signal) => stamped(Promise.all([getDevices(signal), getPolicies(signal)])),
     15_000,
@@ -144,6 +216,14 @@ export function Devices() {
 
   const shown = problem ?? (error && errorMessage(error));
   const choice = policies.length > 1;
+  const match = matcher(search);
+  const found = new Map(
+    devices?.map((device) => [
+      device.id,
+      match(searchable(device, devices, policies)),
+    ]),
+  );
+  const matches = [...found.values()].filter(Boolean).length;
   return (
     <>
       {shown && <ErrorBox>{shown}</ErrorBox>}
@@ -153,7 +233,8 @@ export function Devices() {
           devices &&
           (devices.length === 0
             ? "No devices asked in the last 7 days."
-            : counted(devices.length, "device"))
+            : (search.trim() ? `${formatInteger(matches)} of ` : "") +
+              counted(devices.length, "device"))
         }
         sub={
           devices
@@ -165,8 +246,12 @@ export function Devices() {
       {devices && (
         <div className="mt-7">
           {devices.length > 0 && (
-            // Hidden where SortBy is, else its margin leaves a gap.
-            <div className="filters min-[820px]:hidden">
+            <div className="filters">
+              <SearchField
+                label="Search devices"
+                value={search}
+                onChange={setSearch}
+              />
               <SortBy sort={sort} />
             </div>
           )}
@@ -176,7 +261,7 @@ export function Devices() {
                 A device appears here with its first lookup through Homeguard.
               </Empty>
             ) : (
-              <table className="t cards devices">
+              <table className="t cards devices" hidden={matches === 0}>
                 <thead>
                   <tr>
                     <SortTh sort={sort} column="device" />
@@ -192,6 +277,7 @@ export function Devices() {
                       key={device.id}
                       device={device}
                       devices={devices}
+                      found={found.get(device.id)}
                       busy={busy}
                       onMerge={(into) =>
                         change(async () => {
@@ -233,6 +319,10 @@ export function Devices() {
                 </tbody>
               </table>
             )}
+            {devices.length > 0 && matches === 0 && (
+              // The silent ones have a list of their own below.
+              <Empty>No match among the devices that ask.</Empty>
+            )}
           </Panel>
           <p className="note">
             A device is recognised by its MAC address where Homeguard can see
@@ -242,14 +332,24 @@ export function Devices() {
           </p>
         </div>
       )}
-      <SilentDevices />
+      {/* Without devices there is no field to clear the search in. */}
+      <SilentDevices search={devices?.length ? search : ""} />
     </>
   );
 }
 
 /** Who is online but never asks, so nothing it does is seen. Nothing without one. */
-function SilentDevices() {
-  const { data: devices, error, reload } = usePoll(getSilentDevices, 60_000);
+function SilentDevices({ search }: { search: string }) {
+  const { data, error, reload } = usePoll(getSilentDevices, 60_000);
+  const match = matcher(search);
+  const devices = data?.filter(({ mac, address, name, randomMac, vendor }) =>
+    match([
+      { text: deviceLabel(name, address) },
+      { text: address },
+      { text: mac, mac: true },
+      { text: randomMac ? "Private address" : vendor },
+    ]),
+  );
   const action = useAction();
   if (error && !devices) return <ErrorBox>{errorMessage(error)}</ErrorBox>;
   if (!devices?.length) return null;
@@ -581,6 +681,9 @@ function FrozenDomains({
     reload,
   } = usePoll((signal) => frozenDomains(id, signal), 60_000);
   const action = useAction();
+  const [search, setSearch] = useState("");
+  const match = matcher(search);
+  const matching = domains?.filter(({ domain }) => match([{ text: domain }]));
   const [added, setAdded] = useState("");
   useUnsaved(added.trim() !== "", "Domain to allow");
 
@@ -608,12 +711,23 @@ function FrozenDomains({
           None: everything it asks for is refused.
         </p>
       )}
-      {domains && domains.length > 0 && (
+      {domains && (domains.length > fewDomains || search) && (
+        <SearchField
+          label="Search domains"
+          className="mb-3 w-full max-w-md"
+          value={search}
+          onChange={setSearch}
+        />
+      )}
+      {domains && domains.length > 0 && matching?.length === 0 && (
+        <p className="text-[13px] text-muted">No domain matches.</p>
+      )}
+      {matching && matching.length > 0 && (
         <ul
           aria-label="Domains it may ask for"
           className="grid max-h-64 grid-cols-[repeat(auto-fill,minmax(210px,1fr))] gap-x-5 gap-y-1 overflow-y-auto"
         >
-          {domains.map(({ domain }) => (
+          {matching.map(({ domain }) => (
             <FrozenDomainItem
               key={domain}
               domain={domain}
@@ -987,7 +1101,7 @@ function EarlierMACs({ name, macs }: { name: string; macs: DeviceMAC[] }) {
 }
 
 /** What the row says of a device; a click on it unfolds the rest. */
-function DeviceRow(props: DetailsProps) {
+function DeviceRow({ found, ...props }: DetailsProps & { found: Found }) {
   const { device, devices } = props;
   const [open, setOpen] = useState(false);
   const detailId = useId();
@@ -1000,6 +1114,7 @@ function DeviceRow(props: DetailsProps) {
     deviceKindLabel(device.kind),
     address !== name && address,
     sameAs && `looks like ${sameLabel(sameAs, devices)}`,
+    ...(found?.unseen ?? []),
   ]
     .filter(Boolean)
     .join(", ");
@@ -1013,8 +1128,13 @@ function DeviceRow(props: DetailsProps) {
 
   return (
     <>
-      {/* The button in it does the same for the keyboard. */}
-      <tr className={open ? "device open" : "device"} onClick={onRowClick}>
+      {/* The button in it does the same for the keyboard. Hidden, not gone,
+          when the search leaves it out: what is typed below it stays. */}
+      <tr
+        className={open ? "device open" : "device"}
+        hidden={!found}
+        onClick={onRowClick}
+      >
         <td>
           <button
             type="button"
@@ -1032,23 +1152,13 @@ function DeviceRow(props: DetailsProps) {
                   {name}
                 </span>{" "}
                 {/* The spaces part the words when the button is read out. */}
-                {device.bannedAt !== undefined &&
-                  (device.macVisible && device.unenforced ? (
-                    <Pill variant="warn">Banned, not everywhere</Pill>
-                  ) : device.macVisible ? (
-                    <Pill>Banned</Pill>
-                  ) : (
-                    <Pill variant="warn">Banned, not enforced</Pill>
-                  ))}{" "}
-                {device.frozenAt !== undefined &&
-                  (device.freeze === "mac" ? (
-                    <Pill variant="warn">Frozen, not enforced</Pill>
-                  ) : device.unenforced ? (
-                    <Pill variant="warn">Frozen, not everywhere</Pill>
-                  ) : (
-                    <Pill>Frozen</Pill>
-                  ))}{" "}
-                {isMuted(device) && <Pill>Muted</Pill>}
+                {statesOf(device).map(({ label, warn }) => (
+                  <Fragment key={label}>
+                    <Pill variant={warn ? "warn" : undefined}>
+                      {label}
+                    </Pill>{" "}
+                  </Fragment>
+                ))}
               </span>{" "}
               {about && <small>{about}</small>}
             </span>
@@ -1086,7 +1196,7 @@ function DeviceRow(props: DetailsProps) {
         </td>
       </tr>
       {open && (
-        <tr id={detailId} className="detail">
+        <tr id={detailId} className="detail" hidden={!found}>
           <td colSpan={5}>
             <DeviceDetails {...props} />
           </td>
