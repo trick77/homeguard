@@ -421,6 +421,37 @@ test("an opened incident looks its public addresses up, once and in batches", as
   expect(backend.lookedUp).toHaveLength(2);
 });
 
+test("A and AAAA of a lookup share a row", async () => {
+  const backend = stubBackend([incident()]);
+  backend.lookups = [
+    { ...lookup("2001:db8::7", false), qtype: "AAAA" },
+    { ...lookup("192.168.1.7", false), qtype: "A" },
+  ];
+  render(<Incidents />);
+  await press("Details");
+  const row = (await screen.findByText("A, AAAA")).closest("tr")!;
+  expect(row).toHaveTextContent("192.168.1.7");
+  expect(row).toHaveTextContent("2001:db8::7");
+});
+
+test("details stay open when the other lookup of the pair comes", async () => {
+  const backend = stubBackend([incident()]);
+  backend.lookups = [{ ...lookup("198.18.0.1"), qtype: "A" }];
+  render(<Incidents />);
+  await press("Details");
+  await press("About 198.18.0.1");
+  // A poll brings it on top, the incident's detail is loaded again.
+  backend.lookups = [
+    { ...lookup("2001:db8::7", false), qtype: "AAAA" },
+    ...backend.lookups,
+  ];
+  await press("Mute device (24 h)");
+  await screen.findByText("A, AAAA");
+  expect(
+    screen.getByRole("button", { name: "About 198.18.0.1" }),
+  ).toHaveAttribute("aria-expanded", "true");
+});
+
 test("an incident opened without a public address looks no later one up", async () => {
   const backend = stubBackend([incident()]);
   backend.keySet = true;

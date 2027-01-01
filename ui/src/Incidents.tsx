@@ -34,6 +34,7 @@ import {
   formatInteger,
   formatRelative,
 } from "./format";
+import { type Asked, pairUp, typesOf } from "./pairs";
 import { LogTime, ResultPill } from "./Queries";
 import { Link } from "./router";
 import { KindPill, SignalActions, SignalHelp } from "./Signals";
@@ -452,13 +453,13 @@ function IncidentSignals({ signals }: { signals: IncidentDetail["signals"] }) {
  * Stay with their lookup when a poll puts new ones on top, or an unfolded
  * answer would move to another row.
  */
-function lookupKeys(lookups: IncidentDetail["lookups"]): string[] {
+function withKeys(lookups: IncidentDetail["lookups"]) {
   const seen = new Map<string, number>();
-  return lookups.map(({ ts, qtype, answerIp }) => {
-    const key = `${ts} ${qtype} ${answerIp}`;
+  return lookups.map((lookup) => {
+    const key = `${lookup.ts} ${lookup.qtype} ${lookup.answerIp}`;
     const count = seen.get(key) ?? 0;
     seen.set(key, count + 1);
-    return `${key} ${count}`;
+    return { ...lookup, key: `${key} ${count}` };
   });
 }
 
@@ -473,7 +474,6 @@ function Lookups({
     return (
       <p className="text-muted">The lookups are no longer in the query log.</p>
     );
-  const keys = lookupKeys(lookups);
   return (
     <table className="t">
       <thead>
@@ -485,33 +485,38 @@ function Lookups({
         </tr>
       </thead>
       <tbody>
-        {lookups.map((lookup, index) => (
-          <LookupRow key={keys[index]} lookup={lookup} details={details} />
+        {pairUp(withKeys(lookups), alike).map((asked) => (
+          <LookupRow key={asked.first.key} asked={asked} details={details} />
         ))}
       </tbody>
     </table>
   );
 }
 
+type Lookup = ReturnType<typeof withKeys>[number];
+
+const alike = (a: Lookup, b: Lookup) =>
+  a.name === b.name && a.result === b.result && a.note === b.note;
+
 function LookupRow({
-  lookup,
+  asked: { first: lookup, all },
   details,
 }: {
-  lookup: IncidentDetail["lookups"][number];
+  asked: Asked<Lookup>;
   details: AddressDetails;
 }) {
-  const answer = useAnswer(lookup, details);
+  const answer = useAnswer(all, details);
   return (
     <>
       <tr>
         <td>
           <LogTime ts={lookup.ts} />
         </td>
-        <td>{lookup.qtype}</td>
+        <td>{typesOf(all)}</td>
         <td>
           <ResultPill
             result={lookup.result}
-            cached={lookup.cached}
+            cached={all.every(({ cached }) => cached)}
             note={lookup.note}
           />
         </td>

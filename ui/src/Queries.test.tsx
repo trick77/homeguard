@@ -932,6 +932,141 @@ test.each<[Partial<AddressInfo>, string, string]>([
   expect(screen.queryByText(/evil/i)).not.toBeInTheDocument();
 });
 
+const v6 = "2001:4860:4860::8888";
+/** A and AAAA of a name, asked at once, the latest first as the log has them. */
+const pair = (a: Partial<Query> = {}, aaaa: Partial<Query> = {}) => ({
+  queries: [
+    query({
+      id: 2,
+      qtype: "AAAA",
+      answerIp: v6,
+      answerPublic: true,
+      answerNetwork: google,
+      durationMs: 9,
+      ...aaaa,
+    }),
+    query({
+      id: 1,
+      answerIp: "8.8.8.8",
+      answerPublic: true,
+      answerNetwork: google,
+      ...a,
+    }),
+  ],
+  next: null,
+});
+const rows = () => screen.getAllByText("mail.example").length;
+
+test("A and AAAA of a name share a row, one click is for both", async () => {
+  const lookup = vi.fn((_: string[]) =>
+    found([info({ feedCount: 2 }), info({ address: v6 })]),
+  );
+  const networkOf = vi.fn((path: string) =>
+    Response.json(
+      network({
+        prefix: path.endsWith("8.8.8.8") ? "8.8.8.0/24" : "2001:4860::/32",
+      }),
+    ),
+  );
+  stubBackend(() => pair({ cached: true }), {
+    keySet: true,
+    lookup,
+    networkOf,
+  });
+  render(<Queries />);
+  const button = await screen.findByRole("button", {
+    name: `About 8.8.8.8 and ${v6}`,
+  });
+  expect(rows()).toBe(1);
+  expect(screen.getByText("A, AAAA")).toBeInTheDocument();
+  expect(screen.getAllByText("Google LLC, US")).toEqual([button]);
+  // The slower one; from the cache was one of them only.
+  expect(screen.getByText("18 ms")).toHaveAttribute(
+    "title",
+    "A: 18 ms, cached\nAAAA: 9 ms",
+  );
+  expect(screen.queryByText("Cached")).not.toBeInTheDocument();
+  await keyKnown();
+  fireEvent.click(button);
+  expect(await screen.findByText("These addresses")).toBeInTheDocument();
+  expect(await screen.findAllByText("On 2 threat lists")).toHaveLength(2);
+  expect(screen.getAllByText("On no threat list")).toHaveLength(2);
+  expect(lookup.mock.calls).toEqual([[["8.8.8.8", v6]]]);
+  expect(await screen.findByText("8.8.8.0/24, 2001:4860::/32")).toBeVisible();
+  expect(screen.getAllByText("Connections")).toHaveLength(1);
+});
+
+test("a pair in two networks has the details of each", async () => {
+  const lookup = vi.fn((_: string[]) => found([info({ address: v6 })]));
+  stubBackend(
+    () => pair({ answerNetwork: { ...google, asn: 64500, name: "Other" } }),
+    { keySet: true, lookup, networkOf: () => Response.json(network()) },
+  );
+  render(<Queries />);
+  await address();
+  expect(rows()).toBe(1);
+  expect(screen.getByText("Other, US")).toBeInTheDocument();
+  await keyKnown();
+  press(`About ${v6}`);
+  expect(await screen.findByText("This address")).toBeInTheDocument();
+  expect(lookup.mock.calls).toEqual([[[v6]]]);
+});
+
+test("of a pair with one address only that is shown", async () => {
+  stubBackend(() =>
+    pair({}, { answerIp: "", answerPublic: false, answerNetwork: null }),
+  );
+  render(<Queries />);
+  await address();
+  expect(rows()).toBe(1);
+  expect(screen.queryByText("–")).not.toBeInTheDocument();
+});
+
+test.each<[string, Partial<Query>]>([
+  ["device", { deviceId: 9 }],
+  ["address", { clientIp: "192.168.1.35" }],
+  ["result", { result: "blocked" }],
+  ["reason", { rule: "example" }],
+  ["answer code", { rcode: "SERVFAIL", answerIp: "" }],
+  ["route", { route: "Search" }],
+])("a pair stays apart when the %s differs", async (_, aaaa) => {
+  stubBackend(() => pair({}, aaaa));
+  render(<Queries />);
+  await address();
+  // A rule splits the name into the part it is for and the rest.
+  expect(document.querySelectorAll("tbody > tr")).toHaveLength(2);
+});
+
+test("a refresh completes a pair, its details stay open", async () => {
+  const [aaaa, a] = pair().queries;
+  let answeredToo = false;
+  stubBackend(() => ({
+    queries: answeredToo ? [aaaa!, a!] : [a!],
+    next: null,
+  }));
+  render(<Queries />);
+  fireEvent.click(await address());
+  answeredToo = true;
+  press("Refresh");
+  expect(
+    await screen.findByRole("button", { name: `About 8.8.8.8 and ${v6}` }),
+  ).toHaveAttribute("aria-expanded", "true");
+});
+
+test("the next page completes a pair, its details stay open", async () => {
+  const [aaaa, a] = pair().queries;
+  stubBackend((search) =>
+    search ? { queries: [a!], next: null } : { queries: [aaaa!], next: "c1" },
+  );
+  render(<Queries />);
+  fireEvent.click(await screen.findByRole("button", { name: `About ${v6}` }));
+  press("Load more");
+  expect(
+    await screen.findByRole("button", { name: `About 8.8.8.8 and ${v6}` }),
+  ).toHaveAttribute("aria-expanded", "true");
+  expect(rows()).toBe(1);
+});
+
 test("an address that is not public stays text", async () => {
   const lookup = vi.fn(() => found([]));
   stubBackend(

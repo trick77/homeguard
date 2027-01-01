@@ -1,4 +1,5 @@
 import {
+  Fragment,
   type ReactNode,
   useEffect,
   useEffectEvent,
@@ -44,6 +45,12 @@ export interface AddressDetails {
   looked: Record<string, Looked>;
   /** At most maxLookupAddresses; quiet: a failure shows nowhere. */
   lookUp: (addresses: string[], quiet?: boolean) => Promise<void>;
+  /**
+   * The keys of the queries whose answer is unfolded. Not kept by the row: it
+   * is another one once the other query of its pair is there.
+   */
+  opened: string[];
+  unfold: (answers: { key: string; ip: string }[], open: boolean) => void;
 }
 
 const lookupProblems: Record<AddrInfoStatus, string> = {
@@ -59,41 +66,74 @@ const lookupProblems: Record<AddrInfoStatus, string> = {
 export function useAddressDetails(): AddressDetails {
   const { data, error } = usePoll(getAddrInfo, 60_000);
   const [looked, setLooked] = useState<Record<string, Looked>>({});
+  const [opened, setOpened] = useState<string[]>([]);
+  const keySet = data?.keySet;
+
+  async function lookUp(addresses: string[], quiet = false) {
+    const update = (change: (address: string, before: Looked) => Looked) =>
+      setLooked((now) => ({
+        ...now,
+        ...Object.fromEntries(
+          addresses.map((address) => [
+            address,
+            change(address, now[address] ?? {}),
+          ]),
+        ),
+      }));
+    update((_, { info }) => ({ info, busy: true }));
+    try {
+      // A click asks the gateway; what nobody clicked may be known already.
+      const { details, status } = await lookUpAddresses(addresses, !quiet);
+      const found = new Map(details.map((info) => [info.address, info]));
+      update((address, before) => {
+        const info = found.get(address);
+        // What comes with another status is from an earlier lookup.
+        const failed = !quiet && (!info || status !== "ready");
+        return {
+          info: info ?? before.info,
+          problem: failed ? lookupProblems[status] : undefined,
+        };
+      });
+    } catch (error) {
+      update((_, { info }) => ({
+        info,
+        problem: quiet ? undefined : errorMessage(error),
+      }));
+    }
+  }
+
+  const ask = (ips: string[]) => {
+    const idle = ips.filter((ip) => !looked[ip]?.busy);
+    if (idle.length > 0) void lookUp(idle);
+  };
+  /** Opened before it was known whether there is a key. */
+  const waiting = useRef<string[]>([]);
+  const onKey = useEffectEvent(() => {
+    ask(waiting.current);
+    waiting.current = [];
+  });
+  useEffect(() => {
+    if (keySet) onKey();
+  }, [keySet]);
+
   return {
-    keySet: data?.keySet,
+    keySet,
     keyProblem: !data && error ? errorMessage(error) : undefined,
     looked,
-    lookUp: async (addresses, quiet = false) => {
-      const update = (change: (address: string, before: Looked) => Looked) =>
-        setLooked((now) => ({
-          ...now,
-          ...Object.fromEntries(
-            addresses.map((address) => [
-              address,
-              change(address, now[address] ?? {}),
-            ]),
-          ),
-        }));
-      update((_, { info }) => ({ info, busy: true }));
-      try {
-        // A click asks the gateway; what nobody clicked may be known already.
-        const { details, status } = await lookUpAddresses(addresses, !quiet);
-        const found = new Map(details.map((info) => [info.address, info]));
-        update((address, before) => {
-          const info = found.get(address);
-          // What comes with another status is from an earlier lookup.
-          const failed = !quiet && (!info || status !== "ready");
-          return {
-            info: info ?? before.info,
-            problem: failed ? lookupProblems[status] : undefined,
-          };
-        });
-      } catch (error) {
-        update((_, { info }) => ({
-          info,
-          problem: quiet ? undefined : errorMessage(error),
-        }));
-      }
+    lookUp,
+    opened,
+    unfold: (answers, open) => {
+      const keys = answers.map(({ key }) => key);
+      const ips = answers.map(({ ip }) => ip);
+      const rest = (all: string[], of: string[]) =>
+        all.filter((each) => !of.includes(each));
+      setOpened((now) => [...rest(now, keys), ...(open ? keys : [])]);
+      // A click is what a lookup costs: each counts against the month's.
+      if (open && keySet) ask(ips);
+      waiting.current = [
+        ...rest(waiting.current, ips),
+        ...(open && keySet === undefined ? ips : []),
+      ];
     },
   };
 }
@@ -106,113 +146,143 @@ function latest(stored: AddressInfo | null, looked: AddressInfo | undefined) {
     : stored;
 }
 
-/** The address a row was answered with, and whether its details are open. */
-export interface AnswerState {
+interface AnswerAddress {
   ip: string;
-  isPublic: boolean;
-  network: Network | null;
-  details: AddressDetails;
   /** What was said about the address; nothing without a key. */
   info: AddressInfo | undefined;
+}
+
+/** Addresses of one network, and whether their details are open. */
+interface AnswerGroup {
+  addresses: AnswerAddress[];
+  isPublic: boolean;
+  network: Network | null;
   id: string;
   open: boolean;
   toggle: () => void;
 }
 
+/** The addresses a row was answered with. */
+export interface AnswerState {
+  /** None without an address. */
+  groups: AnswerGroup[];
+  details: AddressDetails;
+}
+
+interface AnswerRow {
+  /** Stays with the query when the page loads anew. */
+  key: string;
+  answerIp: string;
+  answerPublic: boolean;
+  answerInfo: AddressInfo | null;
+  answerNetwork: Network | null;
+}
+
+/** rows: what one row of the table shows, which is two queries for a pair. */
 export function useAnswer(
-  row: {
-    answerIp: string;
-    answerPublic: boolean;
-    answerInfo: AddressInfo | null;
-    answerNetwork: Network | null;
-  },
+  rows: AnswerRow[],
   details: AddressDetails,
 ): AnswerState {
   const id = useId();
-  const [open, setOpen] = useState(false);
-  const { keySet, looked, lookUp } = details;
-  const ip = row.answerIp;
-  const info = keySet ? latest(row.answerInfo, looked[ip]?.info) : undefined;
-  const ask = () => {
-    if (!looked[ip]?.busy) void lookUp([ip]);
-  };
-  /** Opened before it was known whether there is a key. */
-  const waiting = useRef(false);
-  const onKey = useEffectEvent(() => {
-    if (waiting.current) ask();
-    waiting.current = false;
-  });
-  useEffect(() => {
-    if (keySet) onKey();
-  }, [keySet]);
+  const { keySet, looked, opened, unfold } = details;
   return {
-    ip,
-    isPublic: row.answerPublic,
-    network: row.answerNetwork,
+    groups: byNetwork(rows).map((group, index) => {
+      // Any: the other one may have come since.
+      const open = group.some(({ key }) => opened.includes(key));
+      return {
+        addresses: group.map(({ answerIp, answerInfo }) => ({
+          ip: answerIp,
+          info: keySet ? latest(answerInfo, looked[answerIp]?.info) : undefined,
+        })),
+        isPublic: group.every(({ answerPublic }) => answerPublic),
+        network: group[0]?.answerNetwork ?? null,
+        id: `${id}-${index}`,
+        open,
+        toggle: () =>
+          unfold(
+            group.map(({ key, answerIp }) => ({ key, ip: answerIp })),
+            !open,
+          ),
+      };
+    }),
     details,
-    info,
-    id,
-    open,
-    toggle: () => {
-      setOpen(!open);
-      // A click is what a lookup costs: each counts against the month's.
-      if (!open && keySet) ask();
-      waiting.current = !open && keySet === undefined;
-    },
   };
 }
 
-/** The address, whose it is and on how many lists, or why there is none. */
+/** Those with an address; public ones of the same network together. */
+function byNetwork(rows: AnswerRow[]): AnswerRow[][] {
+  const groups: AnswerRow[][] = [];
+  for (const row of rows) {
+    if (!row.answerIp) continue;
+    const group = groups.find(
+      ([other]) =>
+        other?.answerPublic &&
+        row.answerPublic &&
+        nameOf(other.answerNetwork) === nameOf(row.answerNetwork) &&
+        other.answerNetwork?.asn === row.answerNetwork?.asn,
+    );
+    if (group) group.push(row);
+    else groups.push([row]);
+  }
+  return groups;
+}
+
+/** The addresses, whose they are and on how many lists, or why there is none. */
 export function Answer({
-  answer: { ip, isPublic, network, info, id, open, toggle },
+  answer: { groups },
   rcode = "",
 }: {
   answer: AnswerState;
   rcode?: string;
 }) {
-  if (!ip)
+  if (groups.length === 0)
     return (
       <span className="text-muted">
         {rcode && rcode !== "NOERROR" ? rcode : "–"}
       </span>
     );
-  const address = (
-    <span className="mono whitespace-nowrap">
-      <ShortAddress ip={ip} />
-    </span>
-  );
-  if (!isPublic) return address;
-  // Never empty: it is what opens the details.
-  const name = network ? networkOf(network) : "Unknown network";
-  return (
-    <>
-      <span>
-        {address}{" "}
-        {info && (
-          <span
-            className={`ml-1 inline-block text-[12.5px] leading-none ${toneOf(info)}`}
-          >
-            {ratingOf(info)}
-          </span>
+  return groups.map(
+    ({ addresses, isPublic, network, id, open, toggle }, index) => (
+      <div key={id} className={index > 0 ? "mt-1.5" : undefined}>
+        {addresses.map(({ ip, info }) => (
+          <div key={ip}>
+            {/* The margin is the address's: on a line of its own the rating starts at the edge. */}
+            <span className="mono mr-1 whitespace-nowrap">
+              <ShortAddress ip={ip} />
+            </span>{" "}
+            {info && (
+              <span
+                className={`inline-block text-[12.5px] leading-none ${toneOf(info)}`}
+              >
+                {ratingOf(info)}
+              </span>
+            )}
+          </div>
+        ))}
+        {isPublic && (
+          <small>
+            <button
+              type="button"
+              className="about name"
+              title="Threat lists and network"
+              aria-label={`About ${addresses.map(({ ip }) => ip).join(" and ")}`}
+              aria-description={nameOf(network)}
+              aria-expanded={open}
+              aria-controls={open ? id : undefined}
+              onClick={toggle}
+            >
+              {nameOf(network)}
+            </button>
+          </small>
         )}
-      </span>
-      <small>
-        <button
-          type="button"
-          className="about name"
-          title="Threat lists and network"
-          aria-label={`About ${ip}`}
-          aria-description={name}
-          aria-expanded={open}
-          aria-controls={open ? id : undefined}
-          onClick={toggle}
-        >
-          {name}
-        </button>
-      </small>
-    </>
+      </div>
+    ),
   );
 }
+
+/** Never empty: it is what opens the details. */
+const nameOf = (network: Network | null) =>
+  network ? networkOf(network) : "Unknown network";
 
 /** "Google LLC, US"; the number only for a network without a name */
 function networkOf({ asn, name, country, shared }: Network) {
@@ -240,86 +310,151 @@ function toneOf({ threat, feedCount }: AddressInfo) {
   return threat === "suspicious" || feedCount > 0 ? "text-ochre" : "text-muted";
 }
 
-/** Below the row, over its whole width: what is known about its address. */
+/** Below the row, over its whole width: what is known about its addresses. */
 export function AnswerDetail({
-  answer,
+  answer: { groups, details },
   columns,
 }: {
   answer: AnswerState;
   columns: number;
 }) {
-  const { ip, details, info, id, open } = answer;
+  return groups
+    .filter(({ open }) => open)
+    .map(({ id, addresses }) => (
+      <tr key={id} className="detail">
+        <td colSpan={columns} id={id}>
+          <div className="address">
+            <AboutGroup addresses={addresses} details={details} />
+          </div>
+        </td>
+      </tr>
+    ));
+}
+
+function AboutGroup({
+  addresses,
+  details,
+}: {
+  addresses: AnswerAddress[];
+  details: AddressDetails;
+}) {
   // Also where the row has none: the networks may have come since.
-  const { data, none, problem } = useNetwork(open ? ip : "");
-  if (!open) return null;
+  const { networks, problem } = useNetworks(addresses.map(({ ip }) => ip));
+  const these = addresses.length > 1 ? "these addresses" : "this address";
+  const unchecked = uncheckedFor(details);
   return (
-    <tr className="detail">
-      <td colSpan={columns} id={id}>
-        <div className="address">
-          <Part title="This address">
+    <>
+      <Part title={addresses.length > 1 ? "These addresses" : "This address"}>
+        {addresses.map(({ ip, info }) => (
+          <div key={ip} className="[div+&]:mt-5">
             {/* In full, the row may have it shortened. */}
             <p className="mono name mb-2">{ip}</p>
-            <AboutAddress ip={ip} info={info} details={details} />
-          </Part>
-          {data ? (
-            <>
-              <Part title="Network">
-                <AboutNetwork network={data} info={info} />
-              </Part>
-              <Part title="Connections">
-                <Connections network={data} />
-              </Part>
-            </>
+            {!unchecked && (
+              <AboutAddress ip={ip} info={info} details={details} />
+            )}
+          </div>
+        ))}
+        {unchecked}
+      </Part>
+      {!networks && (
+        <Part title="Network">
+          {problem ? (
+            <p role="alert" className="text-ochre">
+              {problem}
+            </p>
           ) : (
-            <Part title="Network">
-              {problem ? (
-                <p role="alert" className="text-ochre">
-                  {problem}
-                </p>
-              ) : (
-                <p className="text-muted">
-                  {none ? "No network is known for this address." : "Loading …"}
-                </p>
-              )}
-            </Part>
+            <p className="text-muted">Loading …</p>
           )}
-        </div>
-      </td>
-    </tr>
+        </Part>
+      )}
+      {networks?.map(({ ips, found }) => {
+        // The row may have been from before the networks were there.
+        const of = networks.length > 1 ? ` of ${ips.join(", ")}` : "";
+        const [network] = found;
+        if (!network)
+          return (
+            <Part key="" title={`Network${of}`}>
+              <p className="text-muted">
+                No network is known for{" "}
+                {ips.length > 1 ? "these addresses" : "this address"}.
+              </p>
+            </Part>
+          );
+        return (
+          <Fragment key={network.asn}>
+            <Part title={`Network${of}`}>
+              <AboutNetwork
+                network={network}
+                blocks={[...new Set(found.map(({ prefix }) => prefix))]}
+                shared={found.some(({ shared }) => shared)}
+                // The gateway may see an address in another network.
+                info={addresses
+                  .map(({ info }) => info)
+                  .find((info) => info?.reputation && info.asn === network.asn)}
+                these={these}
+              />
+            </Part>
+            <Part title="Connections">
+              <Connections network={network} />
+            </Part>
+          </Fragment>
+        );
+      })}
+    </>
   );
 }
 
-/** All about the network of an address, "" for none. */
-function useNetwork(ip: string) {
+interface FoundNetwork {
+  ips: string[];
+  /** The same network, by its block each address is in. Empty: none is known. */
+  found: NetworkDetails[];
+}
+
+/** All about the networks of addresses, which mostly are one. */
+function useNetworks(ips: string[]): {
+  networks?: FoundNetwork[];
+  problem?: string;
+} {
+  const key = ips.join(" ");
   const [loaded, setLoaded] = useState<{
-    ip: string;
-    data?: NetworkDetails;
-    none?: boolean;
+    key: string;
+    networks?: FoundNetwork[];
     problem?: string;
   }>();
   useEffect(() => {
-    if (!ip) return;
     const controller = new AbortController();
     const { signal } = controller;
-    getNetwork(ip, signal).then(
-      (data) => {
-        if (!signal.aborted) setLoaded({ ip, data });
+    networksOf(key.split(" "), signal).then(
+      (networks) => {
+        if (!signal.aborted) setLoaded({ key, networks });
       },
       (error: unknown) => {
-        if (signal.aborted) return;
-        const none = error instanceof ApiError && error.status === 404;
-        setLoaded({
-          ip,
-          none,
-          problem: none ? undefined : errorMessage(error),
-        });
+        if (!signal.aborted) setLoaded({ key, problem: errorMessage(error) });
       },
     );
     return () => controller.abort();
-  }, [ip]);
-  return loaded?.ip === ip
-    ? loaded
-    : { data: undefined, none: false, problem: undefined };
+  }, [key]);
+  return loaded?.key === key ? loaded : {};
+}
+
+async function networksOf(ips: string[], signal: AbortSignal) {
+  const details = await Promise.all(
+    ips.map((ip) =>
+      getNetwork(ip, signal).catch((error: unknown) => {
+        if (error instanceof ApiError && error.status === 404) return undefined;
+        throw error;
+      }),
+    ),
+  );
+  const networks = new Map<number | undefined, FoundNetwork>();
+  ips.forEach((ip, index) => {
+    const network = details[index];
+    const same = networks.get(network?.asn) ?? { ips: [], found: [] };
+    same.ips.push(ip);
+    if (network) same.found.push(network);
+    networks.set(network?.asn, same);
+  });
+  return [...networks.values()];
 }
 
 function Part({ title, children }: { title: string; children: ReactNode }) {
@@ -346,16 +481,8 @@ function Fields({ of }: { of: [label: string, value: ReactNode][] }) {
   );
 }
 
-function AboutAddress({
-  ip,
-  info,
-  details: { keySet, keyProblem, looked, lookUp },
-}: {
-  ip: string;
-  info: AddressInfo | undefined;
-  details: AddressDetails;
-}) {
-  const { busy = false, problem } = looked[ip] ?? {};
+/** Why no address can be looked up, undefined when they can. */
+function uncheckedFor({ keySet, keyProblem }: AddressDetails): ReactNode {
   if (keyProblem)
     return (
       <p role="alert" className="text-ochre">
@@ -370,6 +497,15 @@ function AboutAddress({
         <Link to="/settings?tab=detection">Add an API key</Link>
       </p>
     );
+  return undefined;
+}
+
+function AboutAddress({
+  ip,
+  info,
+  details: { looked, lookUp },
+}: AnswerAddress & { details: AddressDetails }) {
+  const { busy = false, problem } = looked[ip] ?? {};
   return (
     <>
       {info ? (
@@ -420,13 +556,22 @@ const roles: Record<string, string> = {
 
 function AboutNetwork({
   network,
+  blocks,
+  shared,
   info,
+  these,
 }: {
   network: NetworkDetails;
+  /** Those the addresses are in. */
+  blocks: string[];
+  shared: boolean;
+  /** Of an address in it, for what the whole network is known for. */
   info: AddressInfo | undefined;
+  /** "this address" */
+  these: string;
 }) {
   const { asn, ipv4, ipv4Blocks, ipv6Blocks } = network;
-  const blocks = [
+  const all = [
     ipv4Blocks > 0 && `${formatInteger(ipv4Blocks)} IPv4`,
     ipv6Blocks > 0 && `${formatInteger(ipv6Blocks)} IPv6`,
   ];
@@ -445,23 +590,25 @@ function AboutNetwork({
           ["Kind", categories[network.category] ?? network.category],
           ["Registered", formatMonth(network.registered)],
           ["Size", ipv4 > 0 && `${formatCompact(ipv4)} IPv4 addresses`],
-          ["Blocks", blocks.filter(Boolean).join(", ")],
-          ["This block", network.prefix],
+          ["Blocks", all.filter(Boolean).join(", ")],
+          [
+            blocks.length > 1 ? "These blocks" : "This block",
+            blocks.join(", "),
+          ],
           [
             "Flagged",
-            // The gateway may see the address in another network.
-            info?.reputation && info.asn === asn && (
+            info && (
               <>
                 {formatPercent(info.flaggedPercent, 100)}{" "}
                 <span className="text-muted">
-                  of the whole network, not this address
+                  of the whole network, not {these}
                 </span>
               </>
             ),
           ],
         ]}
       />
-      {network.shared && (
+      {shared && (
         <p className="mt-3 text-muted">
           Other networks announce this block too. Which one answers is not
           known.
