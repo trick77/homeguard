@@ -642,6 +642,28 @@ func TestWrite_scenarios(t *testing.T) {
 	}
 }
 
+// What the seed says is usual makes the scenario stand out, and the day before it does not.
+func TestWrite_domainBurst(t *testing.T) {
+	t.Parallel()
+	now := afternoon(t)
+	w := newWorld(t, fewDevices)
+	db := seeded(t, w, now)
+	if n := count(t, db, `SELECT count(DISTINCT device_id) FROM device_peak`); n != int64(len(w.All())) {
+		t.Errorf("%d devices have hours, want %d", n, len(w.All()))
+	}
+	e := engine(t, db, now)
+	for i, name := range w.Scenarios.Burst {
+		e.Record(event.Event{Time: now.Add(time.Duration(i) * 100 * time.Millisecond), Client: w.Phone().V4, Name: name,
+			Qtype: dns.TypeA, Result: event.Allowed})
+	}
+	const grown = `SELECT count(*) FROM signal WHERE detail ->> 'count' = ?`
+	waittest.For(t, "the whole burst", func() bool { return count(t, db, grown, len(w.Scenarios.Burst)) > 0 })
+	want := []string{fmt.Sprintf("[%d domain_burst 1]", deviceID(slices.Index(w.All(), w.Phone())))}
+	if got := dump(t, db, `SELECT device_id, kind, detail ->> 'usual' > 0 FROM signal`); !slices.Equal(got, want) {
+		t.Errorf("signals %v, want %v", got, want)
+	}
+}
+
 func TestWrite_livePath(t *testing.T) {
 	t.Parallel()
 	now := farAhead(t)

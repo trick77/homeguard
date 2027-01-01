@@ -933,7 +933,7 @@ func TestRun_refusesBadOptions(t *testing.T) {
 func TestParseScenarios(t *testing.T) {
 	byDefault := []string{
 		Ads, Threat, NewDestination, NXBurst, LookupData, Beacon, Rotate, Guest, SafeSearch, Lookback, Freeze, Ban,
-		Bypass, Listed, Service, VPN, Rebind, Border, Twins,
+		Bypass, Listed, Service, VPN, Rebind, Border, Twins, DomainBurst,
 	}
 	for in, want := range map[string][]string{
 		"":                      byDefault,
