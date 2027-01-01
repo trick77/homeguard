@@ -41,8 +41,9 @@ type Store struct {
 // Open opens (creating if needed) the database at path, applies pending migrations and returns the store.
 func Open(ctx context.Context, path string) (*Store, error) {
 	// Migrations run on a pool of their own, closed before the app's opens: a failed migration must not hand its
-	// connection state to the app.
-	mdb, err := sql.Open("sqlite3", dsn(path))
+	// connection state to the app. Their sorts spill to a file: an index over a log of millions of queries does not fit
+	// in the memory the driver has, and homeguard would never start again.
+	mdb, err := sql.Open("sqlite3", sqlitex.DSN(path, "_pragma=temp_store(file)", "_txlock=immediate"))
 	if err != nil {
 		return nil, fmt.Errorf("open sqlite: %w", err)
 	}

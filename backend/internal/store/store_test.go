@@ -226,6 +226,7 @@ func TestDecoyFreezeBypassMigration(t *testing.T) {
 		`SELECT id, ts, device_id, client_ip, name, qtype, result, cached, rcode, list_id, rule, answer_ip, duration_ms,
 			note FROM query ORDER BY id`,
 		`SELECT tbl_name, name, sql FROM sqlite_schema WHERE type = 'index' AND tbl_name IN ('signal', 'normal', 'query')
+			AND name NOT IN ('query_name', 'query_rule') -- of a later migration
 			ORDER BY name`,
 	}
 	var before [][]string

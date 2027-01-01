@@ -61,7 +61,18 @@ func TestQueryLog_plans(t *testing.T) {
 		f.ok(err)
 		check(tt.params, f.plan(queriesStatement(where), append(args, queriesPerPage+1)...), tt.search, false)
 	}
-	check("lookups", f.plan(lookupsStatement, 1, "bad.example", maxLookups, true), byDevice+")", false)
+	lookups := f.plan(lookupsStatement, 1, "bad.example", maxLookups, true)
+	for _, search := range []string{
+		"SEARCH query USING COVERING INDEX query_name (device_id=? AND name=?)",
+		"SEARCH query USING COVERING INDEX query_rule (device_id=? AND rule=?)",
+		"SEARCH query USING COVERING INDEX query_name (device_id=?)", // the names below
+		"SEARCH q USING INTEGER PRIMARY KEY (rowid=?)",
+	} {
+		check("lookups", lookups, search, true) // sorts ids, not rows
+	}
+	if strings.Contains(lookups, "query_device") {
+		t.Error("lookups: walks the device's queries")
+	}
 	check("top devices", f.plan(topDevicesStatement, at(time.Hour), overviewTop),
 		"SEARCH device_hour USING PRIMARY KEY (hour>?)", true)
 	check("top blocked", f.plan(topBlockedStatement, at(time.Hour), overviewTop),
