@@ -99,15 +99,21 @@ export function formatTime(iso: string): string {
   return seconds.format(new Date(iso));
 }
 
-/** "27 Dec, 14:00–14:10"; up to midnight "27 Dec, 20:00–24:00" */
+/**
+ * "27 Dec, 14:00–14:10"; up to midnight "27 Dec, 20:00–24:00", a whole day
+ * "27 Dec"
+ */
 export function formatSpan(start: Date, end: Date): string {
+  const from = minutes.format(start);
   const until = minutes.format(end);
-  return `${day.format(start)}, ${minutes.format(start)}–${until === "00:00" ? "24:00" : until}`;
+  if (from === "00:00" && until === "00:00") return day.format(start);
+  return `${day.format(start)}, ${from}–${until === "00:00" ? "24:00" : until}`;
 }
 
-/** What stands after "per": 10 → "10 minutes", 60 → "hour", 240 → "4 hours" */
+/** What stands after "per": 10 → "10 minutes", 60 → "hour", 1440 → "day" */
 export function formatStep(ofMinutes: number): string {
   if (ofMinutes < 60) return `${ofMinutes} minutes`;
+  if (ofMinutes === 24 * 60) return "day";
   return ofMinutes === 60 ? "hour" : `${ofMinutes / 60} hours`;
 }
 

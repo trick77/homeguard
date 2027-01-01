@@ -97,17 +97,40 @@ interface Columns {
   slot: number;
 }
 
+/** Between the parts of a wide bar. */
+const partGap = 2;
+
+interface Extent {
+  y: number;
+  height: number;
+}
+
+/** Whether another part of the same bar touches this one. */
+interface Neighbours {
+  above: boolean;
+  below: boolean;
+}
+
 /**
  * Where a step's bar stands. With room it takes a share of its slot; below 4 px
  * it fills the slot, on whole pixels, so that neighbours neither leave a seam
  * nor overlap.
  */
-function barsIn({ left, slot }: Columns, share: number) {
+function barsIn({ left, slot }: Columns, slimShare: number) {
   const dense = slot < 4;
+  /** With room for it a bar's parts stand apart, each rounded. */
+  const apart = slot >= 20;
+  const share = apart ? 0.62 : slimShare;
   return {
     /** For the group around the bars. */
     rendering: dense ? ("crispEdges" as const) : undefined,
     dense,
+    /** How a part is drawn that takes y and height; in a slim bar only the top is rounded. */
+    part({ y, height, above, below }: Extent & Neighbours) {
+      if (!apart) return { y, height, rx: dense || above ? undefined : 1.5 };
+      const drawn = below ? Math.max(3, height - partGap) : height;
+      return { y, height: drawn, rx: Math.min(4, drawn / 2) };
+    },
     of(index: number) {
       if (!dense)
         return {
@@ -162,6 +185,7 @@ function TimeAxis({
         : null;
     });
   }
+  const daily = stepMinutes === 24 * 60;
   // By the date, not by 00:00: some days begin at another time.
   const days = steps.flatMap(({ start }, index) => {
     const at = new Date(start);
@@ -169,7 +193,10 @@ function TimeAxis({
       index === 0
         ? at.getHours() === 0
         : at.getDate() !== new Date(steps[index - 1]!.start).getDate();
-    return begins ? [{ start, x: left + slot * index }] : [];
+    // One bar a day has its date below it, not where it begins.
+    return begins
+      ? [{ start, x: left + slot * (index + (daily ? 0.5 : 0)) }]
+      : [];
   });
   const every = Math.ceil((daySpace * stepMinutes) / (slot * 24 * 60));
   const labelX = (x: number) => Math.min(x, width - halfDay);
@@ -185,13 +212,15 @@ function TimeAxis({
     )
     .map(({ start, x }) => (
       <g key={start}>
-        <line
-          x1={x}
-          x2={x}
-          y1={top}
-          y2={bottom + 5}
-          className="stroke-grid-minor"
-        />
+        {!daily && (
+          <line
+            x1={x}
+            x2={x}
+            y1={top}
+            y2={bottom + 5}
+            className="stroke-grid-minor"
+          />
+        )}
         {label(start, labelX(x), dayAndMonth(start))}
       </g>
     ));
@@ -219,6 +248,7 @@ function Plot({
   tipTop,
   tip,
   markAt,
+  cells,
   children,
 }: {
   /** The element the width is measured of. */
@@ -229,11 +259,17 @@ function Plot({
   marked: [top: number, bottom: number];
   /** For screen readers. */
   label: string;
-  tipTop: number;
+  tipTop: number | ((index: number) => number);
   /** What the tooltip says of a step below its time. */
   tip: (index: number) => ReactNode;
   /** The step whose mark lies at a point: a mark is wider than its step. */
   markAt?: (x: number, y: number) => number | undefined;
+  /** For steps that stand in rows too, not in a column each. */
+  cells?: {
+    /** -1 for none. */
+    at: (x: number, y: number) => number;
+    of: (index: number) => Extent & { x: number };
+  };
   children: ReactNode;
 }) {
   const { steps, width, left, slot } = columns;
@@ -246,12 +282,15 @@ function Plot({
     const box = event.currentTarget.getBoundingClientRect();
     const x = ((event.clientX - box.left) * width) / box.width;
     const y = ((event.clientY - box.top) * height) / box.height;
-    const index = markAt?.(x, y) ?? Math.floor((x - left) / slot);
+    const index = cells
+      ? cells.at(x, y)
+      : (markAt?.(x, y) ?? Math.floor((x - left) / slot));
     setShown(index >= 0 && index < steps.length ? index : undefined);
   };
 
   const step = shown === undefined ? undefined : steps[shown];
-  const from = left + slot * (shown ?? 0);
+  const cell = step && cells?.of(shown!);
+  const from = cell?.x ?? left + slot * (shown ?? 0);
   const markWidth = Math.max(slot, 2);
   return (
     <div ref={chart} className="relative min-w-0">
@@ -272,11 +311,11 @@ function Plot({
           <rect
             data-shown={step.start}
             x={from + (slot - markWidth) / 2}
-            y={markTop}
+            y={cell?.y ?? markTop}
             width={markWidth}
-            height={markBottom - markTop}
-            // A narrow one would go unseen.
-            opacity={slot < 8 ? 0.2 : 0.06}
+            height={cell?.height ?? markBottom - markTop}
+            // A small one would go unseen.
+            opacity={cell ? 0.5 : slot < 8 ? 0.2 : 0.06}
             className="fill-ink"
           />
         )}
@@ -285,7 +324,7 @@ function Plot({
         <div
           className="chart-tip"
           style={{
-            top: tipTop,
+            top: typeof tipTop === "number" ? tipTop : tipTop(shown!),
             // On the side with more room, and never wider than that.
             ...(from + slot / 2 < width / 2
               ? {
@@ -370,8 +409,7 @@ function Bars({
             <rect
               key={`${start} ${part.fill}`}
               {...bar.of(index)}
-              y={part.y}
-              height={part.height}
+              {...bar.part(part)}
               className={part.fill}
             />
           )),
@@ -417,10 +455,10 @@ function stack(parts: Part[], scale: number, bottom: number) {
   let y = bottom;
   return parts
     .filter((part) => part.value > 0)
-    .map(({ value, fill, minHeight = 0 }) => {
+    .map(({ value, fill, minHeight = 0 }, index, { length }) => {
       const height = Math.max(minHeight, value * scale);
       y -= height;
-      return { fill, y, height };
+      return { fill, y, height, above: index < length - 1, below: index > 0 };
     });
 }
 
@@ -638,8 +676,7 @@ export function DayChart({
             <rect
               key={`${step.start} ${part.fill}`}
               {...bar.of(index)}
-              y={part.y}
-              height={part.height}
+              {...bar.part(part)}
               className={part.fill}
             />
           )),
@@ -908,6 +945,165 @@ interface StatisticsChart {
 const over = ({ stepMinutes, span }: StatisticsChart) =>
   `per ${formatStep(stepMinutes)} over the last ${span}`;
 
+/** Stacked as in DayChart, without what stood out: the API has only the latest. */
+export function UsageChart(props: StatisticsChart) {
+  const { buckets, stepMinutes } = props;
+  const allowed = total(buckets, (bucket) => bucket.allowed);
+  const blocked = total(buckets, (bucket) => bucket.blocked);
+  const threats = total(buckets, (bucket) => bucket.threatBlocked);
+  return (
+    <Bars
+      stepMinutes={stepMinutes}
+      label={
+        `Queries ${over(props)}: ${formatInteger(allowed)} allowed, ` +
+        `${formatInteger(blocked)} blocked, ${counted(threats, "threat")} blocked`
+      }
+      bars={buckets.map((bucket) => ({
+        start: bucket.start,
+        parts: [
+          { value: bucket.allowed, fill: "fill-other" },
+          { value: bucket.blocked, fill: "fill-s1" },
+          {
+            value: bucket.threatBlocked,
+            fill: "fill-danger",
+            minHeight: minVisible,
+          },
+        ],
+      }))}
+      tip={(index) => <UsageTip bucket={buckets[index]!} />}
+    />
+  );
+}
+
+function UsageTip({ bucket }: { bucket: StatisticsBucket }) {
+  const stopped = bucket.blocked + bucket.threatBlocked;
+  const all = bucket.allowed + stopped;
+  return (
+    <>
+      <span>{formatInteger(bucket.allowed)} allowed</span>
+      <span>{formatInteger(bucket.blocked)} blocked</span>
+      <span>{counted(bucket.threatBlocked, "threat")} blocked</span>
+      {all > 0 && (
+        <span className="text-muted">
+          {formatPercent(stopped, all)} blocked in all
+        </span>
+      )}
+    </>
+  );
+}
+
+/** The height of an hour in the map. */
+const hourRow = 11;
+/** Enough for its tooltip, which must not hang out at the bottom. */
+const mapTipHeight = 110;
+
+/**
+ * A column per day, a row per hour of it, the more queries the denser. An hour
+ * with a threat is red, however few queries it had.
+ */
+export function HourMap({
+  buckets,
+  span,
+}: {
+  /** One per hour of a day at most. */
+  buckets: StatisticsBucket[];
+  span: string;
+}) {
+  const { ref, width } = useWidth(840);
+  const right = width - 8;
+  const bottom = 24 * hourRow;
+  const places = new Map<string, number>();
+  const days: Step[] = [];
+  const cells = buckets.map(({ start }) => {
+    const at = new Date(start);
+    const date = at.toDateString();
+    if (!places.has(date)) {
+      places.set(date, days.length);
+      days.push({ start });
+    }
+    return { day: places.get(date)!, hour: at.getHours() };
+  });
+  const slot = (right - left) / Math.max(1, days.length);
+  const queries = buckets.map(
+    (bucket) => bucket.allowed + bucket.blocked + bucket.threatBlocked,
+  );
+  const most = Math.max(1, ...queries);
+  // Not the highest: one burst would dim all the others.
+  const busy = queries.filter((count) => count > 0).sort((a, b) => a - b);
+  const densest = busy[Math.floor((busy.length - 1) * 0.98)] ?? 1;
+  const busiest = buckets[queries.indexOf(most)];
+  const extent = (index: number) => ({
+    x: left + slot * cells[index]!.day,
+    y: cells[index]!.hour * hourRow,
+    height: hourRow,
+  });
+  const columns = { steps: buckets, stepMinutes: 60, width, left, slot };
+  return (
+    <Plot
+      chart={ref}
+      columns={columns}
+      height={bottom + underAxis}
+      marked={[0, bottom]}
+      label={
+        `Queries by day and hour over the last ${span}` +
+        (busiest
+          ? `: ${formatInteger(most)} at most, ${dayAndMonth(busiest.start)} ${clock(busiest.start)}`
+          : "")
+      }
+      tipTop={(index) =>
+        Math.min(cells[index]!.hour * hourRow, bottom - mapTipHeight)
+      }
+      tip={(index) => <UsageTip bucket={buckets[index]!} />}
+      cells={{
+        at: (x, y) => {
+          const day = Math.floor((x - left) / slot);
+          const hour = Math.floor(y / hourRow);
+          return cells.findIndex(
+            (cell) => cell.day === day && cell.hour === hour,
+          );
+        },
+        of: extent,
+      }}
+    >
+      {[0, 6, 12, 18].map((hour) => (
+        <text
+          key={hour}
+          x={left - 8}
+          y={(hour + 1) * hourRow - 1}
+          textAnchor="end"
+          className="fill-muted text-[12px] tabular-nums"
+        >
+          {String(hour).padStart(2, "0")}:00
+        </text>
+      ))}
+      {buckets.map(({ start, threatBlocked }, index) => {
+        const { x, y } = extent(index);
+        const threat = threatBlocked > 0;
+        return (
+          <rect
+            key={start}
+            x={x + 1}
+            y={y + 1}
+            width={Math.max(1, slot - 2)}
+            height={hourRow - 2}
+            rx={2}
+            opacity={
+              threat ? 1 : 0.08 + 0.92 * Math.min(1, queries[index]! / densest)
+            }
+            className={threat ? "fill-danger" : "fill-s1"}
+          />
+        );
+      })}
+      <TimeAxis
+        columns={{ ...columns, steps: days, stepMinutes: 24 * 60 }}
+        top={0}
+        bottom={bottom}
+        dy={18}
+      />
+    </Plot>
+  );
+}
+
 /** Stacked: answers from the cache, answers from an upstream. */
 export function AnswersChart(props: StatisticsChart) {
   const { buckets, stepMinutes } = props;
@@ -1045,15 +1241,20 @@ export function UpstreamTimeChart(props: StatisticsChart) {
       <g shapeRendering={bar.rendering}>
         {buckets.map(({ start, upstreamClasses: classes }, index) => {
           const answers = total(classes, ({ count }) => count);
-          return classes.map(({ ms, count }) => {
+          return classes.map(({ ms, count }, place) => {
             // On whole pixels: a class has the same edges in every column.
             const from = Math.round(y(upperOf(ms)));
+            const until = Math.round(y(lowerOf(ms)));
             return (
               <rect
                 key={`${start} ${ms}`}
                 {...bar.of(index)}
-                y={from}
-                height={Math.round(y(lowerOf(ms))) - from}
+                {...bar.part({
+                  y: from,
+                  height: until - from,
+                  above: lowerOf(classes[place + 1]?.ms ?? 0) === ms,
+                  below: classes[place - 1]?.ms === lowerOf(ms),
+                })}
                 // Not in proportion: a small share would go unseen.
                 opacity={Math.min(1, 0.09 + 0.9 * (count / answers) ** 0.6)}
                 className="fill-s1"

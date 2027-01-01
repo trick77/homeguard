@@ -16,8 +16,10 @@ import {
 import {
   AnswersChart,
   classAt,
+  HourMap,
   LimitedChart,
   UpstreamTimeChart,
+  UsageChart,
 } from "./charts";
 import { BarList, Legend, StatTile, Tiles } from "./figures";
 import {
@@ -30,6 +32,7 @@ import {
   timeClassMeasure,
 } from "./format";
 import { exactly, navigate, queriesPath, useQueryParam } from "./router";
+import { BusiestDevices, MostBlocked } from "./top";
 import {
   Button,
   ErrorBox,
@@ -72,9 +75,7 @@ export function Statistics() {
           onChange={(value) => navigate(`/statistics?range=${value}`)}
         />
         {/* Beside the switch, which must not move while a range loads. */}
-        <p className="text-sm text-muted">
-          {data ? <Totals data={data} /> : !error && "Loading …"}
-        </p>
+        {!data && !error && <p className="text-sm text-muted">Loading …</p>}
       </div>
       {data && (
         <Sections data={data} range={range} span={span} reload={reload} />
@@ -85,10 +86,6 @@ export function Statistics() {
 
 const sum = (items: { count: number }[]) =>
   items.reduce((total, { count }) => total + count, 0);
-
-function Totals({ data: { types, lists } }: { data: StatisticsData }) {
-  return `${counted(sum(types), "query", "queries")}, ${formatInteger(sum(lists))} blocked.`;
-}
 
 function Sections({
   data,
@@ -109,15 +106,51 @@ function Sections({
       : undefined;
   const bundled = range === "30d";
   const chart = {
-    buckets: bundled ? inSteps(data.buckets, 4) : data.buckets,
-    stepMinutes: bundled ? 240 : data.stepMinutes,
+    buckets: bundled ? inSteps(data.buckets, 24) : data.buckets,
+    stepMinutes: bundled ? 24 * 60 : data.stepMinutes,
     span,
   };
   const answersLate = late(data.since.answers);
   const upstreamsLate = late(data.since.upstreams);
+  const topsLate = late(data.since.tops);
+  const blocked = data.buckets.reduce(
+    (total, bucket) => total + bucket.blocked + bucket.threatBlocked,
+    0,
+  );
+  const counted = data.buckets.find(
+    (bucket) => bucket.allowed + bucket.blocked + bucket.threatBlocked > 0,
+  )?.start;
+  // Queries were counted before the top lists were: their counts are no share of all that was blocked.
+  const topsMiss =
+    data.since.tops &&
+    counted &&
+    Date.parse(data.since.tops) > Date.parse(counted);
   return (
     // The switch above belongs to the first section as well.
     <div className="[&>.section:first-child]:mt-2">
+      <Queries chart={chart} late={answersLate} />
+      {bundled && <Hours data={data} span={span} late={answersLate} />}
+      <div className="grid grid-cols-1 gap-x-14 lg:grid-cols-2">
+        <BusiestDevices
+          devices={data.topDevices}
+          span={topsLate ? undefined : span}
+          more={topsLate && <More late={topsLate} />}
+        />
+        <MostAsked
+          names={data.topNames}
+          hidden={data.hiddenNames}
+          reload={reload}
+          span={span}
+          late={late(data.since.names)}
+        />
+        <MostBlocked
+          names={data.topBlocked}
+          all={topsMiss ? undefined : blocked}
+          span={topsLate ? undefined : span}
+          more={topsLate && <More late={topsLate} />}
+        />
+        <BlocksPerList lists={data.lists} span={span} late={answersLate} />
+      </div>
       <Cache data={data} chart={chart} late={answersLate} />
       <ResponseTime
         times={data.responseTime}
@@ -138,14 +171,6 @@ function Sections({
           rows={data.codes.map(({ code, count }) => ({ name: code, count }))}
           late={answersLate}
         />
-        <MostAsked
-          names={data.topNames}
-          hidden={data.hiddenNames}
-          reload={reload}
-          span={span}
-          late={late(data.since.names)}
-        />
-        <BlocksPerList lists={data.lists} span={span} late={answersLate} />
       </div>
       <Upstreams upstreams={data.upstreams} late={upstreamsLate} />
       <RateLimit
@@ -198,11 +223,14 @@ function inSteps(
     const upstreamClasses = merged(step);
     return {
       start: step[0]!.start,
-      fromCache: step.reduce((total, hour) => total + hour.fromCache, 0),
-      fromUpstream: step.reduce((total, hour) => total + hour.fromUpstream, 0),
+      allowed: added(step, (hour) => hour.allowed),
+      blocked: added(step, (hour) => hour.blocked),
+      threatBlocked: added(step, (hour) => hour.threatBlocked),
+      fromCache: added(step, (hour) => hour.fromCache),
+      fromUpstream: added(step, (hour) => hour.fromUpstream),
       upstreamClassMs: classAt(upstreamClasses, 50)?.ms ?? null,
       upstreamClasses,
-      limited: step.reduce((total, hour) => total + hour.limited, 0),
+      limited: added(step, (hour) => hour.limited),
     };
   });
 }
@@ -218,7 +246,108 @@ function merged(buckets: StatisticsBucket[]): TimeClassCount[] {
     .sort((a, b) => a.ms - b.ms);
 }
 
+const added = (
+  buckets: StatisticsBucket[],
+  of: (bucket: StatisticsBucket) => number,
+) => buckets.reduce((total, bucket) => total + of(bucket), 0);
+
+const queriesOf = (bucket: StatisticsBucket) =>
+  bucket.allowed + bucket.blocked + bucket.threatBlocked;
+
 type Chart = Parameters<typeof AnswersChart>[0];
+
+function Queries({ chart, late }: { chart: Chart; late: string | undefined }) {
+  const { buckets, span, stepMinutes } = chart;
+  const all = added(buckets, queriesOf);
+  const blocked = added(buckets, (bucket) => bucket.blocked);
+  const threats = added(buckets, (bucket) => bucket.threatBlocked);
+  // Without the running step, which would always end in a drop, and without the
+  // day the range begins in, which is cut.
+  const full = buckets.slice(stepMinutes === 24 * 60 ? 1 : 0, -1);
+  return (
+    <Section
+      title="Queries"
+      lead={`per ${formatStep(stepMinutes)}`}
+      more={
+        <More late={late}>
+          {all > 0 && (
+            <Legend
+              items={[
+                ["bg-other", "Allowed"],
+                ["bg-s1", "Blocked"],
+                ["bg-danger", "Threats blocked"],
+              ]}
+            />
+          )}
+        </More>
+      }
+    >
+      <Tiles label="Query figures">
+        <StatTile
+          label="Queries"
+          value={formatInteger(all)}
+          spark={all > 0 ? full.map(queriesOf) : []}
+        >
+          {late ?? `last ${span}`}
+        </StatTile>
+        <StatTile
+          label="Blocked"
+          value={formatInteger(blocked)}
+          spark={blocked > 0 ? full.map((bucket) => bucket.blocked) : []}
+        >
+          {formatPercent(blocked, all)} of all queries
+        </StatTile>
+        <StatTile
+          label="Threats blocked"
+          value={formatInteger(threats)}
+          threat={threats > 0}
+        >
+          {late ?? `last ${span}`}
+        </StatTile>
+      </Tiles>
+      <div className="mt-6">
+        {all > 0 ? (
+          <UsageChart {...chart} />
+        ) : (
+          <Nothing>No queries yet.</Nothing>
+        )}
+      </div>
+    </Section>
+  );
+}
+
+/** What the bars of whole days do not show: when in the day. */
+function Hours({
+  data: { buckets },
+  span,
+  late,
+}: {
+  data: StatisticsData;
+  span: string;
+  late: string | undefined;
+}) {
+  if (added(buckets, queriesOf) === 0) return null;
+  return (
+    <Section
+      title="Time of day"
+      lead="queries per hour"
+      more={
+        <More late={late}>
+          <Legend
+            items={[
+              ["bg-s1/25", "Few"],
+              ["bg-s1", "Many"],
+              ["bg-danger", "Threats blocked"],
+            ]}
+          />
+        </More>
+      }
+    >
+      {/* The hour that autumn has twice is one. */}
+      <HourMap buckets={inSteps(buckets, 1)} span={span} />
+    </Section>
+  );
+}
 
 function Cache({
   data: { cache, startedAt },
@@ -233,7 +362,6 @@ function Cache({
   return (
     <Section
       title="Cache"
-      lead={`Answers per ${formatStep(chart.stepMinutes)}, blocked ones not counted`}
       more={
         <More late={late}>
           {answers > 0 && (
@@ -663,8 +791,8 @@ function RateLimit({
       lead={
         dropped > 0 &&
         `${counted(dropped, "query", "queries")} dropped, in ${formatInteger(hit)} of ` +
-          (chart.stepMinutes === 60
-            ? counted(steps, "hour")
+          (chart.stepMinutes >= 60
+            ? counted(steps, step)
             : `${formatInteger(steps)} steps of ${step}`)
       }
       more={

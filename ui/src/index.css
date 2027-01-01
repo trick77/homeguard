@@ -834,6 +834,7 @@ body {
   .bar-list i {
     /* The smallest share is still one. */
     min-width: 2px;
+    border-radius: 2px;
   }
 
   /* Over the page, which waits for the answer. */

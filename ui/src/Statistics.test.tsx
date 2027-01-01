@@ -28,6 +28,9 @@ const buckets = (
       17,
       -minutes * (count - 1 - index),
     ).toISOString(),
+    allowed: 0,
+    blocked: 0,
+    threatBlocked: 0,
     fromCache: 0,
     fromUpstream: 0,
     upstreamClassMs: null,
@@ -37,6 +40,9 @@ const buckets = (
   }));
 
 const day = buckets(144, (index) => ({
+  allowed: 90,
+  blocked: 10,
+  threatBlocked: index === 5 ? 3 : 0,
   fromCache: 60,
   fromUpstream: 40,
   upstreamClassMs: 20,
@@ -51,6 +57,7 @@ const full: StatisticsData = {
     answers: day[0]!.start,
     names: day[0]!.start,
     upstreams: day[0]!.start,
+    tops: day[0]!.start,
   },
   cache: {
     entries: 6_412,
@@ -78,6 +85,13 @@ const full: StatisticsData = {
   ],
   topNames: [{ name: "www.example.com", count: 1_842 }],
   hiddenNames: [],
+  topDevices: [
+    { id: 4, name: "laptop", ip: "192.0.2.4", queries: 800, blocked: 200 },
+  ],
+  topBlocked: [
+    { name: "ads.example", class: "nuisance", count: 481 },
+    { name: "bad.example", class: "threat", count: 3 },
+  ],
   lists: [
     { id: 3, name: "Tracking servers", class: "nuisance", count: 200 },
     { id: 0, name: "", class: "nuisance", count: 12 },
@@ -105,7 +119,7 @@ const full: StatisticsData = {
 
 const empty: StatisticsData = {
   ...full,
-  since: { answers: null, names: null, upstreams: null },
+  since: { answers: null, names: null, upstreams: null, tops: null },
   cache: { ...full.cache, fromCache: 0, fromUpstream: 0 },
   buckets: buckets(144),
   responseTime: {
@@ -115,6 +129,8 @@ const empty: StatisticsData = {
   types: [],
   codes: [],
   topNames: [],
+  topDevices: [],
+  topBlocked: [],
   lists: [],
   upstreams: [],
   rateLimit: { dropped: 0, top: null },
@@ -179,30 +195,101 @@ test.each([
 test("shows every section in its order", async () => {
   show();
   expect(screen.getByText("Loading …")).toBeInTheDocument();
-  expect(
-    await screen.findByText("1,000 queries, 215 blocked."),
-  ).toBeInTheDocument();
+  await region("Queries");
   expect(screen.queryByText("Loading …")).not.toBeInTheDocument();
   expect(
     screen
       .getAllByRole("heading", { level: 2 })
       .map((heading) => heading.textContent),
   ).toEqual([
+    "Queries",
+    "Busiest devices",
+    "Most asked names",
+    "Most blocked names",
+    "Blocks per list",
     "Cache",
     "Response time",
     "Query types",
     "Response codes",
-    "Most asked names",
-    "Blocks per list",
     "Upstreams",
     "Rate limit",
   ]);
-  expect(screen.getAllByText(/, last 24 hours$/)).toHaveLength(2);
+  expect(screen.getAllByText(/, last 24 hours$/)).toHaveLength(4);
   expect(screen.queryByText(/^since /)).not.toBeInTheDocument();
 });
 
+test("the queries with what was blocked of them", async () => {
+  show();
+  const queries = await region("Queries");
+  expect(tiles(queries)).toEqual([
+    ["Queries", "14,403", "last 24 hours"],
+    ["Blocked", "1,440", "10% of all queries"],
+    ["Threats blocked", "3", "last 24 hours"],
+  ]);
+  const chart = queries.getByRole("img", { name: /^Queries per 10 minutes/ });
+  expect(chart).toHaveAccessibleName(
+    "Queries per 10 minutes over the last 24 hours: 12,960 allowed, 1,440 blocked, 3 threats blocked",
+  );
+  expect(tipOf(chart, 5, 144).slice(1)).toEqual([
+    "90 allowed",
+    "10 blocked",
+    "3 threats blocked",
+    "12.6% blocked in all",
+  ]);
+});
+
+test("the busiest devices and the names blocked most", async () => {
+  show();
+  const devices = await region("Busiest devices");
+  expect(devices.getByText("laptop").closest("li")).toHaveTextContent(
+    /800.*25%/,
+  );
+  const blocked = await region("Most blocked names");
+  // Of 1,443 blocked ones.
+  expect(blocked.getByText("ads.example").closest("li")).toHaveTextContent(
+    /481.*33.3%/,
+  );
+  expect(blocked.getByText("bad.example (threat)")).toHaveClass(
+    "text-danger-ink",
+  );
+});
+
+test("top lists that begin late have no shares of the whole range", async () => {
+  const tops = day[9]!.start;
+  show({ since: { ...full.since, tops } });
+  const blocked = await region("Most blocked names");
+  expect(blocked.queryByText(/33.3%/)).not.toBeInTheDocument();
+  expect(blocked.queryByText(/share of blocked/)).not.toBeInTheDocument();
+  const devices = await region("Busiest devices");
+  for (const list of [blocked, devices])
+    expect(list.getByText(`since ${formatDateTime(tops)}`)).toBeInTheDocument();
+  expect(screen.getAllByText(/^since /)).toHaveLength(2);
+  expect(screen.getAllByText(/, last 24 hours$/)).toHaveLength(2);
+});
+
+test("top lists that begin with the first queries keep their shares", async () => {
+  const tops = day[6]!.start;
+  show({
+    since: { ...full.since, tops },
+    buckets: day.map((bucket, index) =>
+      index < 8
+        ? { ...bucket, allowed: 0, blocked: 0, threatBlocked: 0 }
+        : bucket,
+    ),
+  });
+  const blocked = await region("Most blocked names");
+  expect(
+    blocked.getByText(`since ${formatDateTime(tops)}`),
+  ).toBeInTheDocument();
+  expect(blocked.getByText("count, share of blocked")).toBeInTheDocument();
+  // Of 1,360 blocked ones.
+  expect(blocked.getByText("ads.example").closest("li")).toHaveTextContent(
+    /481.*35.4%/,
+  );
+});
+
 test("the cache with its hit rate", async () => {
-  const { container } = show();
+  show();
   const cache = await region("Cache");
   expect(tiles(cache)).toEqual([
     ["Hit rate", "61%", "20,095 of 32,942 answers"],
@@ -216,13 +303,10 @@ test("the cache with its hit rate", async () => {
       `Evicted, served stale and refreshed count since the start, ${formatDateTime(full.startedAt)}, whatever the range.`,
     ),
   ).toBeInTheDocument();
-  expect(
-    cache.getByText("Answers per 10 minutes, blocked ones not counted"),
-  ).toBeInTheDocument();
-  expect(
-    cache.getByRole("img", { name: /^Answers per 10 minutes over/ }),
-  ).toBeInTheDocument();
-  expect(container.querySelectorAll("rect.fill-other")).toHaveLength(144);
+  const chart = cache.getByRole("img", {
+    name: /^Answers per 10 minutes over/,
+  });
+  expect(chart.querySelectorAll("rect.fill-other")).toHaveLength(144);
 });
 
 test("response time in classes", async () => {
@@ -447,14 +531,11 @@ test("7 days stay in hours", async () => {
     {
       stepMinutes: 60,
       buckets: week,
-      since: { answers: from, names: from, upstreams: from },
+      since: { answers: from, names: from, upstreams: from, tops: from },
     },
     "/statistics?range=7d",
   );
   const cache = await region("Cache");
-  expect(
-    cache.getByText("Answers per hour, blocked ones not counted"),
-  ).toBeInTheDocument();
   expect(
     tipOf(cache.getByRole("img", { name: /^Answers per hour/ }), 167, 168)[0],
   ).toBe("27 Dec, 17:00–18:00");
@@ -464,16 +545,23 @@ test("7 days stay in hours", async () => {
   expect(
     limit.getByText("546 queries dropped, in 168 of 168 hours"),
   ).toBeInTheDocument();
-  expect(screen.getAllByText(/, last 7 days$/)).toHaveLength(2);
+  expect(screen.getAllByText(/, last 7 days$/)).toHaveLength(4);
+  expect(screen.queryByText("Time of day")).not.toBeInTheDocument();
 });
 
-test("30 days are bundled into 4 hours of local time", async () => {
-  // From 27 Nov 18:00 to 27 Dec 17:00: the outer two steps are cut.
+test("30 days are bundled into days of local time", async () => {
+  // From 27 Nov 18:00 to 27 Dec 17:00: the outer two days are cut.
   const month = buckets(
     720,
     (index) => {
-      const change = { fromCache: 10, limited: index < 2 ? 3 : 0 };
-      // 28 Nov 00:00 to 04:00.
+      const change = {
+        allowed: 30,
+        blocked: 10,
+        threatBlocked: index === 8 ? 1 : 0,
+        fromCache: 10,
+        limited: index < 2 ? 3 : 0,
+      };
+      // 28 Nov begins with 6.
       switch (index) {
         case 6:
           return {
@@ -514,37 +602,52 @@ test("30 days are bundled into 4 hours of local time", async () => {
     {
       stepMinutes: 60,
       buckets: month,
-      since: { answers: from, names: from, upstreams: from },
+      since: { answers: from, names: from, upstreams: from, tops: from },
     },
     "/statistics?range=30d",
   );
+  const queries = (await region("Queries")).getByRole("img", {
+    name: /^Queries per day/,
+  });
+  expect(tipOf(queries, 1, 31)).toEqual([
+    "28 Nov",
+    "720 allowed",
+    "240 blocked",
+    "1 threat blocked",
+    "25.1% blocked in all",
+  ]);
+  const map = (await region("Time of day")).getByRole("img");
+  expect(map.querySelectorAll("rect.fill-s1")).toHaveLength(719);
+  expect(map.querySelectorAll("rect.fill-danger")).toHaveLength(1);
+  // The first row is the hour from midnight.
+  expect(tipOf(map, 1, 31).slice(0, 2)).toEqual([
+    "28 Nov, 00:00–01:00",
+    "30 allowed",
+  ]);
+
   const cache = await region("Cache");
-  expect(
-    cache.getByText("Answers per 4 hours, blocked ones not counted"),
-  ).toBeInTheDocument();
-  const answers = cache.getByRole("img", { name: /^Answers per 4 hours/ });
-  expect(answers.querySelectorAll("rect.fill-s1")).toHaveLength(181);
-  expect(tipOf(answers, 0, 181).slice(0, 2)).toEqual([
-    "27 Nov, 18:00–20:00",
-    "20 from the cache",
+  const answers = cache.getByRole("img", { name: /^Answers per day/ });
+  expect(answers.querySelectorAll("rect.fill-s1")).toHaveLength(31);
+  expect(tipOf(answers, 0, 31).slice(0, 2)).toEqual([
+    "27 Nov, 18:00–24:00",
+    "60 from the cache",
   ]);
-  expect(tipOf(answers, 1, 181)[0]).toBe("27 Nov, 20:00–24:00");
-  expect(tipOf(answers, 2, 181)).toEqual([
-    "28 Nov, 00:00–04:00",
-    "40 from the cache",
+  expect(tipOf(answers, 1, 31)).toEqual([
+    "28 Nov",
+    "240 from the cache",
     "20 from an upstream",
-    "66.7% from the cache",
+    "92.3% from the cache",
   ]);
-  expect(tipOf(answers, 180, 181).slice(0, 2)).toEqual([
-    "27 Dec, 16:00–20:00",
-    "20 from the cache",
+  expect(tipOf(answers, 30, 31).slice(0, 2)).toEqual([
+    "27 Dec",
+    "180 from the cache",
   ]);
 
   const time = (await region("Response time")).getByRole("img");
   // Of all 20 answers, not of the hours: 1 within 5 ms, 5 within 10 ms.
-  expect(time).toHaveAccessibleName(/per 4 hours .*: ≤ 200 ms$/);
-  expect(tipOf(time, 2, 181)).toEqual([
-    "28 Nov, 00:00–04:00",
+  expect(time).toHaveAccessibleName(/per day .*: ≤ 200 ms$/);
+  expect(tipOf(time, 1, 31)).toEqual([
+    "28 Nov",
     "Median about 124 ms",
     "95% within 200 ms",
     "20 answers from upstream",
@@ -555,11 +658,11 @@ test("30 days are bundled into 4 hours of local time", async () => {
   expect(container.querySelectorAll("[data-mark=median]")).toHaveLength(1);
 
   const limit = await region("Rate limit");
-  expect(limit.getByText("Dropped per 4 hours")).toBeInTheDocument();
+  expect(limit.getByText("Dropped per day")).toBeInTheDocument();
   expect(
-    limit.getByText("546 queries dropped, in 1 of 181 steps of 4 hours"),
+    limit.getByText("546 queries dropped, in 1 of 31 days"),
   ).toBeInTheDocument();
-  expect(screen.getAllByText(/, last 30 days$/)).toHaveLength(2);
+  expect(screen.getAllByText(/, last 30 days$/)).toHaveLength(4);
 });
 
 test("only what starts late says since when", async () => {
@@ -586,13 +689,19 @@ test("only what starts late says since when", async () => {
   await has("Blocks per list", answers);
   await has("Upstreams", upstreams);
   await has("Rate limit", upstreams);
-  expect(screen.getAllByText(/^since /)).toHaveLength(7);
+  // The queries say it in two tiles too.
+  const since = `since ${formatDateTime(answers)}`;
+  expect((await region("Queries")).getAllByText(since)).toHaveLength(3);
+  expect(screen.getAllByText(/^since /)).toHaveLength(10);
 });
 
 test("a section without data says so and draws nothing", async () => {
   const { container } = show(empty);
   const says = async (name: string, text: string) =>
     expect((await region(name)).getByText(text)).toBeInTheDocument();
+  await says("Queries", "No queries yet.");
+  await says("Busiest devices", "No queries yet.");
+  await says("Most blocked names", "Nothing blocked yet.");
   await says("Cache", "No answers yet.");
   await says("Response time", "Nothing measured yet.");
   await says("Query types", "No queries yet.");

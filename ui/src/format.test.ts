@@ -84,10 +84,13 @@ test("a step's span and name", () => {
     new Date(2026, 11, 27, hours, minutes);
   expect(formatSpan(at(14), at(14, 10))).toBe("27 Dec, 14:00–14:10");
   expect(formatSpan(at(20), at(24))).toBe("27 Dec, 20:00–24:00");
-  expect([10, 60, 240].map(formatStep)).toEqual([
+  expect(formatSpan(at(0), at(24))).toBe("27 Dec");
+  expect(formatSpan(at(18), at(24))).toBe("27 Dec, 18:00–24:00");
+  expect([10, 60, 240, 1_440].map(formatStep)).toEqual([
     "10 minutes",
     "hour",
     "4 hours",
+    "day",
   ]);
 });
 

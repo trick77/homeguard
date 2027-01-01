@@ -740,6 +740,11 @@ export interface TimeClassCount {
 
 export interface StatisticsBucket {
   start: string;
+  /** Queries, as the next two. */
+  allowed: number;
+  /** Without the threats. */
+  blocked: number;
+  threatBlocked: number;
   fromCache: number;
   fromUpstream: number;
   /** The median class of the answers an upstream was asked for. */
@@ -798,6 +803,8 @@ export interface Statistics {
     answers: string | null;
     names: string | null;
     upstreams: string | null;
+    /** Of topDevices and topBlocked. */
+    tops: string | null;
   };
   cache: StatisticsCache;
   /** Oldest first, every one of the range present. */
@@ -809,6 +816,8 @@ export interface Statistics {
   topNames: { name: string; count: number }[];
   /** Left out of topNames, with everything below them; sorted. */
   hiddenNames: string[];
+  topDevices: TopDevice[];
+  topBlocked: TopBlocked[];
   lists: StatisticsList[];
   upstreams: StatisticsUpstream[];
   rateLimit: {
