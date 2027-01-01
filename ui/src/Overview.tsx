@@ -12,14 +12,7 @@ import {
   type Summary,
 } from "./api";
 import { DayChart } from "./charts";
-import {
-  BarList,
-  Legend,
-  LimitedBy,
-  StatTile,
-  StatusLine,
-  Tiles,
-} from "./figures";
+import { Legend, LimitedBy, StatTile, StatusLine, Tiles } from "./figures";
 import {
   counted,
   deviceLabel,
@@ -40,8 +33,9 @@ import {
   withoutStop,
 } from "./format";
 import { PublicAddress } from "./PublicAddress";
-import { exactly, Link, queriesPath } from "./router";
+import { Link, queriesPath } from "./router";
 import { SameDevice } from "./SameDevice";
+import { BusiestDevices, MostBlocked } from "./top";
 import {
   announceIncidentsChanged,
   announceSignalsChanged,
@@ -108,8 +102,15 @@ export function Overview() {
         />
       </Section>
       <div className="grid grid-cols-1 gap-x-14 lg:grid-cols-2">
-        <BusiestDevices data={data} />
-        <MostBlocked data={data} />
+        <BusiestDevices
+          devices={data.topDevices}
+          more={<Link to="/devices">All devices</Link>}
+        />
+        <MostBlocked
+          names={data.topBlocked}
+          all={data.totals.blocked + data.totals.threatBlocked}
+          more={<Link to="/queries">All queries</Link>}
+        />
       </div>
       {data.summary && <LastWeek summary={data.summary} />}
       <Foot data={data} outage={outage !== undefined} />
@@ -637,72 +638,6 @@ function SameDevices({
           onDecline={() => answer(() => declineSameDevice(id))}
         />
       ))}
-    </Section>
-  );
-}
-
-function BusiestDevices({ data: { topDevices } }: { data: OverviewData }) {
-  return (
-    <Section
-      title="Busiest devices"
-      lead="queries, share blocked"
-      more={<Link to="/devices">All devices</Link>}
-    >
-      {topDevices.length === 0 ? (
-        <p className="text-sm text-muted">No queries yet.</p>
-      ) : (
-        <BarList
-          items={topDevices.map(({ id, name, ip, queries, blocked }) => ({
-            key: id,
-            name: deviceLabel(name, ip),
-            to: queriesPath({ device: id }),
-            count: queries,
-            share: formatPercent(blocked, queries),
-            parts: [
-              { value: queries - blocked, color: "other" },
-              { value: blocked, color: "blocked" },
-            ],
-          }))}
-        />
-      )}
-    </Section>
-  );
-}
-
-function MostBlocked({ data: { topBlocked, totals } }: { data: OverviewData }) {
-  const all = totals.blocked + totals.threatBlocked;
-  return (
-    <Section
-      title="Most blocked names"
-      lead="count, share of blocked"
-      more={<Link to="/queries">All queries</Link>}
-    >
-      {topBlocked.length === 0 ? (
-        <p className="text-sm text-muted">Nothing blocked yet.</p>
-      ) : (
-        <BarList
-          items={topBlocked.map((blocked) => {
-            const threat = blocked.class === "threat";
-            return {
-              key: `${blocked.class} ${blocked.name}`,
-              name: threat ? (
-                <span className="text-danger-ink">{blocked.name} (threat)</span>
-              ) : (
-                blocked.name
-              ),
-              to: queriesPath({
-                result: threat ? "threat_blocked" : "blocked",
-                q: exactly(blocked.name),
-              }),
-              count: blocked.count,
-              share: formatPercent(blocked.count, all),
-              parts: [
-                { value: blocked.count, color: threat ? "threat" : "blocked" },
-              ],
-            };
-          })}
-        />
-      )}
     </Section>
   );
 }

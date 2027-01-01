@@ -5,8 +5,10 @@ import {
   AnswersChart,
   classAt,
   DayChart,
+  HourMap,
   LimitedChart,
   UpstreamTimeChart,
+  UsageChart,
 } from "./charts";
 
 let resize!: (width: number) => void;
@@ -89,14 +91,20 @@ const tip = (container: HTMLElement) =>
   container.querySelector<HTMLElement>(".chart-tip");
 
 /** Moves the pointer to the middle of a chart's column, below the lanes. */
-function hover(index: number, count = 144) {
+function hover(index: number, count = 144, clientY = 150) {
   const svg = screen.getByRole("img");
-  const width = Number(svg.getAttribute("viewBox")!.split(" ")[2]);
-  const isDay = svg.getAttribute("aria-label")!.startsWith("Queries");
-  const left = !isDay ? 56 : width < 600 ? 52 : 66;
+  const [width, height] = svg
+    .getAttribute("viewBox")!
+    .split(" ")
+    .slice(2)
+    .map(Number);
+  // The lanes make it higher than the charts of the statistics.
+  const isDay =
+    height !== 230 && svg.getAttribute("aria-label")!.startsWith("Queries per");
+  const left = !isDay ? 56 : width! < 600 ? 52 : 66;
   fireEvent.pointerMove(svg, {
-    clientX: left + ((width - 8 - left) * (index + 0.5)) / count,
-    clientY: 150,
+    clientX: left + ((width! - 8 - left) * (index + 0.5)) / count,
+    clientY,
   });
 }
 
@@ -566,6 +574,9 @@ const buckets = (
 ) =>
   Array.from({ length: count }, (_, index): StatisticsBucket => ({
     start: start(index).toISOString(),
+    allowed: 0,
+    blocked: 0,
+    threatBlocked: 0,
     fromCache: 0,
     fromUpstream: 0,
     upstreamClassMs: null,
@@ -611,6 +622,105 @@ test("answers stack the cache under the upstream", () => {
   expect(
     top(container, "fill-other") + heights(container, "fill-other")[0]!,
   ).toBeCloseTo(top(container, "fill-s1"));
+});
+
+const number = (of: Element, name: string) => Number(of.getAttribute(name));
+
+test("a bar per day has its parts apart, rounded, and its date below", () => {
+  const { container } = render(
+    <UsageChart
+      stepMinutes={24 * 60}
+      span="30 days"
+      buckets={buckets(
+        31,
+        (index) => new Date(2026, 11, 1 + index),
+        (index) => ({
+          allowed: 800,
+          blocked: 200,
+          threatBlocked: index === 4 ? 1 : 0,
+        }),
+      )}
+    />,
+  );
+  expect(
+    screen.getByRole("img", {
+      name: "Queries per day over the last 30 days: 24,800 allowed, 6,200 blocked, 1 threat blocked",
+    }),
+  ).toBeInTheDocument();
+  const allowed = barsOf(container, "fill-other")[4]!;
+  const blocked = barsOf(container, "fill-s1")[4]!;
+  const threat = barsOf(container, "fill-danger")[0]!;
+  const bottom = (of: Element) => number(of, "y") + number(of, "height");
+  expect(bottom(allowed)).toBeCloseTo(196);
+  expect(bottom(blocked)).toBeCloseTo(number(allowed, "y") - 2);
+  expect(number(allowed, "rx")).toBe(4);
+  // One among 1,000 still shows.
+  expect(number(threat, "height")).toBeGreaterThanOrEqual(3);
+  expect(bottom(threat)).toBeLessThanOrEqual(number(blocked, "y"));
+  expect(container.querySelectorAll("line.stroke-grid-minor")).toHaveLength(0);
+  const fifth = screen.getByText("5 Dec");
+  expect(x(fifth)).toBeCloseTo(x(allowed) + number(allowed, "width") / 2);
+  hover(4, 31);
+  expect(tip(container)).toHaveTextContent(
+    /^5 Dec800 allowed200 blocked1 threat blocked20.1% blocked in all$/,
+  );
+});
+
+test("only the top of a slim bar is rounded", () => {
+  const { container } = render(
+    <UsageChart
+      stepMinutes={10}
+      span="24 hours"
+      buckets={buckets(144, tenMinutes, () => ({ allowed: 80, blocked: 20 }))}
+    />,
+  );
+  const allowed = barsOf(container, "fill-other")[0]!;
+  const blocked = barsOf(container, "fill-s1")[0]!;
+  expect(allowed).not.toHaveAttribute("rx");
+  expect(blocked).toHaveAttribute("rx", "1.5");
+  expect(number(blocked, "y") + number(blocked, "height")).toBeCloseTo(
+    number(allowed, "y"),
+  );
+});
+
+test("the map has a column per day and a row per hour", () => {
+  const { container } = render(
+    <HourMap
+      span="30 days"
+      // From 1 Dec 18:00 to 4 Dec 00:00.
+      buckets={buckets(
+        55,
+        (index) => new Date(2026, 11, 1, 18 + index),
+        (index) => ({
+          allowed: index === 30 ? 500 : index === 29 ? 50 : 100,
+          threatBlocked: index === 7 ? 1 : 0,
+        }),
+      )}
+    />,
+  );
+  expect(screen.getByRole("img")).toHaveAccessibleName(
+    "Queries by day and hour over the last 30 days: 500 at most, 3 Dec 00:00",
+  );
+  const cells = [...container.querySelectorAll("rect")];
+  expect(cells).toHaveLength(55);
+  // 2 Dec 00:00 stands at the top of the second column, 18:00 before it below.
+  expect(number(cells[6]!, "y")).toBeLessThan(number(cells[0]!, "y"));
+  expect(x(cells[6]!)).toBeGreaterThan(x(cells[0]!));
+  expect(x(cells[6]!)).toBe(x(cells[29]!));
+  expect(number(cells[30]!, "opacity")).toBeGreaterThan(
+    number(cells[29]!, "opacity"),
+  );
+  // Red and dense, however few queries.
+  expect(cells[7]).toHaveClass("fill-danger");
+  expect(cells[7]).toHaveAttribute("opacity", "1");
+
+  hover(1, 4, 11 + 5);
+  expect(tip(container)).toHaveTextContent(
+    /^2 Dec, 01:00–02:00100 allowed0 blocked1 threat blocked/,
+  );
+  // Before the first hour there is nothing.
+  hover(0, 4, 5);
+  expect(tip(container)).toBeNull();
 });
 
 test("a week has a line and a date where each day begins", () => {
