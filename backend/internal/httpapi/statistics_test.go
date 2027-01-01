@@ -64,6 +64,43 @@ func TestStatistics_ranges(t *testing.T) {
 	}
 }
 
+func TestStatistics_usage(t *testing.T) {
+	f := signedIn(t)
+	f.household()
+	for _, ago := range []int{23, 167, 719, 720} {
+		f.exec(`INSERT INTO query_hour (hour, result, cached, count) VALUES (?1, 'allowed', 0, 60), (?1, 'allowed', 1, 6),
+			(?1, 'blocked', 0, 12), (?1, 'threat_blocked', 0, 6)`,
+			t0.Truncate(time.Hour).Add(-time.Duration(ago)*time.Hour).UnixMilli())
+		f.query(t0.Sub(t0.Truncate(time.Hour))+time.Duration(ago)*time.Hour, 1, "ads.example", "blocked", "x", 1)
+	}
+	// The two shorter ones first and again: each range keeps lists of its own.
+	for _, tc := range []struct {
+		params      string
+		ranks, span int
+	}{{"?range=24h", 1, 24}, {"?range=7d", 2, 168}, {"?range=30d", 3, 720}, {"?range=24h", 1, 24}, {"?range=7d", 2, 168}} {
+		b := get[statisticsBody](f, "statistics"+tc.params)
+		var allowed, blocked, threats int64
+		for _, bucket := range b.Buckets {
+			allowed, blocked, threats = allowed+bucket.Allowed, blocked+bucket.Blocked, threats+bucket.ThreatBlocked
+		}
+		n := int64(tc.ranks)
+		if allowed != 66*n || blocked != 12*n || threats != 6*n {
+			t.Errorf("%s: %d allowed, %d blocked, %d threats, want %d hours of 66, 12 and 6",
+				tc.params, allowed, blocked, threats, n)
+		}
+		if want := []topDevice{{1, "laptop", "192.168.1.10", n, n}}; !slices.Equal(b.TopDevices, want) {
+			t.Errorf("%s: top devices = %+v, want %+v", tc.params, b.TopDevices, want)
+		}
+		if want := []topBlocked{{"ads.example", "nuisance", n}}; !slices.Equal(b.TopBlocked, want) {
+			t.Errorf("%s: top blocked = %+v, want %+v", tc.params, b.TopBlocked, want)
+		}
+		first := t0.Truncate(time.Hour).Add(-time.Duration(tc.span-1) * time.Hour)
+		if b.Since.Tops == nil || !b.Since.Tops.Equal(first) {
+			t.Errorf("%s: top lists since %v, want %v", tc.params, b.Since.Tops, first)
+		}
+	}
+}
+
 func TestStatistics_steps(t *testing.T) {
 	f := signedIn(t)
 	slot := func(at time.Time, kind, key string, n int) {
@@ -94,10 +131,11 @@ func TestStatistics_empty(t *testing.T) {
 	b := get[map[string]json.RawMessage](f, "statistics")
 	for key, want := range map[string]string{
 		"stepMinutes": `10`, "startedAt": `"2026-03-01T11:30:00Z"`,
-		"since":        `{"answers":null,"names":null,"upstreams":null}`,
+		"since":        `{"answers":null,"names":null,"upstreams":null,"tops":null}`,
 		"cache":        `{"entries":0,"size":0,"evicted":0,"servedStale":0,"refreshed":0,"fromCache":0,"fromUpstream":0,"fromRoutes":0}`,
 		"responseTime": `{"cache":{"medianMs":null,"p95Ms":null},"upstream":{"medianMs":null,"p95Ms":null}}`,
 		"types":        `[]`, "codes": `[]`, "topNames": `[]`, "hiddenNames": `[]`, "lists": `[]`,
+		"topDevices": `[]`, "topBlocked": `[]`,
 		"rateLimit": `{"dropped":0,"top":null}`,
 		"upstreams": `[{"address":"https://192.0.2.1","encrypted":true,"queries":0,"failed":0,"medianMs":null},` +
 			`{"address":"192.0.2.2:53","encrypted":false,"queries":0,"failed":0,"medianMs":null}]`,
@@ -107,13 +145,13 @@ func TestStatistics_empty(t *testing.T) {
 		}
 	}
 	buckets := parseRaw[[]json.RawMessage](f, b["buckets"])
-	want := `{"start":"2026-02-28T13:00:00Z","fromCache":0,"fromUpstream":0,"upstreamClassMs":null,` +
+	want := `{"start":"2026-02-28T13:00:00Z","allowed":0,"blocked":0,"threatBlocked":0,"fromCache":0,"fromUpstream":0,"upstreamClassMs":null,` +
 		`"upstreamClasses":[],"limited":0}`
 	if len(buckets) != 23*6+4 || string(buckets[0]) != want {
 		t.Errorf("%d buckets, the first %s, want %s", len(buckets), buckets[0], want)
 	}
-	if len(b) != 13 {
-		t.Errorf("%d fields, want 13", len(b))
+	if len(b) != 15 {
+		t.Errorf("%d fields, want 15", len(b))
 	}
 }
 

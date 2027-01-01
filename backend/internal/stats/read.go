@@ -24,6 +24,8 @@ type Hour struct {
 	UpstreamClasses         map[int64]int64 // answers from an upstream by time class but for a route's, nil: none
 	UpstreamClass           int64           // the median of them, 0: none
 	Limited                 int64           // queries the rate limit dropped
+
+	Allowed, Blocked, ThreatBlocked int64 // queries; only from Read
 }
 
 // Count is how often a query type or a response code, by its number, came up.
@@ -76,6 +78,9 @@ func Read(ctx context.Context, db *sql.DB, since, until time.Time, hidden []stri
 	r, err := newReader(ctx, db, since, until)
 	if err != nil || len(r.Hours) == 0 {
 		return r.Report, err
+	}
+	if err := r.readQueries(ctx); err != nil {
+		return Report{}, fmt.Errorf("read queries: %w", err)
 	}
 	if err := r.readTotals(ctx); err != nil {
 		return Report{}, fmt.Errorf("read totals: %w", err)
@@ -136,7 +141,29 @@ const (
 	namesQuery = `SELECT key, sum(count) FROM stat_hour WHERE kind = 'name' AND hour >= ? AND hour < ?
 		GROUP BY key ORDER BY sum(count) DESC, key LIMIT ?`
 	sinceNamesQuery = `SELECT hour FROM stat_hour WHERE kind = 'name' AND hour >= ? AND hour < ? ORDER BY hour LIMIT 1`
+	queriesQuery    = `SELECT hour, result, count FROM query_hour WHERE hour >= ? AND hour < ?`
 )
+
+// readQueries reads how many queries of each hour were allowed and blocked.
+func (r *reader) readQueries(ctx context.Context) error {
+	return r.query(ctx, queriesQuery, func(rows *sql.Rows) error {
+		var hour, n int64
+		var result string
+		if err := rows.Scan(&hour, &result, &n); err != nil {
+			return err
+		}
+		h := &r.Hours[(hour-r.since.UnixMilli())/time.Hour.Milliseconds()]
+		switch result {
+		case store.ResultAllowed:
+			h.Allowed += n
+		case store.ResultBlocked:
+			h.Blocked += n
+		case store.ResultThreatBlocked:
+			h.ThreatBlocked += n
+		}
+		return nil
+	})
+}
 
 // readHours reads what the report has per hour. Its totals are added up here, not read again: the collectors write in
 // between, and the hours would not match them.
