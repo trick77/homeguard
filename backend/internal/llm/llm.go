@@ -53,6 +53,9 @@ const (
 // failed, on this call or less than ten minutes ago.
 var ErrUnavailable = errors.New("the model is not available")
 
+// ErrNotAsked is the ErrUnavailable of a question that was not even sent.
+var ErrNotAsked = fmt.Errorf("%w, no question was sent", ErrUnavailable)
+
 // ErrUnusable means that this one question got no answer to use: the model refused it, or answered outside the choice or
 // with a text that must not be shown. It says nothing about the next question.
 var ErrUnusable = errors.New("the model's answer is not usable")
@@ -283,6 +286,33 @@ func (s *Service) DeviceKind(ctx context.Context, in KindInput) (string, error) 
 	}{in.Vendor, head(in.TopDomains)}, store.DeviceKinds)
 }
 
+// IdentifyInput is all that is known about a device the owner has not named, most of it in the device's own words.
+type IdentifyInput struct {
+	Vendor, Name                   string // Name is what the network calls it
+	Claims, Services, Ports, Hints []string
+	DHCPHostname, DHCPClass        string
+	TopDomains                     []string
+}
+
+// Identify guesses what a device is, one of store.DeviceKinds, from more than DeviceKind does. The answer is for
+// showing alone, never for rating a signal: a device could talk itself into it.
+func (s *Service) Identify(ctx context.Context, in IdentifyInput) (string, error) {
+	return s.choose(ctx, "kind", identifyPrompt, struct {
+		Vendor     string   `json:"device_vendor,omitempty"`
+		Name       string   `json:"network_name,omitempty"`
+		Claims     []string `json:"claims,omitempty"`
+		Services   []string `json:"services,omitempty"`
+		Ports      []string `json:"open_ports,omitempty"`
+		Hints      []string `json:"platform_hints,omitempty"`
+		Hostname   string   `json:"dhcp_hostname,omitempty"`
+		Class      string   `json:"dhcp_vendor_class,omitempty"`
+		TopDomains []string `json:"device_top_domains,omitempty"`
+	}{
+		in.Vendor, in.Name, head(in.Claims), head(in.Services), head(in.Ports), head(in.Hints), in.DHCPHostname,
+		in.DHCPClass, head(in.TopDomains),
+	}, store.DeviceKinds)
+}
+
 // ExplainInput is an incident to explain.
 type ExplainInput struct {
 	Vendor, DeviceKind string
@@ -488,20 +518,20 @@ func (s *Service) ask(ctx context.Context, m *model, field string, schema map[st
 // check and overrun the budget by their number.
 func (s *Service) available(ctx context.Context, m *model) error {
 	if m.client == nil {
-		return fmt.Errorf("%w: it is not set up", ErrUnavailable)
+		return fmt.Errorf("%w: it is not set up", ErrNotAsked)
 	}
 	m.mu.Lock()
 	paused := m.paused(s.o.Now())
 	m.mu.Unlock()
 	if paused {
-		return fmt.Errorf("%w: it failed a short while ago", ErrUnavailable)
+		return fmt.Errorf("%w: it failed a short while ago", ErrNotAsked)
 	}
 	u, err := s.used(ctx, s.day())
 	if err != nil {
 		return fmt.Errorf("reading the model's usage: %w", err)
 	}
 	if s.spent(u) {
-		return fmt.Errorf("%w: the daily budget is used up", ErrUnavailable)
+		return fmt.Errorf("%w: the daily budget is used up", ErrNotAsked)
 	}
 	return nil
 }
