@@ -20,9 +20,11 @@ import {
   freezeDevice,
   frozenDomains,
   getDevices,
+  getIdentified,
   getMergeTargets,
   getPolicies,
   getSilentDevices,
+  type Guess,
   type Identified,
   identifyDevice,
   mergeDevice,
@@ -97,6 +99,25 @@ const collator = new Intl.Collator(undefined, {
 
 const labelOf = ({ label, addresses }: Device) =>
   deviceLabel(label, addresses[0]);
+/** "probably TP-Link Deco X60", "probably a TV", "" for no guess. */
+const guessText = (guess: Guess | null) =>
+  guess?.label ? `probably ${guess.label}` : deviceKindLabel(guess?.kind ?? "");
+/**
+ * What the row is headed with. Only there a guess stands in for a name: two
+ * devices can have the same, so what is done to one goes by labelOf.
+ */
+const titleOf = (device: Device) => {
+  const guess = device.name
+    ? ""
+    : guessText(device.guess) || deviceKindLabel(device.kind);
+  return guess
+    ? guess.charAt(0).toUpperCase() + guess.slice(1)
+    : labelOf(device);
+};
+/** What it seems to be, unless the owner said so by naming it. */
+const guessOf = (device: Device) =>
+  (!device.nameOwner && guessText(device.guess)) ||
+  deviceKindLabel(device.kind);
 const byLastSeen = (a: Device, b: Device) =>
   Date.parse(a.lastSeen) - Date.parse(b.lastSeen);
 /** What the column shows, see formatPercent. */
@@ -107,7 +128,7 @@ const isLearning = ({ learning }: Device) =>
 
 /** Each ascending. */
 const comparators: Record<SortKey, (a: Device, b: Device) => number> = {
-  device: (a, b) => collator.compare(labelOf(a), labelOf(b)),
+  device: (a, b) => collator.compare(titleOf(a), titleOf(b)),
   last: byLastSeen,
   queries: (a, b) => a.queries - b.queries,
   blocked: (a, b) => blockedShare(a) - blockedShare(b),
@@ -154,12 +175,16 @@ function searchable(
   const { name, autoName, addresses, sameAs } = device;
   const open = device.openIncidents > 0 || device.openSignals > 0;
   const policy = policies.find(({ id }) => id === device.policy);
+  const plain = (guess: string) => guess.replace(/^probably (an? )?/, "");
+  const kind = plain(
+    deviceKindLabel((!device.nameOwner && device.guess?.kind) || ""),
+  );
   const shown = [
     labelOf(device),
     autoName,
     device.randomMac ? "Private address" : device.vendor,
     // "pro" would find every kind.
-    deviceKindLabel(device.kind).replace(/^probably (an? )?/, ""),
+    plain(guessOf(device)),
     addresses[0],
     sameAs && sameLabel(sameAs, devices),
     ...statesOf(device).map(({ label }) => label),
@@ -175,6 +200,8 @@ function searchable(
       .map((text) => ({ text })),
     // The label cuts a long one.
     { text: name, unseen: name },
+    // A model alone is shown without its kind.
+    ...(kind ? [{ text: kind, unseen: kind }] : []),
     ...addresses.slice(1).map((text) => ({ text, unseen: text })),
     ...[...macs].map((text) => ({ text, mac: true, unseen: text })),
     // With one there is none to choose.
@@ -1106,13 +1133,15 @@ function DeviceRow({ found, ...props }: DetailsProps & { found: Found }) {
   const [open, setOpen] = useState(false);
   const detailId = useId();
   const name = labelOf(device);
+  const title = titleOf(device);
   const address = device.addresses[0];
   const { sameAs } = device;
   const about = [
     device.autoName !== name && device.autoName,
     device.randomMac ? "Private address" : device.vendor,
-    deviceKindLabel(device.kind),
-    address !== name && address,
+    // Without a name the title says it.
+    device.name && guessOf(device),
+    address !== title && address,
     sameAs && `looks like ${sameLabel(sameAs, devices)}`,
     ...(found?.unseen ?? []),
   ]
@@ -1147,9 +1176,9 @@ function DeviceRow({ found, ...props }: DetailsProps & { found: Found }) {
               <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
                 <span
                   className={`max-w-full truncate ${device.name ? "font-medium" : "text-muted"}`}
-                  title={name}
+                  title={title}
                 >
-                  {name}
+                  {title}
                 </span>{" "}
                 {/* The spaces part the words when the button is read out. */}
                 {statesOf(device).map(({ label, warn }) => (
@@ -1264,6 +1293,10 @@ function DeviceDetails({
   const mergeButton = useRef<HTMLButtonElement>(null);
   const identifying = useAction();
   const [identified, setIdentified] = useState<Identified>();
+  const earlierLook = usePoll(
+    (signal) => getIdentified(device.id, signal),
+    60_000,
+  );
   const name = labelOf(device);
   const { sameAs } = device;
   // Undefined when it is one the list leaves out.
@@ -1384,9 +1417,10 @@ function DeviceDetails({
           aria-label={`Identify ${name}`}
           disabled={identifying.busy}
           onClick={() =>
-            void identifying.run(async () =>
-              setIdentified(await identifyDevice(device.id)),
-            )
+            void identifying.run(async () => {
+              setIdentified(await identifyDevice(device.id));
+              onChanged(); // the guess in the row
+            })
           }
         >
           {identifying.busy ? "Asking the device …" : "Identify"}
@@ -1432,6 +1466,9 @@ function DeviceDetails({
           <IdentifiedAs found={identified} />
         )}
       </div>
+      {!identified && earlierLook.data?.askedAt && (
+        <IdentifiedAs found={earlierLook.data} />
+      )}
     </>
   );
 }
@@ -1441,10 +1478,31 @@ const claimLabels: Record<Identified["claims"][number]["source"], string> = {
   upnp: "UPnP",
   netbios: "NetBIOS",
   web: "Web page",
+  certificate: "Certificate",
+  banner: "Greeting",
+  device: "Device page",
+  ipp: "Printer service",
+  rtsp: "Camera stream",
+  smb: "File sharing",
+  snmp: "SNMP",
+  wsd: "WS-Discovery",
+  coap: "CoAP",
+  tplink: "TP-Link",
+};
+
+const guessSources: Record<Guess["source"], string> = {
+  ...claimLabels,
+  dhcp: "its request for an address",
+  name: "its name in the network",
+  ports: "what it offers",
+  lookup: "what it looked up",
+  model: "the language model",
 };
 
 /** How asking the device went; "" when it said something. */
 function silence({ asked, answered, claims, services, ports }: Identified) {
+  // Of an earlier look only what was found is known, not why nothing was.
+  if (!asked) return answered ? "" : "It has not answered so far.";
   if (asked.length === 0)
     return "Not reachable from here: it has no recent address in a network that Homeguard is in, so it was not asked.";
   if (!answered)
@@ -1454,15 +1512,27 @@ function silence({ asked, answered, claims, services, ports }: Identified) {
   return "";
 }
 
-/** What a click on Identify found. */
+/** What a click on Identify found, or a look before. */
 function IdentifiedAs({ found }: { found: Identified }) {
-  const { claims, services, ports, mac, vendor, hints, domains } = found;
+  const { claims, services, ports, mac, vendor, hints, domains, dhcp, guess } =
+    found;
   const silent = silence(found);
+  const said = [dhcp?.hostname, dhcp?.vendorClass].filter(Boolean).join(", ");
+  // The model only ever chose the kind, the label is from elsewhere.
+  const probably = [guess?.label, deviceKindLabel(guess?.kind ?? "")]
+    .filter(Boolean)
+    .join(", ");
   return (
     <div className="mt-4">
       {silent && <p className="mb-2">{silent}</p>}
       <div className="facts">
         <dl>
+          {guess && probably && (
+            <Fact label="Best guess">
+              {probably.charAt(0).toUpperCase() + probably.slice(1)}
+              <small>Going by {guessSources[guess.source]}</small>
+            </Fact>
+          )}
           {claims.map(({ source, name, maker, model }) => (
             <Fact
               key={[source, name, maker, model].join("\n")}
@@ -1498,12 +1568,20 @@ function IdentifiedAs({ found }: { found: Identified }) {
           {services.length > 0 && (
             <Fact label="Services">{services.join(", ")}</Fact>
           )}
+          {said && <Fact label="DHCP">{said}</Fact>}
+          {found.askedAt && (
+            <Fact label="Last looked at">
+              <span title={formatDateTime(found.askedAt)}>
+                {formatRelative(found.askedAt)}
+              </span>
+            </Fact>
+          )}
         </dl>
       </div>
       {claims.length > 0 && (
         <p className="note">
-          Names and models are what the device says of itself. Homeguard does
-          not keep them: use Rename for a name that stays.
+          Names and models are what the device says of itself. Homeguard only
+          shows them: use Rename for a name that stays.
         </p>
       )}
     </div>

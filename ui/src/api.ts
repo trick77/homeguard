@@ -550,6 +550,8 @@ export interface Device {
   randomMac: boolean;
   /** Guessed by the model, e.g. "tv"; "" when unknown. See deviceKindLabel. */
   kind: string;
+  /** From what it says and offers, apart from kind; null for none. */
+  guess: Guess | null;
   /** IPv4 first, then the last seen. */
   addresses: string[];
   firstSeen: string;
@@ -584,15 +586,51 @@ export interface Device {
   unenforced?: string[];
 }
 
-/** What came out of asking a device what it is. */
+/** What a device probably is, mostly by its own word. */
+export interface Guess {
+  /** Such as "TP-Link Deco X60", "" when only the kind is known. */
+  label: string;
+  /** As Device.kind. */
+  kind: string;
+  /** What it goes by. */
+  source: ClaimSource | "dhcp" | "name" | "ports" | "lookup" | "model";
+}
+
+type ClaimSource =
+  | "bonjour"
+  | "upnp"
+  | "netbios"
+  | "web"
+  | "certificate"
+  | "banner"
+  | "device"
+  | "ipp"
+  | "rtsp"
+  | "smb"
+  | "snmp"
+  | "wsd"
+  | "coap"
+  | "tplink";
+
+/** What is known about what a device is. */
 export interface Identified {
-  /** The addresses it was asked at; none: it is in no network of Homeguard's. */
-  asked: string[];
+  /**
+   * The addresses it was asked at; none: it is in no network of Homeguard's.
+   * null in what was found earlier.
+   */
+  asked: string[] | null;
+  /** null: nobody looked at it yet. */
+  askedAt: string | null;
+  guess: Guess | null;
+  /** What it said when it asked for an address, null when that was not heard. */
+  dhcp: { hostname: string; vendorClass: string; params: string } | null;
+  /** What the network calls it, "" for nothing. */
+  name: string;
   /** To anything. */
   answered: boolean;
   /** What it says it is, each with at least one of name, maker and model. */
   claims: {
-    source: "bonjour" | "upnp" | "netbios" | "web";
+    source: ClaimSource;
     name: string;
     maker: string;
     model: string;
@@ -1331,9 +1369,20 @@ export const setDevicePolicy = (id: number, policy: number) =>
 export const renameDevice = (id: number, name: string) =>
   request<void>(`devices/${id}/name`, { method: "PUT", body: { name } });
 
-/** Asks the device itself, for up to 8 seconds. Nothing of it is stored. */
+/** Asks the device itself, for up to 25 seconds. */
 export const identifyDevice = (id: number) =>
   request<Identified>(`devices/${id}/identify`, { method: "POST" });
+
+/** What was found earlier. */
+export const getIdentified = (id: number, signal?: AbortSignal) =>
+  request<Identified>(`devices/${id}/identify`, { signal });
+
+/** Whether unknown devices are identified without a click. */
+export const getAutoIdentify = (signal?: AbortSignal) =>
+  request<{ enabled: boolean }>("identify", { signal });
+
+export const setAutoIdentify = (enabled: boolean) =>
+  request<void>("identify", { method: "PUT", body: { enabled } });
 
 /** With its incidents, signals and what was learned; the query log stays. */
 export const deleteDevice = (id: number) =>

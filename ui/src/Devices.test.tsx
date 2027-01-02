@@ -37,6 +37,7 @@ const device = (change: Partial<Device>): Device => ({
   openSignals: 0,
   vendor: "",
   kind: "",
+  guess: null,
   randomMac: false,
   learning: { state: "watching", activeDays: 7, learnedAt: null },
   mutedUntil: null,
@@ -104,6 +105,23 @@ function stubBackend(devices: Device[], policies = [policy(1, "Default")]) {
     silent: [] as SilentDevice[],
     /** What asking any device brings; it waits for gate. */
     identified: {} as Partial<Identified>,
+    /** What was found about any device before. */
+    earlier: {} as Partial<Identified>,
+  };
+  const nothing: Identified = {
+    asked: null,
+    askedAt: null,
+    guess: null,
+    dhcp: null,
+    name: "",
+    answered: false,
+    claims: [],
+    services: [],
+    ports: [],
+    mac: "",
+    vendor: "",
+    hints: [],
+    domains: [],
   };
   vi.stubGlobal(
     "fetch",
@@ -130,6 +148,8 @@ function stubBackend(devices: Device[], policies = [policy(1, "Default")]) {
         return Response.json({ devices: [...listed, ...backend.unlisted] });
       }
       if (call === "GET policies") return Response.json({ policies });
+      if (/^GET devices\/\d+\/identify$/.test(call))
+        return Response.json({ ...nothing, ...backend.earlier });
       if (/^GET devices\/\d+\/frozen$/.test(call))
         return Response.json({
           domains: backend.frozen.map((domain): FrozenDomain => ({
@@ -144,15 +164,10 @@ function stubBackend(devices: Device[], policies = [policy(1, "Default")]) {
         if (backend.refusal)
           return Response.json({ error: backend.refusal }, { status: 409 });
         return Response.json({
+          ...nothing,
           asked: ["192.168.1.52"],
+          askedAt: new Date().toISOString(),
           answered: true,
-          claims: [],
-          services: [],
-          ports: [],
-          mac: "",
-          vendor: "",
-          hints: [],
-          domains: [],
           ...backend.identified,
         } satisfies Identified);
       }
@@ -662,7 +677,7 @@ test("says below the name what the device is", async () => {
     "phone Private address, 192.168.1.52",
     "plug fd00::1",
     "gadget Samsung, 192.168.1.52",
-    "192.168.1.52 probably a TV",
+    "Probably a TV 192.168.1.52",
     "192.168.1.60 ",
   ]);
 });
@@ -1557,7 +1572,7 @@ test("identifies a device on a click, and shows what it says", async () => {
   };
   render(<Devices />);
   const detail = await unfold("garden-camera");
-  expect(backend.calls).toEqual([]); // never by itself
+  expect(backend.calls).toEqual([]); // the page never asks by itself
 
   press("Identify garden-camera");
   const button = screen.getByRole("button", { name: "Identify garden-camera" });
@@ -1584,6 +1599,76 @@ test("identifies a device on a click, and shows what it says", async () => {
     "_airplay._tcp, _raop._tcp",
   );
   expect(detail.getByText(/what the device says of itself/)).toBeVisible();
+  expect(backend.calls).toEqual(["POST devices/1/identify"]);
+});
+
+test("a device without a name is headed with what it probably is", async () => {
+  const unnamed = { name: "", label: "" };
+  const guess = (label: string, kind: string): Device["guess"] => ({
+    label,
+    kind,
+    source: "upnp",
+  });
+  stubBackend([
+    device({ ...unnamed, guess: guess("Acme X1", "tv") }),
+    device({
+      ...unnamed,
+      id: 2,
+      addresses: ["192.168.1.2"],
+      guess: guess("", "phone"),
+    }),
+    device({ ...unnamed, id: 3, addresses: ["192.168.1.3"], kind: "printer" }),
+    device({ id: 4, name: "deco.home", guess: guess("Acme Mesh", "network") }),
+    device({
+      id: 5,
+      name: "Den",
+      nameOwner: true,
+      guess: guess("Acme Z", "tv"),
+    }),
+  ]);
+  render(<Devices />);
+  const row = async (name: string) =>
+    (await unfoldButton(name)).closest("tr")!.cells[0]!.textContent;
+  expect(await row("Probably Acme X1")).toBe("Probably Acme X1  192.168.1.52");
+  expect(await row("Probably a phone")).toContain("192.168.1.2");
+  expect(await row("Probably a printer")).toContain("192.168.1.3");
+  expect(await row("deco.home")).toContain("probably Acme Mesh, 192.168.1.52");
+  expect(await row("Den")).not.toContain("Acme");
+
+  // Two can have the same guess: what is done to one goes by its address.
+  await unfold("Probably Acme X1");
+  expect(
+    screen.getByRole("button", { name: "Rename 192.168.1.52" }),
+  ).toBeVisible();
+
+  searchFor("tv");
+  expect(screen.getByText("Probably Acme X1")).toBeVisible();
+  expect(screen.getByText("Den")).not.toBeVisible();
+});
+
+test("shows what was found about a device earlier without a click", async () => {
+  const backend = stubBackend([device({})]);
+  backend.earlier = {
+    askedAt: new Date(Date.now() - 3 * 3_600_000 - 10_000).toISOString(),
+    answered: true,
+    guess: { label: "Acme X1", kind: "tv", source: "dhcp" },
+    dhcp: { hostname: "den", vendorClass: "acme-dhcp", params: "1,3" },
+    claims: [{ source: "snmp", name: "", maker: "", model: "Acme X1" }],
+  };
+  render(<Devices />);
+  const detail = await unfold("garden-camera");
+  expect(await detail.findByText("Best guess")).toBeVisible();
+  expect(fact(detail, "Best guess")).toHaveTextContent(
+    "Acme X1, probably a TVGoing by its request for an address",
+  );
+  expect(fact(detail, "SNMP")).toHaveTextContent("Acme X1");
+  expect(fact(detail, "DHCP")).toHaveTextContent("den, acme-dhcp");
+  expect(fact(detail, "Last looked at")).toHaveTextContent("3 hours ago");
+
+  // A click replaces it.
+  press("Identify garden-camera");
+  expect(await detail.findByText(/^It is there, but/)).toBeVisible();
+  expect(detail.queryByText("Best guess")).not.toBeInTheDocument();
   expect(backend.calls).toEqual(["POST devices/1/identify"]);
 });
 
