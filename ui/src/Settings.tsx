@@ -109,9 +109,9 @@ const addressShapes = [
 ];
 
 const tabs = [
+  { value: "system", label: "System" },
   { value: "dns", label: "DNS" },
   { value: "detection", label: "Detection" },
-  { value: "system", label: "System" },
   { value: "notifications", label: "Notifications" },
 ] as const;
 
