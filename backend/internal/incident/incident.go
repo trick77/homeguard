@@ -272,11 +272,8 @@ func (t *Tracker) handle(ctx context.Context, e event.Event, now time.Time) erro
 	passed := e.Passed == event.ThreatBlocked
 	var queued int64
 	err = t.tx(ctx, "track incident", func(tx *sql.Tx) error {
-		var allowed bool
-		// Queued before Allow, handled after it: it must not open the incident again. Nor one the device's own policy allows.
-		if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM rule WHERE domain = ? AND action = ?
-			AND (policy_id IS NULL OR policy_id = coalesce((SELECT policy_id FROM device WHERE id = ?), ?)))`,
-			indicator, store.ActionAllow, deviceID, filter.DefaultPolicy).Scan(&allowed); err != nil || allowed {
+		// Queued before the rule, handled after it: it must not open the incident again.
+		if allowed, err := allowedByOwner(ctx, tx, deviceID, indicator, e.Name); err != nil || allowed {
 			return err
 		}
 		_, queued, err = trackHit(ctx, tx, hit{
@@ -291,6 +288,25 @@ func (t *Tracker) handle(ctx context.Context, e event.Event, now time.Time) erro
 		t.wakeDelivery()
 	}
 	return err
+}
+
+// allowedByOwner reports whether the owner's rules let a device have a name that a list's rule for indicator covers, in
+// the order of filter.Match: a block of the device's policy wins over an allow for every policy, unless that one is for
+// the indicator itself. Of a name that is not below the indicator the indicator counts: it was blocked as the target of
+// an alias or a rewrite, and an allow for the name must not hide a threat behind a rewrite.
+func allowedByOwner(ctx context.Context, tx *sql.Tx, deviceID int64, indicator, name string) (allowed bool, err error) {
+	if !strings.HasSuffix(name, "."+indicator) {
+		name = indicator
+	}
+	// substr, not LIKE: an underscore in a name would match any character.
+	err = tx.QueryRowContext(ctx, `WITH covering AS (
+			SELECT policy_id, domain, action FROM rule
+			WHERE substr('.' || ?1, -length(domain) - 1) = '.' || domain
+			AND (policy_id IS NULL OR policy_id = coalesce((SELECT policy_id FROM device WHERE id = ?2), ?3)))
+		SELECT EXISTS (SELECT 1 FROM covering WHERE action = ?4 AND (policy_id IS NOT NULL OR domain = ?5
+			OR NOT EXISTS (SELECT 1 FROM covering WHERE policy_id IS NOT NULL AND action = ?6)))`,
+		name, deviceID, filter.DefaultPolicy, store.ActionAllow, indicator, store.ActionBlock).Scan(&allowed)
+	return allowed, err
 }
 
 // hit is one thing to count on an incident.
@@ -729,6 +745,60 @@ func (t *Tracker) Allow(ctx context.Context, id int64) error {
 		t.opt.RulesChanged()
 	}
 	return err
+}
+
+// NameAllowed closes the open incidents that an allow rule for a normalized domain, already stored, settles: those about
+// it or a name below it, on the devices whose policy it counts for. One about a domain above it stays: that may be about
+// other names too. Behaviour incidents stay.
+func (t *Tracker) NameAllowed(ctx context.Context, domain string) error {
+	return t.tx(ctx, "close incidents of an allowed name", func(tx *sql.Tx) error {
+		open, err := openBelow(ctx, tx, domain)
+		if err != nil {
+			return err
+		}
+		var settled []int64
+		for _, i := range open {
+			allowed, err := allowedByOwner(ctx, tx, i.device, i.indicator, i.indicator)
+			if err != nil {
+				return err
+			}
+			if !allowed {
+				continue
+			}
+			if _, err := tx.ExecContext(ctx, `UPDATE incident SET state = ?, resolved_at = ? WHERE id = ?`,
+				store.IncidentResolved, t.opt.Now().UnixMilli(), i.id); err != nil {
+				return err
+			}
+			settled = append(settled, i.id)
+		}
+		// Only once all are closed: what it holds again is what is still open.
+		for _, id := range settled {
+			if err := dropDealtWith(ctx, tx, "name allowed", id, nil); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+// openBelow returns the open incidents about a listed name that is domain or below it.
+func openBelow(ctx context.Context, tx *sql.Tx, domain string) ([]openIncident, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT id, device_id, indicator FROM incident
+		WHERE state = ?1 AND kind = ?2 AND substr('.' || indicator, -length(?3) - 1) = '.' || ?3 ORDER BY id`,
+		store.IncidentOpen, store.IncidentKindList, domain)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var out []openIncident
+	for rows.Next() {
+		var i openIncident
+		if err := rows.Scan(&i.id, &i.device, &i.indicator); err != nil {
+			return nil, err
+		}
+		out = append(out, i)
+	}
+	return out, rows.Err()
 }
 
 // Mute stops notifications about a device for d, 0 starts them again. Its incidents are counted all the same.

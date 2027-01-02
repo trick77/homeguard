@@ -51,6 +51,13 @@ type heldIncident struct {
 // earlier says whether all there is to tell is that a list knows the name by now: a live hit since counts on it.
 func (h heldIncident) earlier() bool { return h.origin == store.IncidentOriginLookback && h.count == 1 }
 
+// openIncident is an open incident about a listed name.
+// Table: incident
+type openIncident struct {
+	id, device int64
+	indicator  string
+}
+
 // staleList is a list that stopped updating.
 // Table: list
 type staleList struct {

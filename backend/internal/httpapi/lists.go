@@ -12,6 +12,7 @@ import (
 	"github.com/trick77/homeguard/internal/filter"
 	"github.com/trick77/homeguard/internal/lists"
 	"github.com/trick77/homeguard/internal/owndns"
+	"github.com/trick77/homeguard/internal/store"
 )
 
 type listBody struct {
@@ -194,13 +195,20 @@ func (a api) dropRule(w http.ResponseWriter, r *http.Request, policy int64) erro
 	return done(w, a.Lists.RemoveRule(r.Context(), policy, r.PathValue("domain"), r.URL.Query().Get("action")))
 }
 
-// writeRule sets the {domain} of the path in a policy.
+// writeRule sets the {domain} of the path in a policy. An allow also closes the open incidents it settles.
 func (a api) writeRule(w http.ResponseWriter, r *http.Request, policy int64) error {
 	b, err := decode[setRuleBody](w, r)
 	if err != nil {
 		return err
 	}
-	return done(w, a.Lists.SetRule(r.Context(), policy, r.PathValue("domain"), b.Action))
+	domain := r.PathValue("domain")
+	if err := a.Lists.SetRule(r.Context(), policy, domain, b.Action); err != nil {
+		return err
+	}
+	if b.Action != store.ActionAllow {
+		return done(w, nil)
+	}
+	return done(w, a.Incidents.NameAllowed(r.Context(), filter.Normalize(domain)))
 }
 
 type lookupBody struct {
