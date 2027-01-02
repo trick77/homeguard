@@ -515,6 +515,10 @@ func merge(ctx context.Context, tx *sql.Tx, from, to int64, joined string) error
 			FROM normal f WHERE normal.device_id = ?2 AND f.device_id = ?1
 			AND f.kind = normal.kind AND f.subject = normal.subject`,
 		`UPDATE OR IGNORE normal SET device_id = ?2 WHERE device_id = ?1`,
+		// A guess says more than none, whoever's it is; else that of to stays.
+		`DELETE FROM device_guess WHERE device_id = ?2 AND label = '' AND kind = ''
+			AND EXISTS (SELECT 1 FROM device_guess WHERE device_id = ?1)`,
+		`UPDATE OR IGNORE device_guess SET device_id = ?2 WHERE device_id = ?1`,
 		`UPDATE device SET queries = device.queries + f.queries, blocked = device.blocked + f.blocked,
 			first_seen = coalesce(min(nullif(device.first_seen, 0), nullif(f.first_seen, 0)),
 				nullif(device.first_seen, 0), f.first_seen), last_seen = max(device.last_seen, f.last_seen),

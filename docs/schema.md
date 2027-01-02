@@ -2,7 +2,7 @@
 
 # Database schema
 
-37 tables; the diagram is at the end. Go types are the `model.go` structs whose rows they hold.
+39 tables; the diagram is at the end. Go types are the `model.go` structs whose rows they hold.
 
 ## addr_info
 
@@ -234,6 +234,30 @@ Indexes:
 - `device_domain_domain` (`domain`)
 - `device_domain_last_seen` (`last_seen`)
 
+## device_guess
+
+Go types:
+
+- `identify.row` (internal/identify): row is what is stored about a device.
+
+| Column | Type | Null | Default | PK |
+| --- | --- | --- | --- | --- |
+| `device_id` | INTEGER | no |  | 1 |
+| `label` | TEXT | no | `''` |  |
+| `kind` | TEXT | no | `''` |  |
+| `source` | TEXT | no | `''` |  |
+| `evidence` | TEXT | no | `'{}'` |  |
+| `asked_at` | INTEGER | no |  |  |
+| `tries` | INTEGER | no | `0` |  |
+| `carried` | INTEGER | no | `0` |  |
+| `model_at` | INTEGER | yes |  |  |
+| `model_key` | TEXT | no | `''` |  |
+| `model_kind` | TEXT | no | `''` |  |
+
+Foreign keys:
+
+- `device_id` → `device` (`id`), on delete CASCADE
+
 ## device_hour
 
 | Column | Type | Null | Default | PK |
@@ -296,6 +320,24 @@ Foreign keys:
 Indexes:
 
 - `device_peak_hour` (`hour`)
+
+## dhcp_seen
+
+Go types:
+
+- `identify.DHCP` (internal/identify): DHCP is what a device said when it asked for an address.
+
+| Column | Type | Null | Default | PK |
+| --- | --- | --- | --- | --- |
+| `mac` | TEXT | no |  | 1 |
+| `hostname` | TEXT | no |  |  |
+| `vendor_class` | TEXT | no |  |  |
+| `params` | TEXT | no |  |  |
+| `seen_at` | INTEGER | no |  |  |
+
+Indexes:
+
+- `dhcp_seen_seen_at` (`seen_at`)
 
 ## dns_route
 
@@ -998,6 +1040,19 @@ erDiagram
         INTEGER last_seen
         INTEGER queries
     }
+    device_guess {
+        INTEGER device_id PK, FK
+        TEXT label
+        TEXT kind
+        TEXT source
+        TEXT evidence
+        INTEGER asked_at
+        INTEGER tries
+        INTEGER carried
+        INTEGER model_at
+        TEXT model_key
+        TEXT model_kind
+    }
     device_hour {
         INTEGER hour PK
         INTEGER device_id PK, FK
@@ -1015,6 +1070,13 @@ erDiagram
         INTEGER device_id PK, FK
         INTEGER hour PK
         INTEGER domains
+    }
+    dhcp_seen {
+        TEXT mac PK
+        TEXT hostname
+        TEXT vendor_class
+        TEXT params
+        INTEGER seen_at
     }
     dns_route {
         INTEGER id PK
@@ -1219,6 +1281,7 @@ erDiagram
     device_addr }o--|| device : "device_id"
     device_claim }o--|| device : "device_id"
     device_domain }o--|| device : "device_id"
+    device_guess |o--|| device : "device_id"
     device_hour }o--|| device : "device_id"
     device_mac }o--|| device : "device_id"
     device_peak }o--|| device : "device_id"

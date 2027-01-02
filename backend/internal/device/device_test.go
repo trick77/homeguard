@@ -253,6 +253,29 @@ func TestMergeKeepsTheBehaviour(t *testing.T) {
 	}
 }
 
+func TestMergeKeepsTheGuess(t *testing.T) {
+	for _, tc := range []struct{ name, known, ghost, wanted string }{
+		{"both have one", "tv", "phone", "tv"},
+		{"only the ghost", "", "phone", "phone"},
+		{"only the known", "tv", "", "tv"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t)
+			f.macs[ip1] = macA
+			known, ghost := f.resolve(ip1, t0), f.resolve(ip2, t0)
+			f.exec(`INSERT INTO device_guess (device_id, kind, asked_at) VALUES (?, ?, 1), (?, ?, 1)`,
+				known, tc.known, ghost, tc.ghost)
+			f.macs[ip2] = macA
+			f.resolve(ip2, t0)
+			f.wantDevices(1)
+			if got := query[string](f, `SELECT group_concat(device_id || kind) FROM device_guess`); got !=
+				strconv.FormatInt(known, 10)+tc.wanted {
+				t.Errorf("guess = %s, want %s", got, tc.wanted)
+			}
+		})
+	}
+}
+
 func TestMergeKeepsTheLearningState(t *testing.T) {
 	for _, tc := range []struct {
 		name                 string
