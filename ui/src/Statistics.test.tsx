@@ -151,6 +151,8 @@ beforeEach(() => {
 afterEach(() => {
   vi.useRealTimers();
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+  window.localStorage.clear();
   window.history.replaceState(null, "", "/");
 });
 
@@ -740,6 +742,33 @@ test("the range comes from the address, an unknown one is 24 hours", async () =>
   await region("Cache");
   expect(asked()).toEqual(["statistics?range=24h"]);
   expect(pressed()).toHaveTextContent("24 hours");
+});
+
+test("the range chosen last comes back, unless the address has one", async () => {
+  const { unmount } = show();
+  fireEvent.click(screen.getByRole("button", { name: "30 days" }));
+  unmount();
+  const again = show();
+  expect(pressed()).toHaveTextContent("30 days");
+  await region("Cache");
+  expect(asked()).toEqual(["statistics?range=30d"]);
+  again.unmount();
+  show({}, "/statistics?range=7d");
+  expect(pressed()).toHaveTextContent("7 days");
+  await region("Cache");
+});
+
+test("a browser that keeps nothing can still change the range", async () => {
+  const refuse = () => {
+    throw new DOMException("denied", "SecurityError");
+  };
+  vi.spyOn(Storage.prototype, "getItem").mockImplementation(refuse);
+  vi.spyOn(Storage.prototype, "setItem").mockImplementation(refuse);
+  show();
+  expect(pressed()).toHaveTextContent("24 hours");
+  fireEvent.click(screen.getByRole("button", { name: "7 days" }));
+  expect(pressed()).toHaveTextContent("7 days");
+  await region("Cache");
 });
 
 test("another range drops the running request, asks at once and stays on going back", async () => {
