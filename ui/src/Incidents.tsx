@@ -168,10 +168,16 @@ export function Incidents() {
   );
 }
 
+/** Asked for before a list knew the name, and let through by no pause since. */
+const fromLookback = ({
+  origin,
+  passed,
+}: Pick<Incident, "origin" | "passed">) => origin === "lookback" && !passed;
+
 function openLabel({ kind, origin, passed }: Incident): string {
   // Behaviour is only watched, its names were answered.
   if (kind === "behaviour") return "Open";
-  if (origin === "lookback" && !passed) return "Before listed";
+  if (fromLookback({ origin, passed })) return "Not blocked earlier";
   return passed ? "Not blocked" : "Blocked";
 }
 
@@ -229,9 +235,17 @@ function IncidentRows({
         <td className="[grid-area:state]">
           <span className="flex flex-wrap gap-1.5">
             {incident.state === "open" ? (
-              <Pill variant="bad" dot>
-                {openLabel(incident)}
-              </Pill>
+              <span
+                title={
+                  fromLookback(incident)
+                    ? "The device asked for this name before a threat list knew it. It is blocked now."
+                    : undefined
+                }
+              >
+                <Pill variant="bad" dot>
+                  {openLabel(incident)}
+                </Pill>
+              </span>
             ) : (
               <Pill variant="muted">Resolved</Pill>
             )}
