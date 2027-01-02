@@ -52,7 +52,19 @@ const deviceKindPrompt = `You guess what kind of device in a home network this i
 
 The data: "device_vendor" is the maker of its network hardware (missing when unknown; it can be the maker of a chip
 rather than of the device), "device_top_domains" the domains it asks for most.
+` + kindChoices + guard
 
+const identifyPrompt = `You guess what kind of device in a home network this is.
+
+The data, each part missing when unknown: "device_vendor" is the maker of its network hardware (it can be the maker of a
+chip rather than of the device), "network_name" what the network calls it, "claims" what it answered when asked what it
+is, each with the protocol ahead, "services" what it announces, "open_ports" where it takes connections and what is
+usually there, "platform_hints" the systems whose names it looked up, "dhcp_hostname" and "dhcp_vendor_class" what it
+said when it asked for an address, "device_top_domains" the domains it asks for most.
+` + kindChoices + guard
+
+// kindChoices are store.DeviceKinds.
+const kindChoices = `
 Choose exactly one kind:
 - "phone": a smartphone.
 - "tablet": a tablet or an e-book reader.
@@ -69,7 +81,7 @@ Choose exactly one kind:
 - "server": a server, a network storage or a small computer running services.
 - "other": none of these, or the data does not tell. Choose this whenever you are in doubt.
 
-Answer with one JSON object and nothing else: {"kind": "<one of the kinds above>"}.` + guard
+Answer with one JSON object and nothing else: {"kind": "<one of the kinds above>"}.`
 
 // textRules is what a text needs to pass the filter in plainText, and to be worth showing.
 const textRules = `
