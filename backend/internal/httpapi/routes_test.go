@@ -311,6 +311,28 @@ func TestIncidentAllow(t *testing.T) {
 	}
 }
 
+func TestAllowRuleClosesIncident(t *testing.T) {
+	for _, tc := range []struct {
+		path, action string
+		open         int
+	}{
+		{"rules/Bad.example.", "allow", 0},
+		{"policies/1/rules/bad.example", "allow", 0}, // the laptop's
+		{"policies/2/rules/bad.example", "allow", 1},
+		{"rules/bad.example", "block", 1},
+	} {
+		t.Run(tc.path+" "+tc.action, func(t *testing.T) {
+			f := signedIn(t)
+			f.household()
+			f.exec(`INSERT INTO policy (id, name) VALUES (2, 'Kids')`)
+			f.call("PUT", tc.path, `{"action":"`+tc.action+`"}`, 204)
+			if got := get[incidentsBody](f, "incidents").Incidents; len(got) != tc.open {
+				t.Errorf("%d open, want %d", len(got), tc.open)
+			}
+		})
+	}
+}
+
 func TestQueries_paging(t *testing.T) {
 	f := signedIn(t)
 	f.household()

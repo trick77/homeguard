@@ -519,7 +519,7 @@ func TestAllow(t *testing.T) {
 	}
 }
 
-// A policy's own allow domain counts for its devices alone, and it closes nothing.
+// A policy's own allow domain counts for its devices alone.
 func TestAllowedByThePolicy(t *testing.T) {
 	f := newFixture(t)
 	f.hit(laptop4, "bad.example")
@@ -545,6 +545,65 @@ func TestAllowedByThePolicy(t *testing.T) {
 	f.hit(laptop4, "bad.example")
 	f.hit(tv, "bad.example")
 	f.count(0, `SELECT count(*) FROM incident WHERE indicator = 'bad.example' AND state = 'open'`)
+}
+
+func TestNameAllowed(t *testing.T) {
+	const open = `SELECT count(*) FROM incident WHERE state = 'open' AND device_id = ? AND indicator = ?`
+	for _, tc := range []struct {
+		name, rules string // policy, domain, action
+		laptop, tv  int    // open about bad.example
+		below       int    // open about a.bad.example on the TV
+	}{
+		{"every policy", `(NULL, 'bad.example', 'allow')`, 0, 0, 0},
+		{"one policy", `(2, 'bad.example', 'allow')`, 1, 0, 0},
+		{"the default policy", `(1, 'bad.example', 'allow')`, 0, 1, 1},
+		{"against the policy's block", `(NULL, 'bad.example', 'allow'), (2, 'bad.example', 'block')`, 0, 0, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t)
+			f.exec(`INSERT INTO policy (id, name) VALUES (2, 'Kids')`)
+			f.exec(`UPDATE device SET policy_id = 2 WHERE id = 2`)
+			for _, rule := range []string{"bad.example", "a.bad.example", "notbad.example", "example"} {
+				f.hit(laptop4, rule)
+				f.hit(tv, rule)
+			}
+			f.exec(`INSERT INTO rule (policy_id, domain, action) VALUES ` + tc.rules)
+			f.ok(f.NameAllowed(t.Context(), "bad.example"))
+			for range 2 {
+				f.count(tc.laptop, open, 1, "bad.example")
+				f.count(tc.laptop, open, 1, "a.bad.example")
+				f.count(tc.tv, open, 2, "bad.example")
+				f.count(tc.below, open, 2, "a.bad.example")
+				for _, other := range []string{"notbad.example", "example"} {
+					f.count(1, open, 1, other)
+					f.count(1, open, 2, other)
+				}
+				// Still queued when the rule came.
+				for _, rule := range []string{"bad.example", "a.bad.example"} {
+					f.hit(laptop4, rule)
+					f.hit(tv, rule)
+				}
+			}
+		})
+	}
+}
+
+// The list has the domain above the allowed name.
+func TestAllowedBelowTheIndicator(t *testing.T) {
+	f := newFixture(t)
+	f.exec(`INSERT INTO rule (domain, action) VALUES ('www.bad.example', 'allow'), ('my_x.example', 'allow')`)
+	f.hit(laptop4, "bad.example") // asked for www.bad.example
+	f.count(0, `SELECT count(*) FROM incident`)
+	for _, name := range []string{"bad.example", "other.bad.example", "xwww.bad.example"} {
+		f.Record(event.Event{Client: laptop4, Name: name, Rule: "bad.example", Result: event.ThreatBlocked})
+	}
+	f.hit(laptop4, "myxx.example") // the underscore is no wildcard
+	// The owner's rewrite leads to a listed name: allowing the first says nothing about the second.
+	f.Record(event.Event{Client: laptop4, Name: "www.bad.example", Rule: "worse.example", Result: event.ThreatBlocked})
+	f.process()
+	f.count(1, `SELECT count(*) FROM incident WHERE indicator = 'bad.example' AND count = 3`)
+	f.count(1, `SELECT count(*) FROM incident WHERE indicator = 'myxx.example'`)
+	f.count(1, `SELECT count(*) FROM incident WHERE indicator = 'worse.example'`)
 }
 
 func TestResolve(t *testing.T) {
@@ -577,6 +636,10 @@ func TestDealtWithIsNotDelivered(t *testing.T) {
 	}{
 		{"resolve", func(f *fixture) error { return f.Resolve(f.t.Context(), 1) }, 1, "incident resolved"},
 		{"allow", func(f *fixture) error { return f.Allow(f.t.Context(), 1) }, 2, "name allowed"}, // on both devices
+		{"allow rule", func(f *fixture) error {
+			f.exec(`INSERT OR IGNORE INTO rule (domain, action) VALUES ('bad.example', 'allow')`)
+			return f.NameAllowed(f.t.Context(), "bad.example")
+		}, 2, "name allowed"},
 		{"mute", func(f *fixture) error { return f.Mute(f.t.Context(), 1, time.Hour) }, 2, "device muted"},
 		{"unmute", func(f *fixture) error { return f.Mute(f.t.Context(), 1, 0) }, 0, ""},
 	} {
