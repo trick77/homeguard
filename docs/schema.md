@@ -238,6 +238,7 @@ Indexes:
 
 Go types:
 
+- `identify.Guess` (internal/identify): Guess is what a device probably is. At least one of Label and Kind is set, unless there is none.
 - `identify.row` (internal/identify): row is what is stored about a device.
 
 | Column | Type | Null | Default | PK |

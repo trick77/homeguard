@@ -368,12 +368,12 @@ func TestIdentify(t *testing.T) {
 		_, _ = w.Write([]byte("<html><TITLE>\n Garden &amp;\n camera </TITLE>"))
 	}))
 	t.Cleanup(web.Close)
-	open := Port{portOf(t, web.URL), "Web page"}
+	page := Port{portOf(t, web.URL), "Web page"}
 	p := New()
 	var asked atomic.Int32
 	p.targets = func(ips []netip.Addr) ([]netip.Addr, error) { return ips, nil }
 	p.ports = ports{
-		bonjour: refusing(t), web: open.Port, tcp: []Port{open, {closedTCP(t), "nothing"}},
+		bonjour: refusing(t), web: page.Port, tcp: []tcpPort{{Port: page}, {Port: Port{closedTCP(t), "nothing"}}},
 		ssdp: listen(t, func([]byte) [][]byte { return [][]byte{location(web.URL)} }), // no description there
 		netbios: listen(t, func(q []byte) [][]byte {
 			asked.Add(1)
@@ -388,7 +388,7 @@ func TestIdentify(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := Result{
-		Asked: []netip.Addr{loopback}, Answered: true, MAC: "00:00:0c:01:02:03", Ports: []Port{open},
+		Asked: []netip.Addr{loopback}, Answered: true, MAC: "00:00:0c:01:02:03", Ports: []Port{page},
 		Claims: []Claim{
 			{Source: SourceNetBIOS, Name: "CAM"},
 			{Source: SourceWeb, Name: "Garden & camera", Model: "tiny/1.0"},
@@ -411,7 +411,7 @@ func TestIdentify(t *testing.T) {
 
 func TestConnect_refusedIsAnAnswer(t *testing.T) {
 	r := run{}
-	r.connect(waittest.Context(t), loopback, Port{closedTCP(t), "nothing"})
+	r.connect(waittest.Context(t), loopback, tcpPort{Port: Port{closedTCP(t), "nothing"}})
 	if got := r.result(); !got.Answered || len(got.Ports) != 0 {
 		t.Errorf("result = %+v", got)
 	}

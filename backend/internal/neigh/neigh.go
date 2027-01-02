@@ -106,6 +106,13 @@ func (t *Table) Lookup(ip netip.Addr) (mac string, ok bool) {
 	return mac, ok
 }
 
+// Refresh makes the next Lookup read the table anew, for a caller that needs who has an address now.
+func (t *Table) Refresh() {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.triedAt = time.Time{}
+}
+
 // entry is the one rule, on every system, for what ties an IP address to a
 // device. ok is false for the rest: an unresolved neighbour has no MAC address
 // or an all-zero one, and a group address (multicast, broadcast) is no device.

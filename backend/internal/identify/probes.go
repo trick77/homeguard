@@ -304,8 +304,10 @@ func (r *run) search(ctx context.Context, ip netip.Addr) string {
 var titlePattern = regexp.MustCompile(`(?is)<title[^>]*>(.*?)</title>`)
 
 // web reads the title of the device's page and what serves it.
-func (r *run) web(ctx context.Context, ip netip.Addr) {
-	doc, err := fetch(ctx, ip, "http://"+netip.AddrPortFrom(ip, r.ports.web).String()+"/")
+func (r *run) web(ctx context.Context, ip netip.Addr) { r.title(ctx, ip, "http", r.ports.web) }
+
+func (r *run) title(ctx context.Context, ip netip.Addr, scheme string, port uint16) {
+	doc, err := fetch(ctx, ip, scheme+"://"+netip.AddrPortFrom(ip, port).String()+"/")
 	if err != nil {
 		return
 	}
@@ -326,11 +328,19 @@ type document struct {
 
 // fetch gets a document from the device at ip, whatever host the URL names. It follows redirects to that address only.
 func fetch(ctx context.Context, ip netip.Addr, from string) (document, error) {
+	return send(ctx, ip, http.MethodGet, from, "", nil)
+}
+
+// send is fetch with a body.
+func send(ctx context.Context, ip netip.Addr, method, to, contentType string, body []byte) (document, error) {
 	ctx, cancel := context.WithTimeout(ctx, stepTimeout)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, from, nil)
+	req, err := http.NewRequestWithContext(ctx, method, to, bytes.NewReader(body))
 	if err != nil {
 		return document{}, err
+	}
+	if contentType != "" {
+		req.Header.Set("Content-Type", contentType)
 	}
 	client := &http.Client{
 		Transport: &http.Transport{
@@ -358,14 +368,22 @@ func fetch(ctx context.Context, ip netip.Addr, from string) (document, error) {
 	}
 	defer func() { _ = resp.Body.Close() }()
 	// What came before an error is still worth a look: small servers often close too early.
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, maxDocument))
-	return document{status: resp.StatusCode, server: resp.Header.Get("Server"), body: body}, nil
+	read, _ := io.ReadAll(io.LimitReader(resp.Body, maxDocument))
+	return document{status: resp.StatusCode, server: resp.Header.Get("Server"), body: read}, nil
 }
 
-// connect notes whether the device takes a connection on a port.
-func (r *run) connect(ctx context.Context, ip netip.Addr, port Port) {
+// connect notes whether the device takes a connection on a port, and then asks what is behind it.
+func (r *run) connect(ctx context.Context, ip netip.Addr, port tcpPort) {
+	if r.slots != nil {
+		select {
+		case r.slots <- struct{}{}:
+			defer func() { <-r.slots }()
+		case <-ctx.Done():
+			return
+		}
+	}
 	d := net.Dialer{Timeout: stepTimeout}
-	conn, err := d.DialContext(ctx, "tcp", net.JoinHostPort(ip.String(), strconv.Itoa(int(port.Port))))
+	conn, err := d.DialContext(ctx, "tcp", net.JoinHostPort(ip.String(), strconv.Itoa(int(port.Port.Port))))
 	if err != nil {
 		if errors.Is(err, syscall.ECONNREFUSED) {
 			r.answered() // it is there, only not on this port
@@ -374,9 +392,12 @@ func (r *run) connect(ctx context.Context, ip netip.Addr, port Port) {
 	}
 	_ = conn.Close()
 	r.mu.Lock()
-	defer r.mu.Unlock()
 	r.out.Answered = true
-	r.out.Ports = append(r.out.Ports, port)
+	r.out.Ports = append(r.out.Ports, port.Port)
+	r.mu.Unlock()
+	for _, ask := range port.ask {
+		ask(r, ctx, ip, port.Port.Port)
+	}
 }
 
 // netbiosQuestion asks for the status of a node, RFC 1002 4.2.17: a header with one question for the name "*", padded
