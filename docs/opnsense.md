@@ -60,8 +60,17 @@ name is known, one without a name again at growing intervals, from 2 minutes up 
 rule for it, the traffic comes from the router itself. A rule that blocks it on an interface only costs the Bonjour name
 there: devices are then recognised by the router's own names or merged by hand in the UI.
 
-Identify, in a device's details, asks more, and only when clicked: Bonjour (UDP 5353), UPnP (UDP 1900), NetBIOS (UDP 137)
-and connections to ten TCP ports. An intrusion detection on that interface may report it as a port scan.
+A device you have not named is also asked what it is, by itself: soon after it appears, without a result again at growing
+intervals up to once a day, with one once a month, or a week where the language model guessed. Settings > Detection > Identify unknown devices switches that off;
+Identify, in a device's details, asks at once and works all the same. What goes out, to the device alone:
+
+- UDP: Bonjour (5353), UPnP (1900), NetBIOS (137), SNMP (161, with the community `public`), WS-Discovery (3702), CoAP
+  (5683), TP-Link (9999, 20002).
+- TCP: connections to about 60 ports, and to some of them a question that needs no login. Never a password.
+
+An intrusion detection on that interface may report it as a port scan. Meanwhile homeguard listens to what devices tell the
+DHCP server (host name, vendor class, the options asked for), it sends nothing there. What a device answers can go to the
+language model, when one is set up.
 
 ## Devices with nothing but an IPv6 address
 
