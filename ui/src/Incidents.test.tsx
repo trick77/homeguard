@@ -423,8 +423,8 @@ test("the actions come first in the detail, the lookups last", async () => {
 });
 
 test.each([
-  [false, 1, "Before listed", ""],
-  [false, 2, "Before listed", " Asked for again since, 1 time."],
+  [false, 1, "Not blocked earlier", ""],
+  [false, 2, "Not blocked earlier", " Asked for again since, 1 time."],
   [true, 3, "Not blocked", " Asked for again since, 2 times."],
 ])(
   "a name asked for before it was listed, passed: %s, count: %s",
