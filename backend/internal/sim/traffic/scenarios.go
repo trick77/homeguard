@@ -40,6 +40,7 @@ const (
 	Rebind         = "rebind"
 	Border         = "border"
 	Twins          = "twins"
+	Unnamed        = "unnamed"
 	DomainBurst    = "domain_burst"
 	Flood          = "flood"
 )
@@ -101,7 +102,7 @@ const (
 func DefaultScenarios() []string {
 	return []string{
 		Ads, Threat, NewDestination, NXBurst, LookupData, Beacon, Rotate, Guest, SafeSearch, Lookback, Freeze, Ban,
-		Bypass, Listed, Service, VPN, Rebind, Border, Twins, DomainBurst,
+		Bypass, Listed, Service, VPN, Rebind, Border, Twins, Unnamed, DomainBurst,
 	}
 }
 
@@ -254,7 +255,7 @@ func Run(ctx context.Context, o Options) error {
 		LookupData: r.lookupData, Beacon: r.beacon, Rotate: r.rotate, Guest: r.guest,
 		SafeSearch: r.safeSearch, Lookback: r.lookback, Freeze: r.freeze, Ban: r.ban, Bypass: r.bypass,
 		Listed: r.listed, Service: r.service, VPN: r.vpn, Rebind: r.rebind, Border: r.border, Twins: r.twins,
-		DomainBurst: r.domainBurst, Flood: r.flood,
+		Unnamed: r.unnamed, DomainBurst: r.domainBurst, Flood: r.flood,
 	} {
 		if r.on[name] {
 			wg.Go(func() { script(ctx) })
@@ -634,15 +635,28 @@ func (r *runner) twins(ctx context.Context) {
 				scenario: Twins, from: stable(d), what: "now and then, as others of that name do", expect: expect,
 			})
 		}
-		wg.Go(func() {
-			rng := newRand(r.seed, twinStream+uint64(i)) //nolint:gosec // an index
-			for {
-				r.ask(ctx, stable(d), d.Names[rng.IntN(len(d.Names))], dns.TypeA, false)
-				if !pause(ctx, searchGap(rng)) {
-					return
-				}
-			}
-		})
+		wg.Go(func() { r.nowAndThen(ctx, d, twinStream+uint64(i)) }) //nolint:gosec // an index
+	}
+}
+
+// nowAndThen has d ask for its names until ctx ends.
+func (r *runner) nowAndThen(ctx context.Context, d *world.Device, stream uint64) {
+	rng := newRand(r.seed, stream)
+	for {
+		r.ask(ctx, stable(d), d.Names[rng.IntN(len(d.Names))], dns.TypeA, false)
+		if !pause(ctx, searchGap(rng)) {
+			return
+		}
+	}
+}
+
+func (r *runner) unnamed(ctx context.Context) {
+	var wg sync.WaitGroup
+	defer wg.Wait()
+	expect := []string{"headed with what it probably is, within minutes", "shown by its address, nothing tells what it is"}
+	for i, d := range world.Unnamed {
+		r.started(ctx, stage{scenario: Unnamed, from: stable(d), what: "now and then", expect: expect[i]})
+		wg.Go(func() { r.nowAndThen(ctx, d, unnamedStream+uint64(i)) }) //nolint:gosec // an index
 	}
 }
 
