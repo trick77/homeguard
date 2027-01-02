@@ -1,7 +1,8 @@
-// Package identify finds out what a device is by asking the device itself: its Bonjour services, UPnP, NetBIOS, a few
-// TCP ports and its web page. It sends only what the owner asked for with a click, and only into the home network.
+// Package identify finds out what a device is: it asks the device itself, by every protocol that tells something without
+// a password, hears what it says to the DHCP server, and looks at the names it asks for. It sends only into the home
+// network, by itself to devices the owner has not named, to any on a click.
 //
-// All a device answers is its own claim: to be shown, never to recognise it by.
+// All a device answers is its own claim: to be shown as a guess, never to recognise it by.
 package identify
 
 import (
@@ -27,28 +28,44 @@ const (
 	SourceUPnP    = "upnp"
 	SourceNetBIOS = "netbios"
 	SourceWeb     = "web"
+	SourceCert    = "certificate"
+	SourceBanner  = "banner" // what a service greets with
+	SourcePage    = "device" // a page that only one make of device has
+	SourceIPP     = "ipp"
+	SourceRTSP    = "rtsp"
+	SourceSMB     = "smb"
+	SourceSNMP    = "snmp"
+	SourceWSD     = "wsd"
+	SourceCoAP    = "coap"
+	SourceTPLink  = "tplink"
 )
 
 const (
 	// total bounds a run; each step has a shorter limit of its own.
-	total       = 8 * time.Second
-	stepTimeout = 2 * time.Second
+	total = 25 * time.Second
+	// askAgain is when a question by UDP goes out a second time: WLAN loses packets, most of all to a dozing device.
+	askAgain = 700 * time.Millisecond
 
-	maxClaims = 20
+	maxClaims = 30
+	// maxConnects of one run at the same time: small devices take only a few.
+	maxConnects = 16
 )
+
+// stepTimeout is a variable for the tests alone: on a busy machine an answer of their fake devices takes longer.
+var stepTimeout = 2 * time.Second
 
 // Claim is what a device says it is. At least one of Name, Maker and Model is set.
 type Claim struct {
-	Source string
-	Name   string
-	Maker  string
-	Model  string
+	Source string `json:"source"`
+	Name   string `json:"name"`
+	Maker  string `json:"maker"`
+	Model  string `json:"model"`
 }
 
 // Port is a TCP port that took a connection.
 type Port struct {
-	Port    uint16
-	Service string // usually behind it
+	Port    uint16 `json:"port"`
+	Service string `json:"service"` // usually behind it
 }
 
 // Result is what came out of a run.
@@ -61,28 +78,6 @@ type Result struct {
 	Services []string // Bonjour's, as "_airplay._tcp", sorted
 	MAC      string   // what NetBIOS says it is, "" for unknown
 	Ports    []Port   // ascending
-}
-
-// ports are the well-known ones; tests move them.
-type ports struct {
-	bonjour, ssdp, netbios, web uint16
-	tcp                         []Port
-}
-
-var realPorts = ports{
-	bonjour: 5353, ssdp: 1900, netbios: 137, web: 80,
-	tcp: []Port{
-		{22, "SSH"},
-		{80, "Web page"},
-		{443, "Web page, encrypted"},
-		{445, "Windows file sharing"},
-		{554, "Camera stream"},
-		{631, "Printer"},
-		{7000, "AirPlay"},
-		{8009, "Google Cast"},
-		{9100, "Printer"},
-		{62078, "Apple device"},
-	},
 }
 
 // Prober asks devices. Safe for concurrent use.
@@ -120,7 +115,7 @@ func (p *Prober) Identify(ctx context.Context, id int64, ips []netip.Addr) (Resu
 		delete(p.running, id)
 	}()
 
-	r := run{ports: p.ports}
+	r := run{ports: p.ports, slots: make(chan struct{}, maxConnects)}
 	var err error
 	if r.out.Asked, err = p.targets(ips); err != nil {
 		return Result{}, fmt.Errorf("identify device: %w", err)
@@ -133,8 +128,13 @@ func (p *Prober) Identify(ctx context.Context, id int64, ips []netip.Addr) (Resu
 		wg.Go(func() { r.bonjour(ctx, ip) })
 		wg.Go(func() { r.upnp(ctx, ip) })
 		wg.Go(func() { r.web(ctx, ip) })
-		if ip.Is4() { // NetBIOS knows no other
+		wg.Go(func() { r.snmp(ctx, ip) })
+		wg.Go(func() { r.wsd(ctx, ip) })
+		wg.Go(func() { r.coap(ctx, ip) })
+		if ip.Is4() { // these know no other
 			wg.Go(func() { r.netbios(ctx, ip) })
+			wg.Go(func() { r.kasa(ctx, ip) })
+			wg.Go(func() { r.tapo(ctx, ip) })
 		}
 		for _, port := range p.ports.tcp {
 			wg.Go(func() { r.connect(ctx, ip, port) })
@@ -147,6 +147,7 @@ func (p *Prober) Identify(ctx context.Context, id int64, ips []netip.Addr) (Resu
 // run collects what the steps of one run find.
 type run struct {
 	ports ports
+	slots chan struct{} // for connections; nil: no limit
 
 	mu      sync.Mutex
 	out     Result

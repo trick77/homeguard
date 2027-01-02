@@ -61,6 +61,15 @@ func TestLookup_cachesForMaxAge(t *testing.T) {
 	expectReads(t, f, 2)
 }
 
+func TestRefresh(t *testing.T) {
+	f, table := newFake(map[netip.Addr]string{host: "old"})
+	expect(t, table, host, "old")
+	f.entries = map[netip.Addr]string{host: "new"}
+	table.Refresh()
+	expect(t, table, host, "new")
+	expectReads(t, f, 2)
+}
+
 func TestLookup_readsAgainEarlyOnAMiss(t *testing.T) {
 	f, table := newFake(map[netip.Addr]string{host: "a"})
 	expect(t, table, host, "a")
