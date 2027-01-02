@@ -19,7 +19,7 @@ func identified(f *fixture, path string) identifyBody {
 func TestIdentify(t *testing.T) {
 	f := signedIn(t)
 	f.household()
-	f.exec(`INSERT INTO device_addr (ip, device_id, last_seen) VALUES ('192.168.1.99', 1, ?)`, at(identifyAge+time.Hour))
+	f.exec(`INSERT INTO device_addr (ip, device_id, last_seen) VALUES ('192.168.1.99', 1, ?)`, at(8*24*time.Hour))
 	f.exec(`INSERT INTO device_domain (device_id, domain, first_seen, last_seen, queries) VALUES
 		(1, 'rare.example', 1, 1, 1), (1, 'often.example', 1, 1, 9), (2, 'other.example', 1, 1, 99)`)
 	f.query(time.Hour, 1, "captive.apple.com", "allowed", "", nil)
@@ -34,13 +34,27 @@ func TestIdentify(t *testing.T) {
 
 	got := identified(f, "devices/1/identify")
 	want := identifyBody{
-		Asked: []string{"192.168.1.10"}, Answered: true, MAC: "00:00:0c:01:02:03", Vendor: "Cisco Systems, Inc",
-		Claims:   []claimBody{{"upnp", "TV", "Maker", "X1"}},
-		Services: []string{"_airplay._tcp"}, Ports: []openPortBody{{22, "SSH"}},
-		Hints: []hintBody{{"captive.apple.com", "Apple"}}, Domains: []string{"often.example", "rare.example"},
+		Evidence: identify.Evidence{
+			Answered: true, MAC: "00:00:0c:01:02:03", Name: got.Name,
+			Claims: f.identified.Claims, Services: []string{"_airplay._tcp"}, Ports: f.identified.Ports,
+			Hints:   []identify.Hint{{Name: "captive.apple.com", Hint: "Apple"}},
+			Domains: []string{"often.example", "rare.example"},
+		},
+		Asked: []string{"192.168.1.10"}, Vendor: "Cisco Systems, Inc", AskedAt: new(f.now.UTC()),
+		Guess: &guessBody{Label: "Maker X1", Kind: "tv", Source: "upnp"},
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("identified = %+v, want %+v", got, want)
+	}
+	// It is remembered, and in the list.
+	want.Asked = nil
+	if got := parse[identifyBody](t, f.call("GET", "devices/1/identify", "", 200)); !reflect.DeepEqual(got, want) {
+		t.Errorf("stored = %+v, want %+v", got, want)
+	}
+	for _, d := range parse[devicesBody](t, f.call("GET", "devices", "", 200)).Devices {
+		if d.ID == 1 != (d.Guess != nil) || d.ID == 1 && *d.Guess != *want.Guess {
+			t.Errorf("device %d: guess = %+v", d.ID, d.Guess)
+		}
 	}
 	// The latest first, and none that may be another device's by now.
 	ips := []netip.Addr{netip.MustParseAddr("2001:db8::10"), netip.MustParseAddr("192.168.1.10")}
@@ -98,9 +112,25 @@ func TestIdentify_nothingFound(t *testing.T) {
 	}
 }
 
+func TestAutoIdentify(t *testing.T) {
+	f := signedIn(t)
+	is := func(want bool) {
+		t.Helper()
+		if got := parse[autoIdentifyBody](t, f.call("GET", "identify", "", 200)); got.Enabled != want {
+			t.Errorf("enabled = %v, want %v", got.Enabled, want)
+		}
+	}
+	is(true)
+	f.call("PUT", "identify", `{}`, 400)
+	is(true)
+	f.call("PUT", "identify", `{"enabled":false}`, 204)
+	is(false)
+}
+
 func TestIdentify_refused(t *testing.T) {
 	f := signedIn(t)
 	f.household()
+	f.call("GET", "devices/9/identify", "", 404)
 	f.call("POST", "devices/9/identify", "", 404)
 	if f.identifyIPs != nil {
 		t.Errorf("asked an unknown device at %v", f.identifyIPs)

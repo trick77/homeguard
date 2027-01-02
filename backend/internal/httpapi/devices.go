@@ -9,6 +9,7 @@ import (
 
 	"github.com/trick77/homeguard/internal/device"
 	"github.com/trick77/homeguard/internal/filter"
+	"github.com/trick77/homeguard/internal/identify"
 	"github.com/trick77/homeguard/internal/oui"
 	"github.com/trick77/homeguard/internal/store"
 )
@@ -62,13 +63,16 @@ func (a api) devices(w http.ResponseWriter, r *http.Request) error {
 			sameID, sameAt  sql.NullInt64
 			sameName        sql.NullString
 			frozen, banned  sql.NullInt64
+			guess           identify.Guess
 		)
 		if err := rows.Scan(&d.ID, &d.Name, &d.MAC, &d.Kind, &first, &last, &d.Queries, &d.Blocked, &muted,
 			&learned, &d.Learning.ActiveDays, &d.OpenIncidents, &d.OpenSignals, &addresses, &d.Policy,
 			&d.NameOwner, &d.AutoName, &macs, &sameID, &sameName, &sameAt, &frozen,
-			&d.FrozenDomains, &banned, &why, &d.Label, &latest); err != nil {
+			&d.FrozenDomains, &banned, &why, &d.Label, &latest,
+			&guess.Label, &guess.Kind, &guess.Source); err != nil {
 			return d, err
 		}
+		d.Guess = newGuess(guess)
 		d.FirstSeen, d.LastSeen = fromMillis(first), fromMillis(last)
 		d.Vendor, _ = oui.Vendor(d.MAC)
 		d.RandomMAC = oui.Random(d.MAC)
@@ -116,8 +120,9 @@ func (a api) devices(w http.ResponseWriter, r *http.Request) error {
 			d.frozen_at, (SELECT count(*) FROM frozen_domain f WHERE f.device_id = d.id),
 			d.banned_at, d.same_as_why, `+store.DeviceLabel+`,
 			(SELECT json_group_array(ip) FROM
-				(SELECT ip FROM device_addr WHERE device_id = d.id ORDER BY last_seen DESC, ip LIMIT ?2))
-		FROM device d LEFT JOIN device o ON o.id = d.same_as
+				(SELECT ip FROM device_addr WHERE device_id = d.id ORDER BY last_seen DESC, ip LIMIT ?2)),
+			coalesce(g.label, ''), coalesce(g.kind, ''), coalesce(g.source, '')
+		FROM device d LEFT JOIN device o ON o.id = d.same_as LEFT JOIN device_guess g ON g.device_id = d.id
 		WHERE d.last_seen >= ?3 OR d.policy_id IS NOT NULL OR d.name_owner = 1 OR d.muted_until > ?7
 			OR d.frozen_at IS NOT NULL OR d.banned_at IS NOT NULL OR open_incidents > 0 OR open_signals > 0
 		ORDER BY d.last_seen DESC, d.id DESC LIMIT ?4`,

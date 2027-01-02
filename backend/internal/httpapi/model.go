@@ -22,6 +22,7 @@ type deviceBody struct {
 	MACs          []deviceMAC  `json:"macs"`      // all of them, the last seen one first
 	SameAs        *sameAsBody  `json:"sameAs"`    // null: no suggestion
 	Kind          string       `json:"kind"`      // guessed by the model, "" for unknown
+	Guess         *guessBody   `json:"guess"`     // what it says or seems to be, apart from Kind; null for none
 	Addresses     []string     `json:"addresses"`
 	FirstSeen     time.Time    `json:"firstSeen"`
 	LastSeen      time.Time    `json:"lastSeen"`

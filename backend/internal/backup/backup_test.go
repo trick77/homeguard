@@ -25,6 +25,7 @@ import (
 	"github.com/trick77/homeguard/internal/dnsconf"
 	"github.com/trick77/homeguard/internal/dnsproxy"
 	"github.com/trick77/homeguard/internal/filter"
+	"github.com/trick77/homeguard/internal/identify"
 	"github.com/trick77/homeguard/internal/incident"
 	"github.com/trick77/homeguard/internal/lists"
 	"github.com/trick77/homeguard/internal/safesearch"
@@ -120,6 +121,7 @@ func newInstance(t *testing.T, key []byte) *instance {
 	i.s = New(Options{
 		DB: st.DB, Log: log, Lists: i.lists, DNSConf: i.conf, Devices: i.devices, Behaviour: i.engine,
 		Incidents: i.tracker, Updates: update.New(update.Options{DB: st.DB, Log: log}),
+		Identify: identify.NewService(identify.Options{DB: st.DB, Log: log}),
 	})
 	return i
 }
@@ -320,6 +322,20 @@ func TestRoundTrip_emptyInstance(t *testing.T) {
 	// Once more changes nothing.
 	to.restore(d)
 	to.same(d)
+}
+
+// Switched off it must not come back on: devices would be asked again, and their answers go to the model.
+func TestRestore_autoIdentify(t *testing.T) {
+	from, to := newInstance(t, key), newInstance(t, key)
+	from.ok(from.s.opt.Identify.SetEnabled(t.Context(), false))
+	older := newInstance(t, key).export()
+	older.AutoIdentify = nil
+	for _, d := range []Document{from.export(), older} {
+		to.restore(carried(t, d))
+		if on, err := to.s.opt.Identify.Enabled(t.Context()); err != nil || on {
+			t.Errorf("enabled = %v, %v after the restore, want off", on, err)
+		}
+	}
 }
 
 // Switched off it must not come back on: GitHub would see the address again.

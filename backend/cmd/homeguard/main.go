@@ -11,6 +11,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -30,6 +31,7 @@ import (
 	"github.com/trick77/homeguard/internal/config"
 	"github.com/trick77/homeguard/internal/detectiontest"
 	"github.com/trick77/homeguard/internal/device"
+	"github.com/trick77/homeguard/internal/dhcpseen"
 	"github.com/trick77/homeguard/internal/dnsconf"
 	"github.com/trick77/homeguard/internal/dnsproxy"
 	"github.com/trick77/homeguard/internal/event"
@@ -233,8 +235,9 @@ func wire(
 	client.Transport = t
 
 	var around *mdnsaddr.Finder
+	neighbours := neigh.New()
 	devices = device.New(device.Options{
-		DB: st.DB, MAC: neigh.New().Lookup, PTR: proxy.LookupPTR, Announced: mdnsname.Lookup, Log: log,
+		DB: st.DB, MAC: neighbours.Lookup, PTR: proxy.LookupPTR, Announced: mdnsname.Lookup, Log: log,
 		Merged:  func(from, to int64) { engine.Merged(from, to) },
 		Removed: func(id int64) { engine.Forget(id) },
 		Unknown: func() { around.Wake() },
@@ -302,13 +305,27 @@ func wire(
 			return devices.Told(ctx, macs, time.Now())
 		},
 	})
+	identities := identify.NewService(identify.Options{
+		DB: st.DB, Log: log, Ask: identify.New().Identify, Kind: identifyKind(opt, models),
+		// From the table as it is now: the cached one may still have who had the address before.
+		Still: func(ctx context.Context, id int64, ips []netip.Addr) ([]netip.Addr, error) {
+			neighbours.Refresh()
+			return devices.StillAt(ctx, id, ips)
+		},
+		Vendor: oui.Vendor, Interfaces: quiet.Interfaces,
+		Listen: func(ctx context.Context, index int, heard func(string, identify.DHCP)) error {
+			return dhcpseen.Listen(ctx, index, func(r dhcpseen.Request) {
+				heard(r.MAC, identify.DHCP{Hostname: r.Hostname, VendorClass: r.VendorClass, Params: r.Params})
+			})
+		},
+	})
 	updates := update.New(update.Options{DB: st.DB, HTTP: client, Version: version.String(), Log: log})
 	return &app{
 		proxy: proxy, incidents: tracker,
 		background: []func(context.Context){
 			f.Run, devices.Run, queries.Run, tracker.Run, engine.Run, models.Run, addresses.Run, prober.Run,
 			earlier.Run, updates.Run, own.Run, quiet.Run, around.Run, devices.RunPrune, devices.RunAlike,
-			networks.Run,
+			networks.Run, identities.Run,
 		},
 		statistics: stats.New(stats.Options{DB: st.DB, Take: proxy.TakeCounters, Log: log}).Run,
 		handler: httpapi.New(httpapi.Options{
@@ -316,7 +333,7 @@ func wire(
 			Silent: quiet, Incidents: tracker, Behaviour: engine, DNSConf: conf, Proxy: proxy, DNSSEC: prober.State, DNS: proxy.Stats,
 			Dropped: queries.Dropped, SyncLog: queries.Sync, Model: models.State, AddrInfo: addresses, OwnAddr: own.State,
 			Networks: networks,
-			Identify: identify.New().Identify,
+			Identify: identities,
 			Update:   updates,
 			Installer: update.NewInstaller(update.InstallOptions{
 				Checker: updates, Database: filepath.Join(cfg.DataDir, store.FileName), Script: update.Script,
@@ -326,10 +343,39 @@ func wire(
 			Version:   version.String(), StartedAt: time.Now(), Logs: ring, Activity: proxy.Activity,
 			Backup: backup.New(backup.Options{
 				DB: st.DB, Log: log, Lists: manager, DNSConf: conf, Devices: devices, Behaviour: engine, Incidents: tracker,
-				Updates: updates,
+				Updates: updates, Identify: identities,
 			}),
 		}),
 	}, nil
+}
+
+// identifyKind has the model guess what a device is, nil without the one that rates o's signals.
+func identifyKind(
+	o behaviour.Options, models *llm.Service,
+) func(ctx context.Context, vendor string, e identify.Evidence) (string, error) {
+	if o.DeviceKind == nil {
+		return nil
+	}
+	return func(ctx context.Context, vendor string, e identify.Evidence) (string, error) {
+		in := llm.IdentifyInput{Vendor: vendor, Name: e.Name, Services: e.Services, TopDomains: e.Domains}
+		for _, c := range e.Claims {
+			in.Claims = append(in.Claims, c.Source+": "+strings.Join([]string{c.Maker, c.Model, c.Name}, " "))
+		}
+		for _, p := range e.Ports {
+			in.Ports = append(in.Ports, fmt.Sprintf("%d %s", p.Port, p.Service))
+		}
+		for _, h := range e.Hints {
+			in.Hints = append(in.Hints, h.Hint)
+		}
+		if e.DHCP != nil {
+			in.DHCPHostname, in.DHCPClass = e.DHCP.Hostname, e.DHCP.VendorClass
+		}
+		kind, err := models.Identify(ctx, in)
+		if errors.Is(err, llm.ErrNotAsked) {
+			err = fmt.Errorf("%w: %w", identify.ErrNotAsked, err)
+		}
+		return kind, err
+	}
 }
 
 // safeSearch turns the policies' choices into the names the proxy redirects and blocks. Every policy stays in it, also

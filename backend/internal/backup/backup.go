@@ -14,6 +14,7 @@ import (
 	"github.com/trick77/homeguard/internal/behaviour"
 	"github.com/trick77/homeguard/internal/device"
 	"github.com/trick77/homeguard/internal/dnsconf"
+	"github.com/trick77/homeguard/internal/identify"
 	"github.com/trick77/homeguard/internal/incident"
 	"github.com/trick77/homeguard/internal/lists"
 	"github.com/trick77/homeguard/internal/update"
@@ -38,6 +39,8 @@ type Document struct {
 	Channels  []incident.ChannelBackup `json:"channels"` // their URLs as stored, encrypted
 	// UpdateCheck is whether to ask for newer releases. Files from before it have none: a restore then leaves it alone.
 	UpdateCheck *bool `json:"updateCheck,omitempty"`
+	// AutoIdentify is whether to find out by itself what unknown devices are. Missing in older files, as UpdateCheck.
+	AutoIdentify *bool `json:"autoIdentify,omitempty"`
 }
 
 // Report is what the owner has to know after a restore. Its lists are never nil and hold no URL.
@@ -61,6 +64,7 @@ type Options struct {
 	Behaviour *behaviour.Engine
 	Incidents *incident.Tracker
 	Updates   *update.Checker
+	Identify  *identify.Service
 }
 
 // Service exports and restores. Safe for concurrent use.
@@ -95,6 +99,11 @@ func (s *Service) export(ctx context.Context) (Document, error) {
 		return d, err
 	}
 	d.UpdateCheck = &updates.Enabled
+	identifies, err := s.opt.Identify.Enabled(ctx)
+	if err != nil {
+		return d, err
+	}
+	d.AutoIdentify = &identifies
 
 	// One snapshot: a device must not name a policy that was deleted after the policies were read.
 	tx, err := s.opt.DB.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
@@ -126,6 +135,7 @@ type checked struct {
 	devices   []device.Backup
 	channels  []incident.CheckedChannel
 	updates   *bool // nil: not in the file
+	identify  *bool // as updates
 }
 
 func check(d Document) (c checked, err error) {
@@ -147,7 +157,7 @@ func check(d Document) (c checked, err error) {
 	if c.devices, err = device.CheckBackup(d.Devices, c.lists.HasPolicy); err != nil {
 		return c, err
 	}
-	c.updates = d.UpdateCheck
+	c.updates, c.identify = d.UpdateCheck, d.AutoIdentify
 	c.channels, err = incident.CheckBackup(d.Channels)
 	return c, err
 }
@@ -184,6 +194,7 @@ func (s *Service) Restore(ctx context.Context, d Document) (Report, error) {
 	}
 	s.opt.Behaviour.AfterRestore()
 	s.opt.Updates.AfterRestore()
+	s.opt.Identify.AfterRestore()
 	s.opt.Log.Info("configuration restored", "skipped_channels", len(r.SkippedChannels),
 		"skipped_lists", len(r.SkippedLists), "skipped_services", len(r.SkippedServices), "skipped_devices", len(r.SkippedDevices))
 	return r, nil
@@ -212,6 +223,11 @@ func (s *Service) store(ctx context.Context, c checked, r *Report) (lists.Restor
 	}
 	if c.updates != nil {
 		if err := s.opt.Updates.RestoreTx(ctx, tx, *c.updates); err != nil {
+			return restored, err
+		}
+	}
+	if c.identify != nil {
+		if err := s.opt.Identify.RestoreTx(ctx, tx, *c.identify); err != nil {
 			return restored, err
 		}
 	}

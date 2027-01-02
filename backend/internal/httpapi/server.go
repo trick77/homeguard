@@ -9,7 +9,6 @@ import (
 	"io/fs"
 	"log/slog"
 	"net/http"
-	"net/netip"
 	"strconv"
 	"time"
 
@@ -77,8 +76,7 @@ type Options struct {
 	Model    func(ctx context.Context) (llm.State, error)
 	AddrInfo *addrinfo.Service
 	Networks *asnet.Service
-	// Identify is identify.Prober's.
-	Identify func(ctx context.Context, device int64, ips []netip.Addr) (identify.Result, error)
+	Identify *identify.Service
 	// OwnAddr is ownaddr.Checker's State.
 	OwnAddr   func(ctx context.Context) (ownaddr.State, error)
 	Update    *update.Checker
@@ -170,6 +168,9 @@ func (a api) patterns() map[string]handler {
 		"PUT /api/v1/devices/{id}/name":       a.renameDevice,
 		"POST /api/v1/devices/{id}/merge":     a.mergeDevice,
 		"POST /api/v1/devices/{id}/identify":  a.identifyDevice,
+		"GET /api/v1/devices/{id}/identify":   a.identified,
+		"GET /api/v1/identify":                a.autoIdentify,
+		"PUT /api/v1/identify":                a.setAutoIdentify,
 		"DELETE /api/v1/devices/{id}/same-as": a.declineSameAs,
 		"DELETE /api/v1/devices/{id}":         a.removeDevice,
 		"GET /api/v1/policies":                a.policies,
