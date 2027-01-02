@@ -64,6 +64,7 @@ type fixture struct {
 
 	now       time.Time // t0 unless a test moves it
 	dropped   uint64
+	syncLog   func() // what the log still had to write; nil: nothing
 	dns       dnsproxy.Stats
 	activity  dnsproxy.Activity
 	proxy     *countingProxy
@@ -246,7 +247,13 @@ func newTokenFixture(t *testing.T, apiToken string) *fixture {
 		},
 		DNS: func() dnsproxy.Stats { return f.dns }, Activity: func() dnsproxy.Activity { return f.activity },
 		Dropped: func() (uint64, time.Time) { return f.dropped, t0 },
-		Model:   func(context.Context) (llm.State, error) { return f.model, nil }, AddrInfo: f.addresses,
+		SyncLog: func(context.Context) error {
+			if f.syncLog != nil {
+				f.syncLog()
+			}
+			return nil
+		},
+		Model: func(context.Context) (llm.State, error) { return f.model, nil }, AddrInfo: f.addresses,
 		OwnAddr: func(context.Context) (ownaddr.State, error) { return f.ownAddr, nil },
 		Identify: func(_ context.Context, _ int64, ips []netip.Addr) (identify.Result, error) {
 			f.identifyIPs = ips

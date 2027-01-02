@@ -2,6 +2,8 @@ package httpapi
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"net/http"
 	"net/netip"
 	"slices"
@@ -12,6 +14,7 @@ import (
 	"github.com/trick77/homeguard/internal/filter"
 	"github.com/trick77/homeguard/internal/lists"
 	"github.com/trick77/homeguard/internal/owndns"
+	"github.com/trick77/homeguard/internal/querylog"
 	"github.com/trick77/homeguard/internal/store"
 )
 
@@ -195,7 +198,8 @@ func (a api) dropRule(w http.ResponseWriter, r *http.Request, policy int64) erro
 	return done(w, a.Lists.RemoveRule(r.Context(), policy, r.PathValue("domain"), r.URL.Query().Get("action")))
 }
 
-// writeRule sets the {domain} of the path in a policy. An allow also closes the open incidents it settles.
+// writeRule sets the {domain} of the path in a policy. An allow also closes the open incidents it settles and corrects
+// the statistics.
 func (a api) writeRule(w http.ResponseWriter, r *http.Request, policy int64) error {
 	b, err := decode[setRuleBody](w, r)
 	if err != nil {
@@ -208,7 +212,29 @@ func (a api) writeRule(w http.ResponseWriter, r *http.Request, policy int64) err
 	if b.Action != store.ActionAllow {
 		return done(w, nil)
 	}
-	return done(w, a.Incidents.NameAllowed(r.Context(), filter.Normalize(domain)))
+	domain = filter.Normalize(domain)
+	// Without the client: with the page closed meanwhile the rule stands, and so must what follows from it.
+	ctx := context.WithoutCancel(r.Context())
+	return done(w, errors.Join(a.Incidents.NameAllowed(ctx, domain), a.falsePositive(ctx, domain)))
+}
+
+// syncTimeout is for a log that no longer runs, at the end of the process.
+const syncTimeout = 15 * time.Second
+
+// falsePositive has the statistics no longer count a name as blocked that the owner just allowed.
+func (a api) falsePositive(ctx context.Context, domain string) error {
+	sctx, cancel := context.WithTimeout(ctx, syncTimeout)
+	defer cancel()
+	if err := a.SyncLog(sctx); err != nil {
+		return fmt.Errorf("wait for the query log: %w", err)
+	}
+	if err := querylog.FalsePositive(ctx, a.DB, domain, a.Now()); err != nil {
+		return err
+	}
+	for _, t := range a.topLists {
+		t.forget()
+	}
+	return nil
 }
 
 type lookupBody struct {

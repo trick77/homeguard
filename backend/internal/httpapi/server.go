@@ -71,6 +71,8 @@ type Options struct {
 	DNSSEC func(address string) (dnsproxy.DNSSEC, time.Time)
 	// Dropped is querylog.Log's: how many log entries were lost, and when the last one was.
 	Dropped func() (total uint64, last time.Time)
+	// SyncLog is querylog.Log's Sync: the log has what was asked so far.
+	SyncLog func(ctx context.Context) error
 	// Model is llm.Service's State; nil: no model is set up.
 	Model    func(ctx context.Context) (llm.State, error)
 	AddrInfo *addrinfo.Service

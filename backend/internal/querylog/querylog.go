@@ -52,6 +52,7 @@ type Log struct {
 	opt   Options
 	ch    chan event.Event
 	wake  chan struct{} // tells Run to prune now
+	sync  chan chan struct{}
 	grace time.Duration
 	chunk int // rows, see pruneChunk
 
@@ -76,8 +77,8 @@ func New(o Options) *Log {
 		o.KeepHours = defaultKeepHours
 	}
 	return &Log{
-		opt: o, ch: make(chan event.Event, o.Buffer), wake: make(chan struct{}, 1), grace: shutdownGrace,
-		chunk: pruneChunk, dropped: newRecent(time.Hour, time.Now()), keep: o.Keep, keepHours: o.KeepHours,
+		opt: o, ch: make(chan event.Event, o.Buffer), wake: make(chan struct{}, 1),
+		sync: make(chan chan struct{}), grace: shutdownGrace, chunk: pruneChunk, dropped: newRecent(time.Hour, time.Now()), keep: o.Keep, keepHours: o.KeepHours,
 	}
 }
 
@@ -95,6 +96,22 @@ func (l *Log) SetKeep(keep, keepHours time.Duration) {
 	select {
 	case l.wake <- struct{}{}:
 	default: // one is pending, it will read the new values
+	}
+}
+
+// Sync waits until what was recorded before is written, or dropped, and until ctx ends at most.
+func (l *Log) Sync(ctx context.Context) error {
+	done := make(chan struct{})
+	select {
+	case l.sync <- done:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
 	}
 }
 
@@ -170,6 +187,11 @@ func (l *Log) Run(ctx context.Context) {
 			table = 0
 		case <-l.wake:
 			table = 0
+		case done := <-l.sync:
+			addQueued()
+			l.flush(wctx, batch)
+			batch = batch[:0]
+			close(done)
 		case <-pruning:
 			// The queue first: a long backlog of old rows must not let it fill up.
 			addQueued()

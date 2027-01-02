@@ -412,6 +412,7 @@ Go types:
 - `httpapi.incidentBody` (internal/httpapi): incidentBody is an incident with its device.
 - `httpapi.incidentDetail` (internal/httpapi): incidentDetail is an incident with all that belongs to it.
 - `incident.heldIncident` (internal/incident): heldIncident is an incident whose notification waited for the device's window.
+- `incident.openIncident` (internal/incident): openIncident is an open incident about a listed name.
 
 | Column | Type | Null | Default | PK |
 | --- | --- | --- | --- | --- |
@@ -641,6 +642,8 @@ Go types:
 - `httpapi.lookupEntry` (internal/httpapi): lookupEntry is a query that belongs to an incident.
 - `httpapi.queryBody` (internal/httpapi): queryBody is one entry of the query log.
 - `lookback.asked` (internal/lookback): asked is a name and when a device last asked for it, from the query log or the device's profile.
+- `querylog.blockedCount` (internal/querylog): blockedCount is how many queries of a group were counted alike.
+- `querylog.blockedGroup` (internal/querylog): blockedGroup is what the lists' blocks of one name for one device by one rule have in common.
 
 | Column | Type | Null | Default | PK |
 | --- | --- | --- | --- | --- |
@@ -659,6 +662,7 @@ Go types:
 | `duration_ms` | INTEGER | no |  |  |
 | `note` | TEXT | no | `''` |  |
 | `route_id` | INTEGER | yes |  |  |
+| `false_positive` | INTEGER | no | `0` |  |
 
 Foreign keys:
 
@@ -1138,6 +1142,7 @@ erDiagram
         INTEGER duration_ms
         TEXT note
         INTEGER route_id
+        INTEGER false_positive
     }
     query_hour {
         INTEGER hour PK
