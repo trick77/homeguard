@@ -22,7 +22,14 @@ import {
 import { deviceLabel, formatUntil } from "./format";
 import { covers, type OwnRule, previewRule, type RuleAction } from "./ownRules";
 import { Link } from "./router";
-import { Button, ErrorBox, Problem, useAction, usePoll } from "./ui";
+import {
+  announceIncidentsChanged,
+  Button,
+  ErrorBox,
+  Problem,
+  useAction,
+  usePoll,
+} from "./ui";
 
 /** What the log offers for a query, whatever the own rules say by now. */
 export function ruleActionFor({
@@ -33,8 +40,8 @@ export function ruleActionFor({
   // A block wins over Safe Search's redirect; a rewrite answers before any rule.
   if (result === "allowed")
     return note === "" || note === "safesearch" ? "block" : undefined;
-  if (result === "blocked" && (note === "rebind" || (note === "" && list)))
-    return "allow";
+  // A threat too: a list can be wrong about a name.
+  if (note === "rebind" || (note === "" && list)) return "allow";
 }
 
 /** The id of the query's profile, which may have changed since the log loaded. */
@@ -62,6 +69,20 @@ export const profileOf = (
 function namesToCheck({ name, note, rule }: Query): string[] {
   const alias = note === "" && rule !== "" && !covers(rule, name);
   return alias ? [name, rule] : [name];
+}
+
+/**
+ * The domain above the name that a rule can be for instead. Of a threat the
+ * one on the list: an incident is about that, and stays open while only the
+ * name below it is allowed.
+ */
+function widerDomain(
+  { name, domain, rule, result }: Query,
+  action: RuleAction,
+): string | undefined {
+  const wider =
+    action === "block" ? domain : result === "threat_blocked" ? rule : "";
+  return wider && wider !== name && covers(wider, name) ? wider : undefined;
 }
 
 /** Where a rule is shown and removed. */
@@ -138,7 +159,10 @@ export function RuleDialog({
   const [domain, setDomain] = useState(query.name);
   const looking = useAction();
   const writing = useAction(onLateProblem);
-  const [listed, setListed] = useState<"no" | "threat">();
+  /** The lists were asked and answered; until then nothing is allowed. */
+  const [checked, setChecked] = useState(false);
+  /** What the warning says; an allow goes through only once it stood there. */
+  const [threat, setThreat] = useState<string>();
   /** Undefined until asked for; from then on no poll changes the choice. */
   const [policy, setPolicy] = useState<number>();
   const profile =
@@ -146,17 +170,23 @@ export function RuleDialog({
 
   useEffect(() => dialog.current!.showModal(), []);
 
-  /** Whether a threat list blocks the name; while that is open nothing is allowed. */
+  /** Which threat list blocks the name, or what it is an alias of. */
   async function lookUp(of: number) {
-    setListed(undefined);
+    setChecked(false);
+    const names = namesToCheck(query);
     const verdicts = await Promise.all(
-      namesToCheck(query).map((name) => lookUpDomain(name, of)),
+      names.map((name) => lookUpDomain(name, of)),
     );
-    const threat = verdicts.some(
+    const at = verdicts.findIndex(
       (verdict) => verdict.blocked && verdict.class === "threat",
     );
-    setListed(threat ? "threat" : "no");
-    return threat;
+    const found =
+      at < 0
+        ? undefined
+        : `${verdicts[at]!.source} lists ${names[at]} as a threat.`;
+    setThreat(found);
+    setChecked(true);
+    return found;
   }
   const onOpen = useEffectEvent(async () => {
     const now = await getDevices(AbortSignal.timeout(profileTimeout)).then(
@@ -176,6 +206,7 @@ export function RuleDialog({
     onClose();
   };
 
+  const wider = widerDomain(query, action);
   const rule: OwnRule = { action, domain, policy: everywhere ? 0 : profile.id };
   const { pointless, replaces, wins } = previewRule(
     rule,
@@ -187,7 +218,7 @@ export function RuleDialog({
   // At the click too, then writing has the problem.
   const lookupFailed =
     action === "allow" &&
-    listed === undefined &&
+    !checked &&
     !looking.busy &&
     !writing.busy &&
     (looking.problem ?? writing.problem) !== undefined;
@@ -198,10 +229,11 @@ export function RuleDialog({
     await writing.run(async () => {
       // A list may have learned of the name since the dialog opened.
       if (action === "allow") {
-        const threat = await lookUp(profile.id).catch((error: unknown) => {
+        const found = await lookUp(profile.id).catch((error: unknown) => {
           if (!closed.current) throw error;
         });
-        if (threat) return;
+        // The warning is new: it takes another click.
+        if (found && found !== threat) return;
       }
       // Cancelled while the answer was on its way.
       if (closed.current) return;
@@ -209,6 +241,8 @@ export function RuleDialog({
       written = true;
     });
     if (!written) return;
+    // The server closed those the allow settles.
+    if (action === "allow") announceIncidentsChanged();
     onWritten();
     if (!closed.current) close();
   }
@@ -248,8 +282,10 @@ export function RuleDialog({
             All profiles
           </Radio>
         </Choice>
-        {action === "block" && (
-          <Choice legend="What is blocked">
+        {(action === "block" || wider) && (
+          <Choice
+            legend={action === "block" ? "What is blocked" : "What is allowed"}
+          >
             <Radio
               name="domain"
               checked={domain === query.name}
@@ -257,13 +293,13 @@ export function RuleDialog({
             >
               {query.name}
             </Radio>
-            {query.domain && query.domain !== query.name && (
+            {wider && (
               <Radio
                 name="domain"
-                checked={domain === query.domain}
-                onChoose={() => setDomain(query.domain!)}
+                checked={domain === wider}
+                onChoose={() => setDomain(wider)}
               >
-                {query.domain} and everything below it
+                {wider} and everything below it
               </Radio>
             )}
           </Choice>
@@ -300,11 +336,20 @@ export function RuleDialog({
               </p>
             ))}
         </div>
-        {listed === "threat" && (
+        {threat && (
           <ErrorBox>
-            A threat list blocks this name now. It is not allowed from the log.
+            {threat} Once allowed it is no longer blocked and opens no incident.
+            Allow it only if you are sure the list is wrong.
           </ErrorBox>
         )}
+        {action === "allow" &&
+          query.result === "threat_blocked" &&
+          !covers(domain, query.rule) && (
+            <p className="name text-ink-dim">
+              An open incident about {query.rule} stays open: other names can be
+              behind it.
+            </p>
+          )}
         <Problem of={looking} />
         <Problem of={writing} />
         <div className="flex flex-wrap justify-end gap-2">
@@ -319,20 +364,18 @@ export function RuleDialog({
               Try again
             </Button>
           )}
-          {listed !== "threat" && (
-            <Button
-              type="submit"
-              variant="primary"
-              disabled={
-                writing.busy ||
-                policy === undefined ||
-                pointless !== undefined ||
-                (action === "allow" && listed !== "no")
-              }
-            >
-              Add
-            </Button>
-          )}
+          <Button
+            type="submit"
+            variant="primary"
+            disabled={
+              writing.busy ||
+              policy === undefined ||
+              pointless !== undefined ||
+              (action === "allow" && !checked)
+            }
+          >
+            Add
+          </Button>
         </div>
       </form>
     </dialog>

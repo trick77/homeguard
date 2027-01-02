@@ -881,6 +881,11 @@ test.each<[string, Partial<Query>, "Block" | "Allow" | undefined]>([
   [
     "blocked as a threat",
     { result: "threat_blocked", list: "Botnets" },
+    "Allow",
+  ],
+  [
+    "blocked as a threat by a list removed since",
+    { result: "threat_blocked", listRemoved: true },
     undefined,
   ],
 ])("a query %s offers what can be done", async (_, change, action) => {
@@ -1032,31 +1037,73 @@ test("allows the name alone, and asks the threat lists twice", async () => {
   ).not.toBeInTheDocument();
 });
 
-const threatText =
-  "A threat list blocks this name now. It is not allowed from the log.";
+const warning = (name: string) =>
+  `Botnets lists ${name} as a threat. Once allowed it is no longer blocked and opens no incident. Allow it only if you are sure the list is wrong.`;
+const warned = async (name = "cdn.ads.example") =>
+  expect(await dialog().findByRole("alert")).toHaveTextContent(warning(name));
 
-test("a name on a threat list is not allowed", async () => {
-  const backend = stubRules([listed()]);
+/** One a threat list blocked. */
+const listedThreat = (change: Partial<Query> = {}) =>
+  listed({ result: "threat_blocked", list: "Botnets", ...change });
+
+test("a name on a threat list is allowed after a warning", async () => {
+  const backend = stubRules([listedThreat({ rule: "cdn.ads.example" })]);
   backend.lookups = [threat];
   render(<Queries />);
   await ask("Allow cdn.ads.example");
-  expect(await dialog().findByRole("alert")).toHaveTextContent(threatText);
+  await warned();
+  // The list has the name itself: there is nothing wider to choose.
+  expect(dialog().getAllByRole("radio")).toHaveLength(2);
+  const incidents = vi.fn();
+  window.addEventListener("incidents-changed", incidents, { once: true });
+  fireEvent.click(add());
+  // The menu's count follows at once.
+  await waitFor(() => expect(incidents).toHaveBeenCalled());
   expect(
-    dialog().queryByRole("button", { name: "Add" }),
-  ).not.toBeInTheDocument();
-  expect(backend.written).toEqual([]);
+    await screen.findByRole("link", { name: "Now allowed (Kids)" }),
+  ).toBeInTheDocument();
+  expect(backend.looked).toHaveLength(2);
+  expect(backend.written).toEqual([
+    { call: "PUT policies/2/rules/cdn.ads.example", body: { action: "allow" } },
+  ]);
 });
 
-test("nor one that got on a threat list since the dialog opened", async () => {
+test("the domain on the threat list can be allowed as a whole", async () => {
+  const backend = stubRules([listedThreat({ rule: "ads.example" })]);
+  backend.lookups = [threat];
+  render(<Queries />);
+  await ask("Allow cdn.ads.example");
+  await warned();
+  expect(
+    dialog().getByRole("radio", { name: "cdn.ads.example" }),
+  ).toBeChecked();
+  const stays = /^An open incident about ads\.example stays open/;
+  expect(dialog().getByText(stays)).toBeInTheDocument();
+  choose("ads.example and everything below it");
+  expect(dialog().queryByText(stays)).not.toBeInTheDocument();
+  choose("All profiles");
+  fireEvent.click(add());
+  await written();
+  expect(backend.written).toEqual([
+    { call: "PUT rules/ads.example", body: { action: "allow" } },
+  ]);
+});
+
+test("one that got on a threat list since the dialog opened takes another click", async () => {
   const backend = stubRules([listed()]);
   backend.lookups.push(threat);
   render(<Queries />);
   await ask("Allow cdn.ads.example");
   await waitFor(() => expect(add()).toBeEnabled());
+  expect(dialog().queryByRole("alert")).not.toBeInTheDocument();
   fireEvent.click(add());
-  expect(await dialog().findByRole("alert")).toHaveTextContent(threatText);
+  await warned();
+  await waitFor(() => expect(add()).toBeEnabled());
   expect(backend.looked).toHaveLength(2);
   expect(backend.written).toEqual([]);
+  fireEvent.click(add());
+  await written();
+  expect(backend.written).toHaveLength(1);
 });
 
 const lookedUp = (...names: string[]) =>
@@ -1068,7 +1115,7 @@ test("the alias a list blocked is looked up as well", async () => {
   backend.lookups = [harmless, threat];
   render(<Queries />);
   await ask("Allow cdn.ads.example");
-  expect(await dialog().findByRole("alert")).toHaveTextContent(threatText);
+  await warned("tracker.example");
   expect(backend.looked).toEqual(
     lookedUp("cdn.ads.example", "tracker.example"),
   );
@@ -1082,7 +1129,7 @@ test("and again at the click", async () => {
   await ask("Allow cdn.ads.example");
   await waitFor(() => expect(add()).toBeEnabled());
   fireEvent.click(add());
-  expect(await dialog().findByRole("alert")).toHaveTextContent(threatText);
+  await warned("tracker.example");
   expect(backend.looked).toEqual(
     Array(2).fill(lookedUp("cdn.ads.example", "tracker.example")).flat(),
   );
