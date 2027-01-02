@@ -22,7 +22,7 @@ import (
 
 	"github.com/trick77/homeguard/internal/detectiontest"
 	"github.com/trick77/homeguard/internal/event"
-	"github.com/trick77/homeguard/internal/filter"
+	"github.com/trick77/homeguard/internal/ownrule"
 	"github.com/trick77/homeguard/internal/sealbox"
 	"github.com/trick77/homeguard/internal/store"
 )
@@ -290,23 +290,20 @@ func (t *Tracker) handle(ctx context.Context, e event.Event, now time.Time) erro
 	return err
 }
 
-// allowedByOwner reports whether the owner's rules let a device have a name that a list's rule for indicator covers, in
-// the order of filter.Match: a block of the device's policy wins over an allow for every policy, unless that one is for
-// the indicator itself. Of a name that is not below the indicator the indicator counts: it was blocked as the target of
-// an alias or a rewrite, and an allow for the name must not hide a threat behind a rewrite.
-func allowedByOwner(ctx context.Context, tx *sql.Tx, deviceID int64, indicator, name string) (allowed bool, err error) {
-	if !strings.HasSuffix(name, "."+indicator) {
+// allowedByOwner reports whether the owner's rules settle a hit. An allow for exactly the indicator and every policy
+// does even against the policy's own block: it is what "Allow name" on the incident stores.
+func allowedByOwner(ctx context.Context, tx *sql.Tx, deviceID int64, indicator, name string) (bool, error) {
+	var exact bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM rule WHERE policy_id IS NULL AND domain = ? AND action = ?)`,
+		indicator, store.ActionAllow).Scan(&exact); err != nil || exact {
+		return exact, err
+	}
+	// A name the indicator does not cover led there, as an alias or by the owner's rewrite, and a hit does not say which:
+	// allowing the name says nothing about a rewrite's target.
+	if !strings.HasSuffix("."+name, "."+indicator) {
 		name = indicator
 	}
-	// substr, not LIKE: an underscore in a name would match any character.
-	err = tx.QueryRowContext(ctx, `WITH covering AS (
-			SELECT policy_id, domain, action FROM rule
-			WHERE substr('.' || ?1, -length(domain) - 1) = '.' || domain
-			AND (policy_id IS NULL OR policy_id = coalesce((SELECT policy_id FROM device WHERE id = ?2), ?3)))
-		SELECT EXISTS (SELECT 1 FROM covering WHERE action = ?4 AND (policy_id IS NOT NULL OR domain = ?5
-			OR NOT EXISTS (SELECT 1 FROM covering WHERE policy_id IS NOT NULL AND action = ?6)))`,
-		name, deviceID, filter.DefaultPolicy, store.ActionAllow, indicator, store.ActionBlock).Scan(&allowed)
-	return allowed, err
+	return ownrule.Allows(ctx, tx, &deviceID, name)
 }
 
 // hit is one thing to count on an incident.

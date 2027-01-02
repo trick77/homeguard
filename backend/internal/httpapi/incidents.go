@@ -255,5 +255,13 @@ func (a api) allowIncident(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	return done(w, a.Incidents.Allow(r.Context(), id))
+	ctx := context.WithoutCancel(r.Context()) // as in writeRule
+	if err := a.Incidents.Allow(ctx, id); err != nil {
+		return err
+	}
+	var indicator string
+	if err := a.DB.QueryRowContext(ctx, `SELECT indicator FROM incident WHERE id = ?`, id).Scan(&indicator); err != nil {
+		return fmt.Errorf("read the allowed name: %w", err)
+	}
+	return done(w, a.falsePositive(ctx, indicator))
 }

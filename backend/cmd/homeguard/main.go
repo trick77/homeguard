@@ -314,7 +314,7 @@ func wire(
 		handler: httpapi.New(httpapi.Options{
 			Log: log, Dist: web.Dist(), DB: st.DB, Auth: login, Filter: f, Lists: manager, Devices: devices,
 			Silent: quiet, Incidents: tracker, Behaviour: engine, DNSConf: conf, Proxy: proxy, DNSSEC: prober.State, DNS: proxy.Stats,
-			Dropped: queries.Dropped, Model: models.State, AddrInfo: addresses, OwnAddr: own.State,
+			Dropped: queries.Dropped, SyncLog: queries.Sync, Model: models.State, AddrInfo: addresses, OwnAddr: own.State,
 			Networks: networks,
 			Identify: identify.New().Identify,
 			Update:   updates,

@@ -333,6 +333,29 @@ func TestAllowRuleClosesIncident(t *testing.T) {
 	}
 }
 
+func TestAllowCorrectsStatistics(t *testing.T) {
+	for _, tc := range []struct{ method, path, body string }{
+		{"PUT", "rules/bad.example", `{"action":"allow"}`},
+		{"POST", "incidents/1/allow", ""},
+	} {
+		t.Run(tc.path, func(t *testing.T) {
+			f := signedIn(t)
+			f.household()
+			f.query(time.Minute, 1, "www.bad.example", "threat_blocked", "bad.example", 5)
+			f.query(time.Minute, 1, "other.example", "threat_blocked", "other.example", 5)
+			if got := get[statisticsBody](f, "statistics").TopBlocked; len(got) != 2 {
+				t.Fatalf("top blocked = %+v, want both", got)
+			}
+			f.syncLog = func() { f.query(time.Minute, 1, "late.bad.example", "threat_blocked", "bad.example", 5) }
+			f.call(tc.method, tc.path, tc.body, 204)
+			// At once, although the top lists are kept for a while.
+			if got := get[statisticsBody](f, "statistics").TopBlocked; len(got) != 1 || got[0].Name != "other.example" {
+				t.Errorf("top blocked = %+v, want other.example alone", got)
+			}
+		})
+	}
+}
+
 func TestQueries_paging(t *testing.T) {
 	f := signedIn(t)
 	f.household()

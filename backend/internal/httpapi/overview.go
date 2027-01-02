@@ -321,6 +321,13 @@ type topLists struct {
 	tops  tops
 }
 
+// forget has the next request add them up anew.
+func (t *topLists) forget() {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.at = time.Time{}
+}
+
 type tops struct {
 	devices []topDevice
 	blocked []topBlocked
