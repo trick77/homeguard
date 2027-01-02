@@ -53,8 +53,28 @@ const ranges: readonly { value: StatisticsRange; label: string }[] = [
   { value: "30d", label: "30 days" },
 ];
 
+const rangeKey = "statistics-range";
+
+// A browser that keeps nothing throws: then it is 24 hours each time.
+function lastRange(): string | null {
+  try {
+    return window.localStorage.getItem(rangeKey);
+  } catch {
+    return null;
+  }
+}
+
+function keepRange(range: StatisticsRange) {
+  try {
+    window.localStorage.setItem(rangeKey, range);
+  } catch {
+    // See lastRange.
+  }
+}
+
 export function Statistics() {
-  const wanted = useQueryParam("range");
+  const asked = useQueryParam("range");
+  const wanted = asked ?? lastRange();
   const { value: range, label: span } =
     ranges.find(({ value }) => value === wanted) ?? ranges[0]!;
   const { data, error, reload } = usePoll(
@@ -72,7 +92,11 @@ export function Statistics() {
           label="Range"
           options={ranges}
           value={range}
-          onChange={(value) => navigate(`/statistics?range=${value}`)}
+          onChange={(value) => {
+            keepRange(value);
+            // Going back to an address without a range would change nothing.
+            navigate(`/statistics?range=${value}`, { replace: !asked });
+          }}
         />
         {/* Beside the switch, which must not move while a range loads. */}
         {!data && !error && <p className="text-sm text-muted">Loading …</p>}
