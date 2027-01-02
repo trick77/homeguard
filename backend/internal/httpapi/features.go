@@ -30,7 +30,8 @@ type featureBody struct {
 func (a api) features(w http.ResponseWriter, r *http.Request) error {
 	b := featuresBody{Features: []featureBody{}}
 	for _, read := range []func(context.Context) ([]featureBody, error){
-		a.modelFeature, a.addrInfoFeature, a.behaviourFeatures, a.rebindFeature, a.channelsFeature, a.updateFeature,
+		a.modelFeature, a.addrInfoFeature, a.behaviourFeatures, a.identifyFeature, a.rebindFeature, a.channelsFeature,
+		a.updateFeature,
 	} {
 		fs, err := read(r.Context())
 		if err != nil {
@@ -93,6 +94,14 @@ func (a api) behaviourFeatures(ctx context.Context) ([]featureBody, error) {
 		return nil, err
 	}
 	return []featureBody{switched("rdap", s.RDAP), switched("weekly_summary", s.WeeklySummary)}, nil
+}
+
+func (a api) identifyFeature(ctx context.Context) ([]featureBody, error) {
+	on, err := a.Identify.Enabled(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return []featureBody{switched("auto_identify", on)}, nil
 }
 
 func (a api) rebindFeature(ctx context.Context) ([]featureBody, error) {

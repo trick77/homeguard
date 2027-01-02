@@ -12,6 +12,7 @@ import (
 
 	"github.com/trick77/homeguard/internal/addrinfo"
 	"github.com/trick77/homeguard/internal/dnsconf"
+	"github.com/trick77/homeguard/internal/identify"
 	"github.com/trick77/homeguard/internal/llm"
 	"github.com/trick77/homeguard/internal/update"
 )
@@ -53,6 +54,7 @@ func TestFeatures_allOnAndAllOff(t *testing.T) {
 		featureBody{"addrinfo", "on", ""},
 		featureBody{"rdap", "on", ""},
 		featureBody{"weekly_summary", "on", ""},
+		featureBody{"auto_identify", "on", ""},
 		featureBody{"rebind", "on", ""},
 		featureBody{"channels", "on", "1 of 1 on"},
 		featureBody{"update_check", "on", ""},
@@ -65,11 +67,13 @@ func TestFeatures_allOnAndAllOff(t *testing.T) {
 	f.call("PUT", "dns", strings.Replace(dnsJSON, `"rebindProtection":true`, `"rebindProtection":false`, 1), http.StatusOK)
 	f.call("DELETE", "channels/1", "", http.StatusNoContent)
 	f.call("PUT", "update", `{"enabled":false}`, http.StatusNoContent)
+	f.call("PUT", "identify", `{"enabled":false}`, http.StatusNoContent)
 	want(
 		featureBody{"model", "off", ""},
 		featureBody{"addrinfo", "off", ""},
 		featureBody{"rdap", "off", ""},
 		featureBody{"weekly_summary", "off", ""},
+		featureBody{"auto_identify", "off", ""},
 		featureBody{"rebind", "off", ""},
 		featureBody{"channels", "off", "none set up"},
 		featureBody{"update_check", "off", ""},
@@ -189,7 +193,8 @@ func TestFeatures_updateCheck(t *testing.T) {
 		t.Helper()
 		a := api{Options: Options{
 			AddrInfo: addresses, Behaviour: f.engine, Incidents: f.tracker, Update: c,
-			DNSConf: dnsconf.New(dnsconf.Options{DB: f.st.DB, Log: log}),
+			DNSConf:  dnsconf.New(dnsconf.Options{DB: f.st.DB, Log: log}),
+			Identify: identify.NewService(identify.Options{DB: f.st.DB, Log: log}),
 		}}
 		rec := httptest.NewRecorder()
 		handler(a.features).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/features", nil))

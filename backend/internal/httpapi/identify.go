@@ -1,133 +1,94 @@
 package httpapi
 
 import (
-	"context"
-	"database/sql"
-	"encoding/json"
-	"fmt"
 	"net/http"
-	"net/netip"
 	"time"
 
 	"github.com/trick77/homeguard/internal/identify"
 	"github.com/trick77/homeguard/internal/oui"
 )
 
-const (
-	// identifyAge is how recent an address must be to be asked: an older one may be another device's by now.
-	identifyAge     = 7 * 24 * time.Hour
-	identifyDomains = 8 // shown, those asked for most
-)
-
-// identifyBody is what a click on Identify found. Nothing of it is stored.
+// identifyBody is what is known about what a device is.
 type identifyBody struct {
-	Asked    []string       `json:"asked"`    // the addresses, none: it is in no network homeguard is in
-	Answered bool           `json:"answered"` // to anything
-	Claims   []claimBody    `json:"claims"`   // what it says it is
-	Services []string       `json:"services"` // Bonjour's
-	Ports    []openPortBody `json:"ports"`
-	MAC      string         `json:"mac"`    // what it says, "" for unknown
-	Vendor   string         `json:"vendor"` // of mac, "" for unknown
-	Hints    []hintBody     `json:"hints"`  // from the query log
-	Domains  []string       `json:"domains"`
+	identify.Evidence
+	// Asked are the addresses it was asked at, none: it is in no network homeguard is in. Null in what is stored.
+	Asked   []string   `json:"asked"`
+	Vendor  string     `json:"vendor"`  // of the MAC it says it has, "" for unknown
+	AskedAt *time.Time `json:"askedAt"` // null: never
+	Guess   *guessBody `json:"guess"`   // null: none
 }
 
-type claimBody struct {
-	Source string `json:"source"` // bonjour, upnp, netbios or web
-	Name   string `json:"name"`
-	Maker  string `json:"maker"`
-	Model  string `json:"model"`
+// guessBody is what a device probably is. It is shown and nothing else: most of it is the device's own word.
+type guessBody struct {
+	Label  string `json:"label"`  // "" when only the kind is known
+	Kind   string `json:"kind"`   // "" for unknown
+	Source string `json:"source"` // what it goes by: a claim's source, dhcp, name, ports, lookup or model
 }
 
-type openPortBody struct {
-	Port    uint16 `json:"port"`
-	Service string `json:"service"` // usually behind it
+func newGuess(g identify.Guess) *guessBody {
+	if g.Label == "" && g.Kind == "" {
+		return nil
+	}
+	return &guessBody{Label: g.Label, Kind: g.Kind, Source: g.Source}
 }
 
-type hintBody struct {
-	Name string `json:"name"` // it asked for
-	Hint string `json:"hint"`
+func newIdentifyBody(f identify.Found) identifyBody {
+	b := identifyBody{Evidence: f.Evidence, AskedAt: optional(f.AskedAt), Guess: newGuess(f.Guess)}
+	b.Vendor, _ = oui.Vendor(f.Evidence.MAC)
+	return b
 }
 
+// identified answers what was found about a device earlier.
+func (a api) identified(w http.ResponseWriter, r *http.Request) error {
+	id, err := pathID(r)
+	if err != nil {
+		return err
+	}
+	found, err := a.Identify.Found(r.Context(), id)
+	if err != nil {
+		return err
+	}
+	return ok(w, newIdentifyBody(found))
+}
+
+// identifyDevice asks the device now.
 func (a api) identifyDevice(w http.ResponseWriter, r *http.Request) error {
 	id, err := pathID(r)
 	if err != nil {
 		return err
 	}
-	var one int
-	if err := a.DB.QueryRowContext(r.Context(), `SELECT 1 FROM device WHERE id = ?`, id).Scan(&one); err != nil {
-		return err // no such device
-	}
-	// What is known here first: it costs nothing and holds for a device that is asleep, too.
-	b := identifyBody{Asked: []string{}, Claims: []claimBody{}, Services: []string{}, Ports: []openPortBody{}}
-	if b.Hints, err = a.hints(r.Context(), id); err != nil {
-		return fmt.Errorf("read a device's hints: %w", err)
-	}
-	if b.Domains, err = selectAll(r.Context(), a.DB, scanString,
-		`SELECT domain FROM device_domain WHERE device_id = ? ORDER BY queries DESC, domain LIMIT ?`,
-		id, identifyDomains); err != nil {
-		return fmt.Errorf("read a device's domains: %w", err)
-	}
-	stored, err := selectAll(r.Context(), a.DB, scanString,
-		`SELECT ip FROM device_addr WHERE device_id = ? AND last_seen >= ? ORDER BY last_seen DESC, ip LIMIT ?`,
-		id, a.Now().Add(-identifyAge).UnixMilli(), maxAddresses)
-	if err != nil {
-		return fmt.Errorf("read a device's addresses: %w", err)
-	}
-	var ips []netip.Addr
-	for _, s := range stored {
-		if ip, err := netip.ParseAddr(s); err == nil {
-			ips = append(ips, ip)
-		}
-	}
-
-	if ips, err = a.Devices.StillAt(r.Context(), id, ips); err != nil {
-		return err
-	}
-	found, err := a.Identify(r.Context(), id, ips)
+	look, err := a.Identify.Identify(r.Context(), id)
 	if err != nil {
 		return err
 	}
-	for _, ip := range found.Asked {
+	b := newIdentifyBody(look.Found)
+	b.Asked = []string{}
+	for _, ip := range look.Asked {
 		b.Asked = append(b.Asked, ip.String())
 	}
-	for _, c := range found.Claims {
-		b.Claims = append(b.Claims, claimBody(c))
-	}
-	for _, p := range found.Ports {
-		b.Ports = append(b.Ports, openPortBody(p))
-	}
-	b.Services = append(b.Services, found.Services...)
-	b.Answered, b.MAC = found.Answered, found.MAC
-	b.Vendor, _ = oui.Vendor(found.MAC)
 	return ok(w, b)
 }
 
-// hints are the telling names among those the device asked for, as far back as the query log goes.
-func (a api) hints(ctx context.Context, id int64) ([]hintBody, error) {
-	hints := identify.Hints()
-	names := make([]string, 0, len(hints))
-	for _, h := range hints {
-		names = append(names, h.Name)
-	}
-	list, err := json.Marshal(names)
-	if err != nil {
-		return nil, err
-	}
-	asked, err := selectAll(ctx, a.DB, scanString,
-		`SELECT DISTINCT name FROM query WHERE device_id = ? AND name IN (SELECT value FROM json_each(?))`, id, string(list))
-	if err != nil {
-		return nil, err
-	}
-	out := []hintBody{}
-	for _, h := range hints { // in their order
-		for _, name := range asked {
-			if name == h.Name {
-				out = append(out, hintBody(h))
-			}
-		}
-	}
-	return out, nil
+type autoIdentifyBody struct {
+	Enabled bool `json:"enabled"`
 }
 
-func scanString(rows *sql.Rows) (s string, err error) { return s, rows.Scan(&s) }
+// autoIdentify answers whether devices are identified without a click.
+func (a api) autoIdentify(w http.ResponseWriter, r *http.Request) error {
+	on, err := a.Identify.Enabled(r.Context())
+	if err != nil {
+		return err
+	}
+	return ok(w, autoIdentifyBody{on})
+}
+
+func (a api) setAutoIdentify(w http.ResponseWriter, r *http.Request) error {
+	b, err := decode[enabledBody](w, r)
+	if err != nil {
+		return err
+	}
+	if b.Enabled == nil {
+		return badRequest("enabled is missing")
+	}
+	return done(w, a.Identify.SetEnabled(r.Context(), *b.Enabled))
+}

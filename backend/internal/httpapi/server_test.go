@@ -231,13 +231,20 @@ func newTokenFixture(t *testing.T, apiToken string) *fixture {
 	f.dataDir = t.TempDir()
 	f.networks = asnet.New(asnet.Options{Dir: f.dataDir, Log: log, HTTP: &http.Client{Transport: noNetworks{}}})
 	f.redirect, f.detection = redirect.New(now), detectiontest.New(now)
+	identities := identify.NewService(identify.Options{
+		DB: st.DB, Log: log, Now: now, Still: f.devices.StillAt,
+		Ask: func(_ context.Context, _ int64, ips []netip.Addr) (identify.Result, error) {
+			f.identifyIPs = ips
+			return f.identified, f.identifyErr
+		},
+	})
 	f.h = New(Options{
 		Log: log, Logs: f.logs, Dist: fstest.MapFS{"index.html": {Data: []byte("INDEX")}}, DB: st.DB, Auth: auth,
 		Filter: f.filter, Lists: f.lists, Devices: f.devices, Incidents: tracker, Behaviour: f.engine,
 		DNSConf: conf, Proxy: f.proxy, Silent: silent.New(silent.Options{DB: st.DB, Log: log, Now: now}),
 		Backup: backup.New(backup.Options{
 			DB: st.DB, Log: log, Lists: f.lists, DNSConf: conf, Devices: f.devices, Behaviour: f.engine,
-			Incidents: tracker, Updates: f.updates,
+			Incidents: tracker, Updates: f.updates, Identify: identities,
 		}),
 		DNSSEC: func(address string) (dnsproxy.DNSSEC, time.Time) {
 			if s, ok := f.dnssec[address]; ok {
@@ -254,11 +261,8 @@ func newTokenFixture(t *testing.T, apiToken string) *fixture {
 			return nil
 		},
 		Model: func(context.Context) (llm.State, error) { return f.model, nil }, AddrInfo: f.addresses,
-		OwnAddr: func(context.Context) (ownaddr.State, error) { return f.ownAddr, nil },
-		Identify: func(_ context.Context, _ int64, ips []netip.Addr) (identify.Result, error) {
-			f.identifyIPs = ips
-			return f.identified, f.identifyErr
-		},
+		OwnAddr:  func(context.Context) (ownaddr.State, error) { return f.ownAddr, nil },
+		Identify: identities,
 		Installer: update.NewInstaller(update.InstallOptions{
 			Checker: f.updates, Database: filepath.Join(t.TempDir(), store.FileName), Script: "/nonexistent",
 		}),
@@ -456,6 +460,9 @@ var dataRoutes = []struct {
 	{"DELETE", "policies/2", "", 204},
 	{"PUT", "devices/1/name", `{"name":"Laptop"}`, 204},
 	{"POST", "devices/1/identify", "", 200},
+	{"GET", "devices/1/identify", "", 200},
+	{"GET", "identify", "", 200},
+	{"PUT", "identify", `{"enabled":false}`, 204},
 	{"DELETE", "devices/1/same-as", "", 204},
 	{"PUT", "devices/1/freeze", "", 409}, // still learning
 	{"GET", "devices/1/frozen", "", 200},
