@@ -43,6 +43,7 @@ import {
 import { withoutRule, withRule } from "./ownRules";
 import {
   type Action,
+  announceIncidentsChanged,
   Button,
   Empty,
   ErrorBox,
@@ -843,7 +844,11 @@ export function DomainPanels({
       busy={busy}
       onAdd={(domain) =>
         change(
-          () => putRule(policy, domain, action),
+          async () => {
+            await putRule(policy, domain, action);
+            // The server closed those the allow settles.
+            if (action === "allow") announceIncidentsChanged();
+          },
           (now) => withRule(now, { action, domain }),
         )
       }
