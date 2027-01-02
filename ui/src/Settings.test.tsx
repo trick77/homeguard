@@ -70,6 +70,7 @@ function stubBackend(channels: Channel[]) {
       new Response(null, { status: 204 }),
     test: { ok: true, error: "" } as ChannelTest,
     password: "correct horse",
+    autoIdentify: true,
     behaviour: {
       sensitivity: "normal",
       digestHour: 8,
@@ -99,6 +100,7 @@ function stubBackend(channels: Channel[]) {
       { id: "addrinfo", state: "failing", detail: "monthly quota used up" },
       { id: "rdap", state: "on", detail: "" },
       { id: "weekly_summary", state: "on", detail: "" },
+      { id: "auto_identify", state: "on", detail: "" },
       { id: "rebind", state: "off", detail: "" },
       { id: "channels", state: "on", detail: "2 of 3 on" },
       { id: "update_check", state: "on", detail: "" },
@@ -275,6 +277,11 @@ function stubBackend(channels: Channel[]) {
           return none();
         case "GET features":
           return Response.json({ features: backend.features });
+        case "GET identify":
+          return Response.json({ enabled: backend.autoIdentify });
+        case "PUT identify":
+          backend.autoIdentify = body.enabled;
+          return none();
         case "GET update":
           return Response.json(backend.update);
         case "PUT update":
@@ -533,6 +540,28 @@ test("switches the weekly summary, and back when that is not saved", async () =>
     "PUT behaviour failed",
   );
   expect(weekly).not.toBeChecked();
+});
+
+test("switches identifying off, and back when that is not saved", async () => {
+  const backend = stubBackend([]);
+  renderTab("detection");
+  const toggle = await screen.findByRole("switch", {
+    name: "Identify unknown devices",
+  });
+  expect(toggle).toBeChecked();
+  // What it does in the network, and where the answers go.
+  expect(toggle.closest("li")).toHaveTextContent(/port scan.*language model/);
+  fireEvent.click(toggle);
+  await waitFor(() => expect(toggle).toBeEnabled());
+  expect(toggle).not.toBeChecked();
+  expect(backend.sent("PUT identify")).toEqual([{ enabled: false }]);
+
+  backend.failing.add("PUT identify");
+  fireEvent.click(toggle);
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "PUT identify failed",
+  );
+  expect(toggle).not.toBeChecked();
 });
 
 const modelSection = async () => {
@@ -1083,13 +1112,17 @@ test("the open tab is in the address, back and forward switch it", async () => {
   const system = ["Features", "Updates", "Password", "Retention", "Backup"];
   expect(sections()).toEqual(system);
   press("Detection");
-  expect(sections()).toEqual(["Behaviour", "Model", "Address details"]);
+  const detection = [
+    "Behaviour",
+    "Unknown devices",
+    "Model",
+    "Address details",
+  ];
+  expect(sections()).toEqual(detection);
   act(() => window.history.back());
   await waitFor(() => expect(sections()).toEqual(system));
   act(() => window.history.forward());
-  await waitFor(() =>
-    expect(sections()).toEqual(["Behaviour", "Model", "Address details"]),
-  );
+  await waitFor(() => expect(sections()).toEqual(detection));
 });
 
 const entry = (
@@ -1532,13 +1565,14 @@ test("the system tab says which features are on, off or not working", async () =
     ["Address details", "Not working, monthly quota used up"],
     ["Registry lookup", "On"],
     ["Weekly summary", "On"],
+    ["Identifying unknown devices", "On"],
     ["Rebinding protection", "Off"],
     ["Notifications", "On, 2 of 3 on"],
     ["Update check", "On"],
     ["API access", "On, read only"],
   ]);
   expect(within(rows[1]).getByText(/^Not working/)).toHaveClass("text-ochre");
-  expect(within(rows[4]).getByText("Off")).not.toHaveClass("text-ochre");
+  expect(within(rows[5]).getByText("Off")).not.toHaveClass("text-ochre");
 });
 
 test("a feature links to where it is switched", async () => {
@@ -1553,6 +1587,7 @@ test("a feature links to where it is switched", async () => {
     ["Change Address details", "/settings?tab=detection"],
     ["Change Registry lookup", "/settings?tab=detection"],
     ["Change Weekly summary", "/settings?tab=detection"],
+    ["Change Identifying unknown devices", "/settings?tab=detection"],
     ["Change Rebinding protection", "/settings?tab=dns"],
     ["Change Notifications", "/settings?tab=notifications"],
     null,
@@ -1633,7 +1668,7 @@ test.each<[string, () => Promise<void>]>([
   const asked = () => backend.sent("GET features").length;
   renderTab("system");
   const before = await featureRows();
-  expect(before[6]).toHaveTextContent("Update checkOn");
+  expect(before[7]).toHaveTextContent("Update checkOn");
   expect(asked()).toBe(1);
 
   backend.features = [{ id: "update_check", state: "off", detail: "as told" }];

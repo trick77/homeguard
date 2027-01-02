@@ -34,6 +34,7 @@ import {
   getDns,
   getFeatures,
   getModel,
+  getAutoIdentify,
   getUpdate,
   getUpstreams,
   installUpdate,
@@ -49,6 +50,7 @@ import {
   setBehaviour,
   setChannelEnabled,
   setDns,
+  setAutoIdentify,
   setUpdateCheck,
   testChannel,
   type UpdateState,
@@ -187,6 +189,12 @@ export function Settings() {
           lead="Homeguard learns what is normal for each device and signals what is not."
         >
           <Behaviour restored={restored} />
+        </Section>
+        <Section
+          title="Unknown devices"
+          lead="What a device without a name of yours probably is. Only shown, never used to recognise or rate it."
+        >
+          <AutoIdentify restored={restored} />
         </Section>
         <Section
           title="Model"
@@ -1648,6 +1656,48 @@ function Behaviour({ restored }: { restored: number }) {
   );
 }
 
+const autoIdentify = "Identify unknown devices";
+
+function AutoIdentify({ restored }: { restored: number }) {
+  const { data, error, reload } = useSettingsPoll(
+    (signal) => stamped(getAutoIdentify(signal)),
+    restored,
+  );
+  const action = useAction();
+  const toggle = useSwitch(
+    data?.value.enabled ?? false,
+    data?.at ?? 0,
+    action,
+    {
+      send: setAutoIdentify,
+      onDone: reload,
+    },
+  );
+  const problem = error && <ErrorBox>{errorMessage(error)}</ErrorBox>;
+  if (!data) return problem || <p className="text-muted">Loading …</p>;
+  return (
+    <div className="grid gap-4">
+      {problem}
+      <Panel>
+        <ul className="rows">
+          <li>
+            <div className="min-w-0 flex-[1_1_220px]">
+              <p>{autoIdentify}</p>
+              <p className="text-[13px] text-muted">
+                Asks them over the network, tries about 60 ports and listens to
+                their DHCP requests. An intrusion detection may report that as a
+                port scan. What they answer can go to the language model.
+              </p>
+            </div>
+            <Switch label={autoIdentify} {...toggle} />
+            <Problem of={action} />
+          </li>
+        </ul>
+      </Panel>
+    </div>
+  );
+}
+
 const modelStatus: Record<
   ModelStatus,
   { variant: "ok" | "warn" | "muted"; label: string }
@@ -1963,6 +2013,10 @@ const features: Record<
   addrinfo: { name: "Address details", to: "/settings?tab=detection" },
   rdap: { name: "Registry lookup", to: "/settings?tab=detection" },
   weekly_summary: { name: "Weekly summary", to: "/settings?tab=detection" },
+  auto_identify: {
+    name: "Identifying unknown devices",
+    to: "/settings?tab=detection",
+  },
   rebind: { name: "Rebinding protection", to: "/settings?tab=dns" },
   channels: { name: "Notifications", to: "/settings?tab=notifications" },
   update_check: { name: "Update check" },
