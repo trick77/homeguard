@@ -39,6 +39,19 @@ var Silent = Device{
 	Name: "drucker-estrich", Kind: Printer, Quiet: true, MAC: "00:80:77:5e:00:01", V4: netip.MustParseAddr("192.168.1.10"),
 }
 
+// Unnamed are devices the router has no name for, in every world the same and in no World.Devices: one that looks up
+// what tells its platform, a real name, and one of which nothing can be told. Name is for the log alone.
+var Unnamed = []*Device{
+	{
+		Name: "a device without a name", Kind: Console, MAC: "e8:da:20:5e:00:01", V4: netip.MustParseAddr("192.168.1.11"),
+		Names: []string{"conntest.nintendowifi.net"},
+	},
+	{
+		Name: "another one", Kind: Sensor, Quiet: true, MAC: "90:9a:4a:5e:00:01", V4: netip.MustParseAddr("192.168.1.12"),
+		Names: []string{"api.unnamed-device.example"},
+	},
+}
+
 const (
 	minDevices = 4 // the scenarios need a laptop, a phone, a TV and a sensor
 	maxDevices = 200
@@ -266,7 +279,7 @@ func New(seed int64, devices int) (*World, error) {
 	for range 2 {
 		w.Twins = append(w.Twins, g.device(watchName, Watch, false, nil))
 	}
-	for _, d := range w.Twins {
+	for _, d := range slices.Concat(w.Twins, Unnamed) {
 		w.know(d.Names...)
 	}
 

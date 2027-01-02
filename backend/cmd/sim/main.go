@@ -110,6 +110,8 @@ Scenarios:
                    that does not tell its addresses is suggested after 10 minutes, by what it looks up
   twins            three access points report one name, and so do two watches: told apart by the end of their MAC, one
                    watch is suggested to be the other after 10 minutes
+  unnamed          two devices the router has no name for: one looks up what only a game console does and is headed with
+                   what it probably is, of the other nothing can be told. None is asked, their addresses are this host's
   flood            a laptop asks 400000 questions within seconds: the rate limit drops most, the overview says so
 
 The data directory is locked with a file next to it, <directory>.lock: a second simulator on it stops with an error.
@@ -298,7 +300,7 @@ func lanHosts(w *world.World) []lan.Host {
 			hosts = append(hosts, lan.Host{Addr: addr, MAC: d.MAC})
 		}
 	}
-	for _, d := range w.Twins {
+	for _, d := range slices.Concat(w.Twins, world.Unnamed) {
 		hosts = append(hosts, lan.Host{Addr: d.V4, MAC: d.MAC})
 	}
 	return append(hosts, lan.Host{Addr: world.Silent.V4, MAC: world.Silent.MAC})

@@ -173,7 +173,7 @@ func newWorld(t *testing.T) *world.World {
 // owners returns whose address is whose, with more temporary ones than any test takes.
 func owners(w *world.World) map[netip.Addr]*world.Device {
 	of := map[netip.Addr]*world.Device{}
-	for _, d := range append(append(w.All(), w.Guest), w.Twins...) {
+	for _, d := range slices.Concat(w.All(), []*world.Device{w.Guest}, w.Twins, world.Unnamed) {
 		for _, addr := range d.Addrs() {
 			of[addr] = d
 		}
@@ -371,7 +371,7 @@ func TestRun_scenarios(t *testing.T) {
 		for scenario, want := range map[string]int{
 			Ads: 1, Threat: 1, NewDestination: 1, NXBurst: 2, LookupData: 2, Beacon: 1, Rotate: 15, Guest: 1,
 			SafeSearch: 1, Lookback: 1, Freeze: 1, Ban: 1, Bypass: 2, Listed: 2, Service: 1, VPN: 1,
-			Rebind: 1, Border: 3, Twins: 2, Flood: 0, "failed": 0,
+			Rebind: 1, Border: 3, Twins: 2, Unnamed: 2, Flood: 0, "failed": 0,
 		} {
 			if got := rec.logged(scenario + ":"); len(got) != want {
 				t.Errorf("%s: logged %q, want %d lines", scenario, got, want)
@@ -730,6 +730,15 @@ func TestRun_twins(t *testing.T) {
 	}
 }
 
+func TestRun_unnamed(t *testing.T) {
+	rec := record(t, Options{World: newWorld(t), Scenarios: []string{Unnamed}, Seed: 1}, 10*time.Minute)
+	for _, d := range world.Unnamed {
+		if got := rec.askedFrom(d.V4); len(got) < 2 || got[0].at != 0 || got[0].name != d.Names[0] {
+			t.Errorf("%s: %+v", d.V4, got)
+		}
+	}
+}
+
 func TestRun_guest(t *testing.T) {
 	w := newWorld(t)
 	guest := w.Guest
@@ -933,7 +942,7 @@ func TestRun_refusesBadOptions(t *testing.T) {
 func TestParseScenarios(t *testing.T) {
 	byDefault := []string{
 		Ads, Threat, NewDestination, NXBurst, LookupData, Beacon, Rotate, Guest, SafeSearch, Lookback, Freeze, Ban,
-		Bypass, Listed, Service, VPN, Rebind, Border, Twins, DomainBurst,
+		Bypass, Listed, Service, VPN, Rebind, Border, Twins, Unnamed, DomainBurst,
 	}
 	for in, want := range map[string][]string{
 		"":                      byDefault,

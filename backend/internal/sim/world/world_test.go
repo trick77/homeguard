@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/trick77/homeguard/internal/behaviour"
+	"github.com/trick77/homeguard/internal/identify"
 	"github.com/trick77/homeguard/internal/oui"
 	"github.com/trick77/homeguard/internal/owndns"
 	"github.com/trick77/homeguard/internal/safesearch"
@@ -521,6 +522,32 @@ func TestTwins(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestUnnamed(t *testing.T) {
+	eachWorld(t, func(t *testing.T, w *World, _ int) {
+		for _, d := range Unnamed {
+			if name, ok := w.PTR(d.V4); ok {
+				t.Errorf("%s is called %s", d.V4, name)
+			}
+			for _, other := range w.named() {
+				if other.V4 == d.V4 || other.MAC == d.MAC {
+					t.Errorf("%s has an address of %s", d.V4, other.Name)
+				}
+			}
+			if !w.Exists(d.Names[0]) {
+				t.Errorf("%s does not exist", d.Names[0])
+			}
+		}
+	})
+	// The product can tell what the first one is, and nothing about the second.
+	for i, want := range []bool{true, false} {
+		if got := slices.ContainsFunc(identify.Hints(), func(h identify.Hint) bool {
+			return slices.Contains(Unnamed[i].Names, h.Name)
+		}); got != want {
+			t.Errorf("device %d looks up what tells its platform: %v, want %v", i, got, want)
+		}
+	}
 }
 
 func TestPTR(t *testing.T) {
