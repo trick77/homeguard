@@ -513,6 +513,7 @@ test("logging out asks before what is typed is lost", async () => {
   render(<App />);
   const nav = within(await screen.findByRole("navigation"));
   fireEvent.click(nav.getByRole("link", { name: "Settings" }));
+  press("DNS");
   await screen.findByLabelText("Address");
   type("Address", "tls://192.0.2.1");
   press("Log out");

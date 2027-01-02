@@ -1042,22 +1042,33 @@ test("an edit in one tab outlives a save in another", async () => {
     expect(backend.sent(call)).toEqual([]);
 });
 
-test("without a known tab in the address the DNS settings are open", async () => {
-  const backend = stubBackend([]);
+test("without a known tab in the address the system settings are open", () => {
+  stubBackend([]);
   renderTab("nonsense");
   const tabs = within(screen.getByRole("group", { name: "Settings" }));
   expect(tabs.getAllByRole("button").map((tab) => tab.textContent)).toEqual([
+    "System",
     "DNS",
     "Detection",
-    "System",
     "Notifications",
   ]);
-  expect(tabs.getByRole("button", { name: "DNS" })).toHaveAttribute(
+  expect(tabs.getByRole("button", { name: "System" })).toHaveAttribute(
     "aria-pressed",
     "true",
   );
+  expect(sections()).toEqual([
+    "Features",
+    "Updates",
+    "Password",
+    "Retention",
+    "Backup",
+  ]);
+});
+
+test("a tab not opened yet asks for nothing", async () => {
+  const backend = stubBackend([]);
+  renderTab("dns");
   await screen.findByLabelText("Cache size");
-  expect(sections()).toEqual(["DNS", "Redirect"]);
   expect(backend.sent("GET channels")).toEqual([]);
 });
 
